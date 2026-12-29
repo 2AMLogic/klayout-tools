@@ -87,7 +87,8 @@ two disagree, this document (and the code) win.
   cmos5l tops out at `TopMetal1` (no `Metal5`), so its port layers stop at
   `Metal4.pin` and an instance can only ever populate `m1p`..`m4p`. It has
   **no** MiM capacitor entry — cmos5l's own forbidden-layer rule blocks that
-  stack outright, so MoM is the only capacitor family this deck has. See
+  stack outright. It also recognises the labelled MOS capacitors
+  `sg13_moscap_n` and `sg13_moscap_p` (see “CMOS5L MOS capacitors” below). See
   `src/klayout_tools/decks/sg13cmos5l.py`'s own docstring for the full
   investigation and each other gap and why. `asap7` (issue #2761) is a
   **FinFET** deck — NMOS/PMOS only, with geometry-counted fin counts
@@ -509,6 +510,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `critical_net_excludes` | array\<string\> \| string | repeatable `--critical-net-exclude` |
 | `parasitic_variants` | array\<string\> \| string | repeatable `--parasitic-variant` |
 | `parasitics_top_cell_only` | bool | `--parasitics-top-cell-only` |
+| `parasitics_exclude_mom_cap_metal` | bool | `--parasitics-exclude-mom-cap-metal` (issue #11794); requires `parasitics` |
 | `parasitics_delay` | array\<string\> \| string | repeatable `--parasitics-delay DEVICE.TERMINAL` (issue #9674); requires `parasitics` |
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
@@ -516,6 +518,9 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph_max_net_seconds` | number | `--resistance-graph-max-net-seconds` (issue #11175): positive and finite, fractions allowed, requires `resistance_graph` |
 | `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}`, or `{"name", "net", "terminals"}` (issue #10676), or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
 | `resistance_subcircuit` | string | `--resistance-subcircuit` (issue #10677): where the declared ports' resistor network is written as a standalone SPICE deck; relative paths resolve against the document's directory. Requires `resistance_ports`. See "Declared-port resistor network export" |
+| `on_resistance_ports` | array\<object\|string\> | repeatable `--on-resistance-port` (issue #12011): exactly two, spelled like `resistance_ports` entries without `terminals`; requires `parasitics`. See "Switch on-resistance between two ports" |
+| `on_resistance_channels` | array\<object\|string\> | repeatable `--on-resistance-channel`: each `{"class", "ohm_um", "contact_ohm"}` (`contact_ohm` optional), or the flag's own spec string |
+| `on_resistance_current` / `on_resistance_max_nodes` | number / integer | `--on-resistance-current` (A, positive) / `--on-resistance-max-nodes` |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
 | `resistance_paths` | array\<object\> | repeatable `--resistance-path NET_ID FROM TO` (issue #2765). Each entry is exactly `{"net_id": <int>, "from": <string>, "to": <string>}`; any other shape (a missing/extra key, a non-integer `net_id`, a bare array) is rejected. |
@@ -2792,8 +2797,9 @@ The table uses the PCell's own axes. A 90° or 270° rotation swaps the
 reported extents, and a rotated `double` feed reads as unmeasured. Both
 orientations can fit the table and imply different tile counts even when
 the feed is measured. Use the PCell's axis orientation to resolve such cases.
-The [LVS guide](lvs.md#cap_cmomi-reference-dimensions-are-marker-extents-issue-11789)
-explains how to write a reference netlist for these devices.
+`klt lvs` compares this class's size by tile count, so a reference netlist may
+state the cell's `w`/`l` or these extents — see the
+[LVS guide](lvs.md#cap_cmomi-size-is-compared-by-pcell-tile-count-issues-11789-11832).
 
 **Finger-stack metal range: `mmin`/`mmax` (issue #2435).** Alongside
 `w_um`/`l_um`, `devices[].params` carries `mmin`/`mmax` — the **inclusive,
@@ -2976,7 +2982,9 @@ Both decks declare the family, because both upstream rule decks do: `sg13g2`
 is its native home, and `sg13cmos5l`'s own (non-symlinked) top-level
 `sg13cmos5l.lvs` `%include`s the same `cap_cmomi`/`cap_cmomf` derivation
 files directly — it is not an sg13g2-only artifact cmos5l merely symlinks in
-unused. The only per-deck difference is reach: cmos5l's `metal_pins` stops
+unused. For what `--parasitics` does with a recognised capacitor's own finger
+metal, see ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794).
+The only per-deck difference is reach: cmos5l's `metal_pins` stops
 at `Metal4.pin` (its `Metal5` is on the deck's own forbidden-layer list),
 so a cmos5l instance can only populate `m1p`..`m4p`. For `sg13cmos5l` this
 is the deck's *only* capacitor family — its forbidden-layer rule blocks the
@@ -3251,17 +3259,58 @@ corners is measured the way IHP-Open-PDK's own LVS runset measures it
 | `ps_um`       | the body's smallest notch (the gap between two runs)                 |
 | `run_l_um`    | the vendor runset's `l`: the shortest port-adjacent edge, plus `w`    |
 
-and the device is valued through the PDK's closed form (the `leff`
-parameter of the `.subckt rhigh`/`rppd`/`rsil` models in
-`libs.tech/ngspice/models/resistors_mod.lib`, the same expression the
-PCell's `CbResCalc` helper computes):
-`L = (b + 1) * l + (2 / kappa * weff + ps) * b` with `weff = W +
-width_offset_um`. `R` is re-derived from that `L`, so the class's own
-end-term and width-offset corrections finish it unchanged; `l_um` is that
-model-effective length -- what a straight-bodied schematic card of the same
-model value carries -- while `area_um2` / `perimeter_um` stay the drawn
-geometry. A straight body reports none of the three keys and is unchanged
-bit-for-bit.
+and the device is valued through the PDK's closed form
+`L = (b + 1) * l + (2 / kappa * weff + ps) * b`. `R` is re-derived from that
+`L`, so the class's own end-term and width-offset corrections finish it
+(`width_offset_um` stays in the body-width denominator on both decks);
+`l_um` is that model-effective length -- what a straight-bodied schematic
+card of the same model value carries -- while `area_um2` / `perimeter_um`
+stay the drawn geometry. A straight body reports none of the three keys and
+is unchanged bit-for-bit.
+
+**Which width the bend term uses (issue #11970).** `weff` follows the
+ngspice compact model at the PDK revision each deck is pinned to, because
+the vendor changed that model between revisions:
+
+| deck         | PDK pin          | `weff` in the bend term                                                           |
+| ------------ | ---------------- | --------------------------------------------------------------------------------- |
+| `sg13g2`     | release `v0.3.0` | `W + width_offset_um` (`rsil` +0.01, `rppd` +0.006, `rhigh` -0.04 µm)             |
+| `sg13cmos5l` | `d2cc0355`       | `W`, as drawn                                                                     |
+
+The vendor's own sources do not all agree at the later pin:
+
+| source (bend-term width)                    | `v0.3.0`          | `d2cc0355`                                                                                            |
+| ------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- |
+| ngspice `resistors_mod.lib`, `rhigh`/`rppd` | `w + offset`      | `w + dw_*_par`: `w` in `res_typ`/`res_stat`; the width offset is applied separately, as `r3_cmc` `xw` |
+| ngspice `.subckt rsil`                      | `w + offset`      | no bend term (`leff = l`)                                                                             |
+| xschem `*.sym` `value=`                     | `w + offset`      | `w + offset` (`rsil.sym` has no bend term)                                                            |
+| PyCell `CbResCalc`                          | `w + lwd`         | `w + lwd`                                                                                             |
+| LVS runset `custom_extractor.lvs`           | computes no `leff` | computes no `leff`                                                                                   |
+
+The two conventions differ by `2 / kappa * width_offset_um` per bend:
+`rsil` 0.0108 µm, `rppd` 0.0065 µm, `rhigh` -0.0432 µm. For a 1 µm wide,
+roughly 1000 µm `rhigh` that is 1.77 µm (0.18 % of `L`) at 41 bends and
+2.38 µm (0.24 %) at 55 bends, enough to fail an
+`options.parameter_tolerance` below about `2e-3`. Expect that difference
+when the models you simulate are not at the deck's pin:
+
+- `sg13g2` against IHP-Open-PDK `v.0.4.0` or later models, which use the
+  drawn `w`: a folded `rhigh` reads `L` short by 0.0432 µm per bend.
+- `sg13cmos5l` with its model files symlinked into a `v0.3.0` `ihp-sg13g2`
+  sibling (the layout `scripts/fetch-ihp-sg13cmos5l.sh` produces): a folded
+  `rhigh` reads `L` long by the same amount.
+
+The extractor values the typical corner. The `dw_*_par` shifts of the
+`res_bcs`/`res_wcs` sections are not reflected. This convention concerns
+`L` only: the `v0.3.0` model also applies the offset to the body width twice
+(`W=weff` plus `xw`), so its simulated resistance differs from `r_ohm`,
+which follows the symbol's formula, for straight and folded bodies alike.
+
+A folded `rsil` on `sg13cmos5l` is still valued with its bends, although
+that PDK's `.subckt rsil` has `leff = l`. The extracted card carries `L` and
+no `b`, and the model takes `l` as given, so a model-effective `L` is the
+only way the bends reach simulation. A schematic `rsil` instance on that PDK
+has no `b` and cannot express the fold.
 
 A class that declares no bend model keeps the straight-bar `l_um`, and each
 of its devices with corners is listed in `resistor_bend_approximations`, so
@@ -3854,7 +3903,7 @@ a prerequisite the others do not:
 | `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the `ppolyf_*`/`npolyf_u` poly resistors and `nplus_u`/`pplus_u` diffusion resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0, `Nplus` 32/0 or `Resistor` 62/0; `pplus_u` also inside `Nwell` 21/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `diode_nd2ps_03v3`/`diode_pd2nw_03v3` (`diode_mk` **plus** `Nplus`/`Pplus`, outside `Dualgate` and `v5_xtor` 112/1), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
 | `sky130` | `nfet`, both `cap_mim` classes | `pfet`, `pnp`, the eight `diode_pw2nd_*`/`diode_pd2nw_*` diodes (`areaid.diode` 81/23 **plus** `nsdm`/`psdm` and an `hvi`/`lvtn`/`hvtp` flavour predicate), every `res_*` resistor (marker-gated — one shared 66/13 marker for the three `res_*_po`, a per-level 68/13…72/13 one for each `res_generic_m*`; `res_high_po`/`res_xhigh_po` also carry implant `requires`) |
 | `sg13g2` | `nfet`, `cap_cmim` | `pfet`, `rfcmim`, both `cap_cmom*` MoM caps, every resistor, `dantenna`/`dpantenna` |
-| `sg13cmos5l` | `nfet` | `pfet`, both `cap_cmom*` MoM caps, every resistor |
+| `sg13cmos5l` | `nfet` | `pfet`, both `cap_cmom*` MoM caps, both `sg13_moscap_*` MOS caps, every resistor |
 
 Do not transcribe that table (verified against `origin/main`, 2026-09-23) —
 **query the installed deck**, which is the whole point of `klt deck devices`
@@ -4407,6 +4456,30 @@ without a drawn `LVPWELL`. `--parasitics` still treats the capacitor's gate
 poly as ordinary poly interconnect. `klt lvs` reference conversion of the PDK's
 `cap_nmos_03v3` etc. `X` cards (a `c_length`/`c_width` call, not `A`/`P`) is not
 wired up yet.
+
+**CMOS5L MOS capacitors (issue #11792).** On `sg13cmos5l`, place the text
+`moscap_n` or `moscap_p` on the gate's Activ/GatPoly overlap on `TEXT.drawing`
+(63/0). Matching is case-insensitive. The n-type core uses active clear of
+pSD and nSD.block. The p-type core requires pSD coverage inside NWell. Both
+require thin oxide and a contacted body tie with Metal1 within 1.5 µm of the
+core. The n-type body connects to the P+ substrate tie, and the p-type body
+connects to the N+ tie in the same well. Gates on shared active are classified
+individually. An ineligible labelled core produces a location in `warnings[]`,
+including when an exclusion covers only part of the gate.
+
+| Class | Ordered terminals in `devices[].nets` | Measured `devices[].params` |
+| --- | --- | --- |
+| `sg13_moscap_n` | `g`, `sub` | `w_um`, `l_um` |
+| `sg13_moscap_p` | `g`, `nw` | `w_um`, `l_um` |
+
+The gate bounding box supplies W (height) and L (width). Capacitance comes
+from the PDK model. For example, a 1 µm wide by 5 µm tall p-type core with a
+contacted well named `VDD` writes `Xc GATE VDD sg13_moscap_p W=5U L=1U`
+(instance names vary). These definitions follow the fetch script's pinned
+[CMOS5L capacitor derivations](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13g2/libs.tech/klayout/tech/lvs/rule_decks/cap_derivations.lvs)
+and [MOS capacitor extractor](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13g2/libs.tech/klayout/tech/lvs/rule_decks/custom_moscap_extractor.lvs).
+The links name the `ihp-sg13g2` subtree because the `ihp-sg13cmos5l` paths for
+both files are symlinks to it at that commit.
 
 **Unsupported devices (issue #2919)**: a deck may name marker layers that flag
 a device class it cannot extract (or cannot classify). gf180mcu's `MOS_CAP_MK`
@@ -5124,6 +5197,29 @@ is. (The `warnings[]` entry from issue #1385 names the layers that *were*
 scanned when a layout carries no recognisable label text at all; it is the
 first thing to read when `pin_count` is unexpectedly 0.)
 
+**A zero-label run names the text it skipped** (issue #11864). When no name
+is read, and the stream carries text on another datatype of a layer number
+one of the deck's label roles uses, `warnings[]` gains a second entry giving
+each such datatype, the role that reads that layer, and the override that
+reads the text instead:
+
+```
+text on datatype(s) this deck does not read named no net in 'TOP': 8/25 (label role 'metal0', read from 8/2). If it holds net names, read it with `--label-layer metal0=8/25` (each replaces that role's label layer, it does not add one). For a `klt place-and-route` layout, `klt extract --def-net-names` also names routed nets from the DEF net names their metal carries (issue #11864)
+```
+
+The entry is advisory: it changes no net, pin or `status`. It follows
+`--label-scope` (under `top` only the top cell's own text counts), and
+`--check --rerun` leaves it out of the comparison. When a role has several
+unread datatypes, all are listed and the override uses the one with the most
+distinct strings.
+
+**The #1385 entry never contradicts `pin_count`.** Names can reach pins without
+any label text, through `--def-net-names` or a global the deck synthesizes
+such as `vsubs`. When the response reports at least one pin, the zero-label
+entry says the pins take their names from another source, not that "0
+top-level pins will be promoted". `--check --rerun` treats the two wordings as
+equal, so a report committed with the earlier one still reruns as `match`.
+
 `--label-layer <role>=<layer>/<datatype>` re-points one label role at the
 purpose a given stream actually used, for one invocation:
 
@@ -5522,6 +5618,20 @@ required. See ["DEF-derived declared pins"](#def-derived-declared-pins---def-pin
 below for the full mechanism and a worked example against a real macro-scale
 corpus fixture.
 
+**IHP `sg13cmos5l` output needs one of these options** (issue #11864). The
+router's pin and net text follows the PDK's DEF layer map, so it sits on
+datatype 25 (`Metal1` 8/25 … `TopMetal1` 126/25), while the deck reads
+datatype 2 by default. A plain `klt extract --deck sg13cmos5l` of that stream
+therefore promotes no pin from it, and `warnings[]` names the datatypes. Use
+either:
+
+- `--def-net-names`, which names routed nets from the DEF. It names *every*
+  routed net, so add `--def-pins` to keep only the design's own ports.
+- `--label-layer metal0=8/25 …`, listing the roles the warning names. Without
+  `--abstract-cells`, standard-cell pin text on the same datatype is flattened
+  into net names too; add `--label-scope top` to read the top cell's text
+  alone.
+
 What else is implemented, so this failure mode is never silent even without
 `--def-pins`:
 
@@ -5531,7 +5641,10 @@ What else is implemented, so this failure mode is never silent even without
   specifically, at `request.io.layer_h`/`io.layer_v` — the observed
   real-world trigger is an I/O-pin-layer choice that lands on a GDS layer the
   target deck never scans for pin-name text at all (issue #1385's root
-  cause). This is a whole-layout check, independent of any flag.
+  cause). This is a whole-layout check, independent of any flag. Text on an
+  unread datatype is named as well, and the entry's wording follows the
+  response's `pin_count` (issue #11864, see "Overriding a deck's label
+  layers" below).
 - After every promotion/demotion pass above has run (`make_top_level_pins()`,
   `--top-cell-pins`, `--pins`/`declared_pins`, `--def-pins`), if the top
   circuit ends up with **zero** top-level pins for *any* reason, `warnings[]`
@@ -6259,7 +6372,9 @@ and they have to be attributed to one side. The rule, in full:
    "Substrate DC reference") is kept for every substrate net that survives the
    slice, so the sub-deck inherits the same no-floating-substrate guarantee
    the flat deck has. Node `0` is never exposed as a pin — it already means
-   the same node in every scope.
+   the same node in every scope. A substrate net that the slice exposes as a
+   pin gets no `.GLOBAL` card in the slice's deck, whatever the flat deck did
+   (issue #11838), so the testbench's connection to that pin takes effect.
 
 **Nothing vanishes silently.** Every element rule 2 attributes to the parent
 is counted in `subcircuit.excluded_parasitics` (`r_count`, `c_count`,
@@ -7431,6 +7546,14 @@ digit or `_`) and
 measure MOS source/drain geometry, so without `active`/`nwell` they must model
 nothing (`null`, or for `diffusion_contacts` both roles `null`). Two conductor roles on one `layer/datatype` is an error.
 
+**`correspondence_ignore_layers`** (issue #11907, optional, with or without
+`--deck`) is an array of `layer/datatype` strings naming source layers the
+LVS runset never reads, such as a second copy of a metal on another datatype.
+Only the merged `klt pex --engine klayout-runset` route uses it, to identify
+unnamed runset layers; extraction itself is unaffected. A pair the effective
+extraction deck reads, or one listed twice, is an error. See
+[`pex.md`](pex.md#a-source-layer-that-repeats-a-conductor-issue-11907).
+
 **Strictness.** An unknown key, a missing key, a list of the wrong length, a
 negative or non-numeric value, a key written twice, a `layers` block beside
 `--deck`, and `diffusion` without `active`/`nwell` each exit `1` with
@@ -8007,6 +8130,86 @@ rather than something a caller has to derive from the geometry. The two
 numbers are code constants (`UNMODELLED_OVERLAP_MIN_UM2`,
 `UNMODELLED_OVERLAP_WARN_UM2` in `extract_parasitics_unmodelled_overlap.py`),
 not flags.
+
+### MoM capacitor metal under `--parasitics` (issue #11794)
+
+A recognised `cap_cmomi`/`cap_cmomf` (see
+["MoM capacitor devices"](#mom-capacitor-devices-issue-1466)) is one device
+card, but its finger stack is also ordinary metal on the two terminal nets.
+
+**By default it is included** in those nets' interconnect RC, so three terms
+can overlap with what the device model already represents:
+
+- **Ground area on upper levels.** Every level is charged to the substrate
+  node, including metal directly over the same net's own lower metal. There is
+  no inter-layer shielding, and each level also gets its full perimeter term.
+- **Series R.** The squares of every finger fragment on every level are summed
+  in series, although the fingers conduct in parallel. On a large capacitor
+  this can exceed the routing resistance of the same net many times over.
+- **Terminal coupling.** Where the two terminals overlap on adjacent levels
+  inside the marker, a parasitic capacitor is emitted beside the device card.
+
+So the reported shunt capacitance and series R of those nets are
+approximations. The report says so in one `warnings[]` entry and in
+`parasitics.mom_capacitor_metal`.
+
+**`--parasitics-exclude-mom-cap-metal`** removes the device's own metal before
+R, ground C and coupling are measured:
+
+```
+klt extract cap.gds --deck sg13cmos5l --parasitics \
+    --parasitics-exclude-mom-cap-metal --format json
+```
+
+"Own metal" means metal of a recognised device's **two terminal nets**, inside
+that device's **marker**, on the levels its card claims (`MMIN`..`MMAX`).
+Routing beyond the marker keeps its R and C and stays connected, as do other
+nets and terminal metal above or below the stack. A terminal tied to the
+substrate loses the same metal as a `gate_sidewalls` coupling target, though
+the substrate net itself is never listed. The netlist's devices, nets
+and connectivity are the same either way; only the R/C values change. A marker
+that yields no device (for example, no port polygons) excludes nothing.
+
+Whether to use it depends on the model the card binds to. In IHP's
+`ihp-sg13cmos5l` ngspice libraries (at the commit cited in
+["MoM capacitor devices"](#mom-capacitor-devices-issue-1466)), `cap_cmomi` is
+a full RF equivalent circuit with series R/L and a substrate shunt, while
+`cap_cmomf` has **no substrate node and no series R or L**: exclude a
+`cap_cmomf`'s metal and nothing models those two parasitics. The option applies
+to every recognised MoM capacitor in the run; it has no per-class form.
+
+Remaining approximations with the option on:
+
+- Routing is cut at the marker edge, so the cut edge counts toward the
+  perimeter (fringe) term of the piece outside.
+- Coupling between the excluded metal and **other** nets goes with it: a route
+  over the capacitor no longer couples to the fingers and charges that area to
+  the substrate node instead.
+- `cut_landings[]` is a count of physical cuts, never an R term, so it still
+  lists the vias inside the capacitor.
+- The levels come from the card's `MMIN`..`MMAX`. Terminal metal outside that
+  range, inside the marker or not, is kept.
+
+`--check --rerun` replays the option only for a `--parasitics-file` report, the
+one case where it replays `--parasitics` at all. It reads the recorded
+`treatment`, and compares a `null` `mom_capacitor_metal` equal to an absent one
+(a report written before the key existed).
+
+It requires `--parasitics`, and is refused with `--mom-net` (a field solve over
+the net's full drawn metal) and with `--resistance-graph` or any option that
+needs it (the graph's device terminals sit on the excluded metal). `klt pex`
+does not take the option.
+
+`parasitics.mom_capacitor_metal` is `null` when no recognised MoM capacitor has
+a terminal on a measured net and the option is not given. With the option it is
+always an object, with empty `device_counts` and `nets` in that case, so the
+request is on record. Its fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `treatment` | string | `"included"` (default) or `"excluded"`. |
+| `device_counts` | object | `{"cap_cmomi": n, "cap_cmomf": m}` — recognised devices with a terminal on a measured net; a class with none is absent. |
+| `nets` | array\<object\> | `{"net", "net_id"}` for each such terminal net, spelled and numbered as `parasitics.nets[]`, sorted by `(net, net_id)`. With exclusion, a net with no metal left outside the capacitor and no cuts has no `parasitics.nets[]` entry. |
 
 ### Scoping the ground R/C pass to named nets (`--parasitics-net`, issue #1700)
 
@@ -8857,11 +9060,12 @@ klt extract routed.gds --deck sky130 --parasitics --spef routed.spef --format js
 **A format translation of already-computed data, not a new extraction
 pass** (`docs/design/post-route-sta-survey.md` §3.1/§4.1): every SPEF `*CAP`/
 `*RES` value is copied verbatim from `parasitics.nets[]` — the same
-star or distributed-ladder model documented above, re-expressed as SPEF's `*D_NET`/
+distributed-ladder model documented above, re-expressed as SPEF's `*D_NET`/
 `*CONN`/`*CAP`/`*RES` block syntax instead of KLayout SPICE `R`/`C` device
-cards. Units are declared (`*C_UNIT 1 FF`, `*R_UNIT 1 OHM`) to match
-`parasitics`'s own units exactly, so no femtofarad/ohm conversion — and no
-conversion error — is introduced.
+cards. A lumped net's per-device-terminal star legs are the one thing *not*
+translated (see "Parasitic model" below, issue #11265). Units are declared
+(`*C_UNIT 1 FF`, `*R_UNIT 1 OHM`) to match `parasitics`'s own units exactly,
+so no femtofarad/ohm conversion — and no conversion error — is introduced.
 
 With `--distributed-rc --critical-net <net>`, SPEF preserves the selected
 net's ladder: one `*RES` row per `segments[]` entry and one ground `*CAP`
@@ -8870,7 +9074,8 @@ row per terminal node, using `terminals[].capacitance_ff`. The middle node
 `<net>:<N>` identifiers. Ground capacitance is distributed across the nodes
 instead of concentrated at the hub; the `*D_NET` total stays the same.
 Coupling capacitance still attaches at the middle node. Lumped nets keep
-their existing star/Gamma-shunt output. This changes no JSON report fields.
+their lumped capacitance, zero-ohm pin legs and (for a net with no device
+terminal) Gamma-shunt resistor. This changes no JSON report fields.
 
 **Net-name correlation by default; optional device-terminal correlation via
 `--def-net-connections` (issue #948, extended by #961).** Each `*D_NET`
@@ -8996,10 +9201,18 @@ which OpenSTA otherwise discards with `STA-1650`.
 **Parasitic model (default, non-`--distributed-rc`).** The SPEF carries a
 single lumped capacitance per net, hung on the net's hub node, and no wire
 resistance between DEF-level pins: each DEF pin joins the net's primary node
-through a zero-ohm `*RES` leg. Only the per-device-terminal star legs carry
-resistance. Timing from this SPEF therefore sees wire *capacitance* but not
-wire *delay* on pin-to-pin paths. This is the intended model (see "The model:
-a star topology"), not an omission.
+through a zero-ohm `*RES` leg. The per-device-terminal star legs the SPICE
+netlist writes are **not** written to the SPEF (issue #11265): their far
+nodes were internal `<net>:<N>` nodes nothing else in the block referenced,
+so the cards read as wire resistance while no current crossed them. The one
+lumped-model `*RES` that carries resistance is the Gamma-shunt resistor of a
+net with no device terminal, and it sits in the path — between the pins'
+node and the capacitance node. A net with device terminals puts its pins,
+its ground capacitance and its coupling capacitance on that one primary
+node, whatever its `hub_net` spelling. Timing from this SPEF therefore sees
+wire *capacitance* but not wire *delay* on pin-to-pin paths. This is the
+intended model (see "The model: a star topology"), not an omission;
+`parasitics.nets[].terminals[]` and the SPICE netlist keep the star.
 
 A `generate`-block hierarchy's net/instance names are Verilog-*escaped*
 identifiers — the DEF `NETS` section spells them with a backslash before
@@ -9090,14 +9303,16 @@ found`, live-reproduced isolating this exact mechanism. This is the *one*
 identifier position this writer does not run through the general escaping
 helper (see "Identifiers are escaped" below).
 
-Given that, every `*D_NET` block plans its own `net_node` — a unique
-port's own bare name (brackets un-escaped) when it qualifies, else the
-internal `<net>:1` node PR #984 planned, where every device-terminal leg,
-`*I <inst>:<pin>` connectivity leg, and the no-device-terminal Gamma-shunt
-resistor all originate — and `hub_node` (a further internal `<net>:2` node
-only in that Gamma-shunt case, otherwise the same as `net_node` — where the
-self- and every coupling `*CAP` attach). `*P <port> B` is still emitted for
-a declared port as pure block-level "this net is also a port" metadata
+Every `*D_NET` block has a primary `net_node` for `*I` pin legs and the
+Gamma-shunt resistor. A qualifying port uses its bare name with unescaped
+brackets. An internal primary node uses `<net>:<N>`, usually `<net>:1`.
+Single-node lumped islands with the same label use distinct indices, so
+coupling between them joins two separate nodes. A lumped block's ground
+and coupling `*CAP` cards attach to its `hub_node`. The Gamma-shunt uses
+`<net>:2` as a separate hub. A net with device terminals uses its primary
+node even when the report's `hub_net` spelling differs from `net` (issue
+#11265). `*P <port> B` is emitted for a declared port as block-level
+"this net is also a port" metadata
 (OpenSTA's own SPEF grammar, `*P`, is a documentation-only production with
 no connectivity effect of its own — the electrical tie-in comes entirely
 from `net_node`/`hub_node` being the port's own bare name, not from the
@@ -9901,47 +10116,74 @@ MOS body terminal strapped it during device extraction) — but the net this
 section is about is minted by `--parasitics` itself, *after* pin promotion
 already ran, so it was never a pin-promotion candidate in the first place.
 
-**`--parasitics` writes both a DC tie and a node-scope declaration.** For
+**`--parasitics` writes a DC tie, and gives each net exactly one scope.** For
 every synthesized substrate identity in the extraction — the deck's
-`substrate_net` *and* each `_iso<n>` variant — two things are emitted:
+`substrate_net` *and* each `_iso<n>` variant — one large shunt resistor to
+SPICE's global ground node `0` is written **inside** the `.SUBCKT` body (issue
+#1263 — it gives the node a defined DC value, so the DC solve converges even
+when nothing else touches it). How a testbench reaches the net depends on
+whether it is a port:
 
-1. One large shunt resistor to SPICE's global ground node `0`, **inside**
-   the `.SUBCKT` body (issue #1263 — gives the node a defined DC value, so
-   the DC solve converges even when nothing else touches it):
+| The net is | When | `.GLOBAL` card | The testbench reaches it through |
+|---|---|---|---|
+| a `.SUBCKT` port (`scope: "port"`) | a pin was promoted for it, e.g. a MOS body terminal sits on it | none | the node the instance line connects to that port |
+| not a port (`scope: "global"`) | no pin was promoted for it, e.g. a cell with no device | written once, before the first `.SUBCKT` | the top-level node of the same name |
 
-   ```spice
-   .SUBCKT sky130_fd_sc_hd__inv_1 A VGND VPB VPWR Y vsubs
-   ...
-   CY Y vsubs 2.3966e-16
-   Rvsubs_dctie vsubs 0 1e+12
-   .ENDS sky130_fd_sc_hd__inv_1
-   ```
+A port:
 
-2. A `.GLOBAL <net> <net> ...` card, written **once, before the first
-   `.SUBCKT`** (issue #1503 — makes that same net name resolve to the
-   *identical* physical node in every scope: the top-level testbench, this
-   `.SUBCKT`'s own body, and every other `X`-instantiation of it):
+```spice
+.SUBCKT sky130_fd_sc_hd__inv_1 A VGND VPB VPWR Y vsubs
+...
+CY Y vsubs 2.3966e-16
+Rvsubs_dctie vsubs 0 1e+12
+.ENDS sky130_fd_sc_hd__inv_1
+```
 
-   ```spice
-   * extracted by klt extract --deck sky130
-   .GLOBAL vsubs
+`Xdut a vgnd vpb vpwr y 0 sky130_fd_sc_hd__inv_1` grounds that instance's
+substrate; a named node in the last position drives it.
 
-   .SUBCKT sky130_fd_sc_hd__inv_1 A VGND VPB VPWR Y vsubs
-   ...
-   ```
+Not a port (issue #1503):
 
-   Without this, `--parasitics`'s DC tie only kept the *instance's own*
-   internal node from floating — the parasitic ground-capacitance model it
-   anchors was still silently computed against a node an `X`-instantiating
-   testbench could not reach or drive at all (a top-level `vsubs` and the
-   instance's flattened `x1.vsubs` were two electrically distinct nodes).
-   `.GLOBAL` closes that gap: a testbench that drives or measures its own
-   `vsubs` now reaches every instantiation's internal substrate reference
-   too. Verified end to end (not just netlist parsing) by
-   `tests/test_extract.py::test_parasitics_substrate_global_net_reaches_x_instantiated_testbench`,
-   which pulses the top-level `vsubs` node through an `X`-instantiated DUT
-   and measures the coupled voltage on a net that connects to `vsubs` only
-   through its own tiny parasitic capacitor.
+```spice
+* extracted by klt extract --deck sky130
+.GLOBAL vsubs
+
+.SUBCKT TOP AGR VIC
+...
+CAGR AGR__par vsubs 2.9498e-16
+Rvsubs_dctie vsubs 0 1e+12
+.ENDS TOP
+```
+
+Without the card, a top-level `vsubs` and the instance's flattened `x1.vsubs`
+are two distinct nodes, so a testbench could not reach the substrate at all.
+With it they are one. Verified end to end by
+`tests/test_extract.py::test_parasitics_substrate_global_net_reaches_x_instantiated_testbench`,
+which pulses the top-level `vsubs` node through an `X`-instantiated DUT and
+measures the coupled voltage on a net that connects to `vsubs` only through its
+own parasitic capacitor.
+
+**Never both (issue #11838).** ngspice resolves a `.global` name **ahead of**
+a subcircuit's formal ports, so a card for a net that is also a port would
+silently override whatever the instance line connects the port to, with no
+warning. The same precedence applies to cards this file does not contain:
+
+- A testbench that declares `.global vsubs` itself overrides the port: the
+  substrate follows the top-level `vsubs` node whatever the instance line says.
+  Drop that declaration to use the port.
+- A `.GLOBAL` card covers the whole deck. A testbench that includes a
+  port-less extraction beside a port-bearing one gives the second one's port
+  the same override. `klt pex` with several `--top` values handles this (see
+  [`pex.md`](pex.md#the-combined-netlist)); a hand-assembled deck has to
+  rename that formal port in one file.
+- Within one written file, a child or `--abstract-cells` stub pin spelled like
+  a global net would be overridden too. Its formal name is written
+  `<name>__port` (with more `_` if that is taken). Instance lines bind
+  positionally, so the connection is unchanged. The main deck's extract
+  report includes `global_port_renames` when this happens. It maps each
+  lowercased subcircuit name to its original port names (case-folded) and
+  their written aliases. A replacement definition you supply for the stub
+  must not name a formal after the global net.
 
 Design notes, and what this does *not* change:
 
@@ -9954,18 +10196,11 @@ Design notes, and what this does *not* change:
   revisions of this page said a `.global` card inside a `.SUBCKT` body was
   disallowed; issue #1503 resolves that by placing it outside the body
   instead of relaxing the rule.)
-- **A declared pin's own binding still wins, harmlessly, where one exists.**
-  Where a synthesized substrate net already happens to be a declared
-  `.SUBCKT` pin (the MOS body-terminal case above), each call site's own
-  argument already gives that local reference a specific node — SPICE
-  resolves a name against a subcircuit's formal pin list before falling
-  back to a `.global` declaration of the same name, so the two mechanisms
-  do not conflict.
 - **The pin interface is untouched.** No pin is created, promoted, or
   demoted; `pin_count`, the `.SUBCKT` header, `net_count`, `device_count`,
   `devices[]` and `nets[]` are all byte-identical to what they were before
-  issue #1263, and remain so after issue #1503's `.GLOBAL` addition (a
-  top-of-file directive is not a pin declaration). In particular `klt pex`'s
+  issue #1263 (a top-of-file `.GLOBAL` directive is not a pin declaration).
+  In particular `klt pex`'s
   `pin_count_mismatch` / `flat_dut_mismatch` diagnostics read exactly the
   same interface they always did.
 - **It is idempotent with a hand-authored tie.** A testbench that already
@@ -9975,7 +10210,8 @@ Design notes, and what this does *not* change:
   `.global vsubs` declaration is itself harmless (ngspice tolerates
   re-declaring the same name global), and the shunt card lives in the
   subcircuit's own namespace so there is no instance-name collision.
-  Existing testbenches do **not** need to remove their workaround.
+  Existing testbenches do **not** need to remove their workaround — unless
+  they want a `vsubs` *port* to decide the substrate node (see above).
 - **It is harmless where nothing floats.** On a node with a real DC path a
   1 Tohm leak is below every simulator tolerance — the same property that
   makes ngspice's own `.options rshunt` safe. Verified by
@@ -9988,10 +10224,9 @@ Design notes, and what this does *not* change:
   coupling-capacitance measurement, where a floating substrate node would
   create its own aggressor→victim path through two series capacitors) must
   still tie it explicitly in the testbench — `Vvsubs vsubs 0 DC 0`, as this
-  page's own examples do. Issue #1503's `.GLOBAL` card means that explicit
-  tie now reaches every instantiation from one place, rather than needing
-  to be repeated per instance or being unreachable at all where the net is
-  not a pin.
+  page's own examples do. For a port, that line reaches the instances whose
+  port is connected to `vsubs` (or connect the port to `0` directly); for a
+  global net it reaches every instantiation from one place.
 - **It is not a parasitic.** `parasitics.r_count` /
   `parasitics.total_resistance_ohm` count *extracted* resistance only and do
   not include these cards; they are reported separately in
@@ -9999,9 +10234,10 @@ Design notes, and what this does *not* change:
   "`R` cards written" against `r_count` must exclude the devices named
   there.
 - **The chosen node scope is reported in JSON, not just inferable from the
-  SPICE text.** `parasitics.substrate_dc_tie.node_scope` (issue #1503) is
-  the additive, machine-readable surface for this design decision — see the
-  field table below.
+  SPICE text.** `parasitics.substrate_dc_tie.nets[].scope` and
+  `node_scope` are the machine-readable surface for this — see the field
+  table below. Both describe the flat netlist; a `--subcircuit` slice decides
+  its cards from its own pins.
 
 ### Substrate tie value (`--substrate-tie-ohms`, issue #3089)
 
@@ -10269,8 +10505,10 @@ net inside the `.SUBCKT` body, plus (issue #1503) one `.GLOBAL <net> ...`
 card written once, before the first `.SUBCKT` — both additive behavior
 changes recorded in `CHANGELOG.md` rather than versioned, per the same
 pre-1.0 caveat issue #547's R/C value change established. `substrate_dc_tie`
-also gains the additive `node_scope` field (always `"global"`). See
-"Substrate DC reference" above.
+also gains the additive `node_scope` field. Issue #11838 then limits the
+`.GLOBAL` card to nets that are not ports, adds `nets[].scope`, and lets
+`node_scope` (until then always `"global"`) also read `"port"` or `"mixed"`.
+See "Substrate DC reference" above.
 
 **Additive fields, no `schema_version` bump (issue #2764):** the
 `integrity` summary and each `nets[]` entry's inline `integrity` block are
@@ -10387,12 +10625,13 @@ moves, and `model_revision` is unchanged.
   "overlap_pairs_without_coefficient": [],
   "unmodelled_overlaps": [],
   "unmodelled_overlap_by_layer_pair": {},
+  "mom_capacitor_metal": null,
   "critical_nets": [],
   "distributed_rc": false,
   "mom_rlc_override": null,
   "substrate_dc_tie": {
     "resistance_ohm": 1000000000000.0,
-    "nets": [{ "net": "vsubs", "device": "Rvsubs_dctie" }],
+    "nets": [{ "net": "vsubs", "device": "Rvsubs_dctie", "scope": "global" }],
     "node_scope": "global"
   },
   "substrate_spreading": null,
@@ -10442,6 +10681,7 @@ moves, and `model_revision` is unchanged.
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
 | `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged); `5` = issue #11781 onward (on `sg13g2`, a recognised MiM capacitor's TopMetal1 landing over its own Metal5 plate carries no ground area term — see "Recognised MiM capacitors are not double-counted" below). Present only with `--parasitics`; `schema_version` is unchanged. |
+| `mom_capacitor_metal`  | object \| null  | Additive field (issue #11794). Whether recognised MoM capacitors' own metal is included in or excluded from interconnect RC; `null` when none touches a measured net and `--parasitics-exclude-mom-cap-metal` is not given. See ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794). |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
 | `substrate_dc_tie`     | object          | Additive field (issue #1263, extended by issue #1503). The DC reference written for every synthesized substrate net — see "Substrate DC reference" above and the field list below. Always present (never `null`); `nets` is `[]` when this extraction synthesized no substrate identity at all. |
@@ -10454,8 +10694,8 @@ moves, and `model_revision` is unchanged.
 |---|---|---|
 | `resistance_ohm` | number | The resistance actually written on every tie card: `1e12` by default, or the `--substrate-tie-ohms` value (issue #3089). For `--substrate-tie-ohms 0` it is `0.001` (the hard-tie floor, see below). Not deck- or net-dependent. |
 | `mode` | string | Additive (issue #3089). `"shunt"` (a positive `--substrate-tie-ohms`, including the `1e12` default) or `"hard"` (`--substrate-tie-ohms 0`). |
-| `nets` | array\<object\> | One entry per tied net, sorted by net name: `{"net", "device"}` — `net` is the substrate net's node name exactly as the written netlist spells it (the deck's `substrate_net`, or a `<substrate_net>_iso<n>` variant), and `device` is the emitted card's full instance name (e.g. `"Rvsubs_dctie"`), so a consumer cross-checking written `R` cards against `r_count` can exclude them by name. |
-| `node_scope` | string | Additive field (issue #1503). Always `"global"`: every `nets[].net` identity above is also declared SPICE-global (a `.GLOBAL` card written once, before the first `.SUBCKT`) — see "Substrate DC reference" above. Lets a caller detect the node-scoping guarantee programmatically instead of reading the generated SPICE for a `.GLOBAL` card. |
+| `nets` | array\<object\> | One entry per tied net, sorted by net name: `{"net", "device", "scope"}` — `net` is the substrate net's node name exactly as the written netlist spells it (the deck's `substrate_net`, or a `<substrate_net>_iso<n>` variant), and `device` is the emitted card's full instance name (e.g. `"Rvsubs_dctie"`), so a consumer cross-checking written `R` cards against `r_count` can exclude them by name. `scope` (additive, issue #11838) is `"port"` when the net is a `.SUBCKT` port (including one `--tie-declared-pins` appends), `"global"` when it is declared `.GLOBAL`. A multi-`--top` `klt pex` report adds `deck_node` to an entry whose node the combined netlist spells differently from `net` (see [`pex.md`](pex.md#the-combined-netlist)). |
+| `node_scope` | string | Additive field (issue #1503). The scope every `nets[]` entry shares: `"port"` or `"global"`, or `"mixed"` when they differ (a combined multi-`--top` report, or an isolated-region `_iso<n>` net that is a port beside a `substrate_net` that is not). `"global"` when `nets` is `[]`. It was always `"global"` before issue #11838, when a port net was declared `.GLOBAL` too and its port connection had no effect. See "Substrate DC reference" above. |
 
 `substrate_spreading` (non-`null` only when `--substrate-spreading` was given):
 
@@ -11181,20 +11421,78 @@ star, including when grouping leaves only two graph terminals.
 - Conflicting owners (for example, two cards sharing a diffusion region)
   keep the raw count. A card whose contacts reach separate conductors keeps
   those contacts separate, preserving the disconnected pairs.
-- If the candidate count already exceeds the cap, extraction checks the
-  proposed ties against conductor connectivity without solving a pair
-  matrix. If a build limit prevents verification, the cap applies to the raw
-  count and the adjusted count is `null`.
+- If the candidate count already exceeds the cap, extraction still checks the
+  proposed ties against conductor connectivity, so that the refusal names the
+  count a raised cap must meet, however far over it is (issue #11991). The
+  check solves no pair matrix, so the terminal cap does not apply to it. It
+  cuts each polygon on its own vertex grid only, without the contact and
+  grading lines of the real mesh, so a net whose graph is over the cell cap
+  can still be counted. The cell, node, edge and per-net time limits do apply.
 
 In every examined case the terminal-cap diagnostic's `detail` adds
 `raw_terminals` and `adjusted_terminals` beside `terminals` (the count the
 cap compared) and `max_terminals`: `{"terminals": 4, "max_terminals": 3,
 "raw_terminals": 6, "adjusted_terminals": 4}` for a net still refused, and
 `{"terminals": 5, "max_terminals": 3, "raw_terminals": 5,
-"adjusted_terminals": null}` when conflicting owners made the adjusted count
+"adjusted_terminals": null, "adjusted_terminals_reason":
+"conflicting_owners"}` when conflicting owners made the adjusted count
 unavailable. A net with no owned contacts or faces (for example, a rail of
 unowned landings) keeps the two-key `detail`, `terminals` being both counts. Under
 the cap nothing is grouped and the report is unchanged.
+
+`adjusted_terminals_reason` is present exactly when `adjusted_terminals` is
+`null`:
+
+| `adjusted_terminals_reason` | Meaning | What to do |
+|---|---|---|
+| `conflicting_owners` | A contact or face is claimed by several card terminals. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
+| `build_limit` | The connectivity check was over a build cap, named in `adjusted_terminals_limits` (`max_cells`, `max_nodes`, `max_edges`). | Raise the named cap and run again. |
+| `unsupported_geometry` | A conductor polygon has no exact decomposition into rectangles. | The net has no graph at any cap. |
+
+**Choosing caps for a net with hundreds of card terminals.** No default cap
+grows with the net. To have such a net reduced:
+
+1. Run once at the defaults with `--resistance-graph`. Take the largest
+   `adjusted_terminals` of the nets you want.
+2. Set `--resistance-graph-max-terminals` to that number, not to
+   `raw_terminals`.
+3. Raise the other three caps in the same run. The terminal cap is checked
+   first, so its refusal does not say whether the mesh will also be over
+   another cap. `--resistance-graph-max-cells 65536
+   --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144`
+   admits every row of the table below. All caps apply to every net of the run,
+   and a larger cell cap can let another net take a finer mesh around its
+   contacts.
+4. Add `--resistance-graph-max-net-seconds` to bound what one net may cost. A
+   net that runs out keeps the legacy star
+   (`graph_time_budget_exceeded`); see "Bounding run time per net" above.
+
+```bash
+klt pex block.gds --deck sky130 --top BLOCK --extract-only \
+  --resistance-graph --resistance-network \
+  --resistance-graph-max-terminals 201 --resistance-graph-max-cells 65536 \
+  --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144 \
+  --resistance-graph-max-net-seconds 600
+```
+
+A net with `T` terminals emits at most `T(T-1)/2` resistors. Measured with
+those options on the parallel-finger fixture `_wide_parallel_fingers(N)` of
+`tests/test_extract_resistance_graph_admission.py` (sky130, `N` fingers with
+four contacts per source and drain face, so nets `D` and `S` have `4N + 1` raw
+ports and `N + 1` card and pin terminals; the whole run, both nets):
+
+| `N` | `T` (`D`, `S`) | `T(T-1)/2` | Resistors written (`D` / `S`) | Wall time | CPU time |
+|---:|---:|---:|---:|---:|---:|
+| 105 | 106 | 5565 | 1891 / 1545 | 5.6 s | 4.5 s |
+| 200 | 201 | 20100 | 3791 / 3065 | 18 s | 14 s |
+| 300 | 301 | 45150 | 5791 / 4665 | 59 s | 38 s |
+
+Times are from one run each on a shared 16-thread host at a load average of 37
+to 53, so read them as upper figures for these layouts. `--extract-only`
+compares nothing, so the command above exits `4` (`nothing_checked`) after
+writing the netlist. These are small, regular cells. A real block with wide
+rails has many more mesh pieces per terminal, so use the table for the order of
+growth, not as a prediction.
 
 **Cost of raising them.** The defaults are resource bounds, not accuracy
 limits: raising them costs time and output size, never a different model.
@@ -11590,6 +11888,167 @@ not sliced from the netlist. `PATH` must not be the netlist's own path, which
 the same run writes first. Like `--subcircuit`, the flag is not replayed by
 `--check --rerun`, so a committed report from a run with it shows drift under
 `--rerun`; use cheap `--check`.
+
+### Switch on-resistance between two ports (`--on-resistance-port`, issue #12011)
+
+For a multi-finger switch, `--on-resistance-*` answers one question: with the
+channels of the selected MOS classes conducting, what resistance is there between
+two physical ports on two different nets, and where does it come from? The
+channels are solved together with the routing of both nets, so a finger far from
+a port carries less current than a near one. It requires `--parasitics` (which
+supplies the sheet, via and contact resistances) and is off by default: without
+these flags the report and netlist are unchanged.
+
+It is a DC, linear, layout-level estimate. It does not derive a channel
+resistance from a gate bias, run a compact model, or claim silicon calibration.
+
+This draws an 80-finger SKY130 switch and measures it
+(see [`examples/on-resistance/`](../../examples/on-resistance/README.md); run
+from the repository root):
+
+```bash
+python3 examples/on-resistance/switch_array.py --fingers 80 -o switch.gds
+klt extract switch.gds --deck sky130 --parasitics -o switch.spice \
+  --on-resistance-port name=A,net=S,layer=metal1,box=0:-1.600:0.3:-0.600 \
+  --on-resistance-port name=B,net=D,layer=metal1,box=48.960:2.600:49.260:3.600 \
+  --on-resistance-channel class=nfet,ohm_um=2000,contact_ohm=150 \
+  --on-resistance-current 0.1 --format json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--on-resistance-port` | Given exactly twice. `name=ID,net=NET,layer=ROLE,box=X0:Y0:X1:Y1`, or `edge=SIDE` in place of `box`; the keys, coordinates (µm) and box/edge coverage are those of [`--resistance-port`](#declared-measurement-ports---resistance-port-issue-10675). The two ports are on distinct nets; the port current enters the first and leaves the second. `layer` is a modelled conductor (`poly`, `metal<i>` or a sub-metal), not `diffusion`, and `terminals=` is not accepted. |
+| `--on-resistance-channel` | Repeatable, one per class: `class=CLASS,ohm_um=VALUE[,contact_ohm=VALUE]`. `ohm_um` is the width-normalized on-resistance in **Ω·µm**: a finger of width `W_um` is a resistor of `ohm_um / W_um` Ω. It is positive and finite. `contact_ohm` is the resistance in Ω of **one** source/drain diffusion contact cut. |
+| `--on-resistance-current` | The port current in **A**, positive and finite, at which peak loads are stated. |
+| `--on-resistance-max-nodes` | Node cap of the network (default 500000). The same number caps mesh cells per polygon; edges, channels included, are capped at four times it. |
+
+A request document carries `on_resistance_ports` (the flag's spec strings or
+objects), `on_resistance_channels` (spec strings or
+`{"class", "ohm_um", "contact_ohm"}` objects), `on_resistance_current` and
+`on_resistance_max_nodes`.
+
+**Selecting classes.** `CLASS` is the device class as in `devices[].class`, with
+one refinement: a voltage or threshold flavour has its own on-resistance, so it
+is selected as `<class>_<flavour>`. On sky130, `nfet` is the 1.8 V core device
+only, and `nfet_lvt`, `nfet_hvi` and `nfet_nvt` are separate classes (the
+netlist and `devices[]` call all of them `nfet`). Every device that is not
+selected is left **open**, whatever its gate is connected to. A selected class
+with no device in the layout is refused, and the diagnostic lists the classes
+there are.
+
+**Supported geometry.** Planar MOS devices whose source and drain are each one
+diffusion region, including diffusion shared between fingers. A selected device
+conducts when its source and drain are on the two port nets (or both on one of
+them). A selected device that reaches a third net stays open
+(`open_channels.dead_end`); if selected devices join two different
+source/drain regions of the port nets *through* a third net, the measurement is
+refused. That covers a series stack between the ports, and also a branch that
+could carry current around part of one port's own routing. Asymmetric-drain
+MOS are refused when selected. Devices and conductors that another option or a dummy marker
+removes from extraction (`--abstract-cells`, for one) are not part of the
+measurement. Only sky130 is tested.
+
+**Model assumptions.** `model` in the report names the ones that change what the
+number means.
+
+- **Channel.** `ohm_um / W_um`, constant. No bias, temperature or body
+  dependence beyond what you put in the coefficient.
+- **Diffusion is ideal (0 Ω/sq).** One source/drain region is one node, so no
+  source/drain sheet resistance is included, and fingers that share a region
+  share that node. Add its effect to `ohm_um` or `contact_ohm` if it matters.
+  The port nets' diffusion is routing whether or not the channels beside it are
+  selected, so a region with two or more contacts can carry current between
+  them. A drain extension of an asymmetric MOS is left out.
+- **Contacts.** The resistance per diffusion contact cut comes from the parasitics
+  deck, or from `contact_ohm`, which overrides it. A requested class prices
+  every contact on its polarity's diffusion, even when it contributes zero
+  conducting fingers. Classes of the same polarity must agree on the override.
+  Where neither gives a value for a selected channel's diffusion the
+  result is `contact_resistance_unknown`: a missing term is never a short. Other
+  diffusion without a value (a polarity with no selected channel) is left out
+  and reported as `passive_diffusion_omitted`; the value then **may read high**.
+  `contact_ohm=0` declares the contacts ideal. The mesh also treats a cut
+  edge below 1e-9 Ω as ideal. In both cases `unresolved_loads` names the
+  affected cut type, and its peak current and location are `null`.
+- **Routing.** Poly on a port net conducts through a MOS gate at the same
+  sheet resistance as the rest of the strap. The deck's coefficients apply
+  to poly, sub-metals, metals and vias (`--deck-option parasitic_corner=…`
+  selects the corner). These layers use the same mesh as the
+  [resistance graph](#terminal-aware-resistance-graph---resistance-graph-issue-2982)
+  does. A mesh reported as `spreading_mesh_reduced` **may read
+  high**. Other nets, substrate and self-heating are not modelled.
+- **Ports.** Each port holds the conductor it covers at one potential. It must
+  reach exactly one conductor polygon (`ambiguous_port`), so a selector can
+  never tie two pieces of metal that the layout joins only through resistance.
+
+**Report.** `on_resistance` is added to the extract report. When `status` is
+`unsupported`, `resistance_ohm`, `voltage_v`, `contributions_ohm`, `balance`,
+`network` and `open_channels` are `null`, the lists are empty and `diagnostics`
+says why; the command still exits 0, so check `status`. Malformed flags, a net
+name no net has, and missing `--parasitics` are errors (exit 1).
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok` or `unsupported`. |
+| `resistance_ohm` | Port-to-port resistance, Ω. |
+| `current_a`, `voltage_v` | The stated port current (A) and the voltage it drops (V). |
+| `contributions_ohm` | `{channels, conductors, cuts}`, Ω: the shares of `resistance_ohm`. |
+| `ports[]` | `{name, net}`, plus `layer` and `box_um` or `edge`/`edge_um` when solved. |
+| `model` | `{channel, diffusion, gate_poly, unselected_channels, current_density_basis}`. The `gate_poly` value `poly_sheet` uses the deck's poly sheet resistance across the gate. |
+| `channels[]` | Per selected class: `class`, `ohm_um`, `contact_ohm_per_cut`, `contact_source` (`caller`, `deck` or `null` when no contact is on that diffusion), `count`, `total_width_um`, `resistance_ohm` (its share), `peak_current_a` (largest finger current), `peak_current_density_a_per_um` (finger current over finger width, the largest) and `peak_at_um` (that finger). A class with no finger between the ports has `count` 0 and `null` peaks. |
+| `open_channels` | `{unselected, dead_end}`: devices on the port nets that were left open. |
+| `conductors[]` | Per routing layer: `layer`, `sheet_res_ohm_sq`, `resistance_ohm`, `peak_current_density_a_per_um`, with the cross section it was found on: `peak_width_um`, `peak_current_a` (the current through that one mesh interface, not the whole wire) and `peak_at_um`. |
+| `cuts[]` | Per cut type: `cut`, `lower`, `upper`, `ohm_per_cut`, `source` (`deck` or `caller`), `count`, `resistance_ohm`, `peak_current_a` (largest absolute current through one physical cut) and `peak_at_um`. Both peak fields are `null` if the mesh treated any cut of this type as ideal. |
+| `unresolved_loads[]` | `{element, reason}`: loads this model cannot determine. |
+| `balance` | `{contribution_sum_ohm, relative_error, tolerance}`. |
+| `network` | `{nodes, edges, excitations}`; `excitations` is always 1. |
+| `diagnostics[]` | `{code, message, detail}`, below. |
+
+Current density is current per unit **width** (A/µm); no metal thickness is
+assumed. The width is that of the mesh interface or port face the current
+crosses. Crowding under a port or a cut footprint is not solved.
+
+**Contributions.** Each element's share is its dissipation `I²r` divided by the
+square of the port current, so `contributions_ohm` and the per-entry
+`resistance_ohm` values add up to `resistance_ohm`. The report checks that sum
+against the solved port voltage; a relative difference above **1e-6** gives
+`status: unsupported` with `dissipation_balance_failed`. The recovered branch
+currents must also balance at each electrical node after ideal connections are
+merged. A mismatch above **1e-6** of the port current gives
+`current_balance_failed` and suppresses the measurement. The network is linear
+and solved once, for 1 A, so another `--on-resistance-current` gives the same
+resistance and proportionally scaled loads. No terminal-pair matrix is built.
+
+| Diagnostic | Meaning |
+|---|---|
+| `contact_resistance_unknown`, `sheet_resistance_unknown`, `via_resistance_unknown` | Model data is missing. |
+| `unattached_port`, `ambiguous_port` | A port covers no conductor, or more than one (or its net name identifies more than one net). |
+| `ports_disconnected` | No conducting path joins the ports. |
+| `channel_class_not_found`, `no_selected_channels` | Nothing of a selected class can conduct between the ports. |
+| `series_channels_unsupported`, `unsupported_channel_geometry`, `conflicting_contact_resistance`, `unsupported_geometry` | Outside what this measurement models. |
+| `graph_too_large` | A resource cap was exceeded; raise `--on-resistance-max-nodes`. |
+| `singular_system`, `dissipation_balance_failed`, `current_balance_failed`, `non_finite_result` | The network could not be solved accurately enough, or a result (at this current or these coefficients) is outside the supported numeric range. |
+| `uncontacted_diffusion`, `spreading_mesh_reduced`, `passive_diffusion_omitted` | Can accompany an `ok` result: selected diffusion with no contact (those channel ends are open), a coarsened mesh, or diffusion left out for want of a contact resistance (for the last two the value may read high). |
+
+**Cost.** Run time and memory grow with the mesh, and `--parasitics` itself is
+part of both. One recorded run of the whole command on 2000 fingers:
+
+```bash
+python3 examples/on-resistance/switch_array.py --fingers 2000 -o switch.gds
+/usr/bin/time -v klt extract switch.gds --deck sky130 --parasitics -o switch.spice \
+  --on-resistance-port name=A,net=S,layer=metal1,box=0:-1.600:0.3:-0.600 \
+  --on-resistance-port name=B,net=D,layer=metal1,box=1220.160:2.600:1220.460:3.600 \
+  --on-resistance-channel class=nfet,ohm_um=2000,contact_ohm=150 \
+  --on-resistance-current 0.1 --format json
+```
+
+Intel Xeon Platinum 8488C, 16 logical CPUs, 30 GiB, Linux, shared and loaded
+(load average 23–37), 2026-12-29: **38.5 s** wall, **552 MiB** peak RSS
+(565220 kB). Result: `ok`, R = 83.897 Ω (channels 2.492, conductors 80.826,
+cuts 0.579), 148096 nodes, 236160 edges, 1 excitation,
+`spreading_mesh_reduced`. The contact and channel values are illustrative.
+
+`--check --rerun` does not replay `--parasitics` or these flags; use `--check`.
 
 ### Curated-coefficient gaps: `metals_without_coefficient` (issue #547)
 
@@ -12361,17 +12820,16 @@ parse. (`klt lvs` re-reads these cards transparently — see
 PDK subcircuits, see "SPICE model binding" above.) Two-terminal classes
 keep the `R` card and the `.model <class> r` convention above.
 
-**No substrate tie needs hand-authoring (issue #1263), and it reaches every
-instantiation (issue #1503).** A `--parasitics` extraction carries its own DC
-reference for the deck's synthesized substrate net(s) — a `R<net>_dctie <net>
-0 1e+12` card inside the `.SUBCKT` body, plus a `.GLOBAL <net> ...` card
-written once before the first `.SUBCKT` — so a testbench written from scratch
-around the extracted file no longer has to add `.global vsubs` / `Vsubs
-vsubs 0 DC 0` / `.options rshunt=1e12` just to get a non-singular DC solve,
-*and* whatever it does write for `vsubs` (a drive, a probe) reaches every
-`X`-instantiated copy of the extracted cell, not just the top-level node's
-own name. A testbench that *already* has its own tie keeps working unchanged
-(both the resistor and the `.global` declaration are idempotent with it).
+**No substrate tie needs hand-authoring (issue #1263).** A `--parasitics`
+extraction carries its own DC reference for the deck's synthesized substrate
+net(s) — a `R<net>_dctie <net> 0 1e+12` card inside the `.SUBCKT` body — so a
+testbench written from scratch around the extracted file does not have to add
+`.global vsubs` / `Vsubs vsubs 0 DC 0` / `.options rshunt=1e12` just to get a
+non-singular DC solve. Where the net is a `.SUBCKT` port, the instance line
+binds it; where it is not, a `.GLOBAL` card (issue #1503) lets a top-level
+node of the same name reach every `X`-instantiated copy. It is never both
+(issue #11838): see "Substrate DC reference" under `--parasitics` above.
+
 Two things this does **not** cover, which are still the testbench's job:
 
 - an **AC** ground for the substrate net — 1 Tohm is a DC anchor, not a low
@@ -12629,8 +13087,8 @@ scope (see [`../design/metric-namespace.md`](../design/metric-namespace.md)'s
 | `name`   | string                      | The device's instance name in the written netlist (e.g. `"$1"`, matching the `M$1 ...` line). **This field is deliberately NOT backslash-escaped** (contrast `nets[].name` below): a KLayout-synthesized `$<n>` anonymous-device name is never the first token on an instance line — always preceded by a class-letter prefix (`M$1774`, `R$22`, etc.) — so the leading-`$` ngspice inline-comment hazard that `spice_safe_net_name()` guards against in net-name fields does not apply to device names. See "Anonymous nets are backslash-escaped" for the full rationale. |
 | `spice_name` | string (optional) | Additive field (issue #9207), present only under `--safe-spice-names`. The device's instance name as the written deck now spells it after the class letter: `$1` → `_1` (card `M_1`, vector `@m.m_1[id]`), or equal to `name` when it was already safe. `name` itself is unchanged. See "Safe SPICE names" above. |
 | `class`  | string                      | The deck's device-class name (`"nfet"` / `"pfet"`, a declared bipolar class like `"pnp"` / `"bjt"`, a declared MiM-capacitor class like `"sky130_fd_pr__model__cap_mim"` / `"cap_mim_2f0_m4m5_noshield"`, a declared drawn-resistor class like `"res_generic_po"` on sky130 / `"ppolyf_u"` on gf180mcu — see "Drawn resistors" — or a declared junction-diode class like `"diode_nd2ps_06v0"` on gf180mcu, see "Junction diodes"). |
-| `nets`   | object\<string, string\|null\> | Terminal → net-name map (same `\|`-joined spelling as `nets[].name` for a label-merged net, issue #696). MOS: `"s"`, `"g"`, `"d"`, `"b"`. Bipolar: `"c"`, `"b"`, `"e"` (collector/base/emitter — see "Bipolar (BJT) device recognition" above), plus `"s"` (substrate) only for a deck entry declaring the optional four-terminal `substrate` layer, same section. MiM capacitor: `"a"`, `"b"` (the two plates — see "MiM capacitor device recognition" above). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"a"`, `"b"`, declared **equivalent** (order is arbitrary — see "MoM capacitor devices" above). Drawn resistor: `"a"`, `"b"` (the two heads), plus `"w"` for a resistor with a bulk terminal (gf180mcu's `ppolyf_u`, `npolyf_u` and `nplus_u`, tied to the deck's substrate global, a `pplus_u` body's Nwell net or a `ppolyf_u_<n>k[_6p0]_dw` body's DNWELL net, issues #8355 and #9403 — see "Drawn resistors"). Junction diode: `"a"`, `"c"` (anode/cathode — see "Junction diodes" above). `null` only if a terminal has no connected net at all (never observed for `s`/`g`/`d` in this deck's extraction; MOS `b`, bipolar `b` and a diode's `Nwell`-side terminal can be `null`-free but anonymous, see "Coverage"). |
-| `params` | object\<string, number\>    | MOS: `"w_um"` / `"l_um"`, the extracted gate width/length in micrometres, plus `"as_um2"` / `"ad_um2"` (source/drain junction area, square micrometres) and `"ps_um"` / `"pd_um"` (source/drain junction perimeter, micrometres) — the same measured junction geometry a `--pdk`-bound `X` card's own `AS`/`AD`/`PS`/`PD` carry (issue #695), present here regardless of `--pdk` since `devices[]` is built from the extracted device objects before the netlist is written. Bipolar: empty (KLayout's `DeviceClassBJT3Transistor` reports area/perimeter parameters this field does not extract — see "SPICE model binding" above for how those measured values are still surfaced, via a `warnings[]` entry, when `--pdk` binds a `pnp` device onto a fixed-geometry target subcircuit). MiM capacitor: `"c_f"` (extracted capacitance, in **Farads**), `"area_um2"` (the plates' overlap area, in square micrometres), and `"perimeter_um"` (the plates' overlap perimeter, in micrometres, issue #512) — `c_f = area_um2 * area_cap + perimeter_um * perim_cap`, see "MiM capacitor device recognition" above (`perim_cap` defaults to `0.0` for a deck that has not set `CapacitorDevice.perim_cap_f_um`, reproducing the pre-#512 area-only formula bit-for-bit). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"w_um"` / `"l_um"` — the marker's own bounding-box height/width — plus `"mmin"` / `"mmax"` (issue #2435), the **inclusive, 1-based metal-index range** the device's fingers are drawn on (`1` = `Metal1`), measured from the drawn per-metal conductor geometry enclosed by the recognition marker and emitted as integers (dimensionless layer indices, hence no `_um`-style suffix); and deliberately **no** `"c_f"`/`"area_um2"`/`"perimeter_um"` key at all, since the real device's capacitance is supplied by the SPICE/Verilog-A model from `density[N]*active_area + Cfeed`, not computed by LVS extraction; see "MoM capacitor devices" above for the full JSON-contract decision. Drawn resistor: `"w_um"` / `"l_um"` for the resistive segment's own width/length, plus `"r_ohm"` — the extracted resistance, `l_um / w_um * sheet_rho + fixed_offset_ohm` (issue #518; `fixed_offset_ohm` defaults to `0.0` for a deck that has not set `ResistorDevice.fixed_offset_ohm`, reproducing the pre-#518 `l_um / w_um * sheet_rho`-only formula bit-for-bit — see "Drawn resistors" above). Junction diode: `"area_um2"` / `"perimeter_um"`, the recognised junction's own area/perimeter (issue #542) — no I-V model is extracted, see "Junction diodes" above. Under `--engine klayout-runset` (issue #11061) every other parameter the runset's class defines is added under its lowercased KLayout name, the value exactly as KLayout holds it — no unit inferred, none rescaled, none rounded — and an added name never overwrites one of the keys above; a curated-deck report names only these keys. See "Engine" above. |
+| `nets`   | object\<string, string\|null\> | Terminal → net-name map (same `\|`-joined spelling as `nets[].name` for a label-merged net, issue #696). MOS: `"s"`, `"g"`, `"d"`, `"b"`. CMOS5L MOS capacitor: `"g"`, `"sub"` (n-type) or `"g"`, `"nw"` (p-type). Bipolar: `"c"`, `"b"`, `"e"` (collector/base/emitter — see "Bipolar (BJT) device recognition" above), plus `"s"` (substrate) only for a deck entry declaring the optional four-terminal `substrate` layer, same section. MiM capacitor: `"a"`, `"b"` (the two plates — see "MiM capacitor device recognition" above). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"a"`, `"b"`, declared **equivalent** (order is arbitrary — see "MoM capacitor devices" above). Drawn resistor: `"a"`, `"b"` (the two heads), plus `"w"` for a resistor with a bulk terminal (gf180mcu's `ppolyf_u`, `npolyf_u` and `nplus_u`, tied to the deck's substrate global, a `pplus_u` body's Nwell net or a `ppolyf_u_<n>k[_6p0]_dw` body's DNWELL net, issues #8355 and #9403 — see "Drawn resistors"). Junction diode: `"a"`, `"c"` (anode/cathode — see "Junction diodes" above). `null` only if a terminal has no connected net at all (never observed for `s`/`g`/`d` in this deck's extraction; MOS `b`, bipolar `b` and a diode's `Nwell`-side terminal can be `null`-free but anonymous, see "Coverage"). |
+| `params` | object\<string, number\>    | MOS: `"w_um"` / `"l_um"`, the extracted gate width/length in micrometres, plus `"as_um2"` / `"ad_um2"` (source/drain junction area, square micrometres) and `"ps_um"` / `"pd_um"` (source/drain junction perimeter, micrometres) — the same measured junction geometry a `--pdk`-bound `X` card's own `AS`/`AD`/`PS`/`PD` carry (issue #695), present here regardless of `--pdk` since `devices[]` is built from the extracted device objects before the netlist is written. CMOS5L MOS capacitor: `"w_um"` and `"l_um"` from the gate bounding box. Bipolar: empty (KLayout's `DeviceClassBJT3Transistor` reports area/perimeter parameters this field does not extract — see "SPICE model binding" above for how those measured values are still surfaced, via a `warnings[]` entry, when `--pdk` binds a `pnp` device onto a fixed-geometry target subcircuit). MiM capacitor: `"c_f"` (extracted capacitance, in **Farads**), `"area_um2"` (the plates' overlap area, in square micrometres), and `"perimeter_um"` (the plates' overlap perimeter, in micrometres, issue #512) — `c_f = area_um2 * area_cap + perimeter_um * perim_cap`, see "MiM capacitor device recognition" above (`perim_cap` defaults to `0.0` for a deck that has not set `CapacitorDevice.perim_cap_f_um`, reproducing the pre-#512 area-only formula bit-for-bit). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"w_um"` / `"l_um"` — the marker's own bounding-box height/width — plus `"mmin"` / `"mmax"` (issue #2435), the **inclusive, 1-based metal-index range** the device's fingers are drawn on (`1` = `Metal1`), measured from the drawn per-metal conductor geometry enclosed by the recognition marker and emitted as integers (dimensionless layer indices, hence no `_um`-style suffix); and deliberately **no** `"c_f"`/`"area_um2"`/`"perimeter_um"` key at all, since the real device's capacitance is supplied by the SPICE/Verilog-A model from `density[N]*active_area + Cfeed`, not computed by LVS extraction; see "MoM capacitor devices" above for the full JSON-contract decision. Drawn resistor: `"w_um"` / `"l_um"` for the resistive segment's own width/length, plus `"r_ohm"` — the extracted resistance, `l_um / w_um * sheet_rho + fixed_offset_ohm` (issue #518; `fixed_offset_ohm` defaults to `0.0` for a deck that has not set `ResistorDevice.fixed_offset_ohm`, reproducing the pre-#518 `l_um / w_um * sheet_rho`-only formula bit-for-bit — see "Drawn resistors" above). Junction diode: `"area_um2"` / `"perimeter_um"`, the recognised junction's own area/perimeter (issue #542) — no I-V model is extracted, see "Junction diodes" above. Under `--engine klayout-runset` (issue #11061) every other parameter the runset's class defines is added under its lowercased KLayout name, the value exactly as KLayout holds it — no unit inferred, none rescaled, none rounded — and an added name never overwrites one of the keys above; a curated-deck report names only these keys. See "Engine" above. |
 | `instance_path` | array\<object\> | Additive field (issue #1666). The chain of GDS-level cell placements this device's recognition geometry sits inside, **outermost first**: `[{"cell": str, "array_index": [ia, ib] \| null}, ...]`. `array_index` is the element's 0-based position within its `CellInstArray` for a regular array, `null` for a plain single placement. `[]` means the geometry was drawn directly in the top cell, inside no placed sub-cell — the normal result for a flat design. This is the device-level counterpart to `nets[].label_positions_um`/`pin_index`: the only thing in the report that tells otherwise-identical devices from repeated copies of the same leaf cell apart. Resolved positionally after extraction (see "Per-device GDS instance attribution" above for why, and for the caveat that `[ia, ib]`'s axis is the GDS file's rather than your authoring order). |
 
 `devices` is sorted by `name` for deterministic, diff-clean output.
@@ -12660,7 +13118,7 @@ Every field in this report falls into exactly one of four classes:
 
 | Class | Meaning | Examples |
 | ----- | ------- | -------- |
-| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins), `parasitics.unmodelled_overlaps[]` and `parasitics.unmodelled_overlap_by_layer_pair` (issue #10570 — pure geometry of the input layout; each `net_id` and anonymous name spelling inside inherits the bookkeeping class below). |
+| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins), `parasitics.mom_capacitor_metal` (issue #11794; its `net_id` values inherit the bookkeeping class below), `parasitics.unmodelled_overlaps[]` and `parasitics.unmodelled_overlap_by_layer_pair` (issue #10570 — pure geometry of the input layout; each `net_id` and anonymous name spelling inside inherits the bookkeeping class below). |
 | **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and `parasitics.nets[].spice_name` (issue #9314 — a deck spelling, so it carries the same counter) and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
 | **tool metadata** | Legitimately varies with the build/toolchain, independent of the input's content. | `provenance.klt_version`, `provenance.klayout_version`, `provenance.pdk.version` (`_report_verify.VOLATILE_PROVENANCE_PATHS`, issue #1106). |
 | **run-specific** | Describes the run or the machine, not the layout (issue #5182). Excluded from `--check --rerun` drift. Rather than hand-rolling a comparer that drops it, pipe the report through `klt evidence canonicalize --kind extract` (issue #5541), which emits exactly the `--rerun` view; the full list is in `docs/json-contract.md` "Run-specific fields". | `timing`, `provenance.pdk.ambiguous_sources`, `provenance.pdk.linked_trees`, `provenance.pdk.commit`. |

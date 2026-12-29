@@ -46,6 +46,14 @@ has `value: null` and an archived status of `error` or `absent`. An optional
 card can be `absent` under the original policy. The live grader checks
 `on_unreached` before applying that optional fallback.
 
+That includes an `optional` card that declared `on_absent: "inconclusive"`
+(issue #11903), whose archived `absent` entry comes from a corner graded
+`inconclusive`. A confirmed miss is re-graded `not_reached`, and the corner's
+grade and its `measurement_unevaluated` marker are then recomputed from the
+request, exactly as at run time -- so the derived report matches a live run
+that declared `on_unreached: "null"` from the start. A miss that is not
+confirmed keeps the archived `inconclusive` grade.
+
 The re-grade applies the runtime's own check (see "Unreached `.meas` targets"
 in [`sim.md`](sim.md)) to the retained evidence, and a candidate is re-graded
 only when **all** of the following hold:
@@ -91,6 +99,12 @@ A confirmed miss becomes what the live grader writes for an opted-in card:
 - An informational diagnostic that explains why a convergence retry was skipped
   is updated for the derived grade. Diagnostics about attempts that ran record
   the archived execution history.
+
+For older reports, reassessment restores a missing `transient_op_recovery`
+diagnostic from each retained log that matches its archived digest, including
+corners where the selected measurement already has a value. If the report
+lacks a log digest, a confirmed window miss also qualifies that corner's log.
+The corner's effective `fail_on_diagnostic` policy applies to the restored diagnostic.
 
 Every aggregate the source report carries is then recomputed over the
 re-graded corners with the helpers `klt sim` itself uses, so they agree with

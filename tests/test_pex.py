@@ -1978,7 +1978,7 @@ def test_pin_order_mismatch_none_when_counts_or_sets_differ(tmp_path):
         _pin_count_mismatch(reference_netlist=schematic, extracted_netlist=extracted)
         is not None
     )
-    schematic, extracted = _write_pair(tmp_path, ["b", "a"], ["a", "c"])
+    schematic, extracted = _write_pair(tmp_path, ["VSS", "I"], ["I", "VSS__port"])
     assert (
         _pin_order_mismatch(
             reference_netlist=schematic, extracted_netlist=extracted, top_cell="RES"

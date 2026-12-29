@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_decks_pool_width, sim_errors
+from . import _warn, sim_batch_pdk, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -24,6 +24,7 @@ from .sim_batch import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_capacity import CapacityWait
+from .sim_batch_job_timeout import deck_serial_ceiling_warning
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 
 
@@ -152,21 +153,8 @@ def plan_batch_job(
             and job_ceiling["exceeds_ceiling"]
             and config.job_timeout_s is None
         ):
-            overhead = job_ceiling["overhead_s"]
-            ceiling = config.max_job_seconds
-            remedy = (
-                f"lower the sum of decks[].timeout_s to at most {ceiling - overhead:g}s"
-                if ceiling > overhead
-                else "the startup overhead alone leaves no time for decks[].timeout_s"
-            )
-            job_ceiling["warning"] = (
-                f"batch job bound {job_ceiling['job_bound_s']:g}s "
-                f"(serial upper bound: sum of decks[].timeout_s {timeout_s:g}s "
-                f"+ {overhead:g}s startup) "
-                f"exceeds the fleet's whole-job ceiling of {ceiling:g}s "
-                f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
-                f"running at the ceiling is killed and reported batch_job_timeout. "
-                f"{remedy}"
+            job_ceiling["warning"] = deck_serial_ceiling_warning(
+                job_ceiling, config, timeout_s
             )
         job_ceiling["image_profile"] = config.image_profile or "sim"
         instance_memory = assess_instance_memory(
@@ -371,6 +359,7 @@ def preflight_batch_request(
     *,
     dry_run: bool = False,
     attach_job_id: str | None = None,
+    require_pdk_match: bool | None = None,
     plan_out: dict[str, Any] | None = None,
     **overrides: Any,
 ) -> dict[str, Any]:
@@ -383,7 +372,8 @@ def preflight_batch_request(
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
     largest shard, not the whole request as one job (issue #8011). Dry runs
     and attaches skip the environment default for launch capacity waits.
-    When supplied, ``plan_out`` receives the set member's unit/shard summary."""
+    When supplied, ``plan_out`` receives the set member's unit/shard summary,
+    its ``warnings`` including the runner-resolved OSDI entries (#11825)."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -392,6 +382,7 @@ def preflight_batch_request(
         with_pdk_root_override,
     )
     from .sim_decks_batch import preflight_deck_member
+    from .sim_osdi_settle import disclose_runner_resolved_osdi
     from .sim_request_overrides import (
         _with_capacity_wait_override,
         _with_max_units_override,
@@ -400,6 +391,8 @@ def preflight_batch_request(
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
+    request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
+    sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
@@ -468,10 +461,15 @@ def preflight_batch_request(
     )
     if plan_out is not None:
         warning = job_ceiling.get("warning")
+        osdi_notices = disclose_runner_resolved_osdi(
+            resolved.osdi_runner_environment,
+            resolved.stage_model_inputs,
+            dry_run=True,
+        )
         plan_out.update(
             unit_count=len(points),
             shard_count=hosts,
-            warnings=[warning] if warning else [],
+            warnings=([warning] if warning else []) + osdi_notices,
         )
     return job_ceiling
 

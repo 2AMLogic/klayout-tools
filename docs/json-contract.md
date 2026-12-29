@@ -257,6 +257,18 @@ See
 [`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
 "Register-to-register paths".
 
+`klt sta`'s per-path-group stage tables are another such case (issue
+#11855): the additive request key `constraints.report_path_group_stages` (a
+boolean, `false` when omitted; an explicit `null` is a request error) and the
+additive response key `path_group_stages`, `{status, reason, setup, hold}` like
+`worst_paths_by_group`, with `path_group` and a `stages` block on every row, on
+the single-corner response and on every `corners[]` entry. There is no
+`schema_version` bump, and a request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` silently ignores the key, so a
+missing `path_group_stages` means the query did not run. See
+[`docs/cli/sta.md`](cli/sta.md#stage-tables-for-every-path-group-constraintsreport_path_group_stages-issue-11855)'s
+"Stage tables for every path group".
+
 `klt sta`'s per-path-class report is another (issue #11747): the additive
 request key `constraints.report_path_classes` (a boolean, `false` when
 omitted; an explicit `null` is a request error) and the additive response
@@ -537,6 +549,24 @@ the start time. The record stays until launch succeeds and the receipt names
 that job. A deck list writes its receipt before launch. See
 [`docs/cli/sim.md`](cli/sim.md#submit-record).
 
+`klt sim --list-jobs` and `--job-status` carry each job's request identity
+(issue #11675): `request_sha256` (the digest of the request file as loaded,
+before any flag or preparation step rewrites it; not the digest a
+`batch-shards.json` or `--submit-only` payload records, which hashes the request
+as dispatched), `unit_count`, `shard_index` and `shard_count`, stored as object metadata on
+`job.json` by every `klt sim` staging upload. The `job.json` body, which is
+2am's contract, is unchanged. On `--list-jobs` the four fields are additive on
+each `jobs[]` group (the untagged group included) and null for a job staged
+without them; `identity_error`
+(present only when that job's read failed) tells a failed read from a job that
+has none, and one job's failure never fails the listing. Given a request,
+`--list-jobs` also adds a top-level `request_sha256` and a per-job `own_request`
+(`true` / `false` / `null`). On `--job-status` they are additive and absent for
+a job without them or when the read failed (a stderr warning), like
+`submit_token`. A listed job is one with an instance: a job missing from the
+result may be waiting, finished or never launched. `schema_version` is unchanged
+on both payloads. See [`docs/cli/sim.md`](cli/sim.md)'s "List jobs on the fleet".
+
 `klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
 account for the job's own budget (issue #9712). A `running` / `executing`
 record is stale only once its `updated_at` is older than the later of 900 s
@@ -640,6 +670,20 @@ carries its `step` provenance field. Consumers that switch on measurement
 `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Unreached
 `.meas` targets (`measurements[].on_unreached`)".
 
+`measurements[].on_absent` (issue #11903) is the same shape once more: an
+optional request field on a measurement that declares `optional: true`
+(`"absent"` default, `"inconclusive"` opt-in) whose default reproduces the
+response byte-for-byte. The per-corner measurement still has
+`status: "absent"`, `value: null`, and an `info` `measurement_absent`
+diagnostic. The corner uses the existing `"inconclusive"` grade with a new
+`warning` marker diagnostic, `measurement_unevaluated`. The measurement's
+rollup echoes `on_absent: "inconclusive"` for shard merges and grades
+`"inconclusive"` if the measurement was absent at a corner, subject to error
+precedence. Sibling values stay eligible for rollups and reductions when the
+opt-in is the sole cause of the corner grade. This is additive under the
+existing `schema_version`. See [`docs/cli/sim.md`](cli/sim.md)'s "Absence
+that must not read as a pass".
+
 `stimulus` (issue #2977) is a new optional **request** block (declarative
 timed edges, expanded by `klt sim` into PWL sources) with two new optional
 **response** members under `environment`: `environment.stimulus` (the schedule
@@ -660,6 +704,12 @@ hierarchy" (issue #452) — is a breaking change and does earn a
 `schema_version` bump on that command, even though the field's name and
 JSON type (`integer`) never changed. See `docs/cli/precheck.md` for that
 concrete precedent.
+
+On `sg13cmos5l`, the `sg13_moscap_n` and `sg13_moscap_p` device classes
+have `params` keys `w_um` and `l_um` (gate bounding-box height and width).
+Their `nets` keys are `g` and `sub` or `g` and `nw`, respectively. The PDK
+subcircuit supplies capacitance. `klt deck devices` lists both under
+`kind: "mos_capacitor"` and reports the required `marker_text`.
 
 **A new `devices[].class` bringing its own, disjoint `params`/`nets` key set
 is likewise additive, not a breaking change** — `klt extract`'s
@@ -830,6 +880,14 @@ sees a member appear or disappear. The concrete precedent: issue #1704's
 number when it is. See `docs/cli/extract.md`'s "Top-cell-only hierarchy
 split" section for the full derivation.
 
+**So is a `null`-by-default key on the `parasitics` block.** Issue #11794 adds
+`parasitics.mom_capacitor_metal` (`treatment`, `device_counts`, `nets`), `null`
+unless a recognised MoM capacitor touches a measured net or the exclusion was
+requested; `klt extract
+--parasitics-exclude-mom-cap-metal` changes R/C values only when asked for, so
+`parasitics.model_revision` is unchanged. See `docs/cli/extract.md`'s "MoM
+capacitor metal under `--parasitics`" section.
+
 **Report-only derived fields are additive too.** Issue #9674's `klt extract
 --parasitics-delay DEVICE.TERMINAL` adds `delay_ps`, `delay_model` and
 `delay_driver` to each `parasitics.nets[]` entry, `delay_ps` to each of its
@@ -885,6 +943,13 @@ on the terminal-cap diagnostic when an extracted card terminal claims at least
 one contact or face. `fallback_reason` and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
+Issue #11991 adds to that terminal-cap diagnostic's `detail`, in `klt extract`
+and in the `klt pex` copy, `adjusted_terminals_reason` (string:
+`conflicting_owners`, `build_limit` or `unsupported_geometry`; present exactly
+when `adjusted_terminals` is `null`) and `adjusted_terminals_limits` (array of
+`max_cells`, `max_nodes`, `max_edges`; present only with `build_limit`). A
+grouped count over the cap is now reported however far over it is, where it was
+often `null` before. Additive; no `schema_version` bump.
 Issue #10682 adds the diagnostic code `spreading_mesh_reduced` to
 `resistance_graph.diagnostics` and to its `klt pex` copy. It appears on a net
 whose `status` is `ok` when the mesh around small contacts was coarsened or not
@@ -906,6 +971,20 @@ also a `klt pex` `fallback_reason`, for a net that ran past
 also echoed as `extraction.resistance_graph.caps.max_net_seconds` (beside the
 four caps), only when given. Which nets run out can vary between hosts. Output
 without the flag is unchanged. No `schema_version` bump.
+
+**A flag-gated result block is additive.** Issue #12011 added `on_resistance`
+to the `klt extract` report, present only when `--on-resistance-*` (or the
+`on_resistance_*` request fields) is given; without them the key is absent, not
+`null`, and the report is unchanged. Inside the block every key is present in
+both states: `status` (`ok` or `unsupported`), `current_a`, `resistance_ohm`,
+`voltage_v`, `contributions_ohm` (`{channels, conductors, cuts}`), `ports`,
+`model`, `channels`, `open_channels`, `conductors`, `cuts`,
+`unresolved_loads`, `balance`, `network` and `diagnostics`. When `status` is
+`unsupported` the numeric and object results are `null`, the result lists are
+empty and `diagnostics` (`{code, message, detail}`) says why; the command still
+exits 0. Units are Ω, A, V, µm and, for current density, A/µm of conductor
+width. No `schema_version` bump. See `docs/cli/extract.md`'s "Switch
+on-resistance between two ports".
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
@@ -955,6 +1034,13 @@ most 100 of `{net, instance, pin, layer, check, ratio, limit}`, worst first),
 `antenna_report_path`. `antenna_violations` is `[]` only for a route known to
 be clean; an unparsed report is `null`. See `docs/cli/place-and-route.md`'s
 "Which pins violate" section.
+
+`klt place-and-route --eco` reports the same four fields under
+`eco.antenna_checks.before` (the unedited input) and `.after` (the repaired
+design), plus `eco.antenna_checks.new_violating_nets`,
+`fixed_violating_nets` and `persisting_violating_nets` (issue #11829;
+additive, no `schema_version` bump). The three lists are `null` unless both
+sides' violations are known. Antenna violations do not change `status`.
 
 `clock_mode` (`"ideal"` | `"propagated"`) follows the same pattern on both
 commands: `klt sta` has carried it since issue #2739, and `klt
@@ -1110,6 +1196,12 @@ inputs are unchanged can flip from `"match"` to `"mismatch"` on upgrade —
 callers gating on `status` should expect that (see `docs/cli/lvs.md`,
 "`reference.unresolved_subckt_call`").
 
+Issue #11759's `klt lvs` category `pin.short` (with `details.ports` and
+`details.labels`) is additive in the same way, with no `schema_version` bump,
+and likewise **forces** `status: "mismatch"`: a layout whose top-cell labels
+connect two separate reference ports can flip from `"match"` (exit 0) to
+`"mismatch"` (exit 3) on upgrade (see `docs/cli/lvs.md`, "`pin.short`").
+
 `klt lvs`'s `body_verification` block gains an `inspected_count` integer
 (issue #5749): how many MOS devices the body check actually examined, across
 every eligible class (generic and `compare_mos_flavour`-flavoured), present
@@ -1194,6 +1286,15 @@ since #1907 — so such a request can flip from `"mismatch"` to `"match"` on
 upgrade and carries the new `side: "layout"` warning.
 `docs/schemas/lvs-response.schema.json` describes the new key. See
 `docs/cli/lvs.md`'s "`device.class_paired`".
+
+`klt lvs` on `"engine": "klayout"` gains one new `mismatches[].category` value
+(`device.parameter_tile_matched`, always `"warning"`), additive with no
+`schema_version` bump (issue #11832). One upgrade-visible behaviour change
+rides along: a `cap_cmomi` device's size is now compared by the number of unit
+tiles the PCell draws, so a reference stating the cell's own `w`/`l` against
+the extracted marker extents can flip from `"mismatch"` to `"match"`, with the
+new warning. Extracted `w_um`/`l_um` values are unchanged. See
+`docs/cli/lvs.md`'s "`cap_cmomi` size is compared by PCell tile count".
 
 `klt lvs` on `"engine": "klayout-runset"` gains two additive response fields
 and one accepted request shape (issue #9731), with no `schema_version` bump.
@@ -1378,9 +1479,23 @@ caller mirroring one `dont_use` list between the two verbs gets the same
 signal from each. (`validated` cannot take the third value it can on
 synthesize, "nothing to check": place-and-route validates the request list
 non-empty before emitting the block.) Synthesize additionally reports `mode`
-and `engine_supports_dont_use`, which have no place-and-route analogue.
+and `engine_supports_dont_use`, which have no place-and-route analogue, and,
+only when a sequential cell in the netlist still matches a pattern, moves that
+pattern from `effective` to `not_applied` (issue #11930; see
+`engine_supports_dfflibmap_dont_use` in the synthesize page).
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).
+
+## Library-derived fields without a library (`klt synthesize`)
+
+`klt synthesize` with `pdk.cell_library: "generic"` (issue #12001) maps to
+Yosys's own gates and reads no standard-cell library. Every field that a
+library would supply — areas, leakage, `timing`, `sta`, `cells_without_area`,
+`provenance.pdk` and `provenance.deck` — is `null`, not `0`. The response adds
+a `target` object (`cell_library`, `gate_set`, `cells_outside_gate_set`) that
+is absent for every other request. No `schema_version` bump: library requests
+are unchanged. The field list is in
+[`cli/synthesize.md`](cli/synthesize.md#generic-target-synthesis-without-a-standard-cell-library).
 
 ## Requested-but-unperformed analysis
 
@@ -1618,6 +1733,13 @@ observe). `lines` is the written file's lines for `request`/`thread_pin`, else
 `null`; `sha256` is `sha256:<hex>` of the effective file's bytes, `null` for
 `none`/`runner`. Additive; no `schema_version` bump.
 
+For a local ngspice corner or deck-list run, `environment.threads_per_worker`
+records the launch pin. A positive `options.threads_per_worker` sets it
+explicitly. Otherwise klt pins to one for concurrent workers or when the
+executing host's one-minute load average exceeds its logical CPU count. A
+lone worker that keeps the ambient setting omits the field. A later init
+line or netlist `.control` command can change the count after launch.
+
 For corner-mode `batch` runs, the worker's own on-host report supplies
 `environment.remote.worker_environment.ngspice_init` (and the same field on
 each `fleet[]` member, issue #6045). It has the same `{source, lines, sha256}`
@@ -1853,11 +1975,13 @@ from the completion key. A known empty map is `{}`.
 
 Resume and recovery report the runner's recorded evidence. An older version
 1 completion record supplies the output and closure digests and leaves the
-stream digests `null`. For a unit without completion evidence or a collected
-report from an older runner, both stream digests and closure maps are `null`,
-and each declared output maps to `null`. This includes partial streams
-recovered after interruption. See [deck-list response](cli/sim.md#response)
-for the field definitions.
+stream digests `null`. A collected report from an older runner is completed
+from the unit's verified completion record in that job's own download the
+same way, with a `content_hashes_unavailable` diagnostic on each row no verified record could
+complete (#11902). For a unit without completion evidence, both stream
+digests and closure maps are `null`, and each declared output maps to `null`.
+This includes partial streams recovered after interruption. See
+[deck-list response](cli/sim.md#response) for the field definitions.
 
 **Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
 carries, for every run that launched units, the launch configuration a
@@ -1898,6 +2022,21 @@ with the row in `missing` while `worker_environment.threads_per_worker` stays
 `null`. The fields describe the launch configuration. A caller init line or
 a netlist `.control` command can override the pin afterwards. The fields
 are additive and keep the same `schema_version`.
+
+**Forwarded deck-list thread pin (issue #11748).** A `batch` deck-list job
+that needs the implicit one-thread pin and ran on a runner predating it
+carries `environment.remote.deck_thread_pin` (per job under
+`remote.shards[].remote` for a split run): `{status, reason}`. `status` is
+`forwarded` (`reason: null`; the instance added `set num_threads=1` to
+`options.ngspice_init`), `unpinned` or `refused`; `reason` is then
+`staged_spiceinit`, `runner_lacks_ngspice_init` or `pin_step_failed`. The key
+is absent otherwise. When the job-wide pin is not supplied (some units may
+still set their own),
+`runner_request_features.missing` names `decks[] implicit thread pin` and
+`status` is `unsupported`; a pre-launch refusal is
+`batch_runner_feature_unsupported`, and a `warn` run carries
+`batch_runner_request_feature_predated` with that name in `features[]`. See
+`docs/cli/sim.md`, "Threads per worker". Additive; same `schema_version`.
 
 **Deck-list pool width (issue #10710).** A `mode: "decks"` report's
 `environment.max_workers` is the pool the worker ran, read from the worker's
@@ -3678,7 +3817,7 @@ its handle in an ordinary checkout.
 
 | Command | Field(s) | `SCHEMA_VERSION` |
 |---|---|---|
-| `place-and-route` | `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588), `antenna_report_path` (also in the route stage and per-corner entries, null when no report was written, additive in #11119) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
+| `place-and-route` | `odb_path` (additive in #11872, paired with `odb_content_hash`; `--eco` reports also pair `def_path` with `def_content_hash`), `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588), `antenna_report_path` (also in the route stage and per-corner entries, null when no report was written, additive in #11119) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
 | `place-and-route` (nested `spef_sta` block) | `spef_path`, `sdf_path` | (parent's `SCHEMA_VERSION` = 1) |
 | `sim` | a corner report's `corners[].artifacts.*` (log, raw, waveform, deck, values, ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`, top-level `plots[].path` and `measurements[].plot` (absolute by default, a relative `--plot` as given). A report written with `--portable-paths` writes them relative to `outdir`, using the entry's own `outdir` if present after a merge. With a repo-scoped `outdir`, a file outside the checkout has a `null` path (#10968). | 4 |
 | `equiv` | `artifacts.{script_path,netlist_path,log_path}`, `artifacts.stage2_{script_path,log_path}` | 1 |
@@ -3701,6 +3840,16 @@ envelope, not a wrapping envelope" states for the top-level envelope applies
 per-field here too. There is no tool-wide signal for "which shape does field
 X use today" beyond this table; re-check it (and this table's own `git log`)
 before writing a consumer that assumes one shape tool-wide.
+
+For `klt equiv` with `engine: "yosys-sequential"`, the optional boolean
+`transition_first` (default `false`) tries the register-transition check
+before stage 1. An early proof sets `transition_check.status` to `"proven"`.
+Its evidence is in `artifacts.transition_*`. The skipped stage's
+`artifacts.script_path`, `artifacts.netlist_path`, `artifacts.log_path`,
+`coverage.equiv_cells` and `coverage.registers` are `null`. If the check falls back, stage 1 and
+any bounded search keep their own budgets. A killed stage retains its
+partial log for diagnosis. Only a completed stage-1 checkpoint can be
+adopted by `--resume`. See [the sequential engine](cli/equiv.md#yosys-sequential--register-correspondence-sequential).
 
 ### Repo-relative provenance in *committed* artifacts (issue #2224)
 
@@ -3928,6 +4077,10 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+  `klt equiv` uses it for one digest, the elaboration one it asks Yosys to
+  recompute: if that fails or times out, the entry carries `status:
+  "unverifiable"` and a `reason` (issue #12009). Its other checks read a
+  missing file as `"drifted"`.
 - **`klt lvs --check` echoes the committed report's own verdict (issue
   #11112).** `klt lvs` is the one verb whose fresh report reuses the check's
   own `status` token for a different question: a committed `mismatch`
@@ -4110,12 +4263,14 @@ All eight share one contract:
   paths — the directory is host- and scrub-shape-specific and never
   verdict-bearing. `klt place-and-route --check --rerun` therefore reduces
   every output-path field (`netlist`/`provenance.deck.path`/`layer_map.path`
-  `{path, scope}` envelopes, `def_path`/`unrouted_def_path`/`gds_path`/
-  `verilog_path` at the top level, under `power.placed` and inside every
+  `{path, scope}` envelopes, `odb_path`/`def_path`/`unrouted_def_path`/
+  `gds_path`/`verilog_path` at the top level, under `power.placed` and inside every
   `corner_runs[]` entry, `corner_runs[].output_dir`, `macros[].lef`/`.lib`,
   `spef_sta.spef_path`/`sdf_path`) to its file name on **both** sides
   before diffing. The identity check stays: a different file *name* drifts,
   and so does an artifact going `null` ↔ path (missing or newly appearing).
+  `odb_content_hash` (issue #11872) is dropped from both sides: no output
+  artifact is compared by content.
   Message prose is not reduced, so it must not carry a path in the first
   place: the DEF-derived `power.placed.unavailable_reason` strings (and the
   `warnings[]` that quote them) name the DEF by file name only (issue
@@ -4404,6 +4559,30 @@ the antenna one needs a PDK limit table. The refusal above is a question
 about the *artifact*, so a consumer reads every scope an envelope declares
 before calling it empty; the exit code still follows the top-level `status`
 alone. See [`cli/erc.md`](cli/erc.md)'s "Two verdicts".
+
+**Summarised `klt sim` coverage** (issue #11820). `request.options.
+summarise_coverage: true` (boolean, default `false`) folds the `sim`
+envelope's per-corner checked-work rows into one group row per
+`(measurement, bound, outcome)`, so a Monte Carlo run's `coverage` block no
+longer grows with `n`: `checked` holds `limit_group:[name, key]` (and
+`measurement_group:[name]/observation`, `corner_group:[]/waveform_capture`)
+instead of one `limit:[corner_index, corner_id, name, key]` per sample;
+`skipped`/`inapplicable` hold one `{"id": "limit_group:[name, key,
+reason]", "reason", "count"}` per group and reason; and the block gains
+`summary: {"checked_units", "skipped_units", "inapplicable_units"}` — the
+three list lengths the unsummarised block has for the same run. Grid-wide
+identities and `corners_simulated`, `measurements_declared`,
+`measurements_with_limits`, `unrecognized_limit_keys`, `known`,
+`nothing_checked`, `nothing_checked_reasons`, `status` and the exit code are
+unchanged, and `klt signoff` grades the two forms identically. An opt-in
+additive field set on the sim (v3) envelope; no `schema_version` bump, and
+a request without the option is byte-identical to before.
+`coverage.schema.json` describes `summary`: exactly those three keys, each a
+non-negative integer. Signoff credit from a summarised block also needs every
+reported corner's own measurement graded `pass`/`fail`.
+Field-level record: [`cli/sim.md`](cli/sim.md), "Summarised coverage for
+large sample sets"; the identity rule is
+[coverage-contract.md](coverage-contract.md)'s "Summarised sample groups".
 
 ### The common rollup rule (#2109)
 
@@ -4765,7 +4944,9 @@ on `--from-def` alike, ahead of the envelope when a pass fails; see
 [`klt place-and-route`](cli/place-and-route.md) → "Passes, progress lines
 and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
-and so do the `--resume` recovery hints (`_warn_unlaunched`,
+as does the `klt sim: notice:` line naming a runner-resolved
+`options.osdi_preload` entry, which has to reach the submitter before the
+result (issue #11825), and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
@@ -4869,7 +5050,7 @@ attest`'s stream checks.
   | `sim` | `batch_reservation_unconfirmed` | `--backend batch`: 2am's fleet launcher refused the job because it could not confirm the reservation record it writes before requesting an instance (an S3 error, a denied write, throttling, or a credential lookup that timed out on the submitting host; the launcher does not say which). No instance was requested and the submitted job is intact. Used only for the launcher's own refusal (exit status `1` and its `error: cannot confirm this launch's ... refusing to launch` line): the same text as a warning, inside another error, or beside a signal or another exit status never gets this code and is never launched again. Returned after the client re-launched the same job id up to 3 times within any configured `batch.capacity_wait_s` budget; never treated as a capacity refusal. See [docs/cli/sim.md](cli/sim.md) "Capacity refusal and `batch_no_capacity`". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list submit can also report this code for an unconfirmed launch in its shard map. Use the recovery commands in the message before considering a new submission. |
-  | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
+  | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb refused with "nothing to cancel" -- an unknown job id, or an unfinished job with no pending or running instance -- and wrote nothing (issue #4351). A finished job (`done` / `failed` / `timeout`) is refused in other words: that error has no `error.code`, and the refusal may report that it released the job's stranded launch reservation (issue #11897). An already cancelled job is not refused. Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_runner_version_mismatch` | `--backend batch` under `batch.runner_version_check: "enforce"` (the default): the AMI manifest publishes a runner `klt` whose major.minor differs from this client's, for every image the request could boot. Refused once, before any upload or launch, so no report and no per-corner diagnostics exist (issue #2851). Not retryable without a matching runner image or client. A mismatch found only on the runner (refused with exit `87`) keeps reporting through per-corner `batch_job_failed` diagnostics with `runner_code` and, additively, one top-level `diagnostics[]` entry with this code (severity `error`, `accepted_client_release`, remedy in `message`; issue #5061). See [docs/cli/sim.md](cli/sim.md) "Pre-launch check from the AMI manifest". |
   | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for a temporary capacity limit, including Spot availability, the shared vCPU budget, or a profile’s vCPU slice. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -4881,6 +5062,7 @@ attest`'s stream checks.
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
   | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |
   | `sim` | `batch_launch_record_failed` | A state of a shard's job was read, but `batch-shards.json` could not be rewritten to record the shard as `launched`, after retries. The job is paid for and may still be running. `error.message` names the job, the map and the edit to make before the next `--resume`. Where this happens inside a dispatched or attached shard, the same message is that shard's `lost_shard` reason instead. See [docs/cli/sim.md](cli/sim.md) (issue #10670). |
+  | `sim` | `batch_retry_record_failed` | `--resume --retry-errored` could not save its recovery state before submission: `checkpoint.json` could not save the harvested results or retry ledger, `batch-complete.json` could not be rewritten to drop the re-opened units, or `batch-shards.json` / `batch-receipt.json` could not mark the superseded job. Nothing was submitted. `error.message` names the file; make it and its directory writable (a completion record can instead be deleted to run the request again) and rerun with `--resume --retry-errored`. See [docs/cli/sim.md](cli/sim.md) (issue #11689). |
   | `place-and-route` | `report_missing_status` | The run ended with a report that carries no `status` string (empty or truncated), so nothing was written to stdout and the command exits `1` instead of emitting a payload an exit-code-only caller could read as success (issue #9493). A failure in a step after the route stage is reported through `error.step` and `error.message`, not through this code. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Failures after the route stage". |
   | `place-and-route` | `batch_runner_lacks_place_and_route_backend` | `--backend batch` (a `pdk.rebuild_corners` request): the runner's `klt` predates `place-and-route --backend` (older than `0.7.1.dev1091`, which includes `0.7.0`), so every corner's job would fail on the argument (issue #4124). Raised once as an error envelope before any upload or launch when the AMI manifest publishes only such images; otherwise the runner-side preflight exits 87 with an envelope carrying this code, recorded as each `corner_runs[].error_code`. `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Runner support for `--backend`". |
   | `netlist` | `batch_runner_version_mismatch` | `--backend batch`: the runner's `klt` version differs from this client's; the job was refused before netlisting, or before submission when the AMI manifest already publishes the mismatch (issue #2851). Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -4911,6 +5093,7 @@ attest`'s stream checks.
   | `lvs` | `lvs_async_unsupported` | `--backend batch` with `--submit-only` or `--attach` (issue #11486): a flag combination the submit-and-collect-later forms cannot represent -- the two together; `-o`, `--markers` or `--expect-deck-hash` with `--submit-only` (no report exists yet); `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include`, `--batch-exclude`, `--progress` or `--no-progress` with `--attach` (it launches and uploads nothing). Refused before the request is read; exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |
   | `lvs` | `attach_request_mismatch` | `--backend batch --attach JOB_ID` (issue #11486): the job is not the one this request was submitted from -- another request (`error.message` names the fields that differ), another verb's job (its `job.json` `tool`, no uploaded `tree.tar.gz`, or a `request.json` that is not a `layout.file` request), or a request naming an input the job did not upload. Refused, naming `error.job_id`, before anything is polled; nothing ran locally and nothing was submitted. Exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |
   | `lvs` | `batch_unknown_job`, `batch_job_id_invalid` | `--backend batch --attach JOB_ID`: the configured bucket holds no `job.json` for the id (never submitted, wrong bucket/profile/region, or expired), or the id is malformed. Exit `1`, naming the id; nothing ran locally. |
+  | `sim-replay` | `init_settings_differ` | The two reports drew under different ngspice init settings (issue #11959): the effective lines of `environment.ngspice_init` (its `observed` block on a batch report) differ, setting aside a leading `set num_threads=N` pin that nothing after it could read, or two recorded home init files have different `sha256`. The same seed draws different samples under a different compatibility mode such as `set ngbehavior=hsa`, so equal seeds do not pair the samples. `error.message` names the difference and says whether the draws differ (`ngbehavior`) or are not known to agree. Exit `1`; nothing is compared. Settings a report does not record are not this error: the payload reports them as `init_settings.status: "unknown"`. See [docs/cli/sim-replay.md](cli/sim-replay.md#ngspice-init-settings). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta`, `equiv` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. `equiv` alone waits up to 10 minutes for the owner first (issue #11349). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta`, `equiv` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
   | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |
@@ -5081,8 +5264,18 @@ reports" and `docs/schemas/sim-merge-report.schema.json`.
 reports and grades whether they agree sample by sample. It exits `0`
 (`status: "pass"`), `3` (`"fail"`: a difference above tolerance), `4`
 (`"inconclusive"`: not every selected value could be compared), `1` (could
-not compare, including a different or incomplete seed list; error envelope on
-stderr) or `2` (usage). See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
+not compare, including a different or incomplete seed list or ngspice init
+settings known to differ, `error.code: "init_settings_differ"`; error
+envelope on stderr) or `2` (usage). Its payload carries the additive
+`init_settings` block `{status, a, b}` (issue #11959): whether both reports
+drew under the same ngspice init settings, which decides whether equal seeds
+are equal draws. `status` is `match` (both record lines or no init file, they
+agree, an unread leading `set num_threads=N` pin aside, and nothing they read
+is left out) or `unknown` (a report records nothing usable or only a digest,
+or the lines read a file, the shell or the environment); `a` and `b` say what
+each records (`lines`, `none`, `digest` or
+`unrecorded`). Settings known to differ are the error above. Additive; no
+`schema_version` bump. See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
 
 `klt sim-reassess` (issue #11395) reads a saved `klt sim` report and the
 request that produced it, and re-grades its archived corners offline under
@@ -5125,6 +5318,10 @@ The `partial` block identifies the retained generic netlist and statistics.
 Under cheap `--check` it exits `4` with `status: "unverifiable"` when the
 report records a `netlist_sha256` whose netlist cannot be read and no check
 drifted (issue #10946).
+
+Under cheap `--check`, `klt equiv` exits `4` with `status: "unverifiable"`
+when it cannot recompute a recorded `elaboration_hash` (issue #12009). That
+case used to exit `3` with `status: "drifted"`.
 
 **The exit-code contract is additive, and a consumer must treat it that way.**
 A command may ship a new code above `2` in a later release for an outcome
@@ -5564,7 +5761,8 @@ Each entry also carries `diagnostics` (issue #10135), the extract report's
 per-net `resistance_graph.diagnostics` verbatim with their structured
 `detail`: a `graph_too_large` net names there the cap it hit and, for the
 terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when
-ownership or connectivity cannot be verified), and
+ownership or connectivity cannot be verified; `adjusted_terminals_reason` then
+says which), and
 `terminals_disconnected` surfaces the same way.
 `pair_resistance_ohm` is the symmetric effective-resistance matrix. A
 solved matrix uses `null` for a disconnected pair. A `skipped` or

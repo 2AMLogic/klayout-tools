@@ -17,9 +17,11 @@ EARLY = "2026-11-24T11:00:00+00:00"
 LATE = "2026-11-24T11:30:00+00:00"
 LIST = ["sim", "--list-jobs", "--format", "json"]
 SPLIT_UNREPORTED = dict(vcpus_waiting=None, waiting_launch_count=None)
+UNLISTED = dict(reservations=None)  # no per-hold rows (test_sim_batch_fleet_holds)
 UNREPORTED = (
     dict(vcpus_reserved=None, reservation_count=None, oldest_reservation_at=None)
     | SPLIT_UNREPORTED
+    | UNLISTED
 )
 TAIL = (
     "These budgets do not show Spot capacity or whether a job fits "
@@ -104,7 +106,8 @@ def test_groups_rows_and_keeps_mixed_states_and_missing_tags(runner, capsys):
     assert [row["state"] for row in group["instances"]] == ["running", "pending"]
     assert group["instances"][0] == {k: v for k, v in early.items() if k != "job_id"}
     assert result["jobs"][2]["instances"][0]["image_profile"] is None
-    assert len(runner.calls) == 1
+    # One inventory read, then a job.json head per listed job (issue #11675).
+    assert sum("status" in call for call in runner.calls) == 1
     assert runner.calls[0][1:] == [
         "status",
         "--json",
@@ -188,7 +191,7 @@ def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroo
         instance_cap=10,
         instance_headroom=9,
         vcpus_in_use=16,
-        **(SPLIT_UNREPORTED | held),
+        **(UNLISTED | SPLIT_UNREPORTED | held),
         vcpu_budget=budget,
         vcpu_headroom=headroom,
     )
@@ -430,7 +433,7 @@ def test_request_supplies_region_and_profile(tmp_path, monkeypatch, runner, caps
     assert "Instance cap: 1 of 10 (9 remaining" in text
     assert "Shared vCPU budget: 16 in use of 96" in text
     assert "Spot capacity" in text and "profile vCPU slice" in text
-    assert len(runner.calls) == 1
+    assert sum("status" in call for call in runner.calls) == 1
     assert runner.calls[0][-4:] == [
         "--profile",
         "inventory-reader",

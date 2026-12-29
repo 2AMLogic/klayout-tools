@@ -14,7 +14,18 @@ from typing import Any
 
 from .._jsonnum import is_int
 from ..extract import REQUEST_SCHEMA, ExtractError, load_request_arg
+from ..extract_on_resistance import on_resistance_option
 from . import _request_document as reqdoc
+
+
+def _on_resistance(args: argparse.Namespace) -> dict[str, Any] | None:
+    """``run_extract``'s ``on_resistance`` value from the parsed flags."""
+    return on_resistance_option(
+        args.on_resistance_ports,
+        args.on_resistance_channels,
+        args.on_resistance_current,
+        args.on_resistance_max_nodes,
+    )
 
 
 def _request_probes(request: dict) -> list[Any] | None:
@@ -108,6 +119,7 @@ _REQUEST_FIELD_DESTS = {
             "fail_on_unmodelled",
             "parasitic_variants",
             "parasitics_top_cell_only",
+            "parasitics_exclude_mom_cap_metal",
             "parasitics_delay",
             "resistance_graph",
             "resistance_graph_r_cut",
@@ -118,6 +130,10 @@ _REQUEST_FIELD_DESTS = {
             "resistance_graph_max_net_seconds",
             "resistance_ports",
             "resistance_subcircuit",
+            "on_resistance_ports",
+            "on_resistance_channels",
+            "on_resistance_current",
+            "on_resistance_max_nodes",
             "distributed_rc",
             "substrate_tie_ohms",
             "resistance_paths",
@@ -259,6 +275,9 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "fail_on_unmodelled": _bool("fail_on_unmodelled"),
             "parasitic_variants": _str_list("parasitic_variants"),
             "parasitics_top_cell_only": _bool("parasitics_top_cell_only"),
+            "parasitics_exclude_mom_cap_metal": _bool(
+                "parasitics_exclude_mom_cap_metal"
+            ),
             "parasitics_delay": _str_list("parasitics_delay"),
             "resistance_graph": _bool("resistance_graph"),
             "resistance_graph_r_cut": _number("resistance_graph_r_cut"),
@@ -274,6 +293,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             ),
             "resistance_ports": request.get("resistance_ports"),
             "resistance_subcircuit": _path("resistance_subcircuit"),
+            "on_resistance_ports": request.get("on_resistance_ports"),
+            "on_resistance_channels": request.get("on_resistance_channels"),
+            "on_resistance_current": _number("on_resistance_current"),
+            "on_resistance_max_nodes": _request_int(request, "on_resistance_max_nodes"),
             "distributed_rc": _bool("distributed_rc"),
             "substrate_tie_ohms": _number("substrate_tie_ohms"),
             "resistance_paths": _request_resistance_paths(request),

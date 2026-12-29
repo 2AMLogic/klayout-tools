@@ -156,9 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         help="override (default: one patch step; a minor is forwarded and the"
         " publisher refuses it unless a reviewed 2am change lists it)",
     )
-    p.add_argument(
-        "--date", default=_dt.datetime.now(_dt.timezone.utc).date().isoformat()
-    )
+    p.add_argument("--date", default=_dt.datetime.now(_dt.UTC).date().isoformat())
     args = parser.parse_args(argv)
 
     try:

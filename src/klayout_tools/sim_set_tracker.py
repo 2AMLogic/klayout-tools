@@ -1,12 +1,5 @@
-"""What one ``klt sim --batch-set`` member's client observed of each of its
-batch jobs (shards), and the ``--capacity-retries`` state the member's worker
-thread and the set's scheduler thread share (issues #5014, #5324, #9725,
-#9993).
-
-Split out of :mod:`klayout_tools.sim_set_runtime`, which re-exports
-:class:`_ShardTracker`, to keep that module under the file-size ceiling, as
-:mod:`klayout_tools.sim_set_member` is.
-"""
+"""Per-member shard observations and capacity-retry state shared by the
+batch-set worker and scheduler (issues #5014, #5324, #9725, #9993)."""
 
 from __future__ import annotations
 
@@ -24,6 +17,7 @@ from .sim_batch_observer import (
     FleetAllocations,
     JobObserver,
 )
+from .sim_batch_refusal import LAUNCH_UNKNOWN
 from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
@@ -39,12 +33,15 @@ class _Stall(NamedTuple):
 
 
 def _unallocated_pending(job: dict[str, Any]) -> bool:
-    return job["last_state"] == "pending" and not job.get("allocation_confirmed")
+    """A timed-out paid launch can still start despite a missing status."""
+    return (
+        job["last_state"] == "pending"
+        and not job.get("allocation_confirmed")
+        and job.get("launch_error") != LAUNCH_UNKNOWN
+    )
 
 
 class _ShardTracker:
-    """Per-member shard state and retry bookkeeping shared by worker and scheduler."""
-
     def __init__(
         self,
         clock: Callable[[], float] = time.monotonic,
@@ -72,13 +69,13 @@ class _ShardTracker:
         capacity_retries: int,
         launch_budget_s: float | None,
     ) -> JobObserver:
-        """Callbacks shared by the worker's submit, attach and inventory paths."""
         return JobObserver(
             path,
             record_job,
             self.on_state,
             self.on_failure,
             self.on_awaiting_retry,
+            on_launch_error=self.on_launch_error,
             on_launched=partial(
                 self.on_launched, defer_unconfirmed=bool(capacity_retries)
             ),
@@ -113,19 +110,20 @@ class _ShardTracker:
     def on_launched(
         self, job_id: str, allocated: bool, *, defer_unconfirmed: bool = True
     ) -> None:
-        """A successful launch can still be booting without status.json.
-
-        With set retries enabled the worker verifies unconfirmed allocation.
-        Otherwise an unconfirmed launch remains subject to the stall budget.
-        """
-        if not allocated and not defer_unconfirmed:
-            return
+        """Clear a prior refusal even if the retry is still booting (#9725)."""
         with self._lock:
             self._register_pending(job_id)
             self._historical_jobs.discard(job_id)
-            self._jobs[job_id]["launch_acknowledged"] = True
+            job = self._jobs[job_id]
+            job.pop("launch_error", None)
+            job.update(launch_acknowledged=True, defer_unconfirmed=defer_unconfirmed)
             if allocated:
-                self._jobs[job_id]["allocation_confirmed"] = True
+                job["allocation_confirmed"] = True
+
+    def on_launch_error(self, job_id: str, code: str | None) -> None:
+        with self._lock:
+            if job_id in self._jobs:
+                self._jobs[job_id]["launch_error"] = code
 
     def bind_allocation_record(
         self, config: BatchConfig, job_id: str, record: AllocationRecord
@@ -135,7 +133,6 @@ class _ShardTracker:
             self._allocation_records[job_id] = record
 
     def finish_allocation_records(self) -> None:
-        """Hand off unfinished records after the worker releases its output lock."""
         with self._lock:
             fleet = self._fleet
             records = [
@@ -159,7 +156,6 @@ class _ShardTracker:
         return job_id in seen
 
     def refresh_allocations(self) -> bool:
-        """Replay sibling observations on the owning worker before withdrawal."""
         with self._lock:
             fleet = self._fleet
         return fleet is not None and self.on_inventory(fleet, set())
@@ -167,7 +163,6 @@ class _ShardTracker:
     def _confirm_listed(
         self, seen: set[str] | frozenset[str], listed: set[str]
     ) -> bool:
-        """Remember instances for this member without reviving completed jobs."""
         writers = []
         with self._lock:
             active = False
@@ -232,7 +227,6 @@ class _ShardTracker:
                 job["since"] = self._clock()
 
     def _failed_job(self) -> tuple[str, dict[str, Any]] | None:
-        """An observed failed shard, preferring one with a runner error (lock held)."""
         first_failed = None
         for job_id, job in self._active_jobs():
             if job["last_state"] != "failed":
@@ -252,14 +246,14 @@ class _ShardTracker:
         include_acknowledged: bool = False,
     ) -> str | None:
         """First pending job past its budget in this snapshot (lock held)."""
-        for job_id, job in self._jobs.items():
+        for job_id, job in self._active_jobs():
             since = job["since"]
             if since_floor is not None:
                 since = max(since, since_floor)
             if (
                 _unallocated_pending(job)
                 and not job.get("awaiting_retry")
-                and (include_acknowledged or not job.get("launch_acknowledged"))
+                and (include_acknowledged or not job.get("defer_unconfirmed"))
                 and now - since > budget_s
             ):
                 return job_id
@@ -282,7 +276,7 @@ class _ShardTracker:
     def pending_job(self) -> str | None:
         """First job last seen pending, even after its worker returns (#5849)."""
         with self._lock:
-            for job_id, job in self._jobs.items():
+            for job_id, job in self._active_jobs():
                 if job["last_state"] == "pending":
                     return job_id
         return None
@@ -316,7 +310,7 @@ class _ShardTracker:
             ]
             refused = signal != "poll_timeout"
             if self._retries_spent >= limit or not self._can_retry(refused, budget_s):
-                if signal != "reported_refusal":
+                if signal != "reported_refusal" or not pending:
                     pending = [
                         j
                         for j, job in self._active_jobs()
@@ -382,13 +376,14 @@ class _ShardTracker:
     ) -> str | None:
         """A job still holding an abandoned member's slot, optionally past grace."""
         with self._lock:
-            for job_id in self._outstanding:
-                job = self._jobs[job_id]
-                if job["last_state"] not in BATCH_TERMINAL_STATES and (
-                    budget_s is None
-                    or self._clock() - max(since_floor, job["since"]) > budget_s
-                ):
-                    return job_id
+            if self._outstanding:
+                for job_id, job in self._active_jobs():
+                    if job["last_state"] not in BATCH_TERMINAL_STATES and (
+                        budget_s is None
+                        or self._clock() - max(since_floor, job["since"]) > budget_s
+                    ):
+                        return job_id
+                return None
         if budget_s is None:
             return self.pending_job()
         return self.stalled_job(budget_s, since_floor=since_floor)
@@ -468,6 +463,17 @@ class _ShardTracker:
         with self._lock:
             return self._retries_spent
 
+    def unfinished_snapshot(
+        self,
+    ) -> tuple[BatchConfig | None, dict[str, dict[str, Any]]]:
+        """Active nonterminal jobs with their launch evidence and fleet."""
+        with self._lock:
+            return self._fleet, {
+                job_id: dict(job)
+                for job_id, job in self._active_jobs()
+                if job["last_state"] not in BATCH_TERMINAL_STATES
+            }
+
     def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
         """Per-shard rows (job id order of first sight); shards a
         ``--collect-partial`` read left unfinished carry the state it read."""
@@ -476,13 +482,7 @@ class _ShardTracker:
                 k: {
                     x: y
                     for x, y in v.items()
-                    if x
-                    not in (
-                        "since",
-                        "awaiting_retry",
-                        "launch_acknowledged",
-                        "allocation_confirmed",
-                    )
+                    if x in ("last_state", "interrupted_observations", "error")
                 }
                 for k, v in self._jobs.items()
             }

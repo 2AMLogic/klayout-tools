@@ -16,6 +16,7 @@ from klayout_tools import place_and_route_resume as resume
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock import ClockConstraints
+from klayout_tools.place_and_route_rerun import drop_pin_audit_run_keys
 from test_place_and_route import (
     _STAGE_METRICS,
     _setup_success_env,
@@ -65,6 +66,8 @@ def _strip(report):
     report = dict(report)
     report.pop("resume", None)
     report.pop("engine_logs", None)
+    for node in (report, *report["stages"]):
+        drop_pin_audit_run_keys(node)  # the audit's wall time (#11743)
     return report
 
 

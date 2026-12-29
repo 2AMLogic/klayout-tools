@@ -13,6 +13,12 @@ A record is written *last*, so a stage killed mid-way (partial ``.odb``) has
 no record and is never reused. Version 2 records store the stage's LEF rule
 scan, including an empty result. Older records are replayed once so an
 incomplete set of retained logs cannot pass as a clean scan.
+
+Inside the ``route`` stage, each ``detailed_route`` pass keeps a checkpoint
+of its own (:mod:`klayout_tools.place_and_route_checkpoints`, issue #11979).
+Those are never stage records: a checkpoint alone commits nothing, and
+``--resume --route-checkpoint <i>`` finishes the stage from one before the
+stage record here is written.
 """
 
 from __future__ import annotations
@@ -39,6 +45,14 @@ COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
 #: after the stage loop. Dropping or restoring the pass preserves the stage
 #: records. With ``macro_views``, the route session always checkpoints the
 #: estimated timing model, so the stage script is also independent of the pass.
+#:
+#: The two antenna-repair keys (issue #11979) reach only the route stage's own
+#: script, which names the repair passes and their margin, so that stage's
+#: record still follows them; no earlier stage reads them. Leaving them out
+#: lets a request that only changes them keep its floorplan/place/cts records
+#: and, through the route checkpoints' binding
+#: (:mod:`klayout_tools.place_and_route_checkpoints`), finish the route stage
+#: from a checkpoint written under the other setting.
 _POST_ROUTE_PASS_KEYS = (
     "post_route_spef",
     "post_route_sdf",
@@ -49,8 +63,11 @@ _REQUEST_HASH_EXCLUDE = (
     "target_stage",
     "threads",
     "stage_timeout_s",
+    "pin_audit_timeout_s",
     "fail_on_skipped_lef_rule",
     *_POST_ROUTE_PASS_KEYS,
+    "max_antenna_repair_iterations",
+    "antenna_repair_ratio_margin",
 )
 
 # Route acceptance also depends on Python checks that do not change the Tcl.
@@ -254,8 +271,15 @@ def reuse_or_invalidate(
 
 
 def annotate_response(
-    response: dict[str, Any], resume: bool, resumed_stages: list[str]
+    response: dict[str, Any],
+    resume: bool,
+    resumed_stages: list[str],
+    route_checkpoint: int | None = None,
 ) -> None:
-    """Additive response field (issue #4411): present only under ``--resume``."""
+    """Additive response field (issue #4411): present only under ``--resume``.
+    ``route_checkpoint`` (issue #11979) is the pass the route stage resumed
+    from, ``route_checkpoint`` in the same block."""
     if resume:
         response["resume"] = {"resumed_stages": resumed_stages}
+        if route_checkpoint is not None:
+            response["resume"]["route_checkpoint"] = route_checkpoint

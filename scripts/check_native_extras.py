@@ -104,8 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pyproject", default="pyproject.toml")
     args = ap.parse_args(argv)
-    # Deferred: tomllib is stdlib only from 3.11 (the project floor is 3.10),
-    # and `check()` takes a plain dict so tests never need it.
+    # Deferred: `check()` takes a plain dict, so tests never need the parser.
     import tomllib
 
     data = tomllib.loads(Path(args.pyproject).read_text())

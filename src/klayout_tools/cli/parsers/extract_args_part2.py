@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 
 from .._extract_passthrough_args import add_shared_arg
+from .extract_on_resistance import add_on_resistance_args
 
 
 def add_extract_args_part2(
@@ -126,6 +127,7 @@ def add_extract_args_part2(
             "'--resistance-subcircuit' section."
         ),
     )
+    add_on_resistance_args(extract_parser)
     add_shared_arg(
         extract_parser,
         "--resistance-graph-max-net-seconds",
@@ -215,6 +217,22 @@ def add_extract_args_part2(
             "--resistance-path resistor cap (positive integer, default "
             "10000): a selected net with more ladder segments is answered "
             "`limit_exceeded` before any search. Requires --resistance-path."
+        ),
+    )
+    extract_parser.add_argument(
+        "--parasitics-exclude-mom-cap-metal",
+        dest="parasitics_exclude_mom_cap_metal",
+        action="store_true",
+        help=(
+            "leave each recognised MoM capacitor's own drawn metal (inside its "
+            "marker, on its MMIN..MMAX levels, on its two terminal nets) out of "
+            "--parasitics R, ground C and coupling, for a device model that "
+            "already covers it (issue #11794). Routing outside the marker is "
+            "kept. IHP's cap_cmomf model carries no series R or substrate C, so "
+            "nothing models them once excluded. Requires --parasitics; not "
+            "combinable with --mom-net or --resistance-graph. Off by default: "
+            "the metal is included and `warnings` says so. See "
+            "docs/cli/extract.md's 'MoM capacitor metal under --parasitics'."
         ),
     )
     add_shared_arg(

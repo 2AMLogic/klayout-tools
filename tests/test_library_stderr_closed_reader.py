@@ -46,6 +46,24 @@ def _run_child(code: str, cwd: Path, *python_flags: str):
     )
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_pre_fork_flush_preserves_exit_code_with_buffered_stderr(tmp_path):
+    connected, deserted = _run_child(
+        """
+        import sys
+        from klayout_tools._bounded_call import call_with_time_limit
+
+        sys.stderr = open(2, "w", closefd=False)
+        sys.stderr.write("pending")
+        sys.exit(call_with_time_limit(lambda note: 7, 30, on_note=print))
+        """,
+        tmp_path,
+    )
+
+    assert connected.returncode == deserted.returncode == 7
+    assert connected.stderr == b"pending"
+
+
 # The heartbeat children wait for the first line instead of sleeping: the
 # wrapper tells the main thread once the heartbeat thread's write has
 # returned or raised, whichever the code under test does.
@@ -211,7 +229,7 @@ def test_drc_checkpoint_note_keeps_the_exit_code_without_a_stderr_reader(tmp_pat
             b"(retry 1 of 3) in 5s\n",
         ),
         (
-            "sim_batch_resume._skip_notice({'index': 2, 'job_id': 'j1'}, 'no status')",
+            "sim_batch_harvest._skip_notice({'index': 2, 'job_id': 'j1'}, 'no status')",
             b"klt sim: notice: --resume did not harvest shard 2 (job j1): no status\n",
         ),
     ],

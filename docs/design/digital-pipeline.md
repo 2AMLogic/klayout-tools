@@ -65,7 +65,7 @@ but neither replaces the other.
  D5  RTL authoring        <--loop C: RTL <-> functional verification--+
        |                                                              |
  D6  functional verification (cocotb) ---------------------------->---+
-       |
+       |  FPGA prototype gate if selected in D3 (after Loop C converges)
  D7  synthesis  [+ klt equiv gate]  <--loop D: synth/P&R <-> timing--+
        |                                                             |
  D8  place & route  [+ klt equiv gate]  <--loop E: P&R <-> DRC/LVS/ERC--+
@@ -415,13 +415,54 @@ digital-only gap rather than a corpus-breadth note.
 | `klt` verbs | `klt functional-verification` (shipped, Epic #391 Phase 3): cocotb via the first-party `Runner` API, Icarus or Verilator. `--options.coverage` (Verilator only), `--mutations` (#1592), `--options.sdf` (Icarus only, 13.0+). |
 | Failure modes | A false pass — the failure class this stage is most exposed to, and the reason `--mutations` exists. A filtered/misspelled `testbench.testcase` never runs and never appears failed; high line coverage from few vectors reads as thorough; a `skipped` test reads as absent rather than unaddressed. Coverage is unobtainable on the Icarus leg and SDF back-annotation is unobtainable on the Verilator leg, so a block needing both needs two engines, not one. |
 
+#### Optional FPGA prototype gate
+
+An RTL block can opt in at D3 when its regression needs long sequences, such
+as repeated FIFO wraparound under backpressure. After Loop C converges, run
+the same declared D6 scenarios and checks on a programmed FPGA. Hardware
+execution lets the bench exercise more transactions per scenario. Loop C
+still supplies the simulated regression, coverage, structural and mutation
+evidence. Full-custom digital (§5) has no RTL to prototype.
+
+**Inputs.** The block spec names the target device, the D6 scenarios, the
+reference model or golden-vector set, and a positive minimum vector count.
+Define one vector in the block's interface terms. For a FIFO, this might be
+one accepted read and its expected data word. The host harness streams the
+stimulus and counts a vector once when it compares the corresponding FPGA
+response. A stalled request adds nothing to the count, however many clock
+cycles it spans. A mismatch counts as a comparison and fails the run.
+
+**Exit criteria.** Record a pass only when all three hold on the RTL revision
+that cleared Loop C.
+
+1. The host harness reports at least the block spec's minimum number of
+   compared vectors.
+2. The harness reports **pass** across every declared scenario on the device,
+   with all expected responses accounted for and zero mismatches.
+3. The harness used the reference model or golden vectors named in the spec
+   for every comparison, and the run record identifies their revision.
+
+Attach the harness log to the block's verification evidence. Record the
+status, actual count and floor, RTL revision, FPGA target, bitstream ID and
+any FPGA substitutes for PDK macros. Keep the observed count and reason for a
+failed or incomplete run. If the build report shows the design exceeds the
+device's resources, record **does not fit** with that report and zero hardware
+vectors. If hardware execution never starts for another reason, record
+**not run** with the reason and zero hardware vectors.
+Once selected, the gate holds D7 until it passes. A block that did not opt in
+proceeds after Loop C with the gate marked **not selected**.
+
+The result covers the exercised RTL behavior on the FPGA mapping. D7 builds a
+separate standard-cell netlist and checks its equivalence. ASIC timing and
+the behavior of any substituted PDK macro need their own evidence.
+
 ### D7 — synthesis (+ equivalence gate)
 
 | | |
 | --- | --- |
 | Input artifact | D5's RTL sources + a resolved cell library/corner + D3's clock-period target. |
 | Output artifact | `klt synthesize`'s shipped JSON ([`docs/cli/synthesize.md`](../cli/synthesize.md)): `netlist_path`, `instance_count`, `area_um2`, `sequential_area_um2`, `instance_counts_by_type`, `structural`, `warnings`, `timing`, optional `baseline` QoR delta, plus the `equivalence` object when `--verify-equivalence` is given. The native-mapper path emits `klt techmap`'s `mapped_netlist_path` ([`docs/cli/techmap.md`](../cli/techmap.md), [`synth-techmap-stage-contract.md`](synth-techmap-stage-contract.md)) in the same role. |
-| Entry criteria | Loop C converged at the RTL level (D5 exit criteria) — synthesizing RTL whose regression does not pass produces a netlist nothing downstream should trust. |
+| Entry criteria | Loop C converged at the RTL level (D5 exit criteria). If the block spec selected the [FPGA prototype gate](#optional-fpga-prototype-gate), it passed on the same RTL revision. |
 | Exit criteria | `structural.has_critical: false`; the equivalence gate clears (see the decision below); `area_um2`/`instance_count` inside D2's allocation, or the overrun recorded as a Loop D input rather than absorbed. |
 | `klt` verbs | `klt synthesize` (Yosys + bundled ABC, shipped); `klt techmap` (native Rust mapper, #874); `klt equiv` as the gate (see below). |
 | Failure modes | `timing` is ABC's own wire-free `stime -p` critical-path estimate, not STA (issue #807) — treating it as a timing verdict skips Loop D entirely. A netlist that clears `structural` but not equivalence. A QoR win claimed without the `baseline` comparison the claim needs. |
@@ -535,6 +576,10 @@ real S9 — see §5.)
 | `klt` verbs | `klt signoff` (shipped, #309/#1321). |
 | Failure modes | See the vocabulary note below — today's dominant failure mode at this stage is not a wrong verdict but an **ungradeable** one. |
 
+D11 says nothing about how efficient the design is against an alternative. That
+is the optional [workload efficiency claim](#8-optional-workload-efficiency-claim-outside-signoff),
+which is neither a D11 input nor part of its verdict.
+
 **Recorded decision — this stage uses `sta` and `functional-verification` as
 its envelope-kind tokens, and #1959 has not shipped.** As of this document,
 `klt signoff`'s `_classify` recognizes exactly seven native kinds — `drc`,
@@ -605,6 +650,7 @@ classes as the analog matrix, ordered by capability and cost:
 | D4 microarchitecture selection | `klt kb` ships, but its schema and all 21 corpus entries are transistor-level — there is no digital-microarchitecture vocabulary to query. | **Real digital-only gap, no friction issue filed.** Unlike S4 (where only corpus breadth remains), D4 would need a schema extension or a sibling corpus, which is a design decision this document does not make. |
 | D5 RTL authoring | Agent-side by construction. The only mechanical checks are neighbours': `klt synthesize`'s `structural` (#1588) and `warnings` (#1605). | CDC structural issues, spec-quoted behavioral claims (spec-to-RTL/TB traceability), and security/side-channel behavior have **no checker at all** ([`digital-review/README.md`](../guides/digital-review/README.md)'s `*(none yet)*` rows) — the widest gap on the digital path, and the reason §3 classes this stage as it does. |
 | D6 functional verification | Shipped. `klt functional-verification` (cocotb + Icarus/Verilator), `--options.coverage` (#391 Phase 3), `--mutations` (#1592/#1593), `--options.sdf` (#1002). | Coverage is Verilator-only and SDF is Icarus-only, so a block needing both runs two engines. No mechanical check that a `testbench.testcase` filter names a real test. |
+| D6 optional FPGA prototype gate | External open tools can build an ECP5 prototype with Yosys `synth_ecp5`, `nextpnr-ecp5` for place and route, and `ecppack` for the bitstream. | A board build, a host link (e.g. UART) and a harness to stream vectors, check responses and record the count are missing here. D6 reports cocotb test cases (`test_count`) and per-test simulated time (`tests[].sim_time_ns`). It has no compared-vector count. |
 | D7 synthesis (+ equivalence gate) | Shipped. `klt synthesize` (Yosys + ABC), `klt techmap` (native Rust, #874), `klt equiv` as the gate (#704 Phase 1). | `timing` is ABC's wire-free estimate, not STA (#807, by design — Loop D owns timing). Sequential equivalence is register-correspondence only, so retiming/cloning/FSM re-encoding are unprovable (#1313; bounded model checking is a later phase of #707) — a stage-contract fact, settled in D7's decision, not a bug. |
 | D8 place & route | Shipped. `klt place-and-route` (OpenROAD, floorplan→place→cts→route, PDN/tapcell/filler via `request.power`, `verilog_path`, SPEF/SDF export); `klt lef-abstract` for the macro seam. | — |
 | D9 DRC / LVS / ERC | Shipped. `klt drc`, `klt extract` (`--abstract-cells`/`--def-net-names`), `klt lvs` (`reference.form: "gate-level-verilog"`, #1336), `klt erc`, `klt power`. | `klt erc` emits no `status` and no `provenance`, so its verdict cannot be graded at D11 even once its kind is recognized. Power-net/well-tie correspondence is outside the gate-level LVS compare's scope. |
@@ -616,8 +662,8 @@ classes as the analog matrix, ordered by capability and cost:
 (`klt sta` + `klt place-and-route` + `klt synthesize`), and Loop E (`klt drc` +
 `klt extract` + `klt lvs` + `klt erc` + `klt power`) each have every verb they
 need shipped, and all three have been driven on a real block (§5's canary
-walk). What remains unbuilt is the same shape as the analog path's residue:
-the **bracketing** stages. At the front, D2/D3 have no tool (shared with S2/S3,
+walk). The optional FPGA gate needs a hardware harness after Loop C. Other
+gaps are in the **bracketing** stages. At the front, D2/D3 have no tool (shared with S2/S3,
 by design) and D4 has no queryable corpus (a real digital-only gap). At the
 back, D11's aggregation ships but recognizes none of the digital stages'
 evidence (#1959). One gap is genuinely digital-specific and genuinely wide:
@@ -772,6 +818,109 @@ is checked against the committed `results.json` snapshot and the two design
 docs above. A live re-run needs a provisioned OpenROAD + sky130A host and is
 `loom:operator-only` work in the canary's own repo, per
 [`sky130-modexp-canary-signoff-status.md`](sky130-modexp-canary-signoff-status.md).
+
+## 8. Optional: workload efficiency claim (outside signoff)
+
+D11 reports whether the design is clean and timed. It does not report how good
+the design is at its job against a named alternative. A block that wants to say
+so records a **workload efficiency claim**: one figure, for one workload,
+against one baseline. It is a set of required fields written in prose, not a
+schema: no `klt` verb emits, reads or grades it.
+
+**It is separate from signoff, in both directions:**
+
+- The claim is optional. It adds no D11 input, no `klt signoff` verdict, no T1
+  checklist item and no tier, and its absence fails nothing. Do not wrap it in a
+  `generic` envelope to count it toward an item.
+- A signoff verdict implies no efficiency claim. `tier: "T1"` says nothing about
+  energy or throughput against anything, and an efficiency figure says nothing
+  about DRC, LVS, timing closure or tier.
+- It covers the named block on the named workload only, never another workload
+  or the chip around the block (T1 is
+  [block-scoped](../design-evidence-tiers.md#what-a-t1-claim-is-scoped-to) in
+  the same way).
+
+### Required fields
+
+State all five together wherever the figure is quoted:
+
+| Field | What it must say |
+| --- | --- |
+| **Metric** | The quantity, its value and unit, and which direction is better: for example energy per operation (nJ, lower is better) or throughput (operations/s). Quote a ratio ("2× more efficient") only beside both absolute values. |
+| **Baseline** | The named hardware part or reference design (with its revision), and the source of *its* figure: datasheet, publication, or a run of your own with its report. Say whether that figure is an estimate or a measurement, and at what process node, voltage and clock. |
+| **Workload** | What one unit of work is, precisely enough to rerun: the operation, operand sizes and input data. Both sides run the same workload. |
+| **Measurement source** | `estimate` (from tool reports, such as synthesis or P&R power; name each report and its basis fields) or `measurement` (from fabricated parts on a bench). Stated for the design and for the baseline, never blended. |
+| **Design stage** | The furthest §1 stage the design had reached when the figure was taken, every gate at or before it that had not passed, and the design revision. |
+
+If a field cannot be filled, write `unavailable` and quote no comparison. A
+committed claim follows the tier doc's
+[provenance hygiene](../design-evidence-tiers.md#provenance-hygiene-in-evidence-records)
+rule.
+
+### What can feed an estimate
+
+`klt` reports can supply the metric's value and its basis. The baseline, the
+workload definition and the design stage come from the claim's author.
+
+| `klt` output | Feeds | Limits |
+| --- | --- | --- |
+| [`klt sta`](../cli/sta.md): `estimated_power_mw`, `power_breakdown_mw`, `power_basis` | Power term, per corner | No VCD/SAIF input: activity is the engine's default, one global pair, or per-pin numbers the caller supplies. `power_basis.parasitics` is `spef_annotated` or `estimate_only`. Untimed black-box macros (`blackboxed_cells`) are excluded. |
+| [`klt place-and-route`](../cli/place-and-route.md): `estimated_power_mw`, `power_basis` | Power term, in flow | Default or global activity only; parasitics are `estimate_only`. |
+| [`klt synthesize`](../cli/synthesize.md): `leakage_power_nw` | Static leakage only | Not a total-power figure. |
+| [`klt functional-verification`](../cli/functional-verification.md): `tests[].sim_time_ns` | Time term, from a test that runs the workload | Simulated time: it depends on the testbench's clock and includes that test's reset and setup cycles. |
+| `klt sta` / `klt place-and-route`: `fmax_mhz` | Clock rate for turning a cycle count into throughput | An estimate with [documented path exclusions](../cli/sta.md); it can overstate the achievable clock. |
+
+[`klt power`](../cli/power.md) is **not** a source of total power. It takes
+per-instance currents (or toggle rate, capacitance and voltage) from the caller
+and reports IR drop and EM.
+
+Three rules apply:
+
+1. **Default activity is not the workload.** A figure with
+   `power_basis.activity_source: "engine_default"` does not reflect the named
+   workload and must not be presented as if it did. A `"global"` or `"pins"`
+   figure reflects it only as far as the supplied numbers were derived from that
+   workload. `klt` does not derive them, so say how they were obtained.
+2. **Use one clock.** `estimated_power_mw` is computed at the request's clock
+   period, and its internal and switching terms scale with that clock rate.
+   Energy per operation is that power × cycles × that same period. Do not
+   combine power at the constraint clock with a rate at `fmax_mhz`.
+3. **Quote the basis with the number:** corner, `activity_source` and
+   `parasitics`.
+
+### What a measured figure still needs
+
+Nothing in this repo produces one. At least these are missing:
+
+- Fabricated parts of that design revision on that PDK: the silicon the
+  [T3 row of the tier ladder](../design-evidence-tiers.md#the-ladder) describes.
+  A measured claim does not by itself grant that tier.
+- A bench that runs the named workload on those parts and records clock, supply
+  voltage and temperature.
+- Supply instrumentation that isolates the block's power, or a statement of what
+  else shares the rail.
+- Somewhere to hold the data: no `klt` verb drives a bench or ingests its
+  readings, and no `klt` envelope holds them.
+
+### Worked example: `sky130-modexp`
+
+The five fields applied to §7's canary, using what this repo records
+([`results.json`](../../tests/corpus/sky130_modexp_canary/results.json) and
+[`modexp.v`](../../tests/corpus/sky130_modexp_canary/sources/modexp.v)):
+
+| Field | `sky130-modexp` |
+| --- | --- |
+| Metric | Energy per operation, nJ, lower is better. **Value unavailable:** neither a power figure nor a cycle count is recorded. |
+| Baseline | **Unavailable.** No efficiency baseline is recorded. The [ORFS comparison](sky130-modexp-canary-openroad-ground-truth.md) builds the same RTL to check the tool and records no power. |
+| Workload | One 16-bit modular exponentiation (`WIDTH = 16`), `base_in ** exp_in mod mod_in`, with `base_in = 0x1234`, `exp_in = 0xFFFF`, `mod_in = 0xFFF1`. Defined here for the example; no recorded run uses these operands. |
+| Measurement source | `estimate` is the only route open, since no fabricated part is recorded. No workload estimate has been taken. |
+| Design stage | D10, partially (§7), RTL commit `1b38ab4`: routed, DRC clean, LVS match, in-flow timing at the nominal corner only. Not passed or not recorded: D6's coverage and mutation floors, D7's `klt equiv` gate, D9's ERC, D10's corner sweep and SDF-annotated regression. |
+
+**Outcome: this canary supports no efficiency claim today.** Its recorded
+`fmax_mhz: 180.292` is not a throughput (there is no cycle count), and its area
+and timing results say nothing about efficiency. A `klt sta` run without
+supplied activity would add a power number, but under `engine_default`, so it
+still would not describe this workload.
 
 ## Out of scope for this doc
 

@@ -434,7 +434,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 42
+    assert len(_ALLOWED_REQUEST_KEYS) == 43
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     request["dont_touch"] = {}  # shape-checked at load time (#11745)
     for key in _ALLOWED_REQUEST_KEYS:
@@ -2099,7 +2099,7 @@ _WRITE_DB_RE = re.compile(rf"^write_db {_TCL_PATH_WORD}$")
 _WRITE_DEF_RE = re.compile(rf"^write_def {_TCL_PATH_WORD}$")
 # write_verilog can append a -remove_cells list after its path.
 _WRITE_VERILOG_RE = re.compile(rf"^write_verilog {_TCL_PATH_WORD}(?: |$)")
-_OUTPUT_DRC_RE = re.compile(r"^detailed_route -output_drc (\S+) -output_maze")
+_OUTPUT_DRC_RE = re.compile(rf"^detailed_route -output_drc {_TCL_PATH_WORD} ")
 
 
 def _script_lines(script_path: str) -> list[str]:
@@ -2109,7 +2109,7 @@ def _script_lines(script_path: str) -> list[str]:
 
 def _decode_tcl_path(word: str) -> str:
     """Apply the backslash substitutions used by tcl_literal in one pass."""
-    controls = {"n": "\n", "r": "\r", "t": "\t"}
+    controls = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
     return re.sub(r"\\(.)", lambda m: controls.get(m[1], m[1]), word)
 
 
@@ -2141,7 +2141,7 @@ def _script_output_drc_path(script_path: str) -> str | None:
     for line in reversed(_script_lines(script_path)):
         match = _OUTPUT_DRC_RE.match(line)
         if match:
-            return match.group(1)
+            return _decode_tcl_path(match[1])
     return None
 
 
@@ -4108,11 +4108,9 @@ def test_spef_sta_script_omits_write_sdf_unless_requested():
 
 
 def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
-    """Survey section 4.3's own sequencing: the SDF must be written *after*
-    section 4.1's `read_spef`, so its delays reflect the real extracted
-    routed parasitics rather than the `estimate_parasitics -global_routing`
-    estimate -- and before any report command, so nothing can sit between the
-    parasitics and the delays derived from them."""
+    """Survey 4.3's sequencing: the SDF must be written *after* 4.1's
+    `read_spef`, so its delays reflect the extracted routed parasitics, not the
+    global-routing estimate, and before any report. #11743's marker is between."""
     lines = place_and_route._spef_sta_script_lines(
         checkpoint_in="/tmp/x.odb",
         liberty_path="/tmp/x.lib",
@@ -4121,11 +4119,13 @@ def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
         spef_path="/tmp/x.spef",
         net_names=["_019_"],
         sdf_path="/tmp/gcd_route.sdf",
+        sdf_markers=("/tmp/m/started", "/tmp/m/finished"),
     )
     write_index = next(
         index for index, line in enumerate(lines) if line.startswith("write_sdf")
     )
-    assert lines[write_index - 1] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 2] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 1] == "catch {close [open /tmp/m/started w]}"
     # `-divider .` (a Verilog simulator's hierarchy separator, not OpenSTA's
     # own `/` default) and `-include_typ` (Icarus's default `-T typ` selects
     # the triplet's typ member, which OpenSTA leaves empty by default) are

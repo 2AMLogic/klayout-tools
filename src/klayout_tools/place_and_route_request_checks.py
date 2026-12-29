@@ -24,13 +24,13 @@ from __future__ import annotations
 import os
 from typing import Any, NamedTuple
 
-from ._paths import reject_unknown_keys
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_dont_touch import DontTouch, validate_dont_touch
+from .place_and_route_extract_deck import check_extract_deck_family
 from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_macro_pg_pins import check_stubs_have_power
@@ -69,27 +69,6 @@ from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 from .sdf_time_unit import validate_unit as _validate_sdf_unit
 
-#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
-#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
-
-
-def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
-    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
-    if "outputs" not in request:
-        return
-    outputs = request["outputs"]
-    if not isinstance(outputs, dict):
-        raise PlaceAndRouteError("request.outputs must be an object")
-    reject_unknown_keys(
-        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
-    )
-    if "dir" in outputs:
-        out_dir = outputs["dir"]
-        if not isinstance(out_dir, str) or not out_dir.strip():
-            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
-
-
 # All top-level keys accepted by the local and batch paths (#4230). Lives
 # with the request-level checks that enforce the contract and is re-exported
 # by :mod:`klayout_tools.place_and_route` for its existing importers.
@@ -107,6 +86,7 @@ _ALLOWED_REQUEST_KEYS = (
     "seed",
     "threads",
     "stage_timeout_s",
+    "pin_audit_timeout_s",
     "target_stage",
     "route_critical_nets_percentage",
     "placement_density",
@@ -419,7 +399,10 @@ def _validate_request_level(
         PlaceAndRouteError,
     )
     if post_route_spef:
-        _require_extract_deck_for_cell_library(cell_library)
+        _require_extract_deck_for_cell_library(cell_library, library)
+    check_extract_deck_family(
+        library, cell_library, requested_corner, variant=pdk_variant, root=pdk_root
+    )
     macro_views = validate_macro_views(request.get("macro_views"))
 
     return _RequestLevelChecks(

@@ -940,13 +940,15 @@ into the circuit.)
   marker's own `x_um`/`y_um` in the `klt gen` report fed to
   `blocks[].generator_report`; it is never re-aimed into composed
   coordinates. To check a strap drawn in the composed layout, transform
-  the box by the block's `blocks[].orientation` first — an axis-aligned
-  flip: negate `x` for `"mirror_x"`, `y` for `"mirror_y"`, both for
-  `"rotate_180"`, re-sorting the corners into min/max — and *then* add
+  the box by the block's `blocks[].orientation` first — map both corners
+  through the point transform in "Block orientation" below (a flip, or a
+  quarter turn that swaps `x` and `y`: `(x, y) -> (-y, x)` for
+  `"rotate_90"`, `(y, -x)` for `"rotate_270"`), re-sorting the corners into
+  min/max — and *then* add
   the block's `offset_um` from this response's own `blocks[]` entry. A
   bare `offset_um` translation is correct only under
   `orientation: "none"`; translating an oriented block's window without
-  flipping it first puts the strap's legal envelope in the wrong place —
+  transforming it first puts the strap's legal envelope in the wrong place —
   an error only `klt drc` catches, after the fact.
 
   ```bash
@@ -2995,7 +2997,7 @@ exit codes).
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `schema` | string | Contract identifier and major version. |
-| `_comment` | any | Optional annotation (issue #10096), accepted at the top level and ignored: any JSON value, never read, validated or echoed, so a generated request can carry its own re-run instruction. `gen-compose` has no top-level unknown-key check; inside the objects it does check (`pdk`, `connectivity[]`, `pins[].request`, …) `_comment` is an unknown key like any other. |
+| `_comment` | any | Optional annotation (issue #10096), accepted at the top level and ignored: any JSON value, never read, validated or echoed, so a generated request can carry its own re-run instruction. `gen-compose` has no top-level unknown-key check; inside the objects it does check (`pdk`, `connectivity[]`, `pins[].request`, …) `_comment` is an unknown key like any other. `options` is the one exception: `options._comment` is accepted and ignored the same way (#12004). |
 | `pdk.variant`/`pdk.root` | string \| null | The exact fields `klt pdk find --pdk`/`--pdk-root` accept ([`docs/cli/pdk.md`](pdk.md)) — resolved through that one resolver, never a private lookup. `pdk` accepts **only** these two keys — an unrecognised key (e.g. `name`, a plausible typo for `variant`) is an application error (exit 1) naming the offending key(s), not a silent fallback to `$PDK`/the default search order. |
 | `blocks[]` | array\<object\> | Each already-generated primitive to place — see below. |
 | `blocks[].id` | string | Caller-chosen label used to address the block's ports elsewhere in this request (`placement.order`, `connectivity[].pins[].block`). Must be unique within `blocks[]`. |
@@ -3006,7 +3008,7 @@ exit codes).
 | `blocks[].cell.ports[]` | array\<object\> | Optional, defaults to `[]`. Named terminals in the **cell's own** coordinate frame, using exactly the shape [`klt gen`](gen.md) reports (`name`, and optional `x_um`/`y_um`, `width_um`, `direction_deg`, `layer: {layer, datatype}`, `net`) — this is what lets a library cell participate in `connectivity[]` and `pins[]`. Unlike a `generator_report`'s ports (which a `klt` verb produced), these are hand-declared and therefore validated: a duplicate `name`, an `x_um` without a `y_um`, a non-positive `width_um`, a non-orthogonal `direction_deg`, or a malformed `layer` is an application error (exit 1). A port may carry a `name` only — it is then placeable but neither routable nor labellable, exactly like an under-reported generated port. |
 | `blocks[].cell.bbox_um` | object | Optional. The cell's own (pre-placement) `{x0, y0, x1, y1}` footprint. **When omitted it is read from the stream** — `kdb.Cell.dbbox()`, i.e. the same box [`klt cells`](cells.md) reports under its `{left, bottom, right, top}` field names, translated here so the caller never has to. Declare it explicitly when the placement footprint should differ from the drawn extent (e.g. a standard cell's row-abutment box), or when the cell draws no geometry at all (an empty cell has no readable bbox — that is an application error, exit 1, naming this field as the fix). |
 | `blocks[].generator_report.navigable_regions[]` / `blocks[].cell.navigable_regions[]` | array\<object\> | Optional, defaults to `[]` (issues #1531/#1835). A list of `{"x0_um", "y0_um", "x1_um", "y1_um"}` rectangles, in the block's own pre-placement coordinate frame — metal-free space the block's own generator has deliberately reserved for a route (e.g. [`klt gen mos_array`](gen.md)'s `interior_channel_um`). Subtracted from that block's own obstacle bbox before the obstacle-overlap check below runs, so a `waypoints_um` backbone that stays inside a declared region is not rejected as crossing its own block. Absent or empty leaves that check byte-for-byte unchanged — see "A block's own declared interior routing channel is no longer treated as its own obstacle" below. |
-| `blocks[].orientation` | string | Optional, default `"none"` (#1166). `"none"`, `"mirror_x"`, `"mirror_y"`, or `"rotate_180"` — this block's own mirror/rotation, applied about its own local origin *before* placement translates it. See "Block orientation (mirror/rotate, #1166)" below for the exact transform and the same-facing-port case it unblocks. An unrecognised value is an application error (exit 1). |
+| `blocks[].orientation` | string | Optional, default `"none"` (#1166). `"none"`, `"mirror_x"`, `"mirror_y"`, `"rotate_90"`, `"rotate_180"`, or `"rotate_270"` (rotations are counterclockwise) — this block's own mirror/rotation, applied about its own local origin *before* placement translates it. See "Block orientation (mirror/rotate, #1166)" below for the exact transform and the same-facing-port case it unblocks. An unrecognised value is an application error (exit 1). |
 | `blocks[].placed_cell_name` | string | Optional (#4246). Non-empty name for the sub-cell this block is instantiated under in the composed GDS, replacing the default `"<id>__<cell_name>"` — lets a composed hierarchy carry a schematic's subcircuit names. On a real collision (another block asking for the same name, or the top `options.cell_name`) KLayout's native `$n` suffix is applied (`name`, `name$1`) and a `warnings[]` entry names the requested and actual names. A non-string or empty value is an application error (exit 1). Omitted: output is unchanged. |
 | `blocks[].abuts[]` | array\<string\> | Optional, defaults to `[]` (#2638). Other `blocks[].id`s this block is intentionally placed **against, or inside the footprint of** — a declaration that the pair's proximity is by construction, not by mistake. Suppresses the `"explicit"`-placement clearance advisory (#692, below) for each declared pair, and only for that pair: every other pair is still checked. Suppression is **symmetric** (either side may declare it; the pair goes quiet in both directions) and never silent — each suppressed pair is reported as a `drc_hints.notes[]` entry and the declaration itself is echoed back as `blocks[].abuts` in the response. Naming an `id` the request does not declare, or this block's own `id`, is an application error (exit 1) — a typo must not silently suppress nothing. Only read under `strategy: "explicit"` (no other strategy emits that advisory); harmlessly present otherwise. |
 | `placement.strategy` | string | `"row"` (single horizontal row, left to right in `order`, spaced by `spacing_um`), `"explicit"` (#321 — each block placed at its own declared `origins_um[id]`), `"array"` (#1053 — the one `blocks[]` entry named in `order` repeated on a `rows` x `cols` grid), or `"compact"` (#8880 — every block stacked into columns from its oriented footprint and `spacing_um`; no origins declared). Any other value (e.g. `"grid"`, reserved by the spike for a different, still-unimplemented feature) is an application error (exit 1). |
@@ -3039,6 +3041,7 @@ exit codes).
 | `routing.minimal_ladder` | boolean | Optional (issue #6058), default `false`. Sizes a via-drop ladder's pads at each pair's own deck floor instead of the fixed 0.42 µm baseline, for two kinds of landing: the **intermediate** hop pads — the pads on metal levels the ladder merely passes through, neither the backbone's own plane nor the pin's own layer — at the pad layer's minimum-area side, its minimum-width rule, and the via side plus twice *both* the pair's plain enclosure margin and its two-adjacent-edges enclosure margin; and, since issue #9526, the **terminal pad on the pin's own layer**, at the same deck floors, the 5LM gf180mcu top-metal floors included, never below the cut itself. On sky130A that floors a met1 pad over via1 at 0.32 µm (`met1.enclosing_adjacent.via.1`: 0.15 µm cut + 2×0.085 µm) where the baseline drew 0.42 µm, and a li1 pad over mcon at 0.17 µm (`li1.width.1`) — the pin's own width, where the 0.42 µm baseline broke `li1.space.1` against a minimum-pitch neighbour while the leg reported `routed: true`. The **terminal** pad on the leg's route layer keeps today's sizing. An intermediate pair whose deck declares no enclosure rule keeps the baseline (no information justifies shrinking); the port-layer pad keeps the baseline only where the deck declares no rule for the pair at all. The route-vs-route collision checks and the `ports_from_labels` landing search measure the same shrunk footprints drawing inserts (checks and drawn output cannot disagree), and `klt drc` on the composed output stays clean: the floors are read from the same curated deck. **Minimum compatible terminal pitch**: for two equal square pads of side *s* on a layer whose same-layer spacing rule is *d* (axis-aligned, edge to edge), the layer-local pitch is *s + d* — e.g. two 0.320 µm met1 squares against sky130A's `met1.space.1` (0.140 µm) need ≥ 0.460 µm centre-to-centre. A ladder deposits pads on *every* plane it crosses, so derive a route's real bound from the largest `pad side + spacing` on any plane the two routes share — intermediate pads and port-layer terminal pads at their minimal-ladder floors, route-layer terminal pads at the (unchanged) baseline or override, arrays adding `(max(rows, cols) − 1) × pitch`. Assumptions behind the quoted numbers: sky130A curated deck, single cuts (no `access.via_array`), sky130's li1→met5 metals stack. Cannot be combined with `routing.landing_pad_size_um` (they select two different pad-sizing policies; setting both is an application error, exit 1, naming both fields). `false`/omitted is byte-for-byte today's output. |
 | `routing.suggest_layers` | boolean | Optional (issue #1962), default `false`. The opt-in **per-net layer suggestion mode**: a bounded, deterministic search over `connectivity[].layer_role` assignments for the nets the caller left unpinned, each candidate evaluated by a full ordinary compose pass (the exact request a replay of the suggestion would run). The response gains an additive `layer_suggestions` block whose `assignments` mapping — `{net: layer_role}` — a caller copies into `connectivity[].layer_role` and replays through the ordinary command to obtain the reported route outcome. Caller-pinned roles, pins, `waypoints_um`, placement and widths are honoured verbatim. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). A non-boolean value is an application error (exit 1); `false`/omitted is byte-for-byte today's behaviour. |
 | `routing.suggest_layers_budget` | integer | Optional (issue #1962). A positive integer capping how many compose runs (baseline included; the winning final run is not counted) one suggestion request may spend before the search stops and reports `status: "budget_exhausted"` in the `layer_suggestions` block. Defaults to `32`. Each unit is one full compose evaluation, so this is the knob that keeps the mode bounded on large compositions. A zero/negative/non-integer value is an application error (exit 1). |
+| `options` | object | Optional. `options` accepts **only** `cell_name`, `output`, `boundary`, `check_placement`, `compact` (each described below) and the ignored `_comment` annotation. Any other key (e.g. `output_path`, a typo for `output`) is an application error (exit 1) whose message names every unknown key and the allowed ones, raised before anything is written, also under `options.compact` and `routing.suggest_layers` (#12004). |
 | `options.cell_name`/`options.output` | string | Same semantics as `klt gen`'s own `options` fields — see [`docs/cli/gen.md`](gen.md). `cell_name` defaults to `"gen_compose_0"`; `output` defaults to `"<cell_name>.gds"`. The output is a new file: one that names the stream of any block — `blocks[].cell.gds_path` or `generator_report.gds_path`, given or defaulted — is an application error (exit 1) before anything is written, and every block keeps its bytes. The name is followed to the file it denotes, so another spelling of a block's path, a symbolic link to it, a hard link to it and a `file:` name are refused too. A name that selects KLayout's Magic writer (`.mag`, `.MAG`, `.mag.gz`) is an application error too (exit 1, before anything is written, issue #10753): a Magic layout is one file per cell, which KLayout writes beside the output path under each cell's own name rather than into `options.output`, so the write reaches files the output never named and, failing, emptied an existing file of that name. Where that name is also a block's stream, the Magic refusal is the one reported. This is the refusal `klt cut` and `klt fill` make ([Magic output](cut.md#magic-output)); name a GDSII (`.gds`) or OASIS (`.oas`) output. Under `routing.suggest_layers` the trials are staged as GDSII elsewhere and the result is published to `options.output`, where it is refused the same way. A separate output works as before. |
 | `options.compact` | boolean | Optional (issue #11307), default `false`. The opt-in **verified compaction**: the request is first composed and verified as written, then smaller placements are proposed by the constrained placement solver, each recomposed and rerouted through this same command and verified the same way; only a strictly smaller verified candidate is published. The response gains a `compaction` block with the before/after areas and the economy critical paths. Requires the top-level `netlist` below and the `compaction` extra. A non-boolean value is an application error (exit `1`); `false`/omitted is byte-for-byte today's behaviour. See [Verified compaction](#verified-compaction-optionscompact-11307). |
 | `netlist` | object | Optional; **read only under `options.compact: true`**, when it is required (issue #11307). The reference every published layout must `klt lvs`-match: `{path, top, form, deck, device_map}` -- the same shape [`klt layout-plan execute`](layout-plan-execute.md)'s `netlist` and `klt lvs`'s `reference` accept. `path` is required and resolves against **the request file's own directory**; `form` defaults to `"plain-element"`. Under `strategy: "explicit"` and `"row"` the block origins (and so `spacing_um`) may shrink to the generators' declared clearances; under `"array"` the pitch is kept. |
@@ -3248,7 +3251,7 @@ site.)
 | Exit code | Meaning |
 | --------- | ------- |
 | `0` | Every block placed and every net routed; `gds_path` was written and the report above is on stdout. |
-| `1` | Application error — unresolvable PDK, an unrecognised `pdk` key (anything other than `variant`/`root`), malformed request (missing/invalid `blocks[]`, an unsupported `blocks[].orientation` value (#1166), a `blocks[].abuts` entry that is not an array of non-empty strings, names this block's own `id`, or names an `id` the request never declares (#2638), `placement.order` not matching `blocks[]`, negative `spacing_um`, a missing/mismatched/non-numeric `placement.origins_um` when `strategy: "explicit"` (#321), more than one `blocks[]` entry or a missing/non-positive `rows`/`cols`/`row_pitch_um`/`col_pitch_um`/non-numeric `origin_um` when `strategy: "array"` (#1053), a missing/invalid `routing.layer_role`/`routing.width_um` when `connectivity[]` is non-empty, or a malformed `routing.suggest_layers`/`routing.suggest_layers_budget` or suggestion-mode misuse (#1962 — see that section's error list)), a malformed `connectivity[].well_taps` (not an array of `{block, port}` objects, naming a port that is not one of that net's own pins, an endpoint named twice, or a pin not drawn on the well layer), a PDK whose extraction deck defines no well tie, or a `routing.landing_pad_size_um` below the well-tap floor (#8879), an unsupported `placement.strategy`, a `connectivity[]` or `pins[]` entry referencing a nonexistent block `id`/port, a `pins[]` entry naming a `(block, port)` already used by a `connectivity[]` net, an infeasible `pins[].request` (distinct `error.code`s, see "Requested port coordinates" #3971), a block's `generator_report`/GDS could not be read, the `options.output` directory does not exist, `options.output` selecting KLayout's Magic writer (`.mag`, `.MAG`, `.mag.gz`; before anything is written, issue #10753), `options.output` naming the stream of a block (before anything is written, issue #10962), or — only with `options.check_placement: true` (#6942) — a failed placement gate: a positive-area pairwise footprint intersection or a measured footprint that outgrew its own declaration (see "Opt-in placement gate (`options.check_placement`, #6942)" below), refused before any routing is drawn or the output is written. |
+| `1` | Application error — unresolvable PDK, an unrecognised `pdk` key (anything other than `variant`/`root`), an unrecognised `options` key (anything other than `cell_name`/`output`/`boundary`/`check_placement`/`compact`/`_comment`; before anything is written, #12004), malformed request (missing/invalid `blocks[]`, an unsupported `blocks[].orientation` value (#1166), a `blocks[].abuts` entry that is not an array of non-empty strings, names this block's own `id`, or names an `id` the request never declares (#2638), `placement.order` not matching `blocks[]`, negative `spacing_um`, a missing/mismatched/non-numeric `placement.origins_um` when `strategy: "explicit"` (#321), more than one `blocks[]` entry or a missing/non-positive `rows`/`cols`/`row_pitch_um`/`col_pitch_um`/non-numeric `origin_um` when `strategy: "array"` (#1053), a missing/invalid `routing.layer_role`/`routing.width_um` when `connectivity[]` is non-empty, or a malformed `routing.suggest_layers`/`routing.suggest_layers_budget` or suggestion-mode misuse (#1962 — see that section's error list)), a malformed `connectivity[].well_taps` (not an array of `{block, port}` objects, naming a port that is not one of that net's own pins, an endpoint named twice, or a pin not drawn on the well layer), a PDK whose extraction deck defines no well tie, or a `routing.landing_pad_size_um` below the well-tap floor (#8879), an unsupported `placement.strategy`, a `connectivity[]` or `pins[]` entry referencing a nonexistent block `id`/port, a `pins[]` entry naming a `(block, port)` already used by a `connectivity[]` net, an infeasible `pins[].request` (distinct `error.code`s, see "Requested port coordinates" #3971), a block's `generator_report`/GDS could not be read, the `options.output` directory does not exist, `options.output` selecting KLayout's Magic writer (`.mag`, `.MAG`, `.mag.gz`; before anything is written, issue #10753), `options.output` naming the stream of a block (before anything is written, issue #10962), or — only with `options.check_placement: true` (#6942) — a failed placement gate: a positive-area pairwise footprint intersection or a measured footprint that outgrew its own declaration (see "Opt-in placement gate (`options.check_placement`, #6942)" below), refused before any routing is drawn or the output is written. |
 | `2` | Usage error — missing `<request.json>` argument, or a bad `--format` value (from argparse). |
 | `3` | **Partial success** — every block placed, but `unrouted_nets[]` is non-empty (a net could not be routed). The full success payload above is still on stdout, mirroring `klt drc`'s own `3` for "ran clean but found violations" (spike section 2, "Proposed exit codes"). |
 
@@ -3685,13 +3688,15 @@ What a caller can rely on:
 ## Block orientation (mirror/rotate, #1166)
 
 Every `blocks[]` entry accepts an optional `orientation` field
-(`"none"` (default), `"mirror_x"`, `"mirror_y"`, or `"rotate_180"`), applied
+(`"none"` (default), `"mirror_x"`, `"mirror_y"`, `"rotate_90"`,
+`"rotate_180"`, or `"rotate_270"`), applied
 about that block's own local origin *before* placement translates it —
 orthogonal to (composes with) every `placement.strategy` above, since it is
 a per-block attribute, not a placement-strategy one.
 
-**Why this exists**: placement alone (translation only, no rotation) cannot
-make two same-facing ports face each other. A minimal two-device "CMOS
+**Why this exists**: placement alone (translation only) cannot
+make two same-facing ports face each other, or put a cell drawn for one die
+edge onto a perpendicular one. A minimal two-device "CMOS
 inverter" (one `mos_array` standing in for an nfet, one for a pfet, side by
 side) is the canonical case: `mos_array` always reports its source on the
 left edge (`180deg`) and its drain on the right edge (`0deg`) of its own
@@ -3734,24 +3739,38 @@ verified 1:1 against it in the test suite):
 | `"none"` (default) | `(x, y)` — unchanged | unchanged |
 | `"mirror_x"` | `(-x, y)` — horizontal flip (left-right) | `0 <-> 180`, `90`/`270` unchanged |
 | `"mirror_y"` | `(x, -y)` — vertical flip (top-bottom) | `90 <-> 270`, `0`/`180` unchanged |
+| `"rotate_90"` | `(-y, x)` — quarter turn counterclockwise | `+90` (mod 360) |
 | `"rotate_180"` | `(-x, -y)` | `0 <-> 180`, `90 <-> 270` |
+| `"rotate_270"` | `(y, -x)` — quarter turn clockwise | `+270` (mod 360) |
 
 Applied consistently everywhere a block's own geometry is consumed, so a
 block's reported metadata never disagrees with what is actually drawn:
 
 - **`bbox_um`** (both the response's per-block `bbox_um` and every placement
   strategy's own internal bbox math) — mirrored/rotated, then translated by
-  `offset_um`. Width/height are always preserved (every orientation is an
-  axis-aligned flip, never a diagonal rotation).
+  `offset_um`. `"rotate_90"` and `"rotate_270"` swap width and height; the
+  other values preserve them. Every placement strategy lays blocks out from
+  these turned extents.
 - **`ports[]`** — each port's `x_um`/`y_um` and `direction_deg` are
   transformed identically, so `connectivity[]`/`pins[]` routing, ring-opening
   detection, and stub-widen all see an already-correct, already-oriented
-  port without any of that logic special-casing orientation itself.
+  port. `navigable_regions` and the composed-frame fields of `derived_ports`
+  are transformed the same way. A quarter turn also swaps a label-derived
+  port's `via_array` `rows`/`cols`, so the cuts stay along the metal they were
+  fitted to.
+- **Guard/collector rings** — port names never change, so a turned block's
+  `TAP_E`/`GAP_E` is on its top (`"rotate_90"`) or bottom (`"rotate_270"`).
+  The ring checks judge a turned ring on its placed sides: an unroutable
+  reason names the placed side, while the `params.ring_gap_side` it suggests
+  is in the generator's own frame.
 - **Drawn GDS geometry** — the actual sub-cell instance
   `_write_composed_gds` inserts (via `kdb.Trans(rot, mirrx, x, y)`) and the
   obstacle geometry `read_block_layer_geometry` reads back for the self-net
   drawn-metal check (#453/#469) both apply the identical transform, so a
-  self-net's pad-crossing checks stay correct for a mirrored block too.
+  self-net's pad-crossing checks stay correct for a mirrored or rotated block
+  too. The instance refers to the block's own cell definition; no rotated or
+  flattened copy is written. [`klt route`](route.md) does not route to
+  `"rotate_90"`/`"rotate_270"` instances.
 
 **What orientation does not do**: it never changes a port's *identity* (its
 name, `width_um`/contact size, or which layer it is on) — only its position
@@ -3971,8 +3990,8 @@ box as described under "Compact placement" above. `"row"` and `"array"` placemen
 block's **bbox**, not on that origin: the offset applied to a block is computed
 relative to its own reported `bbox_um` (`offset_x = target_x - bbox.x0`), so the
 drawn geometry lands where the reported `bbox_um` says it does, whatever the
-cell's origin is, and under any `blocks[].orientation` (which flips the sign of
-that correction). `placement.strategy: "explicit"` offers both semantics
+cell's origin is, and under any `blocks[].orientation` (which flips or turns
+that correction with the bbox). `placement.strategy: "explicit"` offers both semantics
 (#2410): `origins_um[id]` is translation-only by design — it *is* the block's
 `offset_um`, exactly as the first block of a `"row"` is never translated — so
 an explicit origin moves a block's bbox by that amount rather than forcing the
@@ -3987,8 +4006,9 @@ non-zero-origin fixture, unrotated and under every orientation, in
 `tests/test_gen_compose.py` (`test_compose_cell_block_non_zero_origin_*`).
 
 **Related limitation, not fixed here.** `placement.strategy: "explicit"` still
-supports no per-block rotation beyond `blocks[].orientation`'s four
-mirror/rotate values, and there is no *per-tile* orientation override under
+supports no per-block rotation beyond `blocks[].orientation`'s six
+mirror/rotate values (no mirrored quarter turns), and there is no *per-tile*
+orientation override under
 `"array"` (#1166). Standard-cell rows are conventionally built by mirroring
 alternate rows so adjacent rows share a power rail; expressing that today
 means one `blocks[]` entry per row, each with its own `orientation`, rather
