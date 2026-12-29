@@ -11,8 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from spiral_runs import MOM_ANCHOR_RUNS, MOM_RUNS, R_DC_OHM
-from spiral_summary import anchor_digests, interpolate, line_impedance, sample
+from spiral_record import anchor_digests, stack_of
+from spiral_runs import MOM_ANCHOR_RUNS, MOM_RUNS, dc_resistance_ohm
+from spiral_summary import interpolate, line_impedance, sample, shunt_conductance
 
 
 def _driver():
@@ -42,6 +43,16 @@ def mom_stackup(stack: str) -> list[dict[str, Any]]:
         return driver.STACKUP
     winding, _, oxide = driver.STACKUP
     return [winding, {**oxide, "ground_plane": True}]
+
+
+def physical_inputs(stack: str) -> dict[str, Any]:
+    """What `stack` is physically, recorded with every run of either solver:
+    its layers, materials and return ground, and the winding's footprint."""
+    boxes = _driver()._tiled_spiral_boxes()
+    return {
+        "stackup": mom_stackup(stack),
+        "winding_boxes_um": [list(box) for box in boxes],
+    }
 
 
 def _run_mom(
@@ -170,6 +181,7 @@ def composed_evaluator(
     `conductance_anchors`, solved over the wafer at the panel mesh."""
     shunt = {"stack": "grounded_oxide", "segment_size_um": 60.0}
     shunt["panel_size_um"] = preset["panel_size_um"]
+    r_dc = dc_resistance_ohm(mom_stackup("wafer")[0])
 
     def evaluate(frequencies_hz: list[float]) -> list[dict[str, Any]]:
         fw = series_kernel(work, frequencies_hz, preset["series_segment_size_um"])
@@ -177,12 +189,8 @@ def composed_evaluator(
         out = []
         for f, z_fw, point in zip(frequencies_hz, fw, shunts, strict=True):
             z_sub = interpolate(anchors, "substrate_impedance_ohm", f)
-            zs = R_DC_OHM + z_fw + z_sub
-            conductance = [
-                [a["shunt_admittance_s"][0] / a["frequency_hz"] ** 2, a["frequency_hz"]]
-                for a in conductance_anchors
-            ]
-            g = f**2 * _linear(conductance, f)
+            zs = r_dc + z_fw + z_sub
+            g = shunt_conductance(conductance_anchors, f)
             y = complex(g, point["shunt_admittance_s"][1])
             z = zs / (1.0 + zs * y / 2.0)
             out.append(
@@ -197,13 +205,6 @@ def composed_evaluator(
         return out
 
     return evaluate
-
-
-def _linear(table_: list[list[float]], frequency_hz: float) -> float:
-    for (low, f0), (high, f1) in zip(table_, table_[1:], strict=False):
-        if f0 <= frequency_hz <= f1:
-            return low + (high - low) * (frequency_hz - f0) / (f1 - f0)
-    raise ValueError(f"{frequency_hz} Hz is outside the anchor frequencies")
 
 
 def line_evaluator(
@@ -230,6 +231,7 @@ def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, 
     start = time.monotonic()
     preset = {**MOM_ANCHOR_RUNS, **MOM_RUNS}[name]
     digests = {}
+    inputs = physical_inputs(stack_of(preset))
     if name in MOM_ANCHOR_RUNS:
         if preset.get("shunt_only"):
             evaluate = shunt_evaluator(preset, work)
@@ -248,6 +250,10 @@ def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, 
                         f"{anchor} was solved by another klt_mom_native build;"
                         " run it again first"
                     )
+                if results["mom"][anchor].get("inputs") != physical_inputs("wafer"):
+                    raise ValueError(
+                        f"{anchor} was solved on another stackup; run it again first"
+                    )
             evaluate = composed_evaluator(
                 preset,
                 results["mom"][preset["substrate_from"]]["points"],
@@ -260,7 +266,11 @@ def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, 
             evaluate = line_evaluator(evaluate)
         points = sample(evaluate)
     print(f"[klt mom] {name}: {len(points)} samples, {time.monotonic() - start:.0f}s")
-    run = {"preset": preset, "solver_fingerprint": solver_fingerprint()}
+    run = {
+        "preset": preset,
+        "solver_fingerprint": solver_fingerprint(),
+        "inputs": inputs,
+    }
     if digests:
         run["anchors_sha256"] = digests
     return {**run, "points": points}

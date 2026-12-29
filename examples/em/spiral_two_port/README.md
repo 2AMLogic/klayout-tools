@@ -8,7 +8,7 @@ the [MoM validation guide](../../../docs/design/mom-validation.md#two-port-windi
 
 - The fixture is the two-turn square spiral of
   `tests/helpers/mom_winding_fixtures.py` (the PyPEEC cross-check's
-  benchmark: 2 x 2 um legs, 660 um of path, 5.8e7 S/m), drawn as boxes at
+  benchmark: 2 x 2 um legs, 660 um of path, 5.714e7 S/m), drawn as boxes at
   z = 3..5 um in a 5 um oxide over the `examples/em/substrate_eddy` wafer
   (750 um of `1e4 S/m` silicon with a ground plane at its back), with two
   terminal ports at 50 ohm. `klt mom` combines the spiral's series
@@ -68,7 +68,9 @@ uv run --extra dev --with gmsh==5.0.0 --with numpy --with scipy --with mkl \
 
 `--only <run>` re-runs one run and `--out` writes another file. A record
 holds `klt mom` runs of one solver build: saving a run from another build
-drops the rest, which then need re-running. `--work <dir>` keeps the geode-fem
+drops the rest, which then need re-running. Every run also records the stackup
+and winding footprint it was solved on, and one that differs from the
+fixture's, return ground included, is refused or dropped. `--work <dir>` keeps the geode-fem
 clone; the script refuses to stage inside `--geode-fem-dir`, or over a driver
 directory it did not create. On one CPU
 core a medium FEM mesh takes a few minutes and the finest about half an hour
@@ -81,5 +83,6 @@ presets one at a time.
 | `spiral_runs.py` | the presets of every run |
 | `spiral_mom.py` | the `klt mom` side, including the recomposed wafer model |
 | `spiral_summary.py` | sampling, Q peak and SRF extraction, error estimates |
+| `spiral_record.py` | which recorded runs may be combined |
 | `spiral_unmatched.py` | estimates of the conductors and cross-section one side lacks |
 | `fem_mesh.py`, `geode_driver/`, `fem_solve.py` | mesh, FEM assembly, sparse solve |

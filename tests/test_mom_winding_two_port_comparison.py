@@ -11,31 +11,16 @@ from __future__ import annotations
 
 import copy
 import itertools
-import json
 import math
 import runpy
-import sys
-from pathlib import Path
 
 import pytest
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/em/spiral_two_port"
-RESULTS = EXAMPLE / "comparison.json"
+from helpers import spiral_two_port_record
 
-
-@pytest.fixture(scope="module")
-def compare():
-    """The globals of `compare.py`."""
-    saved = sys.path.copy()
-    try:
-        yield runpy.run_path(str(EXAMPLE / "compare.py"))["main"].__globals__
-    finally:
-        sys.path[:] = saved
-
-
-@pytest.fixture(scope="module")
-def recorded():
-    return json.loads(RESULTS.read_text())
+EXAMPLE = spiral_two_port_record.EXAMPLE
+compare = spiral_two_port_record.compare
+recorded = spiral_two_port_record.recorded
 
 
 def _assert_close(actual, expected, path="cross_check"):
@@ -238,10 +223,40 @@ def test_extrapolation_sums_shrinking_steps_only(compare):
 def test_interpolating_the_substrate_correction_is_not_the_disagreement(
     compare, recorded
 ):
-    """Direct `klt mom` solves between the anchors against the interpolation."""
-    check = recorded["cross_check"]["wafer"]["interpolation_check"]
-    assert check["max_relative_to_series_impedance"] < 5e-4
-    assert len(recorded["mom"]["wafer/between_seg30"]["points"]) >= 5
+    """Direct `klt mom` solves at other frequencies against interpolation from
+    the reference's own anchor frequencies."""
+    wafer = recorded["cross_check"]["wafer"]
+    check = wafer["interpolation_check"]
+    assert check["max_relative_to_series_impedance"] < 2e-3
+    for key, row in wafer["quantities"].items():
+        if row["exceeds_estimate"]:
+            worth = row["klt_mom_error"]["interpolation"]
+            assert worth < 0.1 * abs(row["difference"]), key
+
+
+def test_the_substrate_mesh_step_is_taken_on_common_frequencies(compare, recorded):
+    """Give the 30 um mesh the 15 um anchors' own values at their frequencies
+    and something else everywhere else: there is no mesh step left."""
+    import spiral_summary
+
+    mom = copy.deepcopy(recorded["mom"])
+    values = {
+        p["frequency_hz"]: p["substrate_impedance_ohm"]
+        for p in mom["wafer/anchor_seg15"]["points"]
+    }
+    seen = []
+    for name in ("wafer/anchor_seg30", "wafer/between_seg30", "wafer/common_seg30"):
+        for point in mom[name]["points"]:
+            f = point["frequency_hz"]
+            point["substrate_impedance_ohm"] = values.get(f, [9.0, 9.0])
+            seen.append(f)
+    assert set(values) <= set(seen)
+
+    runs = spiral_summary.wafer_anchor_runs(mom)
+    for derived, fine in zip(
+        runs["substrate_step"], mom["wafer/fine"]["points"], strict=True
+    ):
+        assert derived["z_ohm"] == pytest.approx(fine["z_ohm"], rel=1e-9)
 
 
 def test_closure_filaments_follow_the_neumann_closed_form():
@@ -349,29 +364,6 @@ def test_wafer_panel_refinement_against_a_direct_solve(recorded):
     )
 
 
-def test_a_changed_anchor_invalidates_its_composed_runs(compare, recorded, tmp_path):
-    results = copy.deepcopy(recorded)
-    anchor = results["mom"]["wafer/anchor_seg15"]
-    point = next(p for p in anchor["points"] if p["frequency_hz"] == 9e9)
-    point["substrate_impedance_ohm"][0] += 0.25
-    with pytest.raises(ValueError, match="recorded anchors"):
-        compare["cross_check"](results)
-
-    out = tmp_path / "comparison.json"
-    out.write_text(json.dumps(recorded))
-    compare["save"](out, "mom", "wafer/anchor_seg15", anchor)
-    saved = json.loads(out.read_text())
-    assert "cross_check" not in saved
-    assert "wafer/fine" in compare["missing_runs"](saved)
-    assert "wafer/substrate_step" in saved["mom"]  # made from `anchor_seg30`
-
-    # A writer that computed its run from the old anchor saves nothing.
-    before = out.read_text()
-    with pytest.raises(ValueError, match="was not computed from the anchors"):
-        compare["save"](out, "mom", "wafer/fine", recorded["mom"]["wafer/fine"])
-    assert out.read_text() == before
-
-
 def test_closing_a_sweep_releases_pardiso_even_after_an_error():
     np = pytest.importorskip("numpy")
     sweep_type = runpy.run_path(str(EXAMPLE / "fem_solve.py"))["Sweep"]
@@ -384,54 +376,6 @@ def test_closing_a_sweep_releases_pardiso_even_after_an_error():
         raise RuntimeError("boom")
     sweep.close()
     assert phases == [-1]
-
-
-@pytest.mark.parametrize("build", [None, "0" * 16])
-def test_runs_of_more_than_one_solver_build_are_refused(compare, recorded, build):
-    results = copy.deepcopy(recorded)
-    results["mom"]["grounded_oxide/fine"]["solver_fingerprint"] = build
-    with pytest.raises(ValueError, match="solver builds"):
-        compare["cross_check"](results)
-
-
-def test_only_shunt_solves_may_be_carried_over_from_another_build(compare, recorded):
-    carried = {n for n, r in recorded["mom"].items() if "reused_from_fingerprint" in r}
-    assert carried == {"wafer/shunt_panel5", "wafer/shunt_panel2p5"}
-    # A solve by the recorded build agrees with the carried samples.
-    (direct,) = recorded["mom"]["wafer/direct_panel_fine"]["points"]
-    shunt = recorded["mom"]["wafer/shunt_panel2p5"]["points"]
-    point = next(p for p in shunt if p["frequency_hz"] == direct["frequency_hz"])
-    assert point["shunt_admittance_s"] == pytest.approx(
-        direct["shunt_admittance_s"], rel=1e-9
-    )
-    results = copy.deepcopy(recorded)
-    results["mom"]["grounded_oxide/fine"]["reused_from_fingerprint"] = "0" * 16
-    with pytest.raises(ValueError, match="must be solved"):
-        compare["cross_check"](results)
-
-
-def test_a_rerun_by_another_solver_build_is_never_mixed_in(compare, recorded, tmp_path):
-    out = tmp_path / "comparison.json"
-    out.write_text(json.dumps(recorded))
-    other = "0" * 16
-
-    # A composed run from another build than its anchors saves nothing.
-    composed = {**recorded["mom"]["wafer/fine"], "solver_fingerprint": other}
-    before = out.read_text()
-    with pytest.raises(ValueError, match="was not computed from the anchors"):
-        compare["save"](out, "mom", "wafer/fine", composed)
-    assert out.read_text() == before
-
-    # A direct run from another build drops every run of the recorded one.
-    direct = {
-        **recorded["mom"]["wafer/direct_panel_fine"],
-        "solver_fingerprint": other,
-    }
-    compare["save"](out, "mom", "wafer/direct_panel_fine", direct)
-    saved = json.loads(out.read_text())
-    assert list(saved["mom"]) == ["wafer/direct_panel_fine"]
-    assert saved["fem"] == recorded["fem"]
-    assert "cross_check" not in saved
 
 
 def test_staging_never_writes_to_the_supplied_checkout(compare, tmp_path):

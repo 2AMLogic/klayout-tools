@@ -10,7 +10,6 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 from helpers.mom_winding_fixtures import (
-    CONDUCTIVITY_S_PER_M,
     THICKNESS_UM,
     WIDTH_UM,
 )
@@ -36,8 +35,13 @@ Z0_OHM = 50.0
 #: The winding's centreline length, um.
 PATH_UM = 660.0
 
-#: Its DC resistance, ohm.
-R_DC_OHM = PATH_UM * 1e-6 / (CONDUCTIVITY_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12)
+
+def dc_resistance_ohm(winding: dict[str, Any]) -> float:
+    """The DC resistance of the path in `winding`, a stackup's conductor layer."""
+    thickness_um = winding["z1_um"] - winding["z0_um"]
+    area_m2 = WIDTH_UM * thickness_um * 1e-12
+    return PATH_UM * 1e-6 / (winding["conductivity_S_per_m"] * area_m2)
+
 
 #: Mesh steps shrinking more slowly than this are not extrapolated.
 MAX_RATIO = 0.8
@@ -151,6 +155,18 @@ MOM_ANCHOR_RUNS["wafer/between_seg30"] = {
     "frequencies_hz": BETWEEN_HZ,
 }
 
+# The 30 um mesh at the frequencies of the 15 um anchors that no other 30 um
+# run has, so the two substrate meshes are compared on the same frequencies.
+MOM_ANCHOR_RUNS["wafer/common_seg30"] = {
+    **MOM_ANCHOR_RUNS["wafer/anchor_seg30"],
+    "frequencies_hz": [
+        f for f in ANCHOR_FINE_HZ if f not in ANCHOR_HZ and f not in BETWEEN_HZ
+    ],
+}
+
+#: The direct solves of the 30 um mesh, which `cross_check` reads together.
+SEG30_RUNS = ("wafer/anchor_seg30", "wafer/between_seg30", "wafer/common_seg30")
+
 # A whole-model solve at the panel-refinement run's series and panel sizes.
 # This also refines the substrate mesh from the composed run's 15 um to 7.5 um.
 MOM_ANCHOR_RUNS["wafer/direct_panel_fine"] = {
@@ -168,7 +184,6 @@ MOM_RUNS: dict[str, dict[str, Any]] = {
     "wafer/preset_mesh": _composed(30.0, "wafer/anchor_seg30", 20.0),
     "wafer/fine": _composed(3.75, "wafer/anchor_seg15", 5.0),
     "wafer/segment_step": _composed(7.5, "wafer/anchor_seg15", 5.0),
-    "wafer/substrate_step": _composed(3.75, "wafer/anchor_seg30", 5.0),
     "wafer/panel_fine": _composed(7.5, "wafer/anchor_seg15", 2.5),
 }
 
@@ -180,6 +195,8 @@ for _stack in STACKS:
 
 #: How `cross_check` reads them: the reference is `fine` plus the panel change
 #: from `panel_base` to `panel_fine`; the error terms are the other steps.
+#: `substrate_step` and `dense_anchors` are not solved: `cross_check` derives
+#: them from the wafer's `fine` run (`wafer_anchor_runs`).
 MOM_ROLES = {
     "grounded_oxide": {
         "fine": "fine",
@@ -191,6 +208,7 @@ MOM_ROLES = {
         "fine": "fine",
         "segment_step": "segment_step",
         "substrate_step": "substrate_step",
+        "dense_anchors": "dense_anchors",
         "panel_base": "segment_step",
         "panel_fine": "panel_fine",
     },

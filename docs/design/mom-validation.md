@@ -1511,7 +1511,7 @@ samples; the Q peak is the largest interior sample of `port_q`.
 
 Fixture (`examples/em/spiral_two_port/`): the two-turn benchmark spiral of
 `tests/helpers/mom_winding_fixtures.py` (660 um of 2 x 2 um path,
-5.8e7 S/m), drawn as boxes at z = 3..5 um in a 5 um oxide (er = 3.9) over
+5.714e7 S/m), drawn as boxes at z = 3..5 um in a 5 um oxide (er = 3.9) over
 the `substrate_eddy` wafer (750 um, `1e4 S/m`, er = 11.9, ground plane at
 its back); terminal ports at 50 ohm. Both presets use 20 µm panels and the
 same 12 log-spaced frequencies from 1 to 100 GHz. `coarse` uses 60 µm cells
@@ -1579,7 +1579,7 @@ Two stacks are compared:
 | Reference planes | The winding's two end faces (FEM: a sheet from z = 0 up to each terminal) |
 | Driven port | Port 1 at (-30, -30) µm, the lexicographically smaller terminal. The FEM drives its 50 ohm lumped port sheet. |
 | Termination | Port 2 at (0, 0) µm grounded. In the FEM its sheet is a perfect conductor. |
-| Conductor loss | `5.8e7 S/m` DC resistance per length, no frequency dependence in the material (FEM: a surface resistance of 35 mohm/sq on the conductor walls, the same value for a uniform current) |
+| Conductor loss | `5.714e7 S/m` DC resistance per length, no frequency dependence in the material (FEM: a surface resistance of 35 mohm/sq on the conductor walls, the same value for a uniform current) |
 | Frequencies | One rule places both solvers' samples: 11 frequencies from 1 to 60 GHz, refined until the Q-peak neighbours are within 12 % and the SRF bracket within 2 % |
 | Extraction | One function: Q = Im Z / Re Z, its peak from a parabola in `ln f`; the SRF from `Im(1/Z)` across the first `Im Z` sign change |
 
@@ -1623,7 +1623,15 @@ The recorded `klt mom` samples include the substrate integration change of
 [#11969](https://github.com/2AMLogic/klayout-tools/pull/11969). Each run
 stores the source fingerprint of its `klt_mom_native` build. The replay
 refuses a record that mixes builds, and saving a run from another build drops
-the earlier ones. The two `shunt_only` runs are the exception: they were
+the earlier ones.
+
+Each run of either solver also records `inputs`: the stackup, with its
+materials and return ground, and the winding's footprint. The replay refuses a
+run whose inputs differ from the fixture's, and, because the FEM always grounds
+its box floor, a stackup that declares no ground plane there. The wafer
+recomposition takes `R_dc` from the same stackup's winding. The `inputs` of
+runs solved before they were recorded were written from the unchanged fixture,
+without re-solving. The two `shunt_only` runs are the exception: they were
 carried over from the build before that change, which only touches the
 substrate eddy correction a `shunt_only` solve never runs
 (`reused_from_fingerprint`). The new build's direct 2.5 µm solve gives the
@@ -1631,7 +1639,7 @@ same shunt admittance at 9 GHz, and no recomputed shunt value changed.
 
 The FEM samples predate the mesh generator reading its materials from the
 stackup. All 13 meshes were byte-identical before and after that change, so
-their `mesh_sha256` and `stack_inputs` were updated without re-solving.
+their `mesh_sha256` was updated without re-solving.
 
 **Results.** "Estimate" is the sum of the numerical error terms below, and it
 is the tolerance: a larger difference is a finding. The last two columns are
@@ -1645,8 +1653,8 @@ along the path as a transmission line shorted at port 2, without and with
 | Ground plane | Q-peak frequency, GHz | 32.95 | 30.26 | +2.69 (+8.2 %) | 1.47 | **yes** | 34.03 | 34.14 |
 | Ground plane | SRF, GHz | 57.88 | 53.01 | +4.86 (+8.4 %) | 0.284 | **yes** | 58.78 | 58.77 |
 | Ground plane | `Im Z / w` at 1 GHz, nH | 0.2585 | 0.2596 | -0.0011 (-0.4 %) | 0.00191 | no | 0.2597 | 0.2596 |
-| Wafer | Q peak | 5.498 | 5.655 | -0.157 (-2.9 %) | 0.0332 | **yes** | 5.821 | 5.263 |
-| Wafer | Q-peak frequency, GHz | 9.44 | 9.863 | -0.423 (-4.5 %) | 0.108 | **yes** | 10.58 | 11.67 |
+| Wafer | Q peak | 5.498 | 5.655 | -0.157 (-2.9 %) | 0.0338 | **yes** | 5.821 | 5.263 |
+| Wafer | Q-peak frequency, GHz | 9.44 | 9.863 | -0.423 (-4.5 %) | 0.0988 | **yes** | 10.58 | 11.67 |
 | Wafer | SRF, GHz | 40.35 | 37.06 | +3.3 (+8.2 %) | 0.385 | **yes** | 41.52 | 41.49 |
 | Wafer | `Im Z / w` at 1 GHz, nH | 0.6343 | 0.6046 | +0.0297 (+4.7 %) | 0.00221 | **yes** | 0.6045 | 0.6044 |
 
@@ -1655,29 +1663,37 @@ series their last two steps start when those shrink (the whole correction is
 the error; otherwise the finest value with its last step); the change from
 the 300 um to the 450 um box; and the sampling term. `klt mom`: the step in cell size (7.5 to 3.75 um), in
 panel size (5 to 2.5 um), for the wafer in the substrate correction's cell
-size (30 to 15 um), and the sampling term. The sampling term of a reference is
+size (30 to 15 um, both interpolated from the same 8 frequencies) and in what
+interpolating from those frequencies is worth, and the sampling term. The sampling term of a reference is
 its change when every run it combines is read from wider-spaced samples (the
 Q peak from the next samples out, the SRF by linear interpolation), so it
 passes through the extrapolation and the box or panel correction.
 
-| Stack | Quantity | FEM mesh | FEM box | FEM sampling | mom segment | mom panel | mom substrate | mom sampling |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ground plane | Q peak | 0.47 | 0.0062 | 0.013 | 0.0036 | 0.014 | — | 0.013 |
-| Ground plane | Q-peak frequency, GHz | 0.74 | 0.023 | 0.38 | 0.0079 | 0.033 | — | 0.28 |
-| Ground plane | SRF, GHz | 0.18 | 0.022 | 0.00036 | 0.015 | 0.066 | — | 0.0021 |
-| Ground plane | `Im Z / w` at 1 GHz, nH | 0.0017 | 4.3e-05 | 0 | 0.00016 | 4.9e-07 | — | 0 |
-| Wafer | Q peak | 0.023 | 0.0051 | 0.0014 | 0.0014 | 0.0012 | 0.00093 | 3.6e-06 |
-| Wafer | Q-peak frequency, GHz | 0.033 | 0.006 | 0.016 | 0.00041 | 0.0052 | 0.039 | 0.0083 |
-| Wafer | SRF, GHz | 0.31 | 0.015 | 0.00089 | 0.0055 | 0.049 | 1e-05 | 0.00041 |
-| Wafer | `Im Z / w` at 1 GHz, nH | 0.0018 | 0.00027 | 0 | 0.00016 | 5e-07 | 5.6e-10 | 0 |
+| Stack | Quantity | FEM mesh | FEM box | FEM sampling | mom segment | mom panel | mom substrate | mom interpolation | mom sampling |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ground plane | Q peak | 0.47 | 0.0062 | 0.013 | 0.0036 | 0.014 | — | — | 0.013 |
+| Ground plane | Q-peak frequency, GHz | 0.74 | 0.023 | 0.38 | 0.0079 | 0.033 | — | — | 0.28 |
+| Ground plane | SRF, GHz | 0.18 | 0.022 | 0.00036 | 0.015 | 0.066 | — | — | 0.0021 |
+| Ground plane | `Im Z / w` at 1 GHz, nH | 0.0017 | 4.3e-05 | 0 | 0.00016 | 4.9e-07 | — | — | 0 |
+| Wafer | Q peak | 0.023 | 0.0051 | 0.0014 | 0.0014 | 0.0012 | 1.2e-06 | 0.0016 | 3.6e-06 |
+| Wafer | Q-peak frequency, GHz | 0.033 | 0.006 | 0.016 | 0.00041 | 0.0052 | 1.1e-06 | 0.029 | 0.0083 |
+| Wafer | SRF, GHz | 0.31 | 0.015 | 0.00089 | 0.0055 | 0.049 | 1.2e-06 | 1.1e-05 | 0.00041 |
+| Wafer | `Im Z / w` at 1 GHz, nH | 0.0018 | 0.00027 | 0 | 0.00016 | 5e-07 | 5.6e-10 | 0 | 0 |
 
 Over the wafer the substrate correction costs most of a minute per
 frequency, so it is solved at 12 (30 um cells) or 8 (15 um) anchor
 frequencies and interpolated, and the model is recomposed from `klt mom`'s
 own reported parts at each sample. Each composed run records the digests of
-its anchors so that replay detects stale samples. Seven direct solves between
-the anchors differ from the interpolated substrate impedance by at most
-5.4e-5 of `|Zs|`.
+its anchors so that replay detects stale samples.
+
+The two substrate error terms are derived from the `fine` run in replay, with
+direct solves on the 30 um mesh at 21 frequencies, among them all 8 of the
+15 um anchors'. The mesh term (`substrate_step`) takes the correction from the
+30 um mesh interpolated from those 8, so only the mesh differs. The
+interpolation term (`dense_anchors`) adds the change from interpolating the
+substrate correction and the shunt conductance through all 21 instead. Against
+the 13 other solves, interpolation from the 8 differs by at most 9.4e-4 of
+`|Zs|` (at 2 GHz).
 
 The wafer shunt conductance comes from the full solve at the preset mesh and
 from `shunt_only` solves at 5 and 2.5 µm on the finer meshes. At 9 GHz those
@@ -1713,7 +1729,8 @@ panels) and "fine" is 3.75 um cells with 5 um panels.
 | Wafer | FEM `strap_wide` | 5.294 | 9.56 | 39.31 | 0.6036 |
 | Wafer | `klt mom` `preset_mesh` | 5.558 | 9.59 | 34.29 | 0.6024 |
 | Wafer | `klt mom` `segment_step` | 5.655 | 9.86 | 37.00 | 0.6047 |
-| Wafer | `klt mom` `substrate_step` | 5.655 | 9.90 | 37.01 | 0.6046 |
+| Wafer | `klt mom` `substrate_step` | 5.654 | 9.86 | 37.01 | 0.6046 |
+| Wafer | `klt mom` `dense_anchors` | 5.655 | 9.89 | 37.01 | 0.6046 |
 | Wafer | `klt mom` `fine` | 5.654 | 9.86 | 37.01 | 0.6046 |
 | Wafer | `klt mom` `panel_fine` | 5.656 | 9.86 | 37.05 | 0.6047 |
 

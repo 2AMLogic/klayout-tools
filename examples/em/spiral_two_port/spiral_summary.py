@@ -6,22 +6,20 @@ no solver is needed to replay the recorded results.
 from __future__ import annotations
 
 import cmath
-import hashlib
-import json
 import math
 from collections.abc import Callable
 from typing import Any
 
+from spiral_record import check_comparable
 from spiral_runs import (
-    FEM_RUNS,
-    GEODE_FEM_COMMIT,
+    ANCHOR_FINE_HZ,
     MAX_RATIO,
-    MOM_ANCHOR_RUNS,
     MOM_ROLES,
     MOM_RUNS,
     QUANTITIES,
-    R_DC_OHM,
+    SEG30_RUNS,
     STACKS,
+    dc_resistance_ohm,
 )
 from spiral_unmatched import closure_h, cross_section
 
@@ -170,14 +168,27 @@ def sample(evaluate: Callable[[list[float]], list[dict[str, Any]]]) -> list[dict
     raise ValueError("the sampling did not settle")
 
 
+def _seg30_points(mom: dict[str, Any]) -> tuple[list[dict], list[dict]]:
+    """The 30 um mesh's direct solves: all of them, and those at the
+    frequencies of the 15 um anchors the reference is interpolated from."""
+    every = sorted(
+        (point for name in SEG30_RUNS for point in mom[name]["points"]),
+        key=lambda p: p["frequency_hz"],
+    )
+    return every, [p for p in every if p["frequency_hz"] in ANCHOR_FINE_HZ]
+
+
 def interpolation_check(mom: dict[str, Any]) -> dict[str, Any]:
-    """How far the interpolated substrate correction of the recomposed wafer
-    model is from direct `klt mom` solves between the anchor frequencies, as
-    the largest difference relative to the series impedance."""
-    anchors = mom["wafer/anchor_seg30"]["points"]
+    """How far the substrate correction interpolated from the reference's
+    anchor frequencies is from direct `klt mom` solves at other frequencies,
+    both on the 30 um mesh, as the largest difference relative to the series
+    impedance."""
+    every, anchors = _seg30_points(mom)
     worst, at = 0.0, None
-    for point in mom["wafer/between_seg30"]["points"]:
+    for point in every:
         f = point["frequency_hz"]
+        if f in ANCHOR_FINE_HZ:
+            continue
         difference = abs(
             interpolate(anchors, "substrate_impedance_ohm", f)
             - complex(*point["substrate_impedance_ohm"])
@@ -185,6 +196,65 @@ def interpolation_check(mom: dict[str, Any]) -> dict[str, Any]:
         if difference > worst:
             worst, at = difference, f
     return {"max_relative_to_series_impedance": worst, "at_hz": at}
+
+
+def shunt_conductance(anchors: list[dict[str, Any]], frequency_hz: float) -> float:
+    """`G` at `frequency_hz`, from `G / f^2` interpolated linearly between
+    `anchors`. Never extrapolates."""
+    for low, high in zip(anchors, anchors[1:], strict=False):
+        f0, f1 = low["frequency_hz"], high["frequency_hz"]
+        if f0 <= frequency_hz <= f1:
+            g0 = low["shunt_admittance_s"][0] / f0**2
+            g1 = high["shunt_admittance_s"][0] / f1**2
+            return frequency_hz**2 * (g0 + (g1 - g0) * (frequency_hz - f0) / (f1 - f0))
+    raise ValueError(f"{frequency_hz} Hz is outside the anchor frequencies")
+
+
+def shifted(
+    points: list[dict[str, Any]],
+    series_ohm: Callable[[float], complex],
+    conductance_s: Callable[[float], float] = lambda f: 0.0,
+) -> list[dict[str, Any]]:
+    """A composed run's samples with `series_ohm(f)` added to `Zs` and
+    `conductance_s(f)` to `Y`."""
+    out = []
+    for point in points:
+        f = point["frequency_hz"]
+        zs = complex(*point["series_impedance_ohm"]) + series_ohm(f)
+        y = complex(*point["shunt_admittance_s"]) + conductance_s(f)
+        z = zs / (1.0 + zs * y / 2.0)
+        out.append({**point, "z_ohm": [z.real, z.imag]})
+    return out
+
+
+def wafer_anchor_runs(mom: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """The wafer's `fine` run with its anchors changed, two ways.
+
+    `substrate_step`: the substrate correction from the 30 um mesh in place of
+    the 15 um one, both interpolated from the same frequencies, so only the
+    mesh differs.
+
+    `dense_anchors`: what interpolating from those frequencies is worth,
+    measured on the 30 um mesh, whose direct solves are denser: the change in
+    the substrate correction and the shunt conductance from interpolating all
+    of them instead, added to the run."""
+    every, common = _seg30_points(mom)
+    fine = mom["wafer/fine"]["points"]
+    reference = mom[mom["wafer/fine"]["preset"]["substrate_from"]]["points"]
+
+    def substrate(anchors: list[dict[str, Any]], f: float) -> complex:
+        return interpolate(anchors, "substrate_impedance_ohm", f)
+
+    return {
+        "substrate_step": shifted(
+            fine, lambda f: substrate(common, f) - substrate(reference, f)
+        ),
+        "dense_anchors": shifted(
+            fine,
+            lambda f: substrate(every, f) - substrate(common, f),
+            lambda f: shunt_conductance(every, f) - shunt_conductance(common, f),
+        ),
+    }
 
 
 def interpolate(anchors: list[dict[str, Any]], key: str, frequency_hz: float):
@@ -224,79 +294,6 @@ def with_resistance(points: list[dict[str, Any]], extra_ohm: float) -> list[dict
         )
         out.append({**point, "z_ohm": [z.real, z.imag]})
     return out
-
-
-def anchor_digests(results: dict[str, Any], preset: dict[str, Any]) -> dict[str, str]:
-    """A digest of the samples of each anchor run a composed `preset` reads,
-    as `results` holds them now. A missing anchor has an empty digest."""
-    digests = {}
-    names = {preset.get("substrate_from"), preset.get("conductance_from")} - {None}
-    for name in sorted(names):
-        points = results.get("mom", {}).get(name, {}).get("points")
-        text = json.dumps(points, sort_keys=True).encode()
-        digests[name] = hashlib.sha256(text).hexdigest() if points else ""
-    return digests
-
-
-def stale_runs(results: dict[str, Any]) -> list[str]:
-    """The composed runs not computed from the anchor samples in `results`, or
-    not by the solver build that made them."""
-    out = []
-    mom = results.get("mom", {})
-    for name, run in mom.items():
-        digests = anchor_digests(results, run.get("preset", {}))
-        if digests and (
-            run.get("anchors_sha256") != digests
-            or "" in digests.values()
-            or any(
-                mom[a].get("solver_fingerprint") != run.get("solver_fingerprint")
-                for a in digests
-            )
-        ):
-            out.append(name)
-    return out
-
-
-def check_comparable(results: dict[str, Any]) -> None:
-    """Refuse runs of another preset, solver revision, driver, mesh source or
-    stackup, `klt mom` runs of more than one solver build, and composed runs
-    whose anchors have changed."""
-    for side, presets in (("fem", FEM_RUNS), ("mom", {**MOM_ANCHOR_RUNS, **MOM_RUNS})):
-        for name, run in results.get(side, {}).items():
-            if run.get("preset") != presets.get(name):
-                raise ValueError(f"{side} run {name!r} does not match its preset")
-    _check_fem_runs(results.get("fem", {}))
-    _check_mom_builds(results.get("mom", {}))
-    if stale := stale_runs(results):
-        raise ValueError(f"not computed from the recorded anchors: {sorted(stale)}")
-
-
-def _check_fem_runs(runs: dict[str, Any]) -> None:
-    # Imported here: `fem_mesh` imports `spiral_mom`, which imports this module.
-    from fem_mesh import stack_inputs
-
-    for name, run in runs.items():
-        if run.get("port1_um") != [-30.0, -30.0]:
-            raise ValueError(f"FEM run {name!r} must drive port 1 at (-30, -30) um")
-        if run.get("stack_inputs") != stack_inputs(run["preset"]["stack"]):
-            raise ValueError(f"FEM run {name!r} was solved on another stackup")
-    sources = {
-        (run.get("geode_fem_commit"), run.get("driver_sha256"), run.get("mesh_sha256"))
-        for run in runs.values()
-    }
-    if len(sources) > 1 or (sources and next(iter(sources))[0] != GEODE_FEM_COMMIT):
-        raise ValueError("FEM runs have mixed or unexpected solver or driver sources")
-
-
-def _check_mom_builds(runs: dict[str, Any]) -> None:
-    for name, run in runs.items():
-        # Samples carried over from another build are accepted only where no
-        # full-wave solve ran.
-        if "reused_from_fingerprint" in run and not run["preset"].get("shunt_only"):
-            raise ValueError(f"klt mom run {name!r} must be solved, not carried over")
-    builds = {run.get("solver_fingerprint") for run in runs.values()}
-    if len(builds) > 1 or None in builds:
-        raise ValueError("klt mom runs have mixed or unrecorded solver builds")
 
 
 def extrapolate(levels: list[float]) -> tuple[float, float, float | None]:
@@ -354,6 +351,9 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
             for n, r in results["mom"].items()
             if n.startswith(stack + "/") and n in MOM_RUNS
         }
+        if stack == "wafer":
+            derived = wafer_anchor_runs(results["mom"])
+            mom.update({name: summarize(points) for name, points in derived.items()})
         roles = {role: mom[name] for role, name in MOM_ROLES[stack].items()}
         rows = {}
         for key in QUANTITIES:
@@ -372,10 +372,12 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
                 "panel": abs(panel),
                 "sampling": abs(_mom_reference(coarse_mom, key) - mom_ref),
             }
-            if "substrate_step" in roles:
-                mom_terms["substrate"] = abs(
-                    roles["fine"][key] - roles["substrate_step"][key]
-                )
+            for term, role in (
+                ("substrate", "substrate_step"),
+                ("interpolation", "dense_anchors"),
+            ):
+                if role in roles:
+                    mom_terms[term] = abs(roles["fine"][key] - roles[role][key])
             estimate = sum(fem_terms.values()) + sum(mom_terms.values())
             difference = fem_ref - mom_ref
             rows[key] = {
@@ -390,10 +392,13 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
                 "exceeds_estimate": abs(difference) > estimate,
             }
         section = cross_section(stack)
+        from spiral_mom import physical_inputs
+
+        r_dc = dc_resistance_ohm(physical_inputs(stack)["stackup"][0])
         lossy = summarize(
             with_resistance(
                 results["mom"][f"{stack}/line"]["points"],
-                (section["loss_factor"] - 1.0) * R_DC_OHM,
+                (section["loss_factor"] - 1.0) * r_dc,
             )
         )
         out[stack] = {

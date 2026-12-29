@@ -1,6 +1,6 @@
 {
  "mom": {
-  "grounded_oxide/fine": {"preset": {"stack": "grounded_oxide", "segment_size_um": 3.75, "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "grounded_oxide/fine": {"preset": {"stack": "grounded_oxide", "segment_size_um": 3.75, "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8895919763903186, 1.6313814715409807], "series_impedance_ohm": [2.8875468164296034, 1.6326136542002487], "shunt_admittance_s": [-0.0, 0.0004338353255822772], "substrate_impedance_ohm": [-0.0, -2.180756709119103]},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.895881475623784, 3.2662471780435944], "series_impedance_ohm": [2.887687336145973, 3.265248182230434], "shunt_admittance_s": [-0.0, 0.0008676706511645544], "substrate_impedance_ohm": [-0.0, -4.361513418238206]},
    {"frequency_hz": 4000000000.0, "z_ohm": [2.921244587388011, 6.560517507310226], "series_impedance_ohm": [2.8882504714089925, 6.530663350472739], "shunt_admittance_s": [-0.0, 0.0017353413023291089], "substrate_impedance_ohm": [-0.0, -8.723026836476413]},
@@ -21,7 +21,7 @@
    {"frequency_hz": 56143941158.198784, "z_ohm": [184.82539006545224, -689.3209432560977], "series_impedance_ohm": [3.0931956424880434, 92.27328473005998], "shunt_admittance_s": [-0.0, 0.024357224991839385], "substrate_impedance_ohm": [-0.0, -122.43627635713018]},
    {"frequency_hz": 60000000000.0, "z_ohm": [37.88171176344706, -341.3559763054358], "series_impedance_ohm": [3.13182368358274, 98.70309062000211], "shunt_admittance_s": [-0.0, 0.026030119534936634], "substrate_impedance_ohm": [-0.0, -130.8454025471462]}
   ]},
-  "grounded_oxide/line": {"preset": {"stack": "grounded_oxide", "segment_size_um": 3.75, "panel_size_um": 5.0, "line": true}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "grounded_oxide/line": {"preset": {"stack": "grounded_oxide", "segment_size_um": 3.75, "panel_size_um": 5.0, "line": true}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.888910262849297, 1.631792428136091], "series_impedance_ohm": [2.8875468164296034, 1.6326136542002487], "shunt_admittance_s": [-0.0, 0.0004338353255822772], "substrate_impedance_ohm": [-0.0, -2.180756709119103]},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.89314838051887, 3.2659153623938106], "series_impedance_ohm": [2.887687336145973, 3.265248182230434], "shunt_admittance_s": [-0.0, 0.0008676706511645544], "substrate_impedance_ohm": [-0.0, -4.361513418238206]},
    {"frequency_hz": 4000000000.0, "z_ohm": [2.910211471796718, 6.550554607971258], "series_impedance_ohm": [2.8882504714089925, 6.530663350472739], "shunt_admittance_s": [-0.0, 0.0017353413023291089], "substrate_impedance_ohm": [-0.0, -8.723026836476413]},
@@ -42,7 +42,7 @@
    {"frequency_hz": 59011840745.03017, "z_ohm": [2304.6051779296067, -557.5316658623976], "series_impedance_ohm": [3.121454612859518, 97.05368838384311], "shunt_admittance_s": [-0.0, 0.025601421142829657], "substrate_impedance_ohm": [-0.0, -128.6904676221926]},
    {"frequency_hz": 60000000000.0, "z_ohm": [908.748563322728, -1191.2965264947195], "series_impedance_ohm": [3.13182368358274, 98.70309062000211], "shunt_admittance_s": [-0.0, 0.026030119534936634], "substrate_impedance_ohm": [-0.0, -130.8454025471462]}
   ]},
-  "grounded_oxide/panel_fine": {"preset": {"stack": "grounded_oxide", "segment_size_um": 7.5, "panel_size_um": 2.5}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "grounded_oxide/panel_fine": {"preset": {"stack": "grounded_oxide", "segment_size_um": 7.5, "panel_size_um": 2.5}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8895880948360895, 1.632374938192524], "series_impedance_ohm": [2.8875468164296976, 1.6336033333813473], "shunt_admittance_s": [-0.0, 0.000432749300340335], "substrate_impedance_ohm": [-0.0, -2.1807558443942052]},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.8958658988975845, 3.268229607312255], "series_impedance_ohm": [2.887687336147477, 3.2672274922066338], "shunt_admittance_s": [-0.0, 0.00086549860068067], "substrate_impedance_ohm": [-0.0, -4.3615116887884104]},
    {"frequency_hz": 4000000000.0, "z_ohm": [2.921181463558385, 6.564445856606086], "series_impedance_ohm": [2.888250471433079, 6.534621583342535], "shunt_admittance_s": [-0.0, 0.00173099720136134], "substrate_impedance_ohm": [-0.0, -8.723023377576821]},
@@ -63,7 +63,7 @@
    {"frequency_hz": 56143941158.198784, "z_ohm": [190.94029457584318, -700.2379572414244], "series_impedance_ohm": [3.093196796781, 92.32742520107134], "shunt_admittance_s": [-0.0, 0.02429625125455946], "substrate_impedance_ohm": [-0.0, -122.43622780806639]},
    {"frequency_hz": 60000000000.0, "z_ohm": [38.537511301325615, -344.4646105984782], "series_impedance_ohm": [3.131825229909988, 98.76073372375669], "shunt_admittance_s": [-0.0, 0.0259649580204201], "substrate_impedance_ohm": [-0.0, -130.8453506636523]}
   ]},
-  "grounded_oxide/preset_mesh": {"preset": {"stack": "grounded_oxide", "segment_size_um": 30.0, "panel_size_um": 20.0}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "grounded_oxide/preset_mesh": {"preset": {"stack": "grounded_oxide", "segment_size_um": 30.0, "panel_size_um": 20.0}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8899005108288986, 1.617184432588211], "series_impedance_ohm": [2.887546816428401, 1.6186265347514124], "shunt_admittance_s": [-0.0, 0.000503605946142031], "substrate_impedance_ohm": [-0.0, -2.1807568365289747]},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.89711991739307, 3.2383399642684196], "series_impedance_ohm": [2.8876873361267412, 3.237273620957539], "shunt_admittance_s": [-0.0, 0.001007211892284062], "substrate_impedance_ohm": [-0.0, -4.361513673057949]},
    {"frequency_hz": 4000000000.0, "z_ohm": [2.926268023368844, 6.50864441704218], "series_impedance_ohm": [2.88825047110169, 6.474711648998381], "shunt_admittance_s": [-0.0, 0.002014423784568124], "substrate_impedance_ohm": [-0.0, -8.723027346115899]},
@@ -84,7 +84,7 @@
    {"frequency_hz": 52535702146.25479, "z_ohm": [161.82896679978745, -600.8471995135466], "series_impedance_ohm": [3.061282778436483, 85.52963397390634], "shunt_admittance_s": [-0.0, 0.026457291985600574], "substrate_impedance_ohm": [-0.0, -114.5675916172951]},
    {"frequency_hz": 60000000000.0, "z_ohm": [13.553107589433997, -203.21287412551237], "series_impedance_ohm": [3.1318142562367783, 97.85233753177599], "shunt_admittance_s": [-0.0, 0.030216356768521857], "substrate_impedance_ohm": [-0.0, -130.8454101917385]}
   ]},
-  "grounded_oxide/segment_step": {"preset": {"stack": "grounded_oxide", "segment_size_um": 7.5, "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "grounded_oxide/segment_step": {"preset": {"stack": "grounded_oxide", "segment_size_um": 7.5, "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.889593217498679, 1.6323718511162182], "series_impedance_ohm": [2.8875468164296976, 1.6336033333813473], "shunt_admittance_s": [-0.0, 0.0004338353255822772], "substrate_impedance_ohm": [-0.0, -2.1807558443942052]},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.895886456034529, 3.2682320999943997], "series_impedance_ohm": [2.887687336147477, 3.2672274922066338], "shunt_admittance_s": [-0.0, 0.0008676706511645544], "substrate_impedance_ohm": [-0.0, -4.3615116887884104]},
    {"frequency_hz": 4000000000.0, "z_ohm": [2.921264767431323, 6.564520920276486], "series_impedance_ohm": [2.888250471433079, 6.534621583342535], "shunt_admittance_s": [-0.0, 0.0017353413023291089], "substrate_impedance_ohm": [-0.0, -8.723023377576821]},
@@ -105,7 +105,7 @@
    {"frequency_hz": 56143941158.198784, "z_ohm": [183.03575790086785, -686.6449014580893], "series_impedance_ohm": [3.093196796781, 92.32742520107134], "shunt_admittance_s": [-0.0, 0.024357224991839385], "substrate_impedance_ohm": [-0.0, -122.43622780806639]},
    {"frequency_hz": 60000000000.0, "z_ohm": [37.686793514427336, -340.68841137433134], "series_impedance_ohm": [3.131825229909988, 98.76073372375669], "shunt_admittance_s": [-0.0, 0.026030119534936634], "substrate_impedance_ohm": [-0.0, -130.8453506636523]}
   ]},
-  "wafer/anchor_seg15": {"preset": {"segment_size_um": 15.0, "panel_size_um": 20.0, "frequencies_hz": [1000000000.0, 4000000000.0, 9000000000.0, 17000000000.0, 27000000000.0, 37000000000.0, 52000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "wafer/anchor_seg15": {"preset": {"segment_size_um": 15.0, "panel_size_um": 20.0, "frequencies_hz": [1000000000.0, 4000000000.0, 9000000000.0, 17000000000.0, 27000000000.0, 37000000000.0, 52000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9503215011325636, 3.804968409716015], "series_impedance_ohm": [2.9446743204039363, 3.8035128335197266], "shunt_admittance_s": [8.745282397351932e-08, 0.0005036059232084738], "substrate_impedance_ohm": [0.057127503973863215, -0.01593221345387181]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.6713676101254915, 15.199176151386455], "series_impedance_ohm": [3.561293420106363, 14.98304940358825], "shunt_admittance_s": [1.39924372347797e-06, 0.002014422316821975], "substrate_impedance_ohm": [0.673042948576939, -0.2949377584971098]},
    {"frequency_hz": 9000000000.0, "z_ohm": [6.345595968420623, 35.389911778692934], "series_impedance_ohm": [5.433620935359802, 32.8359816577229], "shunt_admittance_s": [7.083639654682101e-06, 0.004532436796807174], "substrate_impedance_ohm": [2.542290773325006, -1.5415071558461015]},
@@ -115,7 +115,7 @@
    {"frequency_hz": 52000000000.0, "z_ohm": [22.90875366979423, -135.3402848120141], "series_impedance_ohm": [30.38597711550466, 163.58446974137513], "shunt_admittance_s": [0.0002364284650654445, 0.02618428515771918], "substrate_impedance_ohm": [27.329094137685065, -35.50911658018443]},
    {"frequency_hz": 75000000000.0, "z_ohm": [5.0162680840452625, -68.06279584802766], "series_impedance_ohm": [43.97008589835963, 225.76864503813476], "shunt_admittance_s": [0.0004917318625348002, 0.03776077461070613], "substrate_impedance_ohm": [40.6345342526316, -62.129673397670224]}
   ]},
-  "wafer/anchor_seg30": {"preset": {"segment_size_um": 30.0, "panel_size_um": 20.0, "frequencies_hz": [1000000000.0, 2000000000.0, 4000000000.0, 7000000000.0, 11000000000.0, 17000000000.0, 24000000000.0, 31000000000.0, 37000000000.0, 44000000000.0, 54000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "wafer/anchor_seg30": {"preset": {"segment_size_um": 30.0, "panel_size_um": 20.0, "frequencies_hz": [1000000000.0, 2000000000.0, 4000000000.0, 7000000000.0, 11000000000.0, 17000000000.0, 24000000000.0, 31000000000.0, 37000000000.0, 44000000000.0, 54000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9502916357875724, 3.784868394729947], "series_impedance_ohm": [2.9446742977153493, 3.783451161292635], "shunt_admittance_s": [8.745282397351932e-08, 0.0005036059232084738], "substrate_impedance_ohm": [0.05712748128694845, -0.015932209987751998]},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.111799965794508, 7.554045908337504], "series_impedance_ohm": [3.0882424095379397, 7.530246706239107], "shunt_admittance_s": [3.4981122211535294e-07, 0.0010072117088156397], "substrate_impedance_ohm": [0.20055507341119855, -0.06854058777638088]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.6707630874114283, 15.116460619943565], "series_impedance_ohm": [3.5612931331504694, 14.902801365976751], "shunt_admittance_s": [1.39924372347797e-06, 0.002014422316821975], "substrate_impedance_ohm": [0.6730426620487793, -0.29493762913752875]},
@@ -129,7 +129,7 @@
    {"frequency_hz": 54000000000.0, "z_ohm": [19.162552880803602, -124.48172165581121], "series_impedance_ohm": [31.585733224924674, 168.02990606022274], "shunt_admittance_s": [0.00025496129827892787, 0.027191110606567984], "substrate_impedance_ohm": [28.51197255599499, -37.673068924759995]},
    {"frequency_hz": 75000000000.0, "z_ohm": [5.084700081587398, -68.1785395836139], "series_impedance_ohm": [43.97005037149251, 224.25391579425275], "shunt_admittance_s": [0.0004917318625348002, 0.03776077461070613], "substrate_impedance_ohm": [40.63453445129329, -62.12965712085257]}
   ]},
-  "wafer/between_seg30": {"preset": {"segment_size_um": 30.0, "panel_size_um": 20.0, "frequencies_hz": [3000000000.0, 8110000000.0, 14000000000.0, 27000000000.0, 34000000000.0, 40000000000.0, 64000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "wafer/between_seg30": {"preset": {"segment_size_um": 30.0, "panel_size_um": 20.0, "frequencies_hz": [3000000000.0, 8110000000.0, 14000000000.0, 27000000000.0, 34000000000.0, 40000000000.0, 64000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 3000000000.0, "z_ohm": [3.354636041746933, 11.32460430061569], "series_impedance_ohm": [3.29790217105035, 11.23686308288905], "shunt_admittance_s": [7.87074973508307e-07, 0.0015108172192203886], "substrate_impedance_ohm": [0.40998040071785125, -0.16136923601189304]},
    {"frequency_hz": 8110000000.0, "z_ohm": [5.719813717278375, 31.397225585897672], "series_impedance_ohm": [5.0482532106760445, 29.56173105284536], "shunt_admittance_s": [5.751930170935021e-06, 0.0040842319902379895], "substrate_impedance_ohm": [2.157648999459586, -1.2530671687741115]},
    {"frequency_hz": 14000000000.0, "z_ohm": [11.56774478977711, 59.66569267777889], "series_impedance_ohm": [7.867086742826148, 49.5693207959053], "shunt_admittance_s": [1.714052330349317e-05, 0.007050420317152317], "substrate_impedance_ohm": [4.970186496442716, -3.6313939986339636]},
@@ -138,10 +138,14 @@
    {"frequency_hz": 40000000000.0, "z_ohm": [166.12671259811313, -299.14466456985537], "series_impedance_ohm": [23.13047611531411, 128.89034212091934], "shunt_admittance_s": [0.00013990912482702103, 0.020142770259575126], "substrate_impedance_ohm": [20.153079673429353, -23.3034261309195]},
    {"frequency_hz": 64000000000.0, "z_ohm": [8.965058252094295, -88.6215467855647], "series_impedance_ohm": [37.53229771030931, 195.0959920760802], "shunt_admittance_s": [0.0003581058710536634, 0.03222477035302968], "substrate_impedance_ohm": [34.35498508647737, -48.95546404100128]}
   ]},
-  "wafer/direct_panel_fine": {"preset": {"segment_size_um": 7.5, "panel_size_um": 2.5, "frequencies_hz": [9000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "points": [
+  "wafer/common_seg30": {"preset": {"segment_size_um": 30.0, "panel_size_um": 20.0, "frequencies_hz": [9000000000.0, 52000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
+   {"frequency_hz": 9000000000.0, "z_ohm": [6.339940000384101, 35.17935411009997], "series_impedance_ohm": [5.433619962127, 32.6554098250941], "shunt_admittance_s": [7.083639654682101e-06, 0.004532436796807174], "substrate_impedance_ohm": [2.542289811013156, -1.5415063403164095]},
+   {"frequency_hz": 52000000000.0, "z_ohm": [23.37615832069485, -135.88794604160077], "series_impedance_ohm": [30.38596573937624, 162.53787224694952], "shunt_admittance_s": [0.0002364284650654445, 0.02618428515771918], "substrate_impedance_ohm": [27.329093074563108, -35.50910472967858]}
+  ]},
+  "wafer/direct_panel_fine": {"preset": {"segment_size_um": 7.5, "panel_size_um": 2.5, "frequencies_hz": [9000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 9000000000.0, "z_ohm": [6.2024576972790655, 34.95564502016157], "series_impedance_ohm": [5.433620396655623, 32.79022478540663], "shunt_admittance_s": [5.227138379452845e-06, 0.003894732522397214], "substrate_impedance_ohm": [2.542290237102102, -1.5415065119554108]}
   ]},
-  "wafer/fine": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 3.75, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "points": [
+  "wafer/fine": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 3.75, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9495305430299203, 3.7986824998766884], "series_impedance_ohm": [2.9446743204034664, 3.79743814986548], "shunt_admittance_s": [6.485320249905193e-08, 0.0004338353255822772], "substrate_impedance_ohm": [0.057127503973863215, -0.01593221345387181]},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.1010105746987966, 7.577388246878987], "series_impedance_ohm": [3.080710810806893, 7.556697456505744], "shunt_admittance_s": [2.594127364771776e-07, 0.0008676706511645544], "substrate_impedance_ohm": [0.19302347466091996, -0.0700641439628966]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.655647109734937, 15.143957538025319], "series_impedance_ohm": [3.5612934199859314, 14.958752428452042], "shunt_admittance_s": [1.0376503577564689e-06, 0.0017353413023291089], "substrate_impedance_ohm": [0.673042948576939, -0.2949377584971098]},
@@ -162,7 +166,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [98.02358352578247, -259.35872961713426], "series_impedance_ohm": [26.766479209165233, 146.52306998692342], "shunt_admittance_s": [0.0001372125072883083, 0.019956424976784754], "substrate_impedance_ohm": [23.753702027000447, -29.22911749637058]},
    {"frequency_hz": 60000000000.0, "z_ohm": [17.81280345373073, -125.62559531198143], "series_impedance_ohm": [35.169038507090484, 185.19411901429194], "shunt_admittance_s": [0.00023342232517359243, 0.026030119534936634], "substrate_impedance_ohm": [32.037214823507746, -44.354374152856366]}
   ]},
-  "wafer/line": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 3.75, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 5.0, "line": true}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "points": [
+  "wafer/line": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 3.75, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 5.0, "line": true}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9479111625890324, 3.7982679940421544], "series_impedance_ohm": [2.9446743204034664, 3.79743814986548], "shunt_admittance_s": [6.485320249905193e-08, 0.0004338353255822772], "substrate_impedance_ohm": [0.057127503973863215, -0.01593221345387181]},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.094231387625731, 7.570485893026246], "series_impedance_ohm": [3.080710810806893, 7.556697456505744], "shunt_admittance_s": [2.594127364771776e-07, 0.0008676706511645544], "substrate_impedance_ohm": [0.19302347466091996, -0.0700641439628966]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.6239530478485014, 15.081938775494523], "series_impedance_ohm": [3.5612934199859314, 14.958752428452042], "shunt_admittance_s": [1.0376503577564689e-06, 0.0017353413023291089], "substrate_impedance_ohm": [0.673042948576939, -0.2949377584971098]},
@@ -183,7 +187,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [275.6493827768569, -286.97815489604704], "series_impedance_ohm": [26.766479209165233, 146.52306998692342], "shunt_admittance_s": [0.0001372125072883083, 0.019956424976784754], "substrate_impedance_ohm": [23.753702027000447, -29.22911749637058]},
    {"frequency_hz": 60000000000.0, "z_ohm": [38.61491887019099, -105.72875503548302], "series_impedance_ohm": [35.169038507090484, 185.19411901429194], "shunt_admittance_s": [0.00023342232517359243, 0.026030119534936634], "substrate_impedance_ohm": [32.037214823507746, -44.354374152856366]}
   ]},
-  "wafer/panel_fine": {"preset": {"conductance_from": "wafer/shunt_panel2p5", "stack": "wafer", "series_segment_size_um": 7.5, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 2.5}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel2p5": "d0056c67738e4584c72b624c2dc36672972846ae023aa66d16ffc463fa5b6652"}, "points": [
+  "wafer/panel_fine": {"preset": {"conductance_from": "wafer/shunt_panel2p5", "stack": "wafer", "series_segment_size_um": 7.5, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 2.5}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel2p5": "d0056c67738e4584c72b624c2dc36672972846ae023aa66d16ffc463fa5b6652"}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.949519637362083, 3.799669832083437], "series_impedance_ohm": [2.9446743204035606, 3.798426964321681], "shunt_admittance_s": [6.453286431352642e-08, 0.000432749300340335], "substrate_impedance_ohm": [0.057127503973863215, -0.01593221345387181]},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.100964835652988, 7.579326932304573], "series_impedance_ohm": [3.080710810808397, 7.558675037032148], "shunt_admittance_s": [2.581313843219152e-07, 0.00086549860068067], "substrate_impedance_ohm": [0.19302347466091996, -0.0700641439628966]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.6554314888681034, 15.14754780548893], "series_impedance_ohm": [3.561293420010018, 14.962707202422246], "shunt_admittance_s": [1.0325249538301364e-06, 0.00173099720136134], "substrate_impedance_ohm": [0.673042948576939, -0.2949377584971098]},
@@ -204,7 +208,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [99.14687005425795, -260.7499836040186], "series_impedance_ohm": [26.766479696721728, 146.5677718731165], "shunt_admittance_s": [0.00013653480660292053, 0.019906467815655412], "substrate_impedance_ohm": [23.753702027000447, -29.22911749637058]},
    {"frequency_hz": 60000000000.0, "z_ohm": [17.934449623083296, -126.1132289766358], "series_impedance_ohm": [35.16904005341773, 185.25171023455263], "shunt_admittance_s": [0.0002322695008778926, 0.0259649580204201], "substrate_impedance_ohm": [32.037214823507746, -44.354374152856366]}
   ]},
-  "wafer/preset_mesh": {"preset": {"conductance_from": "wafer/anchor_seg30", "stack": "wafer", "series_segment_size_um": 30.0, "substrate_from": "wafer/anchor_seg30", "panel_size_um": 20.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg30": "92e3016c683de9d7cedd8d33d8fe03525e0872e96fb8d2aef22199b93593e5fd"}, "points": [
+  "wafer/preset_mesh": {"preset": {"conductance_from": "wafer/anchor_seg30", "stack": "wafer", "series_segment_size_um": 30.0, "substrate_from": "wafer/anchor_seg30", "panel_size_um": 20.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg30": "92e3016c683de9d7cedd8d33d8fe03525e0872e96fb8d2aef22199b93593e5fd"}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9502916360436595, 3.7848683947944015], "series_impedance_ohm": [2.9446742977153493, 3.783451161292635], "shunt_admittance_s": [8.745282397351932e-08, 0.000503605946142031], "substrate_impedance_ohm": [0.05712748128694845, -0.015932209987751998]},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.111799970107241, 7.5540459126838995], "series_impedance_ohm": [3.0882424095379397, 7.530246706239107], "shunt_admittance_s": [3.4981122211535294e-07, 0.001007211892284062], "substrate_impedance_ohm": [0.20055507341119855, -0.06854058777638088]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.6707631688551157, 15.116460777750406], "series_impedance_ohm": [3.5612931331504694, 14.902801365976751], "shunt_admittance_s": [1.39924372347797e-06, 0.002014423784568124], "substrate_impedance_ohm": [0.6730426620487793, -0.29493762913752875]},
@@ -225,7 +229,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [49.926821819251096, -188.77200625661658], "series_impedance_ohm": [26.768237002560877, 145.8749821322024], "shunt_admittance_s": [0.00018502304637188258, 0.023165873522533426], "substrate_impedance_ohm": [23.755463952482458, -29.22859665667361]},
    {"frequency_hz": 60000000000.0, "z_ohm": [11.69536287904319, -99.90728841325128], "series_impedance_ohm": [35.16575113323104, 184.34257971895912], "shunt_admittance_s": [0.0003147502798008325, 0.030216356768521857], "substrate_impedance_ohm": [32.03393687699426, -44.35516800455536]}
   ]},
-  "wafer/segment_step": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 7.5, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "points": [
+  "wafer/segment_step": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 7.5, "substrate_from": "wafer/anchor_seg15", "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg15": "ce8c4dccbe1e70eefe09a93d69bd2c173046ea9079699bde8da262d958c16ae0", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9495318096141454, 3.799672944191512], "series_impedance_ohm": [2.9446743204035606, 3.798426964321681], "shunt_admittance_s": [6.485320249905193e-08, 0.0004338353255822772], "substrate_impedance_ohm": [0.057127503973863215, -0.01593221345387181]},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.101015917086163, 7.579378847263165], "series_impedance_ohm": [3.080710810808397, 7.558675037032148], "shunt_admittance_s": [2.594127364771776e-07, 0.0008676706511645544], "substrate_impedance_ohm": [0.19302347466091996, -0.0700641439628966]},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.6556725907518417, 15.148016884951828], "series_impedance_ohm": [3.561293420010018, 14.962707202422246], "shunt_admittance_s": [1.0376503577564689e-06, 0.0017353413023291089], "substrate_impedance_ohm": [0.673042948576939, -0.2949377584971098]},
@@ -246,7 +250,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [97.88680298519569, -259.28627107018315], "series_impedance_ohm": [26.766479696721728, 146.5677718731165], "shunt_admittance_s": [0.0001372125072883083, 0.019956424976784754], "substrate_impedance_ohm": [23.753702027000447, -29.22911749637058]},
    {"frequency_hz": 60000000000.0, "z_ohm": [17.796878087421895, -125.6049421540991], "series_impedance_ohm": [35.16904005341773, 185.25171023455263], "shunt_admittance_s": [0.00023342232517359243, 0.026030119534936634], "substrate_impedance_ohm": [32.037214823507746, -44.354374152856366]}
   ]},
-  "wafer/shunt_panel2p5": {"preset": {"segment_size_um": 60.0, "panel_size_um": 2.5, "shunt_only": true, "frequencies_hz": [1000000000.0, 4000000000.0, 9000000000.0, 17000000000.0, 27000000000.0, 37000000000.0, 52000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "reused_from_fingerprint": "37dcb9a147393d60", "points": [
+  "wafer/shunt_panel2p5": {"preset": {"segment_size_um": 60.0, "panel_size_um": 2.5, "shunt_only": true, "frequencies_hz": [1000000000.0, 4000000000.0, 9000000000.0, 17000000000.0, 27000000000.0, 37000000000.0, 52000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "reused_from_fingerprint": "37dcb9a147393d60", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "shunt_admittance_s": [6.453286431352642e-08, 0.00043274928500327474]},
    {"frequency_hz": 4000000000.0, "shunt_admittance_s": [1.0325249538301364e-06, 0.0017309962197903628]},
    {"frequency_hz": 9000000000.0, "shunt_admittance_s": [5.227138379452845e-06, 0.003894732522397214]},
@@ -256,7 +260,7 @@
    {"frequency_hz": 52000000000.0, "shunt_admittance_s": [0.0001744702163726036, 0.022500807433979638]},
    {"frequency_hz": 75000000000.0, "shunt_admittance_s": [0.0003628820377852619, 0.032449729260454245]}
   ]},
-  "wafer/shunt_panel5": {"preset": {"segment_size_um": 60.0, "panel_size_um": 5.0, "shunt_only": true, "frequencies_hz": [1000000000.0, 4000000000.0, 9000000000.0, 17000000000.0, 27000000000.0, 37000000000.0, 52000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "reused_from_fingerprint": "37dcb9a147393d60", "points": [
+  "wafer/shunt_panel5": {"preset": {"segment_size_um": 60.0, "panel_size_um": 5.0, "shunt_only": true, "frequencies_hz": [1000000000.0, 4000000000.0, 9000000000.0, 17000000000.0, 27000000000.0, 37000000000.0, 52000000000.0, 75000000000.0]}, "solver_fingerprint": "c651b0fe5c2133f3", "reused_from_fingerprint": "37dcb9a147393d60", "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "shunt_admittance_s": [6.485320249905193e-08, 0.00043383531014546485]},
    {"frequency_hz": 4000000000.0, "shunt_admittance_s": [1.0376503577564689e-06, 0.0017353403143739773]},
    {"frequency_hz": 9000000000.0, "shunt_admittance_s": [5.25308557420174e-06, 0.003904506676855613]},
@@ -265,31 +269,10 @@
    {"frequency_hz": 37000000000.0, "shunt_admittance_s": [8.877715027061323e-05, 0.0160511251863705]},
    {"frequency_hz": 52000000000.0, "shunt_admittance_s": [0.00017533619607983003, 0.02255726672372381]},
    {"frequency_hz": 75000000000.0, "shunt_admittance_s": [0.00036468301148798947, 0.0325311390902484]}
-  ]},
-  "wafer/substrate_step": {"preset": {"conductance_from": "wafer/shunt_panel5", "stack": "wafer", "series_segment_size_um": 3.75, "substrate_from": "wafer/anchor_seg30", "panel_size_um": 5.0}, "solver_fingerprint": "c651b0fe5c2133f3", "anchors_sha256": {"wafer/anchor_seg30": "92e3016c683de9d7cedd8d33d8fe03525e0872e96fb8d2aef22199b93593e5fd", "wafer/shunt_panel5": "9d1fb33fab85f1255bfb22e73b548616f0ff17612665e35144b19c3daff9fcb3"}, "points": [
-   {"frequency_hz": 1000000000.0, "z_ohm": [2.9495305203100552, 3.7986825033775804], "series_impedance_ohm": [2.944674297716552, 3.7974381533316], "shunt_admittance_s": [6.485320249905193e-08, 0.0004338353255822772], "substrate_impedance_ohm": [0.05712748128694845, -0.015932209987751998]},
-   {"frequency_hz": 2000000000.0, "z_ohm": [3.108595878738033, 7.578901462146834], "series_impedance_ohm": [3.0882424095571714, 7.558221012692259], "shunt_admittance_s": [2.594127364771776e-07, 0.0008676706511645544], "substrate_impedance_ohm": [0.20055507341119855, -0.06854058777638088]},
-   {"frequency_hz": 4000000000.0, "z_ohm": [3.655646816464834, 15.143957672651108], "series_impedance_ohm": [3.561293133457772, 14.958752557811623], "shunt_admittance_s": [1.0376503577564689e-06, 0.0017353413023291089], "substrate_impedance_ohm": [0.6730426620487793, -0.29493762913752875]},
-   {"frequency_hz": 6000000000.0, "z_ohm": [4.4716774967281205, 22.834454671052193], "series_impedance_ohm": [4.216594972575474, 22.199473055977965], "shunt_admittance_s": [2.33470986282932e-06, 0.0026030119534936635], "substrate_impedance_ohm": [1.3274021864379562, -0.681479664807545]},
-   {"frequency_hz": 7348469228.349534, "z_ohm": [5.170232172720589, 28.168075878821075], "series_impedance_ohm": [4.733908875623278, 26.99546417718574], "shunt_admittance_s": [3.502061313046539e-06, 0.003188025540212366], "substrate_impedance_ohm": [1.8438639922395126, -1.0283254200061727]},
-   {"frequency_hz": 9000000000.0, "z_ohm": [6.2053563976324195, 34.950654255625416], "series_impedance_ohm": [5.4345029728735845, 32.78080008587658], "shunt_admittance_s": [5.25308557420174e-06, 0.003904517930240495], "substrate_impedance_ohm": [2.5431728139403806, -1.5420376874052923]},
-   {"frequency_hz": 9866604503.958174, "z_ohm": [6.835543664316146, 38.653139255509465], "series_impedance_ohm": [5.825895263044227, 35.7798894963436], "shunt_admittance_s": [6.313415067836907e-06, 0.004280481577366257], "substrate_impedance_ohm": [2.933782645030522, -1.8484344067101122]},
-   {"frequency_hz": 10816653826.391968, "z_ohm": [7.604392550926582, 42.85132944469831], "series_impedance_ohm": [6.271138526573132, 39.040150567139754], "shunt_admittance_s": [7.587769959986656e-06, 0.004692646534483544], "substrate_impedance_ohm": [3.3780813591825143, -2.2121208303461373]},
-   {"frequency_hz": 11858182817.915045, "z_ohm": [8.554211961522753, 47.64793708504487], "series_impedance_ohm": [6.777604669994748, 42.58133273121705], "shunt_admittance_s": [9.119350555156731e-06, 0.005144498603624339], "substrate_impedance_ohm": [3.8834063005604986, -2.6440685148318566]},
-   {"frequency_hz": 13000000000.0, "z_ohm": [9.742530685129864, 53.18258149816311], "series_impedance_ohm": [7.351406070879678, 46.42653021408996], "shunt_admittance_s": [1.0960076899438355e-05, 0.005639859232569604], "substrate_impedance_ohm": [4.45582748846016, -3.154880268167352]},
-   {"frequency_hz": 19000000000.0, "z_ohm": [20.02781256570389, 89.54811615402677], "series_impedance_ohm": [10.596778331490887, 66.06646701334617], "shunt_admittance_s": [2.3411507116888287e-05, 0.008242871186063268], "substrate_impedance_ohm": [7.691615125325951, -6.411350371089472]},
-   {"frequency_hz": 27000000000.0, "z_ohm": [68.24856642833726, 181.46894934653758], "series_impedance_ohm": [15.268128780062707, 91.03263521701413], "shunt_admittance_s": [4.727603372986755e-05, 0.011713553790721485], "substrate_impedance_ohm": [12.343386991297233, -11.996655746016662]},
-   {"frequency_hz": 36000000000.0, "z_ohm": [622.2758894739001, 176.31245253441696], "series_impedance_ohm": [20.700822129145237, 117.86323230986244], "shunt_admittance_s": [8.404353842729416e-05, 0.01561807172096198], "substrate_impedance_ohm": [17.74280996921543, -19.5799037643014]},
-   {"frequency_hz": 36555771915.881645, "z_ohm": [668.1603416255101, 85.30531194043894], "series_impedance_ohm": [21.038343644295686, 119.48466238931361], "shunt_admittance_s": [8.665834083144886e-05, 0.01585918521103798], "substrate_impedance_ohm": [18.0778220505663, -20.08543924172046]},
-   {"frequency_hz": 37120123899.054474, "z_ohm": [685.2292998666227, -21.479799119917686], "series_impedance_ohm": [21.381128216899196, 121.12735279201505], "shunt_admittance_s": [8.9354478222861e-05, 0.016104021037400766], "substrate_impedance_ohm": [18.417999197821807, -20.60278994303317]},
-   {"frequency_hz": 38275099952.25431, "z_ohm": [619.5355690967066, -222.84936719071666], "series_impedance_ohm": [22.082649964805885, 124.4775875593372], "shunt_admittance_s": [9.500087948758819e-05, 0.016605090449480452], "substrate_impedance_ohm": [19.11399468794618, -21.673959845037956]},
-   {"frequency_hz": 40693979898.75161, "z_ohm": [342.7886469045146, -363.18872836416205], "series_impedance_ohm": [23.551760472803863, 131.44596910333868], "shunt_admittance_s": [0.0001073865753713421, 0.017654486018613552], "substrate_impedance_ohm": [20.570672423677024, -23.96883738890217]},
-   {"frequency_hz": 46000000000.0, "z_ohm": [98.02484381196703, -259.35248929140147], "series_impedance_ohm": [26.768241134647244, 146.5235908266204], "shunt_admittance_s": [0.0001372125072883083, 0.019956424976784754], "substrate_impedance_ohm": [23.755463952482458, -29.22859665667361]},
-   {"frequency_hz": 60000000000.0, "z_ohm": [17.811847165472717, -125.62678717417741], "series_impedance_ohm": [35.165760560577, 185.19332516259294], "shunt_admittance_s": [0.00023342232517359243, 0.026030119534936634], "substrate_impedance_ohm": [32.03393687699426, -44.35516800455536]}
   ]}
  },
  "fem": {
-  "grounded_oxide/box_large": {"preset": {"stack": "grounded_oxide", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 450.0, "box_top_um": 450.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 15014, "n_tets": 71855, "n_edges": 94458, "n_interior": 86379}, "stack_inputs": {"substrate": null, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "grounded_oxide/box_large": {"preset": {"stack": "grounded_oxide", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 450.0, "box_top_um": 450.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 15014, "n_tets": 71855, "n_edges": 94458, "n_interior": 86379}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8811392810630525, 1.5398174027922735], "residual_rel": 1.1708109075479137e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.913106086287845, 3.0702373400926497], "residual_rel": 7.55880983068541e-12},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.002629242134446, 6.109422229045348], "residual_rel": 6.020583726458053e-12},
@@ -310,7 +293,7 @@
    {"frequency_hz": 58039955801.94671, "z_ohm": [850.7018581061651, -731.2778000406701], "residual_rel": 3.780326778281162e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [227.21797522670892, -541.4559432372855], "residual_rel": 3.732704865236715e-12}
   ]},
-  "grounded_oxide/box_small": {"preset": {"stack": "grounded_oxide", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 200.0, "box_top_um": 200.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 14167, "n_tets": 68426, "n_edges": 89635, "n_interior": 83197}, "stack_inputs": {"substrate": null, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "grounded_oxide/box_small": {"preset": {"stack": "grounded_oxide", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 200.0, "box_top_um": 200.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 14167, "n_tets": 68426, "n_edges": 89635, "n_interior": 83197}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8811259298923453, 1.5399634138462575], "residual_rel": 1.1642350302778892e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.9131254295463123, 3.0705075581120576], "residual_rel": 7.510844811754715e-12},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.0026878700379407, 6.109859392880282], "residual_rel": 6.052118835450798e-12},
@@ -331,7 +314,7 @@
    {"frequency_hz": 58039955801.94671, "z_ohm": [848.8660244435904, -731.9415033638196], "residual_rel": 3.781190635090239e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [226.8154961812357, -541.1977242177767], "residual_rel": 3.720941817927057e-12}
   ]},
-  "grounded_oxide/coarse": {"preset": {"stack": "grounded_oxide", "h_um": 1.6, "slope": 0.6, "h_far_um": 100.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 7209, "n_tets": 31143, "n_edges": 42981, "n_interior": 39148}, "stack_inputs": {"substrate": null, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "grounded_oxide/coarse": {"preset": {"stack": "grounded_oxide", "h_um": 1.6, "slope": 0.6, "h_far_um": 100.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 7209, "n_tets": 31143, "n_edges": 42981, "n_interior": 39148}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.878395364877329, 1.4634997818570639], "residual_rel": 9.050364193241344e-12},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.909905363023037, 2.9193345066663015], "residual_rel": 5.709576613437934e-12},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.004718469980015, 5.811082211717862], "residual_rel": 4.556033778147556e-12},
@@ -352,7 +335,7 @@
    {"frequency_hz": 56143941158.198784, "z_ohm": [1047.130490046851, -374.48730362978495], "residual_rel": 2.907065187314723e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [121.34284961482882, -367.84918641952123], "residual_rel": 2.775037231615818e-12}
   ]},
-  "grounded_oxide/fine": {"preset": {"stack": "grounded_oxide", "h_um": 0.75, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 38229, "n_tets": 193906, "n_edges": 247631, "n_interior": 233245}, "stack_inputs": {"substrate": null, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "grounded_oxide/fine": {"preset": {"stack": "grounded_oxide", "h_um": 0.75, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 38229, "n_tets": 193906, "n_edges": 247631, "n_interior": 233245}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8842130633154, 1.5945574496741333], "residual_rel": 2.189073936948882e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.9180096108925233, 3.1772881452475628], "residual_rel": 1.428521206606489e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.0052685456857775, 6.317787584540767], "residual_rel": 1.1582076749083707e-11},
@@ -373,7 +356,7 @@
    {"frequency_hz": 58039955801.94671, "z_ohm": [1342.6129932557758, -637.6356655364671], "residual_rel": 7.0496206016048515e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [319.73871454512425, -662.0333989339044], "residual_rel": 6.859485384063007e-12}
   ]},
-  "grounded_oxide/finer": {"preset": {"stack": "grounded_oxide", "h_um": 0.52, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 72496, "n_tets": 361901, "n_edges": 464384, "n_interior": 446735}, "stack_inputs": {"substrate": null, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "grounded_oxide/finer": {"preset": {"stack": "grounded_oxide", "h_um": 0.52, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 72496, "n_tets": 361901, "n_edges": 464384, "n_interior": 446735}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8857171522079397, 1.6139762934804995], "residual_rel": 3.3044725223583576e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.9202178476242144, 3.2149409583073734], "residual_rel": 2.1697444057260225e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.0059677454092184, 6.39085394691385], "residual_rel": 1.738539684268825e-11},
@@ -394,7 +377,7 @@
    {"frequency_hz": 58039955801.94671, "z_ohm": [1593.2198077827163, -467.39529803792095], "residual_rel": 1.054850660829544e-11},
    {"frequency_hz": 60000000000.0, "z_ohm": [376.1829149432528, -726.2812752626376], "residual_rel": 1.0307051779593754e-11}
   ]},
-  "grounded_oxide/medium": {"preset": {"stack": "grounded_oxide", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 14388, "n_tets": 69210, "n_edges": 90808, "n_interior": 83866}, "solver_check": {"frequency_hz": 30000000000.0, "faer_z_ohm": [6.42841289876269, 58.56585469619907], "pardiso_z_ohm": [6.42841289867544, 58.56585469568809]}, "stack_inputs": {"substrate": null, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "grounded_oxide/medium": {"preset": {"stack": "grounded_oxide", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 14388, "n_tets": 69210, "n_edges": 90808, "n_interior": 83866}, "solver_check": {"frequency_hz": 30000000000.0, "faer_z_ohm": [6.42841289876269, 58.56585469619907], "pardiso_z_ohm": [6.42841289867544, 58.56585469568809]}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9, "ground_plane": true}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.8811518716171016, 1.5400860478314702], "residual_rel": 1.1685308912093037e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [2.913179333295935, 3.0707552568649836], "residual_rel": 7.548677976000833e-12},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.0028709537225815, 6.110341771049253], "residual_rel": 6.037562685501638e-12},
@@ -415,7 +398,7 @@
    {"frequency_hz": 58039955801.94671, "z_ohm": [836.1070282142688, -731.6122273299852], "residual_rel": 3.826967230969958e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [224.40555079331216, -537.9672990790529], "residual_rel": 3.746755336544428e-12}
   ]},
-  "wafer/box_large": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 450.0, "box_top_um": 450.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 17702, "n_tets": 92403, "n_edges": 116192, "n_interior": 112382}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/box_large": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 450.0, "box_top_um": 450.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 17702, "n_tets": 92403, "n_edges": 116192, "n_interior": 112382}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9398163557023937, 3.8538281089050246], "residual_rel": 1.7145423126453257e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.1256588367389426, 7.677969846797383], "residual_rel": 1.4517963206284727e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.7529476470611502, 15.2748771569419], "residual_rel": 1.3107510037242312e-11},
@@ -436,7 +419,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [157.41827418373967, -232.8993449216855], "residual_rel": 4.438470318194337e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [29.49499995953743, -94.97477355042882], "residual_rel": 3.6287410004945424e-12}
   ]},
-  "wafer/box_small": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 200.0, "box_top_um": 200.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 16025, "n_tets": 84567, "n_edges": 105909, "n_interior": 104412}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/box_small": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 200.0, "box_top_um": 200.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 16025, "n_tets": 84567, "n_edges": 105909, "n_interior": 104412}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9311727668718888, 3.8432354277666456], "residual_rel": 1.7195860265944484e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.1073002912984213, 7.668988546824111], "residual_rel": 1.443113195704974e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.7278707972814615, 15.276191622449694], "residual_rel": 1.3314962765117412e-11},
@@ -457,7 +440,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [157.2291029548917, -232.8423962655128], "residual_rel": 4.475921175024045e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [29.521802251256986, -94.94416126352138], "residual_rel": 3.677956575026918e-12}
   ]},
-  "wafer/coarse": {"preset": {"stack": "wafer", "h_um": 1.6, "slope": 0.6, "h_far_um": 100.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 8168, "n_tets": 39268, "n_edges": 51219, "n_interior": 49787}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/coarse": {"preset": {"stack": "wafer", "h_um": 1.6, "slope": 0.6, "h_far_um": 100.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 8168, "n_tets": 39268, "n_edges": 51219, "n_interior": 49787}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9342022910992682, 3.726349758847843], "residual_rel": 1.3499481805146723e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.116747319745048, 7.42785387714078], "residual_rel": 1.1187844681898759e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.741171557171367, 14.78599437490271], "residual_rel": 1.0132590064922337e-11},
@@ -478,7 +461,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [108.46265260208736, -193.98990926668418], "residual_rel": 3.520488259310369e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [24.38347458053519, -79.63485409181335], "residual_rel": 2.8300337705373985e-12}
   ]},
-  "wafer/fine": {"preset": {"stack": "wafer", "h_um": 0.75, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 44197, "n_tets": 241441, "n_edges": 297456, "n_interior": 293726}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/fine": {"preset": {"stack": "wafer", "h_um": 0.75, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 44197, "n_tets": 241441, "n_edges": 297456, "n_interior": 293726}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.9405568543902314, 3.9454359233852974], "residual_rel": 3.2116925773130334e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.1278722483117103, 7.861659370080264], "residual_rel": 2.7185208888521986e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.7566400255534207, 15.637304364469024], "residual_rel": 2.450640060144657e-11},
@@ -499,7 +482,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [189.84345748985487, -253.99578918886033], "residual_rel": 8.239068125405024e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [32.76742884539019, -103.85541413766614], "residual_rel": 6.8543225463393115e-12}
   ]},
-  "wafer/finer": {"preset": {"stack": "wafer", "h_um": 0.52, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 80205, "n_tets": 423702, "n_edges": 529140, "n_interior": 525201}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/finer": {"preset": {"stack": "wafer", "h_um": 0.52, "slope": 0.3, "h_far_um": 60.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 80205, "n_tets": 423702, "n_edges": 529140, "n_interior": 525201}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.941863813831115, 3.9726320402024102], "residual_rel": 4.857377821877301e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.1296696429057564, 7.915149509123733], "residual_rel": 4.1293260660190937e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.757479455547571, 15.741700200591847], "residual_rel": 3.756725925796533e-11},
@@ -520,7 +503,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [207.24729502925675, -262.7046598815974], "residual_rel": 1.251335459889864e-11},
    {"frequency_hz": 60000000000.0, "z_ohm": [34.41254778595819, -107.95513689721767], "residual_rel": 1.0439959596658403e-11}
   ]},
-  "wafer/medium": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 16563, "n_tets": 87087, "n_edges": 109225, "n_interior": 106954}, "solver_check": {"frequency_hz": 30000000000.0, "faer_z_ohm": [95.3915848527894, 192.89300192692446], "pardiso_z_ohm": [95.39158485364831, 192.89300192757386]}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/medium": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 2.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 16563, "n_tets": 87087, "n_edges": 109225, "n_interior": 106954}, "solver_check": {"frequency_hz": 30000000000.0, "faer_z_ohm": [95.3915848527894, 192.89300192692446], "pardiso_z_ohm": [95.39158485364831, 192.89300192757386]}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.937476355778513, 3.8521500400240383], "residual_rel": 1.7211622171411272e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.1224526289328565, 7.677145768455305], "residual_rel": 1.4382908385007544e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.7494022050740705, 15.274531700419452], "residual_rel": 1.3285048608051057e-11},
@@ -541,7 +524,7 @@
    {"frequency_hz": 46000000000.0, "z_ohm": [157.8108505818568, -233.64416513733323], "residual_rel": 4.399176485398072e-12},
    {"frequency_hz": 60000000000.0, "z_ohm": [29.424857224785683, -95.15739414572384], "residual_rel": 3.654967478641596e-12}
   ]},
-  "wafer/strap_wide": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 6.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 16506, "n_tets": 86750, "n_edges": 108831, "n_interior": 106413}, "stack_inputs": {"substrate": {"z_um": [-750.0, 0.0], "eps_r": 11.9, "sigma_s_per_m": 10000.0}, "winding_z_um": [3.0, 5.0], "winding_conductivity_s_per_m": 57142857.14285714, "oxide": {"z_um": [0.0, 5.0], "eps_r": 3.9, "sigma_s_per_m": 0.0}}, "points": [
+  "wafer/strap_wide": {"preset": {"stack": "wafer", "h_um": 1.1, "slope": 0.45, "h_far_um": 80.0, "box_half_um": 300.0, "box_top_um": 300.0, "strap_width_um": 6.0}, "driver_sha256": "831545d31da1c4cfba55768970fb244640602a251f6fab8a077546b9cd9475e1", "mesh_sha256": "1a0d6168af61ecae6b5bf3c6e0b8854e925904ea9e90905ba0647289f8202ce8", "geode_fem_commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f", "port1_um": [-30.0, -30.0], "mesh": {"n_nodes": 16506, "n_tets": 86750, "n_edges": 108831, "n_interior": 106413}, "inputs": {"stackup": [{"layer": "1/0", "conductor": "winding", "z0_um": 3.0, "z1_um": 5.0, "conductivity_S_per_m": 57142857.14285714}, {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "conductivity_S_per_m": 10000.0, "ground_plane": true}, {"z0_um": 0.0, "z1_um": 5.0, "permittivity": 3.9}], "winding_boxes_um": [[0.0, -1.0, 61.0, 1.0], [59.0, 1.0, 61.0, 61.0], [-16.0, 59.0, 59.0, 61.0], [-16.0, -16.0, -14.0, 59.0], [-14.0, -16.0, 76.0, -14.0], [74.0, -14.0, 76.0, 76.0], [-31.0, 74.0, 74.0, 76.0], [-31.0, -30.0, -29.0, 74.0]]}, "points": [
    {"frequency_hz": 1000000000.0, "z_ohm": [2.936375305582284, 3.7927895489283907], "residual_rel": 1.7234129283033886e-11},
    {"frequency_hz": 2000000000.0, "z_ohm": [3.118693725542285, 7.558382828006787], "residual_rel": 1.4746704955257402e-11},
    {"frequency_hz": 4000000000.0, "z_ohm": [3.7351430346171157, 15.035076239209245], "residual_rel": 1.3213559724757093e-11},
@@ -906,9 +889,10 @@
       "segment": 0.0014138847474907124,
       "panel": 0.001226084630820523,
       "sampling": 3.632900996919375e-06,
-      "substrate": 0.0009342564924246233
+      "substrate": 1.191020884583338e-06,
+      "interpolation": 0.0016185899386949032
      },
-     "estimate": 0.03315741591187731,
+     "estimate": 0.033842940379032176,
      "exceeds_estimate": true
     },
     "q_peak_frequency_hz": {
@@ -926,9 +910,10 @@
       "segment": 406433.23773002625,
       "panel": 5211477.770662308,
       "sampling": 8337476.275150299,
-      "substrate": 38889732.816934586
+      "substrate": 1108.6784572601318,
+      "interpolation": 29233565.338962555
      },
-     "estimate": 108473046.5794468,
+     "estimate": 98817987.77993202,
      "exceeds_estimate": true
     },
     "srf_hz": {
@@ -946,9 +931,10 @@
       "segment": 5478819.649230957,
       "panel": 48825520.32598114,
       "sampling": 408365.0128555298,
-      "substrate": 10143.143348693848
+      "substrate": 1154.3697509765625,
+      "interpolation": 10606.64453125
      },
-     "estimate": 384956028.28523016,
+     "estimate": 384957646.1561637,
      "exceeds_estimate": true
     },
     "l_1ghz_h": {
@@ -966,7 +952,8 @@
       "segment": 1.5763410856134877e-13,
       "panel": 4.953073835546643e-16,
       "sampling": 0.0,
-      "substrate": 5.571842077247738e-19
+      "substrate": 5.571842077247738e-19,
+      "interpolation": 0.0
      },
      "estimate": 2.2063497091201566e-12,
      "exceeds_estimate": true
@@ -1127,6 +1114,25 @@
       "l_1ghz_h": 0.0
      }
     },
+    "line": {
+     "q_peak": 5.820600742892658,
+     "q_peak_frequency_hz": 10580529361.665771,
+     "srf_hz": 41518550879.19013,
+     "l_1ghz_h": 6.045131264395465e-10,
+     "r_1ghz_ohm": 2.9479111625890324,
+     "resampled": {
+      "q_peak": 5.820784916171345,
+      "q_peak_frequency_hz": 10561913004.51028,
+      "srf_hz": 41518627176.98735,
+      "l_1ghz_h": 6.045131264395465e-10
+     },
+     "sampling_error": {
+      "q_peak": 0.00018417327868647249,
+      "q_peak_frequency_hz": 18616357.155490875,
+      "srf_hz": 76297.79721832275,
+      "l_1ghz_h": 0.0
+     }
+    },
     "panel_fine": {
      "q_peak": 5.656455895992429,
      "q_peak_frequency_hz": 9862116338.505451,
@@ -1185,40 +1191,40 @@
      }
     },
     "substrate_step": {
-     "q_peak": 5.654750183106542,
-     "q_peak_frequency_hz": 9896201026.789454,
-     "srf_hz": 37009123663.94704,
+     "q_peak": 5.653817117635002,
+     "q_peak_frequency_hz": 9857312402.650976,
+     "srf_hz": 37009132652.720634,
      "l_1ghz_h": 6.045790976492373e-10,
      "r_1ghz_ohm": 2.9495305203100552,
      "resampled": {
-      "q_peak": 5.654748005320013,
-      "q_peak_frequency_hz": 9838224729.20141,
-      "srf_hz": 37009768885.12133,
+      "q_peak": 5.653823049621753,
+      "q_peak_frequency_hz": 9849046464.454853,
+      "srf_hz": 37009778838.87069,
       "l_1ghz_h": 6.045790976492373e-10
      },
      "sampling_error": {
-      "q_peak": 2.177786528889669e-06,
-      "q_peak_frequency_hz": 57976297.58804321,
-      "srf_hz": 645221.1742935181,
+      "q_peak": 5.931986750695728e-06,
+      "q_peak_frequency_hz": 8265938.196123123,
+      "srf_hz": 646186.1500549316,
       "l_1ghz_h": 0.0
      }
     },
-    "line": {
-     "q_peak": 5.820600742892658,
-     "q_peak_frequency_hz": 10580529361.665771,
-     "srf_hz": 41518550879.19013,
-     "l_1ghz_h": 6.045131264395465e-10,
-     "r_1ghz_ohm": 2.9479111625890324,
+    "dense_anchors": {
+     "q_peak": 5.655434516552813,
+     "q_peak_frequency_hz": 9886544859.311481,
+     "srf_hz": 37009123200.445854,
+     "l_1ghz_h": 6.045790970920531e-10,
+     "r_1ghz_ohm": 2.9495305430299203,
      "resampled": {
-      "q_peak": 5.820784916171345,
-      "q_peak_frequency_hz": 10561913004.51028,
-      "srf_hz": 41518627176.98735,
-      "l_1ghz_h": 6.045131264395465e-10
+      "q_peak": 5.655438118923,
+      "q_peak_frequency_hz": 9843607379.480124,
+      "srf_hz": 37009768263.13561,
+      "l_1ghz_h": 6.045790970920531e-10
      },
      "sampling_error": {
-      "q_peak": 0.00018417327868647249,
-      "q_peak_frequency_hz": 18616357.155490875,
-      "srf_hz": 76297.79721832275,
+      "q_peak": 3.602370187039128e-06,
+      "q_peak_frequency_hz": 42937479.831357956,
+      "srf_hz": 645062.6897583008,
       "l_1ghz_h": 0.0
      }
     }
@@ -1246,8 +1252,8 @@
     }
    },
    "interpolation_check": {
-    "max_relative_to_series_impedance": 5.363078717339379e-05,
-    "at_hz": 3000000000.0
+    "max_relative_to_series_impedance": 0.0009441340306751599,
+    "at_hz": 2000000000.0
    },
    "strap_wide_minus_medium": {
     "q_peak": -0.017387862773857066,

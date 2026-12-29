@@ -38,7 +38,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from spiral_mom import run_mom_preset
+from spiral_mom import physical_inputs, run_mom_preset
+from spiral_record import (
+    check_comparable,
+    check_fem_return,
+    on_fixture_stackup,
+    stale_runs,
+)
 from spiral_runs import (
     CHECK_HZ,
     FEM_RUNS,
@@ -48,15 +54,7 @@ from spiral_runs import (
     Z0_OHM,
     surface_resistance_ohm,
 )
-from spiral_summary import (
-    check_comparable,
-    cross_check,
-    extrapolate,
-    sample,
-    stale_runs,
-    summarize,
-    table,
-)
+from spiral_summary import cross_check, extrapolate, sample, summarize, table
 
 __all__ = [
     "FEM_RUNS",
@@ -161,8 +159,10 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
     import fem_solve
 
     preset = FEM_RUNS[name]
-    inputs = fem_mesh.stack_inputs(preset["stack"])
-    surface_ohm = surface_resistance_ohm(inputs["winding_conductivity_s_per_m"])
+    inputs = physical_inputs(preset["stack"])
+    check_fem_return(inputs)
+    winding = inputs["stackup"][0]
+    surface_ohm = surface_resistance_ohm(winding["conductivity_S_per_m"])
     mesh_path, system = work / "mesh.json", work / "system.bin"
     argv = ["--out", str(mesh_path)]
     for key, value in preset.items():
@@ -243,7 +243,7 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
     stats.pop("assemble_seconds")
     run = {
         "preset": preset,
-        "stack_inputs": inputs,
+        "inputs": inputs,
         "driver_sha256": driver_sha256(),
         "mesh_sha256": mesh_source_sha256(),
         "geode_fem_commit": GEODE_FEM_COMMIT,
@@ -266,9 +266,10 @@ def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
     """Add one run to `out`, under a lock so concurrent replays can share it.
 
     A replaced anchor run drops the composed runs made from it, and a `klt mom`
-    run drops those of every other solver build; dropped runs count as
-    missing. A composed run made from anchors that `out` does not hold, from
-    the same build, is refused, and `out` is left as it was."""
+    run drops those of every other solver build or stackup; dropped runs count
+    as missing. A run solved on a stackup other than the fixture's, or composed
+    from anchors that `out` does not hold from the same build, is refused, and
+    `out` is left as it was."""
     from klayout_tools._file_lock import lock_writer
 
     fd = os.open(out.with_name(f".{out.name}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
@@ -276,6 +277,8 @@ def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
         lock_writer(fd)
         results = json.loads(out.read_text()) if out.exists() else {}
         results.setdefault(side, {})[name] = run
+        if not on_fixture_stackup(run):
+            raise ValueError(f"{name} was not solved on the fixture's stackup")
         if name in stale_runs(results):
             raise ValueError(f"{name} was not computed from the anchors in {out}")
         if side == "mom":
@@ -284,6 +287,9 @@ def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
                 if old.get("solver_fingerprint") != build:
                     del results["mom"][other]
                     print(f"dropped {other}: another solver build made it")
+                elif not on_fixture_stackup(old):
+                    del results["mom"][other]
+                    print(f"dropped {other}: solved on another stackup")
         for other in stale_runs(results):
             del results["mom"][other]
             print(f"dropped {other}: its anchors changed, run it again")
