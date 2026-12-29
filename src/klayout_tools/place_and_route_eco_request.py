@@ -61,6 +61,8 @@ _ECO_UNSUPPORTED = {
     "post_route_spef": "needs the route stage's own OpenSTA checkpoint",
     "macro_views": "is written from the routed database a placement run produces",
     "utilization_search": "re-runs every trial in full",
+    "dont_touch": "guards against the resizer and CTS, which --eco never runs "
+    "(flags carried by the input database stay in force)",
 }
 
 

@@ -30,7 +30,9 @@ if TYPE_CHECKING:
         dogbone_terminals: bool
         dummy: int
         dummy_layer: kdb.LayerInfo
+        dummy_marker: bool
         dummy_present: bool
+        dummy_rows: int
         finger_topology: str
         fingers: int
         flavor: str
