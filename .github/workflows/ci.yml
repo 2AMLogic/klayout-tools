@@ -2581,7 +2581,10 @@ jobs:
           # The enclosure module's deck-oracle test
           # (test_packaged_deck_removes_only_the_routed_v1_marker) is its one
           # binary-gated test and likewise only executes here (#7798).
-          uv run --frozen --extra dev pytest tests/test_drc_asap7_deck.py tests/test_place_and_route_via_tip.py tests/test_place_and_route_via_enclosure.py tests/test_place_and_route_m4_grid.py -q -rs
+          # The hierarchical-mode module (#12088) compares the deck's flat and
+          # hierarchical runs; its binary-gated tests only execute here. Its
+          # shipped-cell comparison skips, like the shipped-cell clean run.
+          uv run --frozen --extra dev pytest tests/test_drc_asap7_deck.py tests/test_drc_asap7_hierarchical.py tests/test_place_and_route_via_tip.py tests/test_place_and_route_via_enclosure.py tests/test_place_and_route_m4_grid.py -q -rs
 
       - name: Run the klayout-engine DRC tests against the real binary
         # tests/test_drc_klayout_engine.py (issue #8451). Its six

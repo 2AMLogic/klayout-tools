@@ -1198,6 +1198,7 @@
         "klayout_tools.pdk_osdi",
         "klayout_tools.decks",
         "klayout_tools.decks.asap7",
+        "klayout_tools.decks.asap7_execution",
         "klayout_tools.decks.asap7_plain_limits",
         "klayout_tools.decks.asap7_rules",
         "klayout_tools.decks.asap7_v0_gaps",
