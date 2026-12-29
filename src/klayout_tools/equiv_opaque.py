@@ -16,7 +16,6 @@ from pathlib import Path
 from time import monotonic as _clock
 from typing import Any
 
-from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import yosys_path_token
 from .equiv_artifacts import publish_cut_design
@@ -41,10 +40,11 @@ from .equiv_opaque_multi import (
     cut_echo,
     match_wires,
     normalize_selection,
-    request_key,
     selection_key,
 )
-from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_opaque_parameters import CUT_FIELD, TWO_STATE_ECHO
+from .equiv_opaque_request import opaque_cut_checks as opaque_cut_checks
+from .equiv_opaque_request import resolve_two_state
 from .equiv_opaque_scripts import (
     STORED,
     dump_paths,
@@ -117,42 +117,6 @@ class CutPlan(dict[str, Any]):
         self.assumptions = assumptions or []
 
 
-def opaque_cut_checks(
-    committed: dict[str, Any], request_doc: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """The cheap-mode ``checks[]`` entries for the cut (issue #10869):
-    ``gold.opaque_cut`` and ``gate.opaque_cut``, each the committed report's
-    own ``gold``/``gate`` echo of the selection against the value this
-    request gives -- one instance name, or the names of a list in order
-    (issue #11639).
-
-    The selection is a request value, not a file, so no content hash covers
-    it -- the rule ``defines``/``parameters`` follow (issue #9668). A report
-    or request that carries no cut contributes nothing on that side, so a
-    request without ``opaque_cut`` keeps its payload unchanged; a value on
-    only one side reports ``drifted`` naming ``<side>.opaque_cut``. An
-    explicit ``null`` is a value, not an omission: a run would reject it.
-    """
-    selected = request_doc.get("opaque_cut")
-    given = "opaque_cut" in request_doc
-    actual = request_key(selected)
-    checks = []
-    for label in ("gold", "gate"):
-        recorded = get_path(committed, (label, "opaque_cut"))
-        if recorded is None and not given:
-            continue
-        expected = selection_key(recorded)
-        checks.append(
-            {
-                "field": f"{label}.opaque_cut",
-                "expected": expected,
-                "actual": actual,
-                "match": given == (recorded is not None) and expected == actual,
-            }
-        )
-    return checks
-
-
 def plan_opaque_cut(
     request_doc: dict[str, Any],
     gold: dict[str, Any],
@@ -174,7 +138,10 @@ def plan_opaque_cut(
     optimization, so a duplicate proof can inspect the stored registers.
     Other planning files stay private to this call. Return the elapsed
     planning time and the input revision it validated.
+    ``request.opaque_cut_two_state_outputs`` (issue #12039) skips the
+    released-value refusals and is recorded in each side's echo.
     """
+    two_state = resolve_two_state(request_doc)
     if "opaque_cut" not in request_doc:
         return 0.0, None
     budget = _PlanningBudget(timeout_s)
@@ -205,6 +172,7 @@ def plan_opaque_cut(
             port_map or {},
             budget,
             yosys_binary,
+            two_state,
         )
     return timeout_s - budget.remaining("stage 1"), revision
 
@@ -218,6 +186,7 @@ def _plan_in(
     port_map: dict[str, str],
     budget: _PlanningBudget,
     yosys_binary: str,
+    two_state: bool,
 ) -> PlanningInputs:
     paths = {label: dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
     hierarchy = {
@@ -265,7 +234,7 @@ def _plan_in(
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
         check_port_map(port_map, originals, sides)
-    interfaces, assumed = _read_interfaces(paths, sides, names, logs, budget)
+    interfaces, assumed = _read_interfaces(paths, sides, names, logs, budget, two_state)
     _probe_interfaces(
         work_dir, names, captured, interfaces, logs, revision, budget, yosys_binary
     )
@@ -279,6 +248,8 @@ def _plan_in(
         work_dir, output_dir, names, sides, paths, interfaces, budget, yosys_binary
     )
     plan = cut_echo(shape, names, interfaces["gold"], ports)
+    if two_state:
+        plan[TWO_STATE_ECHO] = True
     for label, side in sides.items():
         cut = CutPlan(copy.deepcopy(plan), *ready[label], assumptions=assumed[label])
         side["opaque_cut"] = captured[label]["opaque_cut"] = cut
@@ -294,12 +265,13 @@ def _read_interfaces(
     names: list[str],
     logs: dict[str, list[Path]],
     budget: _PlanningBudget,
+    two_state: bool,
 ) -> tuple[dict[str, dict[str, Interface]], dict[str, list[dict[str, str]]]]:
     dumps = {}
     interfaces: dict[str, dict[str, Interface]] = {}
     for label, side in sides.items():
         budget.remaining(f"loading the {label} snapshot")
-        dump = dumps[label] = DesignDump(paths[label], label)
+        dump = dumps[label] = DesignDump(paths[label], label, two_state=two_state)
         checked: set[tuple[str, bool]] = set()
         interfaces[label] = selected = {}
         for name in names:
@@ -311,7 +283,12 @@ def _read_interfaces(
     wires, assumed = {}, {}
     for label, side in sides.items():
         budget.remaining(f"checking cross-instance wires on {label}")
-        wires[label] = check_selection(dumps[label], side["top"], interfaces[label])
+        # Binary outputs make any path between macros plain compared logic.
+        wires[label] = (
+            {}
+            if two_state
+            else check_selection(dumps[label], side["top"], interfaces[label])
+        )
         if wires[label] or any(iface.feedback for iface in interfaces[label].values()):
             refuse_ambiguous_feedback(logs[label], label)
         assumed[label] = assumed_wires(
