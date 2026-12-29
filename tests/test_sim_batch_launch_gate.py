@@ -1,5 +1,5 @@
-"""One paid launch at a time once the shared vCPU budget has refused one
-(issue #11274).
+"""One paid launch at a time once the fleet has refused one for capacity
+(issues #11274, #11975).
 
 Every ``launch --apply`` takes a reservation of the fleet's largest instance
 type before the provisioner reads the inventory, and every other launch counts
@@ -26,6 +26,7 @@ from klayout_tools import sim_batch_launch, sim_batch_observer, sim_set
 from klayout_tools.sim_batch_capacity import CapacityWaitObserved
 from klayout_tools.sim_batch_contract import BatchClientInterrupted
 from klayout_tools.sim_batch_refusal import refusal_fields
+from klayout_tools.sim_batch_transport import BATCH_RESERVATION_UNCONFIRMED_CODE
 from klayout_tools.sim_errors import ShardDispatchClosed, SimError
 from test_sim_batch import (
     _CAP_REFUSAL,
@@ -48,7 +49,7 @@ from test_sim_batch import (
 from test_sim_batch_capacity_exit import PROFILE_REFUSAL
 
 JOBS = [f"job-{index}" for index in range(4)]
-GATE = sim_batch_launch.GATE_LIMIT
+GATE = "shared_vcpu_budget"
 OTHER_LIMITS = ("spot_pools", "profile_vcpu_slice", "instance_cap", "unidentified")
 #: Each refusal as the provisioner prints it, by limit: ``(exit status, stderr)``.
 _REFUSED = {
@@ -180,8 +181,9 @@ def test_launches_run_one_at_a_time_after_a_shared_budget_refusal(tmp_path):
         assert clocks[job].sleeps == [30.0]
 
 
-def test_a_successful_launch_opens_the_gate_again(tmp_path):
-    fleet = _Fleet(GATE, "succeed", hold_s=0.1)
+@pytest.mark.parametrize("limit", (GATE, *OTHER_LIMITS))
+def test_a_successful_launch_opens_the_gate_again(tmp_path, limit):
+    fleet = _Fleet(limit, "succeed", hold_s=0.1)
     results, clocks = _launch_all(_config(tmp_path, **_ONE_RETRY), fleet)
 
     # The first re-launch ran alone, and its success opened the gate: the
@@ -207,11 +209,11 @@ def test_without_a_refusal_launches_run_together(tmp_path):
 
 
 @pytest.mark.parametrize("limit", OTHER_LIMITS)
-def test_other_refusals_leave_launches_together(tmp_path, limit):
-    fleet = _Fleet(limit, "refuse", release=threading.Barrier(len(JOBS)))
+def test_every_capacity_limit_closes_the_gate(tmp_path, limit):
+    fleet = _Fleet(limit, "refuse", hold_s=0.05)
     results, clocks = _launch_all(_config(tmp_path, **_ONE_RETRY), fleet)
 
-    assert fleet.peak == {1: 4, 2: 4}
+    assert fleet.peak == {1: 4, 2: 1}
     for job in JOBS:
         error = results[job]
         assert isinstance(error, sb.BatchError)
@@ -313,7 +315,7 @@ def _still_running(future, seconds=0.2) -> bool:
 def _fast_gate(monkeypatch, poll_s=0.01):
     """A fresh launch gate that admits a queued launch again every ``poll_s``."""
     monkeypatch.setattr(
-        sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate(poll_s=poll_s)
+        sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate(poll_s, len(JOBS))
     )
 
 
@@ -475,21 +477,23 @@ def test_a_set_member_abandoned_at_the_gate_never_launches(tmp_path, monkeypatch
     assert fleet.peak[2] == 1
 
 
-def test_the_gate_reads_only_the_refusal_limit():
+@pytest.mark.parametrize("refusal", ["batch_no_capacity", "batch_concurrency_cap"])
+def test_the_gate_closes_on_a_capacity_code_alone(refusal):
     gate = sim_batch_launch.LaunchGate()
-    assert not gate.closed and not gate.held
-    for limit in (*OTHER_LIMITS, GATE):
+    for code in (None, BATCH_RESERVATION_UNCONFIRMED_CODE, refusal):
+        assert not gate.closed and not gate.held
         with pytest.raises(sb.BatchError):
             with gate.hold():
-                raise sb.BatchError(
-                    "refused", code="batch_no_capacity", refusal={"limit": limit}
-                )
-        assert gate.closed == (limit == GATE) and not gate.held
+                raise sb.BatchError("failed", code=code)
     # A failure that is no refusal leaves a closed gate closed, and releases it.
     with pytest.raises(KeyboardInterrupt):
         with gate.hold():
             raise KeyboardInterrupt
     assert gate.closed and not gate.held
+    # The report-only command's success does not reopen it; a paid one does.
+    with gate.hold(paid=False):
+        assert gate.held
+    assert gate.closed
     with gate.hold():
         assert gate.held
     assert not gate.closed

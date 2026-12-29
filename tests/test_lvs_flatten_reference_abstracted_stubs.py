@@ -90,12 +90,12 @@ _STUBS = {"MYLIB__INV_1", "MYLIB__BUF_1"}
 _KEPT_NOTE = "kept un-flattened: MYLIB__BUF_1, MYLIB__INV_1"
 
 
-def _make_pdk(root: Path) -> str:
+def _make_pdk(root: Path, cells: str = _LIBRARY) -> str:
     variant, library = "myvariant", "mylib"
     (root / variant / "libs.tech").mkdir(parents=True, exist_ok=True)
     lib_dir = root / variant / "libs.ref" / library / "spice"
     lib_dir.mkdir(parents=True, exist_ok=True)
-    (lib_dir / f"{library}.spice").write_text(_LIBRARY)
+    (lib_dir / f"{library}.spice").write_text(cells)
     return str(root)
 
 
@@ -104,6 +104,7 @@ def _lvs(
     verilog: str = _WRAPPER,
     top: str = "wrapper",
     layout: str = _LAYOUT,
+    cells: str = _LIBRARY,
     **options: Any,
 ) -> dict[str, Any]:
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -117,7 +118,7 @@ def _lvs(
             "form": "gate-level-verilog",
             "library": "mylib",
             "pdk": "myvariant",
-            "pdk_root": _make_pdk(tmp_path / "pdk_install"),
+            "pdk_root": _make_pdk(tmp_path / "pdk_install", cells),
         },
     }
     if options:
@@ -257,6 +258,7 @@ def _opts(**overrides: Any) -> SimpleNamespace:
         "flatten_layout": False,
         "flatten_reference": True,
         "finfet_layout": False,
+        "supply_nets": [],
     }
     return SimpleNamespace(**{**settings, **overrides})
 
