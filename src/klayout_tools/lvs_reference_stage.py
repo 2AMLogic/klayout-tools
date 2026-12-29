@@ -67,6 +67,7 @@ def _flatten_reference(
     layout_netlist: Any,
     gate_level: bool,
     supply_nets: list[str],
+    real_bodies: bool,
 ) -> dict[str, Any] | None:
     """Make a selected interior circuit the root before inlining its descendants.
 
@@ -76,7 +77,9 @@ def _flatten_reference(
     return _lvs._flatten_netlist_safely(
         netlist,
         "reference",
-        keep=resolved_keep(flatten, netlist, layout_netlist, gate_level, supply_nets),
+        keep=resolved_keep(
+            flatten, netlist, layout_netlist, gate_level, supply_nets, real_bodies
+        ),
         top=top,
     )
 
@@ -382,6 +385,7 @@ def _read_reference_stage(
             layout_netlist,
             gate_level=gate_level_form == "gate-level-verilog",
             supply_nets=opts.supply_nets,
+            real_bodies=opts.finfet_layout,
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)

@@ -36,6 +36,7 @@ def resolved_keep(
     layout_netlist: Any,
     gate_level: bool,
     supply_nets: list[str],
+    real_bodies: bool,
 ) -> list[str] | None:
     """The keep-list ``options.flatten_reference`` resolves to on the reference
     side (issue #9935).
@@ -47,13 +48,17 @@ def resolved_keep(
     flattened. Flattening such a stub merges nothing: it only deletes the
     instance, after which nothing on the layout side has a counterpart.
 
-    A stub with no signal pin (no pins, or only rail names and
+    With ``real_bodies`` (the FinFET expansion, which writes each library
+    cell's own CDL body) a circuit with nothing in it is a cell known to be
+    empty. Such a cell with no signal pin (no pins, or only rail names and
     ``supply_nets`` entries: fill, tap) is spared only when the layout also
     *instantiates* its namesake (issue #11937). Extraction keeps a circuit
     nothing instantiates for such a cell when it draws rail text; it offers no
-    instance to pair with and is pruned before the compare. A stub with a
-    signal pin is spared either way, so a cell the layout declares and never
-    instantiates is still reported.
+    instance to pair with and is pruned before the compare. Every other
+    qualifying circuit is spared either way, so a cell the layout declares and
+    never instantiates is still reported. That includes every planar stub: it
+    is written empty even for a master holding devices (a decap), and lists
+    only the pins the Verilog connects.
 
     Scoped to a ``gate-level-verilog`` reference, whose conversion writes
     every library cell as exactly that stub (a pre-extracted
@@ -79,10 +84,10 @@ def resolved_keep(
     for circuit in reference_netlist.each_circuit():
         if not _is_pin_only(circuit):
             continue
-        has_signal_pin = any(
-            pin.name().upper() not in rails for pin in circuit.each_pin()
+        needs_instance = real_bodies and all(
+            pin.name().upper() in rails for pin in circuit.each_pin()
         )
-        eligible = declared if has_signal_pin else instantiated
+        eligible = instantiated if needs_instance else declared
         if circuit.name.upper() in eligible:
             keep.append(circuit.name)
     return keep or None

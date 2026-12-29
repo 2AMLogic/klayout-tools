@@ -240,10 +240,14 @@ def _opts(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**{**settings, **overrides})
 
 
-@pytest.mark.parametrize("called", [True, False], ids=["called", "uncalled"])
-def test_normalize_stacks_keeps_only_called_rail_stubs(tmp_path, called):
-    tap_call = "XTAP VDD VSSG TAP\n"
-    cdl = f".SUBCKT TAP VDD VSSG\n.ENDS\n.SUBCKT TOP VDD VSSG\n{tap_call}.ENDS\n"
+@pytest.mark.parametrize(
+    "pins, called, kept",
+    [("VDD VSSG", True, True), ("VDD VSSG", False, False), ("A VSSG", False, True)],
+    ids=["rail-called", "rail-uncalled", "signal-uncalled"],
+)
+def test_normalize_stacks_drops_only_uncalled_rail_stubs(tmp_path, pins, called, kept):
+    tap_call = f"XTAP {pins} TAP\n"
+    cdl = f".SUBCKT TAP {pins}\n.ENDS\n.SUBCKT TOP {pins}\n{tap_call}.ENDS\n"
     reference = _read(tmp_path, cdl)
     layout = _read(tmp_path, cdl if called else cdl.replace(tap_call, ""))
     request = {
@@ -259,7 +263,7 @@ def test_normalize_stacks_keeps_only_called_rail_stubs(tmp_path, called):
 
     top = reference.circuit_by_name("TOP")
     assert [sub.circuit_ref().name for sub in top.each_subcircuit()] == (
-        ["TAP"] if called else []
+        ["TAP"] if kept else []
     )
 
 
