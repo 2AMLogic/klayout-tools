@@ -21,16 +21,21 @@ row = normalize_spice_row(
     rails={"vdd": "Vp", "vss": "Vn"},
     bodies={"n": "Nb", "p": "Pb"},
     pinned_order={"n": ["Xn2", "Xn1"]},
-    port_constraints={"Bias": {"edge": "top", "x_dbu": 17}},
+    port_constraints={"Pb": {"edge": "top", "x_dbu": 850}},
 )
 
 from klayout_tools.cmos_row_plan import plan_row
 
 plan = plan_row(row)
 
+from klayout_tools.cmos_row_geometry import complete_row_geometry
+from klayout_tools.cmos_row_router import route_row
 from klayout_tools.cmos_row_schedule import schedule_row
 
-geometry = schedule_row(row, plan)
+geometry = complete_row_geometry(row, schedule_row(row, plan))
+routing = route_row(
+    geometry, ports=row["ports"], port_constraints=row["port_constraints"]
+)
 ```
 
 The required keyword arguments select the subcircuit, PDK family, scale and
@@ -466,17 +471,41 @@ scale (`resolve_row_rules`); `build_row_grid` adds the geometry:
 
 ## Routing
 
-`klayout_tools.cmos_row_router.route_row(geometry, *, variant=None,
-max_nodes=DEFAULT_MAX_NODES)` is a pure library call from the completed
-`klt.cmos_row.geometry/1` document to `klt.cmos_row.routing/1`, on sky130
-and on gf180mcu. It draws no boundary port: `ports` is empty until #11301.
-`routing_shapes(routing, pdk)` gives the wires, cuts and landing pads as
-geometry shapes, `routed_layout(geometry, routing)` the completed row with
-its routing as a `klayout.db` layout, and `write_row_routing` writes it.
+`klayout_tools.cmos_row_router.route_row(geometry, *, ports=(),
+port_constraints=None, variant=None, max_nodes=DEFAULT_MAX_NODES)` routes a
+completed `klt.cmos_row.geometry/1` on sky130 or gf180mcu. Supply the
+normalized row's ordered `ports` and its `port_constraints` as in the
+library example above. A geometry-only call returns an empty `ports` list.
 
-* **Nets and terminals.** Every net with two or more distinct access boxes
-  is routed; its distinct boxes are its terminals. A net with one terminal
-  draws nothing.
+The routing document reports one port per declaration, including supplies,
+in declaration order and spelling. Each `(x_dbu, y_dbu)` is the point
+on the outer face of the conductor at the named edge of `bounds_dbu`.
+An exact X fixes that coordinate even between routing tracks. With a left
+or right edge the X must equal that side's boundary X. All metal vertices
+must fit inside the bounds and land on the manufacturing grid.
+
+The router reserves constrained ports first, starting with those with the
+fewest legal candidates. It then places the remaining ports, including when
+the constraint map is empty. Candidates use the requested X or the existing
+tracks along the allowed edges. The router prefers existing same-net access,
+then ranks inward-facing pads by length and distance to a net access,
+allowing one pitch for a change of metal. Adjacent slots on one edge keep
+at least the larger of their two metal spacing rules. A new pad has enough area
+on its own and serves as a terminal on its metal. The original grid and its
+stubs can therefore join the pad with a jog. If that net fails to route,
+the router retries its remaining candidates that satisfy the original
+request. All attempts share the same node-expansion budget.
+
+`routing_shapes(routing, pdk)` gives the routed rectangles.
+`routed_layout(geometry, routing)` draws these over the geometry and its
+access labels. For each reported port it adds GDS text at the exact
+reported point on the label purpose of the reported conductor layer.
+For M1 and M2 these purposes are 68/5 and 69/5 on sky130, and 34/10 and
+36/10 on gf180mcu. `write_row_routing` writes the completed layout.
+
+* **Nets and terminals.** Every net with two or more distinct terminal
+  boxes is routed. A single access box can thus route to a new boundary
+  pad. An undeclared single-terminal net draws nothing.
 * **Grid and stubs.** Each net routes on the `build_row_grid` its handoff
   gives it, clear of the row's static conductors. A terminal no track node
   lies in is reached by a *stub*: one wire along a track through the pad's
@@ -520,9 +549,9 @@ its routing as a `klayout.db` layout, and `write_row_routing` writes it.
   two landing pads. Identical input gives the identical document.
 
 The six in-tree rows of `tests/cmos_row_geometry_support.py` and the
-transmission-gate mux with its select inverter route on both families. The
-search is a heuristic: `unroutable` after the last round does not prove that
-no joint route exists.
+transmission-gate mux with its select inverter route on both families. Slot
+selection and joint routing are deterministic heuristics. A failed route
+describes the access and paths the router tried.
 
 ## Errors and reusable fixtures
 
@@ -543,7 +572,8 @@ as ordinary Python exceptions.
 | `unsupported_connectivity` | Unsupported directive or terminal count, invalid or repeated port, unresolved rail/body role, coincident rails, missing polarity, or explicit B inconsistent with its assigned body. |
 | `duplicate_device` | Two occurrences have the same case-insensitive full ID. |
 | `invalid_order` | A supplied order fails to enumerate one polarity's devices exactly once. |
-| `invalid_port_constraint` | Port reference, edge, constraint keys or integer X is invalid. |
+| `invalid_port_constraint` | Malformed declarations or requests, including an unknown port reference, invalid edge, unsupported key, or fractional DBU X. |
+| `infeasible_port` | A declared port lacks net access, its exact X and edge admit no legal pad, its slot conflicts with reserved access, or the net of a new pad cannot complete its route. The message identifies the port and names the other ports for a slot conflict. Placement and routing return no partial document. Node-budget exhaustion raises `search_limit`. |
 | `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. Scheduler: not a `klt.cmos_row.input/1` input with a device list of well-formed devices. |
 | `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
 | `search_limit` | Planner: the `max_nodes` budget ran out before the optimum was proven. Router: the node expansions of all rounds ran past `max_nodes`. No plan or route is returned. |

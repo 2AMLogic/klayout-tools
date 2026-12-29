@@ -42,21 +42,17 @@ Model
   from each other terminal. A wire costs its length and a via one pitch, so
   a detour shorter than a pitch is preferred to a via. Ties break by node
   index, so identical input gives the identical route.
-* **Failure.** A net is ``unroutable`` when a terminal has no node and no
-  legal stub, when the search over the whole grid joins no path to a
-  terminal, or when a shape or cut it drew breaks the spacing or
-  minimum-area rule against its own net; the message names the net and, for
-  the first two, the terminal. It is also ``unroutable`` when its route
-  still conflicts with another net's after the last round; the message
-  names both nets and the place. ``max_nodes`` bounds the node expansions
-  of the whole route, over every round; a search that runs past it is
-  ``search_limit``. No partial route is returned.
+* **Failure.** A missing path, a rule violation or unresolved competition
+  for metal fails the route. A net with a new boundary pad can retry at
+  another candidate satisfying its constraints. The node-expansion budget
+  spans all placements and negotiation rounds.
 * **Checked.** Every merged same-net shape on each metal, routed metal
   together with the metal the geometry drew for that net, meets the rule's
   minimum area. No route is returned while a wire, pad or cut of one net
   is within the spacing rule of another net's.
-* **Not done here.** Boundary ports and off-grid port jogs (#11301), via
-  arrays, and any routing outside the cell box.
+* **Boundary ports.** Optional declarations reserve named access on the
+  requested edge and X. A port on existing access uses that metal directly.
+  Otherwise its inward-facing metal pad is another terminal of the net.
 """
 
 from __future__ import annotations
@@ -66,11 +62,12 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from itertools import combinations
 from typing import Any
 
-from .cmos_row import RowError
+from .cmos_row import PortConstraint, RowError
 from .cmos_row_clearance import Box, facing_gaps, union_area
 from .cmos_row_geometry import GEOMETRY
 from .cmos_row_grid import RowGridModel, build_row_grid, row_grid_model
 from .cmos_row_negotiate import NetFailure, NetProblem, NetRoute, negotiate
+from .cmos_row_ports import Slot, port_candidates, reserve_slots
 from .cmos_row_route_graph import (
     Graph,
     Terminal,
@@ -400,36 +397,62 @@ def _problems(
     base: Mapping[str, Any],
     access: Sequence[Mapping],
     obstacles: Sequence[Mapping],
+    slots: Mapping[str, Slot],
 ) -> dict[str, NetProblem]:
     """The graph of every net with two or more distinct terminals, in
     lexical order."""
+    obstacles = list(obstacles) + [
+        {"net": name, "layer": slot.port["layer"], "box_dbu": slot.pad.box}
+        for name, slot in slots.items()
+        if slot.wire is not None
+    ]
     entries = row_grid_model(**base, obstacles=obstacles, net=None).entries
     problems = {}
     for net in sorted({entry.net for entry in entries}):
         model = row_grid_model(**base, obstacles=obstacles, net=net)
         grid = build_row_grid(**base, obstacles=obstacles, net=net)
-        graph, terminals = build_graph(model, grid, access)
+        slot = slots.get(net)
+        boundary = slot.pad if slot and slot.wire is not None else None
+        graph, terminals = build_graph(model, grid, access, boundary)
         if len(terminals) > 1:
             own = _own_metal(model, access, obstacles, net)
             problems[net] = NetProblem(model, graph, terminals, own)
     return problems
 
 
+def _route_nets(
+    problems: Mapping[str, NetProblem], slots: Mapping[str, Slot], budget: _Budget
+) -> dict[str, NetRoute]:
+    def draw_net(net: str, graph: Graph) -> NetRoute:
+        problem = problems[net]
+        model, own = problem.model, problem.own
+        edges = _grow(graph, problem.terminals, budget, net, model, own)
+        slot = slots.get(net)
+        wires, vias, boxes = draw(model, graph, edges, net, slot.wire if slot else None)
+        _check(model, net, boxes, own)
+        return NetRoute(list(edges), wires, vias, boxes)
+
+    return negotiate(problems, draw_net)
+
+
 def route_row(
     geometry: Mapping,
     *,
+    ports: Sequence[str] = (),
+    port_constraints: Mapping[str, PortConstraint] | None = None,
     variant: str | None = None,
     max_nodes: int = DEFAULT_MAX_NODES,
 ) -> RowRouting:
     """Route every net of the completed row ``geometry`` inside its cell box.
 
-    Nets negotiate for the row, rerouting until no two conflict. ``variant``
+    Pass the normalized row's ``ports`` and ``port_constraints`` to route
+    and label its declared ports. Nets negotiate until no two conflict. ``variant``
     is the PDK variant the rule citations name; it defaults to the family's
     first (``sky130A``; ``gf180mcuA``). ``max_nodes`` bounds the node
     expansions of the whole route. Raise :class:`RowError` with ``invalid_geometry``,
     ``unsupported_pdk``, ``unsupported_variant``, ``invalid_limit``,
-    ``unroutable``, ``search_limit`` or a grid code; no partial route is
-    returned.
+    ``invalid_port_constraint``, ``infeasible_port``, ``unroutable``, ``search_limit``
+    or a grid code. No partial route is returned.
     """
     pdk, dbu_um, bounds, access, obstacles = _handoff(geometry)
     family = ROW_RULE_FAMILIES.get(pdk)
@@ -444,25 +467,32 @@ def route_row(
         bounds_dbu=bounds,
         access=access,
     )
-    problems = _problems(base, access, obstacles)
+    choices = port_candidates(base, obstacles, ports, port_constraints)
     budget = _Budget(max_nodes)
 
-    def draw_net(net: str, graph: Graph) -> NetRoute:
-        problem = problems[net]
-        model, own = problem.model, problem.own
-        edges = _grow(graph, problem.terminals, budget, net, model, own)
-        wires, vias, boxes = draw(model, graph, edges, net)
-        _check(model, net, boxes, own)
-        return NetRoute(list(edges), wires, vias, boxes)
-
-    try:
-        routes = negotiate(problems, draw_net)
-    except NetFailure as failure:
-        raise RowError(
-            "unroutable", f"Net {failure.net!r}: {failure.message}"
-        ) from None
+    while True:
+        slots = reserve_slots(choices)
+        problems = _problems(base, access, obstacles, slots)
+        try:
+            routes = _route_nets(problems, slots, budget)
+            break
+        except NetFailure as failure:
+            slot = slots.get(failure.net)
+            message = f"Net {failure.net!r}: {failure.message}"
+            if slot is None or slot.wire is None:
+                raise RowError("unroutable", message) from None
+            # A pad can fit on a legal layer yet be cut off from the net.
+            # Retry the failing port's alternatives within the original budget.
+            choices[failure.net].remove(slot)
+            if not choices[failure.net]:
+                raise RowError("infeasible_port", message) from None
     wires = [wire for route in routes.values() for wire in route.wires]
     vias = [via for route in routes.values() for via in route.vias]
     wires.sort(key=lambda w: (w["net"], w["layer"], w["start_dbu"], w["end_dbu"]))
     vias.sort(key=lambda v: (v["net"], v["cut_box_dbu"]))
-    return RowRouting(schema_version=SCHEMA_VERSION, wires=wires, vias=vias, ports=[])
+    return RowRouting(
+        schema_version=SCHEMA_VERSION,
+        wires=wires,
+        vias=vias,
+        ports=[slots[name].port for name in ports],
+    )

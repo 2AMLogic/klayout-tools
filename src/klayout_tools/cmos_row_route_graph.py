@@ -321,7 +321,10 @@ class _Builder:
 
 
 def build_graph(
-    model: RowGridModel, grid: Mapping, access: Sequence[Mapping]
+    model: RowGridModel,
+    grid: Mapping,
+    access: Sequence[Mapping],
+    boundary: Access | None = None,
 ) -> tuple[Graph, list[Terminal]]:
     """The net's grid with, per terminal, a pad vertex and the edges that
     reach it, and the terminals. ``access`` is the geometry's, in the order
@@ -343,6 +346,21 @@ def build_graph(
         if key in terminals:
             nodes |= terminals[key].nodes
         terminals[key] = Terminal(_label(raw), entry.role, frozenset(nodes))
+    if boundary is not None:
+        # The preplaced port is a real metal pad. Attach it to this grid
+        # without moving any tracks to its (possibly off-track) centre.
+        role, box = boundary.role, boundary.box
+        nodes = {
+            node
+            for (layer, x, y), node in builder.node_of.items()
+            if layer == role and box[0] < x < box[2] and box[1] < y < box[3]
+        }
+        pad, linked = builder.pad(boundary)
+        if linked:
+            nodes.add(pad)
+        terminals[(role, box)] = Terminal(
+            f"boundary port {boundary.net!r}", role, frozenset(nodes)
+        )
     return builder.graph, list(terminals.values())
 
 
@@ -362,19 +380,29 @@ def draw(
     graph: Graph,
     used: Mapping[tuple[int, int], list[tuple[str, Box]]],
     net: str,
+    lead: Wire | None = None,
 ) -> tuple[list[Wire], list[Via], list[tuple[str, Box]]]:
     """The used edges as merged wires and vias, and every rectangle drawn."""
     runs: dict[tuple[str, bool, int], list[tuple[int, int]]] = {}
+
+    def add_run(role: str, xa: int, ya: int, xb: int, yb: int) -> None:
+        horizontal = ya == yb
+        fixed = ya if horizontal else xa
+        lo, hi = sorted((xa, xb) if horizontal else (ya, yb))
+        runs.setdefault((role, horizontal, fixed), []).append((lo, hi))
+
+    if lead is not None:
+        role = "m1" if lead["layer"] == model.names["m1"] else "m2"
+        xa, ya = lead["start_dbu"]
+        xb, yb = lead["end_dbu"]
+        add_run(role, xa, ya, xb, yb)
     vias: list[Via] = []
     boxes: list[tuple[str, Box]] = []
     for (a, b), drawn in sorted(used.items()):
         (role_a, xa, ya), (role_b, xb, yb) = graph.points[a], graph.points[b]
         boxes += drawn
         if role_a == role_b:
-            horizontal = ya == yb
-            fixed = ya if horizontal else xa
-            lo, hi = sorted((xa, xb) if horizontal else (ya, yb))
-            runs.setdefault((role_a, horizontal, fixed), []).append((lo, hi))
+            add_run(role_a, xa, ya, xb, yb)
             continue
         lower, upper, cut = drawn
         vias.append(
