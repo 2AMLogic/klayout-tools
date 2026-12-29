@@ -9,7 +9,7 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
-from .verilog_netlist import _RAIL_PIN_NAMES
+from .verilog_netlist import RAIL_PIN_NAMES
 
 
 def root_selected_circuit(netlist: Any, top: str | None) -> None:
@@ -70,21 +70,21 @@ def resolved_keep(
     instantiated: set[str] = set()
     for circuit in layout_netlist.each_circuit():
         if _is_pin_only(circuit):
-            declared.add(circuit.name.upper())
+            name = circuit.name.upper()
+            declared.add(name)
             if any(True for _ in circuit.each_ref()):
-                instantiated.add(circuit.name.upper())
-    rails = _RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
-    keep = [
-        circuit.name
-        for circuit in reference_netlist.each_circuit()
-        if _is_pin_only(circuit)
-        and circuit.name.upper()
-        in (
-            declared
-            if any(pin.name().upper() not in rails for pin in circuit.each_pin())
-            else instantiated
+                instantiated.add(name)
+    rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
+    keep: list[str] = []
+    for circuit in reference_netlist.each_circuit():
+        if not _is_pin_only(circuit):
+            continue
+        has_signal_pin = any(
+            pin.name().upper() not in rails for pin in circuit.each_pin()
         )
-    ]
+        eligible = declared if has_signal_pin else instantiated
+        if circuit.name.upper() in eligible:
+            keep.append(circuit.name)
     return keep or None
 
 

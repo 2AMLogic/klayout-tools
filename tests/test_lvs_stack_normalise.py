@@ -240,6 +240,29 @@ def _opts(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**{**settings, **overrides})
 
 
+@pytest.mark.parametrize("called", [True, False], ids=["called", "uncalled"])
+def test_normalize_stacks_keeps_only_called_rail_stubs(tmp_path, called):
+    tap_call = "XTAP VDD VSSG TAP\n"
+    cdl = f".SUBCKT TAP VDD VSSG\n.ENDS\n.SUBCKT TOP VDD VSSG\n{tap_call}.ENDS\n"
+    reference = _read(tmp_path, cdl)
+    layout = _read(tmp_path, cdl if called else cdl.replace(tap_call, ""))
+    request = {
+        "layout": {"top": "TOP"},
+        "reference": {"top": "TOP", "form": "gate-level-verilog"},
+    }
+    _stack_normalise(
+        (layout, reference),
+        request,
+        _opts(flatten_reference=True, supply_nets=["vssg"]),
+        [],
+    )
+
+    top = reference.circuit_by_name("TOP")
+    assert [sub.circuit_ref().name for sub in top.each_subcircuit()] == (
+        ["TAP"] if called else []
+    )
+
+
 def test_routed_asap7_variant_is_normalised_before_flattening(tmp_path):
     layout = _read(tmp_path, _HIERARCHICAL_CDL)
     reference = _read(
