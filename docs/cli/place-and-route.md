@@ -1209,7 +1209,10 @@ kept it, within one unit of the coarsest dbu; `pdn_missing_layers` lists the
 layers where it does not (`"<layer>/<datatype>"`), and any measured strap
 layer that could not be compared, by name. If the reader drops a declared
 via, the comparison reports the supply and missing cut. Use point-before-via
-syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`.
+syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`. DEF is
+token-based: `END <section>`, or the next section's header, may share a line
+with the statement before it. A section header itself (`SPECIALNETS 2 ;`)
+must be on one line.
 
 `verified_grid_nets` lists the special nets with a drawn strap extending
 beyond the via pads and a drawn via cut on a technology LEF `CUT` layer
