@@ -1,47 +1,16 @@
-"""Read the declarative header attributes of a LEF file that KLayout's own
-LEF/DEF importer parses and then discards -- ``SITE`` definitions,
-routing-layer ``PITCH``/``OFFSET``/``DIRECTION``, and macro ``PIN``
-``DIRECTION``/``USE`` -- without adding an external LEF-parsing dependency.
+"""Read LEF header attributes that KLayout's importer discards.
 
-This is the deferred-trigger resolution
-``docs/design/sc-leflib-evaluation.md`` called out: that survey recommended
-*against* taking ``sc-leflib`` (a compiled Cython shim around OpenROAD's
-si2 LEF parser) and instead reading the header ourselves once a real verb
-needed ``SITE``/layer-pitch/pin-direction data -- "~200 lines over ``SITE``,
-``LAYER``, ``MACRO`` headers, and ``PIN DIRECTION``/``USE``". This module is
-that ~200 lines. :mod:`klayout_tools.lef_abstract` (issue #438, Epic #393
-Phase 2) is the first real caller: it needs a tech LEF's ``SITE``/routing-
-layer geometry to classify which GDS layers are routing-eligible for the LEF
-abstract it emits, and can round-trip-verify its own emitted macro LEF's
-``PIN DIRECTION``/``USE`` statements through the same reader.
+:func:`parse_lef_header` and :func:`read_lef_header` extract ``SITE`` and
+``LAYER`` attributes from tech LEFs and ``MACRO`` and ``PIN`` attributes
+from macro LEFs. The LEF abstract generator uses these attributes to classify
+routing layers and verify emitted pin metadata (issue #438). The choice of a
+headless Python reader is described in ``docs/design/sc-leflib-evaluation.md``.
 
-Scope, deliberately narrow (mirrors KLayout's own importer, which parses
-these same header attributes and then discards them -- see
-``dbLEFImporter.cc`` citations in ``sc-leflib-evaluation.md``):
-:func:`parse_lef_header`/:func:`read_lef_header` read **declarative header
-attributes only** -- ``SITE``/``LAYER`` blocks (at the top level of a *tech*
-LEF) and a *macro* LEF's ``MACRO``/``PIN`` attributes (``CLASS``, ``SIZE``,
-``SITE`` reference, ``SYMMETRY``, pin ``DIRECTION``/``USE``). They never
-parse routing/pin **geometry** (``PORT``/``OBS`` ``RECT``/``POLYGON``/
-``PATH`` statements, ``VIA``/``VIARULE`` blocks, LEF58 properties) -- that is
-exactly the "hard engine" part of LEF (mask-aware, iterated geometry) this
-repo already gets for free from KLayout's own importer (``klayout.db``), per
-``docs/ARCHITECTURE.md``'s "wrap the proven engine" rule.
-
-One narrow, explicitly-scoped exception (issue #620):
-:func:`parse_lef_macro_pin_ports`/:func:`read_lef_macro_pin_ports` read the
-*axis-aligned bounding box* of a macro ``PIN``'s ``PORT`` ``RECT``/
-``POLYGON`` statements, keyed by the ``PORT``'s own ``LAYER`` name. That is
-the **pin access point** ``klt extract --abstract-cells`` needs to know
-*where* a black-boxed cell's pin lands so it can be wired into the parent
-net graph -- a single point per port, not a routing-grade geometry model.
-Everything genuinely "engine-shaped" stays out: ``PATH``/``VIA`` statements
-inside a ``PORT`` are skipped, ``ITERATE``/``MASK`` modifiers are ignored,
-and ``OBS`` is not read at all. A caller that needs real, mask-aware pin
-geometry still reads the same file through ``klayout.db``.
-
-Headless invariant: pure Python text parsing, no ``pya``/``klayout.db``
-import at all -- this module has no KLayout dependency.
+:func:`parse_lef_macro_pin_ports` and :func:`read_lef_macro_pin_ports` extract
+bounding boxes from a pin's ``PORT`` rectangles and polygons by layer. This
+gives ``klt extract --abstract-cells`` pin access points for black-box cells
+(issue #620). The reader skips ``PATH``, ``VIA`` and ``OBS`` and ignores
+``ITERATE`` and ``MASK`` modifiers. KLayout handles full routing geometry.
 """
 
 from __future__ import annotations
@@ -68,13 +37,13 @@ _DATABASE_MICRONS_RE = Statement(r"DATABASE\s+MICRONS\s+(\d+)\s*;")
 
 _CLASS_RE = Statement(r"CLASS\s+(\S+)\s*;")
 _SYMMETRY_RE = Statement(r"SYMMETRY\s+([^;]+);")
-_SIZE_RE = Statement(r"SIZE\s+([0-9.eE+-]+)\s+BY\s+([0-9.eE+-]+)\s*;")
 _SITE_REF_RE = Statement(r"SITE\s+(\S+)\s*;")
 
 _TYPE_RE = Statement(r"TYPE\s+(\S+)\s*;")
 _DIRECTION_RE = Statement(r"DIRECTION\s+(\S+)\s*;")
 # A well-formed number only: ``.`` or ``1e+`` must not reach ``float()``.
 _SCALAR = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+_SIZE_RE = Statement(rf"SIZE\s+{_SCALAR}\s+BY\s+{_SCALAR}\s*;")
 _WIDTH_RE = Statement(rf"WIDTH\s+{_SCALAR}\s*;")
 _SPACING_RE = Statement(rf"SPACING\s+{_SCALAR}\s*;")
 #: The first row of a ``SPACINGTABLE PARALLELRUNLENGTH`` table, its width and
@@ -276,7 +245,9 @@ def _parse_pin(name: str, body: str) -> dict[str, Any]:
     }
 
 
-def _parse_macro(name: str, body: str) -> dict[str, Any]:
+def _parse_macro(
+    name: str, body: str, *, include_size_literals: bool
+) -> dict[str, Any]:
     # Macro-level attributes (CLASS/SIZE/SYMMETRY/SITE reference) only ever
     # appear *before* the first PIN/OBS block in a well-formed LEF macro, but
     # searching the whole body is harmless -- DIRECTION/USE/CLASS/SIZE never
@@ -286,6 +257,7 @@ def _parse_macro(name: str, body: str) -> dict[str, Any]:
     class_match = _CLASS_RE.search(body)
     symmetry_match = _SYMMETRY_RE.search(body)
     size_match = _SIZE_RE.search(body)
+    size = size_match.groups() if size_match else None
     site_match = _SITE_REF_RE.search(body)
 
     pins = [
@@ -293,18 +265,23 @@ def _parse_macro(name: str, body: str) -> dict[str, Any]:
     ]
     pins.sort(key=lambda pin: pin["name"])
 
-    return {
+    macro = {
         "name": name,
         "class": class_match.group(1) if class_match else None,
         "site": site_match.group(1) if site_match else None,
         "symmetry": symmetry_match.group(1).split() if symmetry_match else [],
-        "width_um": _float(size_match.group(1)) if size_match else None,
-        "height_um": _float(size_match.group(2)) if size_match else None,
+        "width_um": _float(size[0]) if size else None,
+        "height_um": _float(size[1]) if size else None,
         "pins": pins,
     }
+    if include_size_literals:
+        macro["size_literals"] = size
+    return macro
 
 
-def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
+def parse_lef_header(
+    text: str, *, sort_layers: bool = True, include_macro_size_literals: bool = False
+) -> dict[str, Any]:
     """Parse the declarative header attributes out of raw LEF ``text``.
 
     Returns::
@@ -339,7 +316,9 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     macro abstract does not redeclare the tech stack) returns
     ``"sites": []``/``"layers": []``. Every list is sorted by ``name`` for
     deterministic output. Pass ``sort_layers=False`` to keep layers in physical
-    declaration order.
+    declaration order. Pass ``include_macro_size_literals=True`` to include the
+    original ``SIZE`` tokens in each macro's ``size_literals`` field (a pair of
+    strings, or ``None`` when absent) for decimal arithmetic.
 
     A field that a block does not declare is ``None`` (or ``[]`` for
     ``symmetry``/``pins``) -- never guessed, matching this repo's existing
@@ -364,7 +343,11 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
         elif kind == "LAYER":
             layers.append(_parse_layer(name, body))
         elif kind == "MACRO":
-            macros.append(_parse_macro(name, body))
+            macros.append(
+                _parse_macro(
+                    name, body, include_size_literals=include_macro_size_literals
+                )
+            )
 
     sites.sort(key=lambda site: site["name"])
     if sort_layers:
@@ -479,7 +462,9 @@ def read_lef_macro_pin_ports(path: str) -> dict[str, dict[str, list[dict[str, An
         return parse_lef_macro_pin_ports(handle.read())
 
 
-def read_lef_header(path: str, *, sort_layers: bool = True) -> dict[str, Any]:
+def read_lef_header(
+    path: str, *, sort_layers: bool = True, include_macro_size_literals: bool = False
+) -> dict[str, Any]:
     """:func:`parse_lef_header` for the LEF file at ``path``.
 
     Raises :class:`OSError` (unchanged) if the file cannot be read -- callers
@@ -489,7 +474,11 @@ def read_lef_header(path: str, *, sort_layers: bool = True) -> dict[str, Any]:
     type).
     """
     with open(path, encoding="utf-8", errors="replace") as handle:
-        return parse_lef_header(handle.read(), sort_layers=sort_layers)
+        return parse_lef_header(
+            handle.read(),
+            sort_layers=sort_layers,
+            include_macro_size_literals=include_macro_size_literals,
+        )
 
 
 __all__ = [

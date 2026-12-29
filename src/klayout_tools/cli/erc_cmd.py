@@ -19,15 +19,12 @@ Exit codes (see ``docs/cli/erc.md`` for the full table):
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand.)
 
-The exit code answers the *antenna* question, because ``status`` does (see
-``_EXIT_CODE_BY_STATUS`` below). On a PDK with no antenna-ratio table --
-every PDK but sky130 and ihp-sg13g2 today, any run that omits ``--pdk``, and every
-``--findings-only`` run (issue #2219, which skips the antenna accumulation
-outright) -- that answer is permanently ``4``, however clean the design is.
-A caller that wants only
-the connectivity/structural read reads the payload's own ``erc_status``
-(issue #2179) instead of the exit code; it is ``"clean"``/``"violations"``
-regardless of whether an antenna table exists.
+The exit code follows ``status``, which uses antenna coverage and findings
+(see ``_EXIT_CODE_BY_STATUS`` below). A run without graded antenna levels or
+findings returns ``4``. The built-in tables cover sky130, ihp-sg13g2,
+ihp-sg13cmos5l and gf180mcu. A spec can also supply its own antenna limits.
+``--findings-only`` skips antenna grading (issue #2219). Use the payload's
+``erc_status`` (issue #2179) for the connectivity verdict.
 
 ``--check <report>`` (issue #3060) switches ``klt erc`` from running a fresh
 check into *verifying a previously committed* ``--format json`` report still

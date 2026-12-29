@@ -21,6 +21,7 @@ names, the finishing of each written file and its check live in
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from typing import Any
 from urllib.parse import quote
 
@@ -41,6 +42,7 @@ from .place_and_route_macro_views import (
     require_view,
     view_paths,
 )
+from .place_and_route_post_route import post_route_step
 from .place_and_route_script import _wire_rc_lines
 from .place_and_route_sta import _sweep_macro_libs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
@@ -167,35 +169,44 @@ def write_timing_models(
             repo_root=repo_root,
         )
 
-    if views.clean_run_corner:
-        # `@` is percent-encoded in a corner's stem, so no corner takes this.
-        session(
-            f"{script_stem(views.hdl_toplevel)}_timing_@lib",
-            run_corner,
-            views.run_corner_model_line(),
-            "route (timing model: pdk.corner)",
-        )
-    views.claim_corner_models()
-    models: list[dict[str, Any]] = []
-    for corner in views.corners:
-        name = corner["name"]
-        path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
-        session(
-            f"{script_stem(views.hdl_toplevel)}_timing_{quote(name, safe='')}",
-            corner,
-            views.corner_timing_model_line(name),
-            f"route (timing model: {name})",
-        )
-        require_view(path)
-        finalize_timing_model(path, lef_path, views.hdl_toplevel)
-        models.append(
-            {
-                "corner": name,
-                "lib": {"path": path, "content_hash": content_hash(path)},
-                "parasitics_source": (
-                    PARASITICS_SPEF if spef_path is not None else PARASITICS_ESTIMATE
-                ),
-                "liberty_check": check_timing_model(path, lef_path),
-            }
-        )
+    # An empty sweep can still need the clean run-corner session.
+    step = (
+        post_route_step("timing_models")
+        if views.clean_run_corner or views.corners
+        else nullcontext()
+    )
+    with step:
+        if views.clean_run_corner:
+            # `@` is percent-encoded in a corner's stem, so no corner takes this.
+            session(
+                f"{script_stem(views.hdl_toplevel)}_timing_@lib",
+                run_corner,
+                views.run_corner_model_line(),
+                "route (timing model: pdk.corner)",
+            )
+        views.claim_corner_models()
+        models: list[dict[str, Any]] = []
+        for corner in views.corners:
+            name = corner["name"]
+            path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
+            session(
+                f"{script_stem(views.hdl_toplevel)}_timing_{quote(name, safe='')}",
+                corner,
+                views.corner_timing_model_line(name),
+                f"route (timing model: {name})",
+            )
+            require_view(path)
+            finalize_timing_model(path, lef_path, views.hdl_toplevel)
+            models.append(
+                {
+                    "corner": name,
+                    "lib": {"path": path, "content_hash": content_hash(path)},
+                    "parasitics_source": (
+                        PARASITICS_SPEF
+                        if spef_path is not None
+                        else PARASITICS_ESTIMATE
+                    ),
+                    "liberty_check": check_timing_model(path, lef_path),
+                }
+            )
     return models

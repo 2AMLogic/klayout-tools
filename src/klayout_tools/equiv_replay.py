@@ -36,6 +36,7 @@ from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     SIM_BACKEND_LABEL,
     SIM_ENGINE_LABEL,
     SUPPORTED_SIM_BACKENDS,
+    check_replay_compile_timeout_s,
     replay_backends,
     resolve_iverilog_binary,
     resolve_sim_backend,

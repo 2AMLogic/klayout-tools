@@ -39,6 +39,7 @@ from ..output_lock import OutputLockError
 from ..post_route_sta import PostRouteStaError, run_sta
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
+from .sta_group_stages_text import print_path_group_stages
 
 #: The --check/--rerun outcome (issue #5841) -- the same 0/3 split `klt
 #: place-and-route --check` uses. A fresh run never exits 3, so 3 means, and
@@ -245,6 +246,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
+    print_path_group_stages(fields.get("path_group_stages"), indent=indent)
     _print_path_classes(fields.get("path_classes"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)

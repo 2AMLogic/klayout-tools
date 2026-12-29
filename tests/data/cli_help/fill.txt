@@ -1,8 +1,9 @@
 Add fill squares on the PDK fill layer that maps to each named drawing layer,
 inside a prBoundary or --extent, keeping --spacing from drawn shapes and out
-of --exclude boxes; or, with --rules, add fill rectangles on the layers a
-rules file maps. Writes a new layout (-o); the input is never modified. NOT a
-sign-off density check: sign-off is the PDK's own density deck. See
+of --exclude boxes; with an ihp-* --pdk, fill every routing metal from the
+built-in per-layer preset; or, with --rules, add fill rectangles on the layers
+a rules file maps. Writes a new layout (-o); the input is never modified. NOT
+a sign-off density check: sign-off is the PDK's own density deck. See
 docs/cli/fill.md.
 
 positional arguments:
@@ -10,13 +11,13 @@ positional arguments:
 
 options:
   -h, --help show this help message and exit
-  --pdk {sky130,gf180mcu} PDK whose fill layer table to use (required unless --rules is given)
-  --layers LAYERS drawing layers to fill: JSON file or inline [[layer, datatype], ...] (required with --pdk; with --rules, a subset of its layers)
+  --pdk {sky130,gf180mcu,ihp-sg13g2,ihp-sg13cmos5l} PDK whose fill layer table or preset to use (required unless --rules is given)
+  --layers LAYERS drawing layers to fill: JSON file or inline [[layer, datatype], ...] (required with --pdk sky130/gf180mcu; with an ihp-* --pdk or --rules, a subset of its layers)
   --rules RULES fill rules JSON file for any process, in place of --pdk: per drawing layer one or two fill destinations, spacing, fill size and gap, alignment grid, keep-out layers and density limits with their own windows, exempt layers and a summed minimum, and patterns of shapes on several fill layers placed as one tile (docs/cli/fill.md)
-  --boundary {prBoundary} fill inside the drawn prBoundary (235/4) of the top cell
+  --boundary {prBoundary} fill inside the drawn prBoundary of the top cell: 235/4, or with an ihp-* --pdk 189/0, else the top cell's own 189/4
   --extent EXTENT explicit fill extent 'x0,y0,x1,y1' (or JSON array) in micrometres
   --exclude EXCLUDE exclusion boxes: JSON file or inline [[x0,y0,x1,y1], ...] (um)
-  --spacing SPACING fill-to-drawing spacing in um (required; no cited PDK default)
+  --spacing SPACING fill-to-drawing spacing in um (required with --pdk sky130/gf180mcu: no cited PDK default)
   --target-density TARGET_DENSITY stop filling each window at this density (0-1); default fill all
   --window WINDOW density window in um (default 100); with --rules, the window of every limit the file does not give its own
   --fill-size FILL_SIZE fill square edge in um (default 1)

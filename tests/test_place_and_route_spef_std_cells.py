@@ -340,7 +340,10 @@ def test_post_route_spef_abstracts_the_standard_cells_and_keeps_the_top_level_ne
     )
     lines = script.splitlines()
     read_spef = lines.index(f"read_spef {spef_sta['spef_path']}")
-    assert lines[read_spef + 1] == write_sdf_line(spef_sta["sdf_path"])
+    marker, write = lines[read_spef + 1 : read_spef + 3]
+    assert marker.startswith("catch {close [open ")  # #11743
+    assert marker.endswith("/started w]}")
+    assert write == write_sdf_line(spef_sta["sdf_path"])
 
 
 def test_post_route_spef_fails_by_name_for_a_library_cell_with_no_resolvable_pins(
