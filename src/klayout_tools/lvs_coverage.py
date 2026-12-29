@@ -219,17 +219,22 @@ def _parameter_scope(
     deck_narrowed: Set[tuple[str, str]],
     compare_scoped_narrowed: Set[tuple[str, str]],
 ) -> dict[str, str]:
+    from klayout.db import DeviceClassDiode
+
+    diode = isinstance(device_class, DeviceClassDiode)
     scope = {}
     for param in device_class.parameter_definitions():
         key = (device_class.name.lower(), param.name.lower())
         if key in placeholder_excluded:
             reason = PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE
-        elif param.is_primary:
-            reason = "compared"
         elif key in deck_narrowed:
             reason = PARAMETER_NOT_COMPARED_DECK
-        elif key in compare_scoped_narrowed:
+        # A later alias can re-enable a diode parameter that an earlier scope
+        # narrowed. The paired diode uses the layout class's final flag.
+        elif key in compare_scoped_narrowed and not (diode and param.is_primary):
             reason = PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS
+        elif param.is_primary:
+            reason = "compared"
         else:
             reason = PARAMETER_NOT_COMPARED_SECONDARY
         scope[param.name] = reason

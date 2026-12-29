@@ -50,6 +50,23 @@ def test_reference_row_uses_the_participating_layout_partner(
         assert warning["details"]["not_compared_parameters"] == ["A", "P"]
 
 
+def test_pair_uses_final_scope_after_an_alias_reenables_area(tmp_path):
+    layout = ".subckt TOP A K\nD1 A K DA A=2P P=6U\n.ends\n"
+    report = run(
+        tmp_path,
+        {"netlist": layout, "top": "TOP"},
+        {"netlist": layout.replace(" DA ", " DB "), "top": "TOP"},
+        device_class_pairs={"DA": "DB"},
+        compare_parameters={"DA": ["A"], "db": [], "DB": ["A"]},
+    )
+
+    assert report["status"] == "match"
+    assert report["counts"]["devices"]["matched"] == 1
+    for row in report["device_parameter_coverage"]:
+        assert row["compared"] == ["A"]
+        assert row["not_compared"] == [{"parameter": "P", "reason": "secondary"}]
+
+
 def test_reference_diode_has_two_layout_partners_with_different_scopes(tmp_path):
     def circuit(first_class, second_class, second_area):
         return (
