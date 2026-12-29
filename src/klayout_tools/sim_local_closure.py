@@ -32,6 +32,7 @@ class _LocalIdentityStager(_ss._Stager):
     local_libraries = True
     netlist_path = ""
     pdk_root: str | None = None
+    data_caps = False  # sim_staging_data: a local run uploads nothing
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
         if self.resolve_host:
