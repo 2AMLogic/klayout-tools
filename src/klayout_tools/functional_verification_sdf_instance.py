@@ -25,10 +25,10 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ._verilog_text import mask_verilog_comments_and_strings
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
-from .functional_verification_hdl_units import _hdl_code
 from .functional_verification_sdf_rename import _sdf_divider
 
 if TYPE_CHECKING:
@@ -137,11 +137,13 @@ def _find_gate_level_module(
         # search only spares lexing a text that cannot hold it.
         if chunk_re.search(text) is None:
             continue
-        chunk_match = chunk_re.search(_hdl_code(text))
-        if chunk_match is None:
+        found = chunk_re.search(mask_verilog_comments_and_strings(text))
+        if found is None:
             continue
         try:
-            modules = parse_module(chunk_match.group(0))
+            # The mask only locates the declaration: the parser reads the
+            # source, whose string operands may be part of an expression.
+            modules = parse_module(text[found.start() : found.end()])
         except Exception:
             # Not parseable as gate-level Verilog (a hand-written RTL top, a
             # construct outside verilog_netlist's narrow grammar) -- no

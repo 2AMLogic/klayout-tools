@@ -2,20 +2,24 @@
 literal is not Verilog code, so it must not change what the SDF passes read
 from the sources: the module index behind ``INSTANCE`` path resolution, the
 module a ``options.sdf.scope`` names, and the declarations pins are checked
-against.
+against. Skipping that text must not rewrite the code around it either: a
+string can be an operand of an expression a parser has to read.
 
-Each case compares a source set carrying such text with the same set without
-it. The last test repeats the reported symptom under a live Icarus.
+Most cases compare a source set carrying such text with the same set without
+it. The live tests repeat the reported symptoms under Icarus.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 
 import pytest
 
 from helpers.tool_probes import SKIP_NO_ICARUS
+from klayout_tools import functional_verification_sdf_internal_bus as internal_bus
+from klayout_tools._verilog_text import mask_verilog_comments_and_strings
 from klayout_tools.functional_verification_hdl_units import _verilog_time_units
 from klayout_tools.functional_verification_sdf import (
     _find_gate_level_instances,
@@ -53,6 +57,9 @@ _HEADERS = [
     "/*\nmodule dfxr(input WRONG); endmodule\n*/",
 ]
 
+#: A display string continued over a backslash-newline, naming a module.
+_CONTINUED = 'initial $display("message \\\n   module dfxr(input WRONG);");'
+
 #: Testbench text naming a module, in a comment and in a string literal.
 _BENCH_TEXT = [
     "// this module drives the flops of module dfxr\n",
@@ -60,6 +67,7 @@ _BENCH_TEXT = [
     'module msg; initial $display("module top under test"); endmodule\n',
     'module msg; initial $display("module dfxr(x);"); endmodule\n',
     'module msg; initial $display("/* module"); endmodule\n',
+    f"module msg; {_CONTINUED} endmodule\n",
 ]
 
 _PIN_CHECKS = """\
@@ -181,6 +189,59 @@ def test_top_header_and_gate_instances_skip_commented_declarations(
     assert [i["name"] for i in _find_gate_level_instances([netlist], "dut")] == ["u1"]
 
 
+def test_the_mask_blanks_comments_and_strings_and_keeps_every_offset() -> None:
+    text = 'a // b\n/* c\n */ "d\\\n e" \\f//g endmodule'
+    mask = mask_verilog_comments_and_strings(text)
+    assert len(mask) == len(text)
+    assert mask.split() == ["a", "\\f//g", "endmodule"]
+    assert mask.index("endmodule") == text.index("endmodule")
+
+
+def test_a_continued_string_does_not_make_a_definition_ambiguous() -> None:
+    source = f"module msg; {_CONTINUED} endmodule\nmodule dfxr(input D);\nendmodule\n"
+    definition = internal_bus._unambiguous_module_definition([source], "dfxr")
+    assert definition is not None
+    assert definition.startswith("module dfxr(input D);")
+
+
+#: ``dst.A`` reads the bit of ``bus`` that ``%s`` selects; ``src.Y`` drives
+#: ``bus[0]``.
+_INDEXED = """\
+// module dut(x); endmodule
+module dut(a, y);
+  input a;
+  output y;
+  wire [127:0] bus;
+  buf_cell src(.A(a), .Y(bus[0]));
+  buf_cell dst(.A(bus[%s]), .Y(y));
+endmodule
+"""
+
+
+@pytest.mark.parametrize(
+    ("index", "dropped"),
+    [
+        ("0", 1),
+        # Bit 65, outside the parser's grammar: with the string erased it
+        # would read as ``+0``, the bit ``src.Y`` drives.
+        ('"A"+0', 0),
+    ],
+)
+def test_a_string_operand_is_not_erased_before_the_nets_are_compared(
+    tmp_path: Path, index: str, dropped: int
+) -> None:
+    dut = _write(tmp_path / "dut.v", _INDEXED % index)
+    arc = "(INTERCONNECT src.Y dst.A (0:0:0))"
+    cell = f'  (CELL (CELLTYPE "dut") (INSTANCE)\n    (DELAY (ABSOLUTE {arc})))'
+    sdf_path = _write(tmp_path / "t.sdf", _SDF % ("1ns", cell))
+    pins = internal_bus._collect_sdf_internal_bus_net_pins([dut], "dut")
+    assert pins == ({"src.Y": "bus[0]", "dst.A": "bus[0]"} if dropped else {})
+    result = internal_bus._drop_sdf_zero_delay_internal_bus_net_interconnects(
+        sdf_path, pins
+    )
+    assert (0 if result is None else result[1]) == dropped
+
+
 @pytest.mark.parametrize("name", [r"\a//b ", r"\a/*b ", r"\module "])
 def test_escaped_identifiers_are_not_read_as_comments(name: str) -> None:
     text = (
@@ -259,3 +320,25 @@ def test_live_run_evaluates_the_same_checks_with_the_comment(
     assert plain["evaluated"] == 1
     for key in ("evaluated", "unevaluated", "unresolved", "violation_count"):
         assert commented.get(key) == plain.get(key), key
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize("continued", ["more text", "module dfxr(input WRONG);"])
+def test_live_run_reports_the_violation_past_a_continued_string(
+    tmp_path: Path, continued: str
+) -> None:
+    request = _stage(tmp_path, path_delay="0.4", stimulus="#2.2 D = 1;")
+    bench = tmp_path / "tb.v"
+    display = f'  initial $display("message \\\n   {continued}");\n'
+    bench.write_text(
+        bench.read_text().replace("module tb;\n", f"module tb;\n{display}")
+    )
+    document = json.loads(request.read_text())
+    # The testbench first, so its text is searched for the cell before the cell.
+    document["sources"].insert(0, document["sources"].pop())
+    assert document["sources"][0] == "tb.v"
+    request.write_text(json.dumps(document))
+    report = _run(request, timing_checks=True)
+    block = _timing(report)
+    assert report["status"] == "fail"
+    assert (block["evaluated"], block["violation_count"]) == (1, 1)

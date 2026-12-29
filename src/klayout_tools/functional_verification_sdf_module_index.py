@@ -35,7 +35,7 @@ from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
 
-from ._verilog_text import strip_verilog_comments
+from ._verilog_text import VERILOG_OPAQUE_PATTERN, strip_verilog_comments
 from .functional_verification_hdl_units import _hdl_code
 
 #: The head of a ``module <name> ... endmodule`` chunk: the keyword and the
@@ -158,7 +158,7 @@ def _find_toplevel_header(
     ``(None, None)`` when no source has the declaration."""
     start = r"\bmodule\s+" + re.escape(hdl_toplevel) + r"(?![A-Za-z0-9_$])\s*"
     # Strings and escaped names are consumed whole, so none holds a declaration.
-    token_re = re.compile(rf'\\\S+|"(?:\\.|[^"\\])*"|(?P<start>{start})')
+    token_re = re.compile(rf"{VERILOG_OPAQUE_PATTERN}|(?P<start>{start})", re.S)
     for path in source_paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
