@@ -25,6 +25,11 @@ Issue #5749 widened the determination along two axes:
   :func:`~klayout_tools.pdk_models.flavoured_mos_class_name` builds the
   names with, so the layout split and this check cannot drift.
 
+Since issue #12083 the tally covers the selected top's whole hierarchy, one
+count per device placement
+(:func:`~klayout_tools.lvs_body_hierarchy.body_net_placements`), so a
+hierarchical compare inspects the devices its subcircuits hold.
+
 The body check uses the shared status constants from ``lvs_base`` and builds
 findings with ``lvs_mismatch._mismatch``.
 """
@@ -39,6 +44,7 @@ from .lvs_base import (
     BODY_STATUS_VERIFIED,
     CATEGORY_DEVICE_BODY_UNVERIFIED,
 )
+from .lvs_body_hierarchy import body_net_placements
 from .lvs_mismatch import _mismatch
 from .pdk_models import flavoured_mos_class_name
 
@@ -46,20 +52,6 @@ from .pdk_models import flavoured_mos_class_name
 # builds the flavoured class names (issue #5749) rather than hardcoded, so
 # the layout-side split and this check cannot disagree about the spelling.
 _FLAVOUR_SEPARATOR = flavoured_mos_class_name("", "")
-
-
-def _device_body_net_name(device: Any) -> str | None:
-    """The expanded name of ``device``'s body/bulk terminal net (KLayout's
-    ``DeviceExtractorMOS4Transistor`` names it ``"B"`` -- the same
-    ``terminal.name.lower()`` convention ``extract_report.py``'s ``nets[]`` uses),
-    or ``None`` if the device class declares no such terminal, or the
-    terminal reaches no net at all."""
-    device_class = device.device_class()
-    for terminal in device_class.terminal_definitions():
-        if terminal.name.lower() == "b":
-            net = device.net_for_terminal(terminal.id())
-            return net.expanded_name() if net is not None else None
-    return None
 
 
 #: KLayout's own placeholder spelling for a net that carries no drawn label:
@@ -71,10 +63,11 @@ def _device_body_net_name(device: Any) -> str | None:
 #: passed through :func:`~klayout_tools.extract.spice_safe_net_name`, which
 #: escapes the leading ``$`` to match the written netlist's own node
 #: spelling (issue #1162). Nothing on *this* module's path does that
-#: escaping: :func:`_device_body_net_name` reads ``Net.expanded_name()``
-#: straight off the in-memory netlist, so the prefix to match here is the
-#: bare ``"$"``. Reusing ``extract_report.py``'s escaped constant here would
-#: silently never match any real body net.
+#: escaping: :func:`~klayout_tools.lvs_body_hierarchy.body_net_placements`
+#: reads ``Net.name``/``expanded_name()`` straight off the in-memory netlist,
+#: so the prefix to match here is the bare ``"$"``. Reusing
+#: ``extract_report.py``'s escaped constant here would silently never match
+#: any real body net.
 #:
 #: **A netlist read back from disk spells it escaped (issue #3177).** For the
 #: ``layout.netlist`` + ``layout.deck`` shape the circuit comes from
@@ -87,10 +80,10 @@ _ESCAPED_ANONYMOUS_NET_PREFIX = "\\$"
 
 def _is_unresolved_body_net(name: str | None) -> bool:
     """Whether a body terminal's net name (as returned by
-    :func:`_device_body_net_name`) fails to identify a real, drawn- or
-    derived-tap net: either KLayout synthesized an anonymous placeholder for
-    it (``"$<n>"`` -- no label reached the net, so nothing biases the body),
-    or the terminal reached no net at all (``None``).
+    :func:`~klayout_tools.lvs_body_hierarchy.body_net_placements`) fails to
+    identify a real, drawn- or derived-tap net: either KLayout synthesized an
+    anonymous placeholder for it (``"$<n>"`` -- no label reached the net, so
+    nothing biases the body), or the terminal reached no net at all (``None``).
 
     The in-memory counterpart of
     :func:`~klayout_tools.extract_report._detect_unbiased_pmos_body_nets`, which
@@ -141,19 +134,21 @@ def _body_inspected_and_unverified_counts(
 ) -> tuple[dict[str, int], dict[str, int]]:
     """``({class: inspected}, {class: unverified})`` for every MOS device on
     a deck arm (``nfet``/``pfet``, generic or flavoured -- see
-    :func:`_device_deck_arm`) in ``layout_circuit``, keyed for the report by
+    :func:`_device_deck_arm`) under ``layout_circuit``, keyed for the report by
     :func:`_body_class_report_name` (issue #5749; before that issue the
     determination returned only the unverified tally and selected devices by
     exact equality with the deck's two generic class names, so a
     ``compare_mos_flavour`` run inspected nothing yet still read
     ``verified``).
 
-    Only the top circuit's own devices contribute, matching
-    ``run_lvs``'s ``counts.devices.layout`` convention.
+    Its own devices and those of every subcircuit it instantiates contribute,
+    once per placement, each judged by the net its body reaches after
+    following pins up the hierarchy (issue #12083). ``run_lvs``'s
+    ``counts.devices.layout`` stays a top-circuit count.
 
     The unverified map is empty when every MOS body terminal resolved to a
     real net (a layout that drew its substrate/well ties on a deck that has
-    a tap mechanism); the inspected map is empty when the circuit had no
+    a tap mechanism); the inspected map is empty when the hierarchy had no
     eligible device at all -- the vacuous case issue #5749 stops rendering
     as ``verified``.
     """
@@ -165,25 +160,24 @@ def _body_inspected_and_unverified_counts(
     # (``NFET``/``VSUBS``), so every name compare is case-insensitive --
     # including the flavoured-prefix match :func:`_device_deck_arm` makes.
     substrate_net = deck.substrate_net.casefold()
-    for device in layout_circuit.each_device():
-        device_class = device.device_class().name
+    placements = body_net_placements(
+        layout_circuit, lambda name: _device_deck_arm(name, deck) is not None
+    )
+    for (device_class, body), count in placements.items():
         arm = _device_deck_arm(device_class, deck)
-        if arm is None:
-            continue
         name = _body_class_report_name(device_class, deck)
-        inspected[name] = inspected.get(name, 0) + 1
-        body = _device_body_net_name(device)
+        inspected[name] = inspected.get(name, 0) + count
         if arm == "nfet":
             # A body on the deck-synthesized substrate global (or on no net
             # at all) was never tied by drawn geometry.
             if body is None or body.casefold() == substrate_net:
-                unverified[name] = unverified.get(name, 0) + 1
+                unverified[name] = unverified.get(name, 0) + count
         # Issue #2048: per-device, not deck-structural. A deck that merely
         # *declares* a tap mechanism does not guarantee any individual PMOS
         # body reached a real net -- so ask each device, exactly as `klt
         # extract`'s `_detect_unbiased_pmos_body_nets` already does.
         elif _is_unresolved_body_net(body):
-            unverified[name] = unverified.get(name, 0) + 1
+            unverified[name] = unverified.get(name, 0) + count
 
     return inspected, unverified
 
@@ -352,9 +346,10 @@ def _body_verification_report(
     inspected_count = sum(inspected.values())
     if not inspected:
         return _body_verification_unchecked(
-            f"no MOS device was eligible for the body check: the layout's "
-            f"top circuit extracted no '{deck.nfet_class}' or "
-            f"'{deck.pfet_class}' device, under either the deck's generic "
+            "no MOS device was eligible for the body check: the layout's "
+            "selected top circuit and the subcircuits it instantiates hold "
+            f"no '{deck.nfet_class}' or '{deck.pfet_class}' device, under "
+            "either the deck's generic "
             "class names or their compare_mos_flavour-suffixed variants "
             f"(e.g. '{deck.nfet_class}__<flavour>'), so there was no body "
             "terminal to inspect and this run verified nothing about the "

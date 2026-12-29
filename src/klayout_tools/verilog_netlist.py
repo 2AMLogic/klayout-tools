@@ -306,7 +306,7 @@ def convert_gate_level_verilog(
 #: instance does not connect is tied to the module-level rail of the same
 #: name by :func:`convert_gate_level_verilog_expanded`; every other
 #: unconnected pin gets its own unconnected net.
-_RAIL_PIN_NAMES = frozenset({"VDD", "VSS", "VNW", "VPW", "GND"})
+RAIL_PIN_NAMES = frozenset({"VDD", "VSS", "VNW", "VPW", "GND"})
 
 
 def parse_subckt_blocks(text: str) -> dict[str, str]:
@@ -349,7 +349,7 @@ def convert_gate_level_verilog_expanded(
 
     Each instance calls the cell with its *full* declared pin list: pins the
     Verilog connects are bound as in the stub conversion; an unconnected rail
-    pin (:data:`_RAIL_PIN_NAMES`) is tied to the module-level net of the same
+    pin (:data:`RAIL_PIN_NAMES`) is tied to the module-level net of the same
     name; any other unconnected pin gets its own ``__NC_`` net. A cell with no
     body is :class:`VerilogNetlistError` naming the cell -- never a silent
     skip. For a cell no pin-order source declares (issue #8291's
@@ -384,7 +384,7 @@ def convert_gate_level_verilog_expanded(
                     connections.get(
                         pin,
                         pin
-                        if pin.upper() in _RAIL_PIN_NAMES
+                        if pin.upper() in RAIL_PIN_NAMES
                         else f"__NC_{instance['name']}_{pin}__",
                     )
                     for pin in pins
