@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_opaque, equiv_yosys
+from klayout_tools.equiv_aux import REVISION_ATTEMPTS
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_snapshot import PinnedReads
 from test_equiv_opaque_cut import _SEQ
@@ -177,6 +178,70 @@ def test_the_instance_check_ignores_siblings_of_the_request_directory(
 
     assert report["status"] == "equivalent"
     assert len(passes) == 2  # discovery, then one validated read
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_instance_check_completes_beside_busy_neighbouring_ancestors(
+    tmp_path, engine, monkeypatch
+):
+    """Entries in two adjacent levels during every read stamp a directory and
+    its parent, as moving it away and back would (#12009)."""
+    inner = tmp_path / "outer" / "inner"
+    request_dir = inner / "request"
+    request_dir.mkdir(parents=True)
+    _write(request_dir / "place.vh", "`define PLACE 0\n")
+    launch = equiv_yosys.run_in_group
+    passes = []
+
+    def run(cmd, **kwargs):
+        result = launch(cmd, **kwargs)
+        if cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
+            passes.append(cmd)
+            _churn(tmp_path / "outer")
+            _churn(inner)
+        return result
+
+    monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+    side = _SIDE.format(here=1)  # no instance while the header says 0
+
+    report = _run(request_dir, side, side, engine, stubs=_MONITOR)
+
+    assert report["status"] == "equivalent"
+    assert len(passes) == 2  # discovery, then one validated read
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("moved", ["outer/inc", "outer"], ids=["include", "ancestor"])
+def test_an_include_directory_moved_and_restored_beside_busy_ancestors_is_an_error(
+    tmp_path, engine, monkeypatch, moved
+):
+    """Entries created in the moved directory and above it, after it is back,
+    leave the stamps that busy neighbours alone would."""
+    active = tmp_path / "outer" / "inc"
+    active.mkdir(parents=True)
+    _write(active / "place.vh", "`define PLACE 0\n")
+    directory, parked = tmp_path / moved, tmp_path / "parked"
+    launch = equiv_yosys.run_in_group
+    reads = []
+
+    def run(cmd, **kwargs):
+        result = launch(cmd, **kwargs)
+        if cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
+            reads.append(cmd)
+            directory.rename(parked)
+            parked.rename(directory)
+            for busy in (tmp_path, tmp_path / "outer", active):
+                _churn(busy)
+        return result
+
+    monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+    side = _SIDE.replace('"place.vh"', '"outer/inc/place.vh"').format(here=1)
+
+    with pytest.raises(EquivError, match="changed during the opaque-instance check"):
+        _run(tmp_path, side, side, engine, stubs=_MONITOR)
+
+    assert len(reads) == REVISION_ATTEMPTS
 
 
 def _swap(active: Path, alternate: Path, parked: Path) -> None:

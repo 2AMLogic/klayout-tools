@@ -2678,13 +2678,22 @@ as do both terminals of a two-terminal passive, the exchanges
 `hints.equivalent_pins` group sharing one. Two terminals of one device on the
 same net are two edges.
 
+A net is a vertex by identity, not by name (issue #12048). An inline
+extraction names a net after every drawn label that reaches it, in-cell labels
+included, so many nets can share one name, such as the `A,Y` between placed
+standard cells; a `layout.netlist` compare reads the suffixed names the SPICE
+writer gave them (`A|Y`, `A|Y$1`, ...). Both shapes derive the same anchors,
+and on the inline one `derived_net_anchors.pairs` can repeat a layout name.
+
 **What gets asserted.** A final class holding exactly one net on each side is
 asserted with `NetlistComparer.same_nets(..., must_match=True)`. A class
 holding several nets on either side is a symmetry the refinement cannot
 break and is left to KLayout; so is a class holding nets on one side only.
 The anchors are applied after `hints.same_nets`, `hints.constant_nets` and
 the top-level pin anchors and skip any pair whose endpoint one of them
-already names: the caller's declaration stays the authority on its nets.
+already pairs: the caller's declaration stays the authority on its nets. The
+skip is by net, not by name: a `hints.same_nets` position selector occupies
+the one net it picks, and other nets sharing that name stay eligible.
 KLayout still decides `status`. A derived pair the comparer refuses is
 reported as `hints.rejected` with `details.derived_net_anchor` naming the
 method (see "`hints.rejected`" below). A fresh request never needs an intact
