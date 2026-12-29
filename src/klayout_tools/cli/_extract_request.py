@@ -105,6 +105,8 @@ _REQUEST_FIELD_DESTS = {
             "pdk_root",
             "parasitics",
             "parasitics_file",
+            "resistance_temperature_c",
+            "resistance_tempco_file",
             "mom_net",
             "substrate_spreading",
             "spef",
@@ -182,10 +184,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     Relative paths inside the document (``file``, ``output``, ``spef``,
     ``def_pins``, ``def_net_connections``, ``net_names_from_lvs``,
     ``abstract_cell_lef``, ``subcircuit_output``, ``parasitics_file``,
-    ``resistance_subcircuit``, ``pdk_root``) resolve against the document's
-    own directory for the file form, or the current working directory for the
-    stdin/inline forms -- ``klt lvs``'s convention, implemented by the same
-    shared helper.
+    ``resistance_tempco_file``, ``resistance_subcircuit``, ``pdk_root``) resolve
+    against the document's own directory for the file form, or the current working
+    directory for the stdin/inline forms -- ``klt lvs``'s convention, implemented
+    by the same shared helper.
 
     Structured fields are normalized back into the exact argv encodings
     (``deck_options`` -> ``["KEY=VALUE", ...]``, ``matched_groups`` ->
@@ -259,6 +261,8 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "pdk_root": _path("pdk_root"),
             "parasitics": _bool("parasitics"),
             "parasitics_file": _path("parasitics_file"),
+            "resistance_temperature_c": _number("resistance_temperature_c"),
+            "resistance_tempco_file": _path("resistance_tempco_file"),
             "mom_net": _str("mom_net"),
             "substrate_spreading": _str("substrate_spreading"),
             "spef": _path("spef"),

@@ -41,6 +41,7 @@ from .extract import run_extract
 from .extract_netlist_target import OutputPathError, resolve_netlist_target
 from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
+from .parasitics_temperature import netlist_temperature_note
 from .pex_errors import PexError
 from .pex_layer_roles import coincidence_warnings, format_layer
 from .pex_merged_cards import (
@@ -203,7 +204,8 @@ def merge_parasitics(
             renames,
             cards,
             global_node,
-            attachment_source(deck_name, coefficient_file),
+            attachment_source(deck_name, coefficient_file)
+            + netlist_temperature_note(parasitics, ", "),
             report_block,
             moves=moves,
             devices=devices,
@@ -393,6 +395,7 @@ def merged_runset_extract(
             critical_net_excludes=options.critical_net_excludes,
             no_netlist=True,
             parasitics_file=options.parasitics_file,
+            resistance_temperature=options.resistance_temperature,
         )
         report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
 
@@ -456,8 +459,9 @@ def merged_runset_extract(
                 else model
             )
         }
-        if "coefficient_file" in parasitics:
-            report["parasitics"]["coefficient_file"] = parasitics["coefficient_file"]
+        for key in ("coefficient_file", "resistance_temperature"):
+            if key in parasitics:
+                report["parasitics"][key] = parasitics[key]
         carry_critical_net_selectors(report, parasitics, curated["warnings"])
         report["netlist_sha256"] = sha256_file(str(staged))
         report["netlist_path"] = target

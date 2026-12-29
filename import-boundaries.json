@@ -605,6 +605,7 @@
         "klayout_tools.parasitics_file_path",
         "klayout_tools.parasitics_file_roles",
         "klayout_tools.parasitics_file_schema",
+        "klayout_tools.parasitics_temperature",
         "klayout_tools.extract_sub_metals",
         "klayout_tools.cli._extract_flag_parsing",
         "klayout_tools.extract_subcircuit_flags"

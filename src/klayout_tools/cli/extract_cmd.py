@@ -53,6 +53,7 @@ from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
+    _coefficient_args,
     _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
@@ -244,9 +245,7 @@ def run(args: argparse.Namespace) -> int:
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
             parasitics=args.parasitics,
-            # `--parasitics-file` (issue #11236): the JSON coefficient file
-            # whose tables replace the deck's. `None` when never given.
-            parasitics_file=args.parasitics_file,
+            **_coefficient_args(args),
             top_cell_pins_only=args.top_cell_pins,
             declared_pins=declared_pins,
             # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of the
@@ -419,8 +418,9 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
         _refuse_batch_coefficient_file("--parasitics-file")
     if args.file is not None and looks_like_request_document(args.file):
         request, base_dir = load_request_arg(args.file)
-        if request.get("parasitics_file"):
-            _refuse_batch_coefficient_file("parasitics_file")
+        for field in ("parasitics_file", "resistance_tempco_file"):
+            if request.get(field):
+                _refuse_batch_coefficient_file(field)
         reqdoc.check_schema(
             request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
         )

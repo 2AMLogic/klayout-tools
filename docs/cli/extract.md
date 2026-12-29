@@ -7,7 +7,7 @@ first-order lumped RC interconnect parasitics (see "Parasitic (RC)
 extraction" below).
 
 ```
-klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
+klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--resistance-temperature-c <c> --resistance-tempco-file <tempco.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
 klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
@@ -147,6 +147,10 @@ two disagree, this document (and the code) win.
   errors naming the key. The report's `parasitics.coefficient_file` names
   the file and its SHA-256, and `--check` verifies it. See "Parasitic
   coefficients from a file" below.
+- `--resistance-temperature-c` / `--resistance-tempco-file` — optional, unset
+  by default, given together; require `--parasitics`. Evaluate every parasitic
+  resistance at one temperature from caller-supplied per-layer coefficients
+  (issue #12122). See "Parasitic resistance at a temperature" below.
 - `--top-cell-pins` — optional, off by default. Promote **only** labels drawn
   directly in the top cell to top-level pins. Because extraction is flat
   (`begin_shapes_rec`), the default behaviour promotes *every* named net to a
@@ -393,7 +397,8 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   is how a batch run asks for a SPEF (`spef`, below). `--parasitics-file`
   (and the request field `parasitics_file`) is refused in both forms by
   name: the coefficient file would have to reach the executing host
-  (issue #11236).
+  (issue #11236). `--resistance-tempco-file` is refused the same way
+  (issue #12122).
   The batch backend refuses `pdk_root` because the runner uses its own PDK.
   It also refuses `subcircuit`, `subcircuit_output` and
   `resistance_subcircuit` because the runner does not return the extra decks.
@@ -499,6 +504,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `pdk` / `pdk_root` | string | `--pdk` / `--pdk-root` |
 | `parasitics` | bool | `--parasitics` |
 | `parasitics_file` | string | `--parasitics-file` (issue #11236); requires `parasitics`, except beside `deck` when the file declares `sub_metals` |
+| `resistance_temperature_c` / `resistance_tempco_file` | number / string | `--resistance-temperature-c` / `--resistance-tempco-file` (issue #12122); given together, require `parasitics` |
 | `mom_net` | string | `--mom-net` |
 | `spef` | string | `--spef` |
 | `report_parasitics` | string | `--report-parasitics` (issue #5816): `"full"` (the default) or `"slim"`; `"slim"` requires `spef` |
@@ -7575,6 +7581,115 @@ parasitics flags (`--critical-net` and so on) are still not replayed. A file
 recorded as outside the checkout has no path to replay and is an error.
 A run without the flag writes the same report and netlist as before.
 
+### Parasitic resistance at a temperature (`--resistance-temperature-c`, issue #12122)
+
+The curated tables and `--parasitics-file` give resistance at one temperature,
+while a corner simulation moves the device models. These two flags, given
+together, evaluate the interconnect at the simulated temperature too:
+
+```sh
+klt extract block.gds --deck gf180mcu --parasitics --resistance-graph \
+  --resistance-temperature-c 125 --resistance-tempco-file tempco.json \
+  -o block.125c.spice
+```
+
+`klt pex` takes the same two flags. Every sheet and per-cut resistance is
+re-priced **before** any geometry is solved:
+
+```
+R(T) = R_ref * (1 + tc1_per_c * dT + tc2_per_c2 * dT^2),  dT = T - T_ref
+```
+
+so the series sums, the `--resistance-graph` values and the reduced
+`--resistance-network` are all solved from the adjusted values, and the current
+split between parallel paths of different layers follows the temperature. One
+multiplier on a finished resistance cannot reproduce that.
+
+**Coefficient file.** A JSON object, read like a `--parasitics-file` (gzip
+accepted, a key written twice refused):
+
+```json
+{
+  "reference_temperature_c": 25,
+  "roles": {
+    "metals[0]": {"tc1_per_c": 0.003},
+    "metals[1]": {"tc1_per_c": 0.001},
+    "cuts[0]": {"tc1_per_c": 0.0008, "tc2_per_c2": 0.0000002}
+  }
+}
+```
+
+The numbers above are placeholders that show the shape, not process data.
+
+| Key | Unit | Meaning |
+|---|---|---|
+| `reference_temperature_c` | degrees C | **Required.** The temperature the run's sheet and cut resistances are stated at. It comes from the source of those resistances, which the curated tables do not record, so the file has to say |
+| `roles` | object | **Required**, non-empty. One entry per role |
+| `roles.<role>.tc1_per_c` | 1/degrees C | **Required.** Linear coefficient |
+| `roles.<role>.tc2_per_c2` | 1/(degrees C)^2 | Optional, default `0`. Quadratic coefficient |
+
+A role is spelled as its key path in a `--parasitics-file`: `poly`,
+`diffusion`, `metals[i]`, `sub_metals[i]`, `cuts[i]` (the via joining
+`metals[i]` to `metals[i+1]`), `poly_contact`,
+`diffusion_contacts.nfet_sd` and `diffusion_contacts.pfet_sd`. For `gf180mcu`,
+`metals[0]` is Metal1 and `cuts[0]` is Via1.
+
+**Range.** Both `applied` and `reference` temperature must lie from `-55` to
+`200` degrees C. The quadratic form is only as good as the range the caller's
+coefficients were fitted over, which the command cannot check.
+
+**No coefficient is built in.** Every value comes from the caller's file. The
+resistances they scale are the run's own: the curated table at the selected
+`parasitic_corner`, or the `--parasitics-file`.
+
+**Roles the file does not name** are held at their reference resistance, vias
+and contacts included. Nothing is inferred from a neighbouring layer. Each one
+is listed in `held_at_reference`, its `roles[]` row reads
+`"treatment": "held_at_reference"`, and a `warnings` entry names them all. A
+role the run's table does not model (`diffusion` on `gf180mcu`, say) is
+refused.
+
+**What changes.** Only resistance. Capacitance and device parameters are
+untouched, and at `T = T_ref` every factor is exactly 1, so resistances equal
+those of the same run without the flags at the same corner. Which resistances a
+number contains does not change either: the plain `nets[].resistance_ohm` star
+holds no via or contact resistance, so a cut coefficient moves only what counts
+cuts (the resistance graph, the reduced network, and the graph's selected
+resistance that `klt pex --resistance-graph` writes).
+
+**One temperature per netlist.** The written `R` cards carry no `tc1`/`tc2`, so
+a simulator's `.temp` does not move them. The netlist header states the
+temperature, the reference and the file's SHA-256. Extract once per temperature
+corner and simulate each netlist at its own temperature.
+
+**Not covered.** A resistance you supply directly is used as given:
+`--mom-rlc-resistance-ohm` and `--substrate-tie-ohms` are not re-priced.
+
+**Refused**, with the exit code of any other extraction error unless noted:
+
+- one of the two flags without the other;
+- either flag without `--parasitics` (a usage error, exit `2`);
+- a temperature outside the range, or not finite;
+- a coefficient set that gives a zero, negative or non-finite scale factor;
+- `--resistance-graph-r-cut`, which replaces the per-cut values the
+  coefficients apply to;
+- `--engine klayout-runset` without parasitics, and `--backend batch` on
+  `klt extract` (the file would have to reach the executing host).
+
+**Report and `--check`.** The run adds `parasitics.resistance_temperature`:
+
+| Field | Meaning |
+|---|---|
+| `reference_temperature_c`, `applied_temperature_c` | the two temperatures |
+| `equation` | the formula above, as a string |
+| `coefficient_file` | `{name, sha256, path}`; `path` is the usual `{path, scope}` envelope |
+| `roles[]` | per modelled role: `role`, `cut_name` (`null` for a conductor), `unit` (`"ohm/sq"` or `"ohm"`), `reference_resistance`, `resistance`, `tc1_per_c`, `tc2_per_c2` (both `null` when held), `treatment` |
+| `held_at_reference` | the roles with no coefficient |
+
+`--check` compares the coefficient file's SHA-256 (a changed file is
+`drifted`, a missing one `unverifiable`), and `--check --rerun` replays both
+flags.
+
 ### Engine: a first-order lumped reduction (not a wrapped PEX engine)
 
 The addendum deferred the engine choice to this implementation. KLayout's pip
@@ -10440,6 +10555,11 @@ definitions changing.
 `coefficient_file` (`{name, path, sha256}`) is present only when
 `--parasitics-file` was given; it names the file whose tables produced every
 R and C in the block. See "Parasitic coefficients from a file" above.
+
+**Additive field, no `schema_version` bump (issue #12122):**
+`resistance_temperature` is present only when `--resistance-temperature-c` was
+given; every resistance in the block is then the value at that temperature. See
+"Parasitic resistance at a temperature" above.
 
 **Additive field, no `schema_version` bump (issue #798):** `mom_crosscheck`
 is new (`null` unless `--mom-net` was given). When `--mom-net` names a net,

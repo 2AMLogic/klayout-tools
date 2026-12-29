@@ -146,6 +146,7 @@ from . import extract_dead_metal as _dead_metal
 from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
+from . import parasitics_temperature as _rc_temperature
 from ._annotation import is_reserved_annotation_layer
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
@@ -732,52 +733,49 @@ def run_extract(
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     resistance_subcircuit: str | None = None,
     on_resistance: Mapping[str, Any] | None = None,
+    resistance_temperature: _rc_temperature.ResistanceTemperature | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
-    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction
-    deck from a Python module in place of ``deck_name``. Its stem names the
-    deck and the report records the hash of the imported source. Deck modules
-    support device and connectivity extraction. See docs/cli/extract.md,
-    "Deck modules", for the file contract and supported options.
-    Under ``klayout-runset``, ``deck_file`` selects the PDK's own LVS runset
-    (:mod:`klayout_tools.extract_runset`).
+    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction deck from
+    a Python module in place of ``deck_name``. Its stem names the deck and the report
+    records the hash of the imported source. Deck modules support device and
+    connectivity extraction. See docs/cli/extract.md, "Deck modules", for the file
+    contract and supported options. Under ``klayout-runset``, ``deck_file`` selects the
+    PDK's own LVS runset (:mod:`klayout_tools.extract_runset`).
 
-    The report carries an additive ``timing`` object (issue #3181):
-    ``stages`` (wall seconds per named stage), ``total_seconds`` and
-    ``unattributed_seconds``. The ``progress`` keyword (added by the ``_timed``
-    wrapper, not in the signature below) narrates stages to stderr when ``True``
-    and emits only the 30 s heartbeat for ``"heartbeat"``; default: silent.
+    The report carries an additive ``timing`` object (issue #3181): ``stages`` (wall
+    seconds per named stage), ``total_seconds`` and ``unattributed_seconds``. The
+    ``progress`` keyword (added by the ``_timed`` wrapper, not in the signature below)
+    narrates stages to stderr when ``True`` and emits only the 30 s heartbeat for
+    ``"heartbeat"``; default: silent.
 
-    ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in
-    census-only mode. It writes the full deck in a private temporary directory
-    and discards it. The writer contributes model substitution warnings to the
-    report. Counts are preserved, and the netlist path and hashes are null.
-    Case collisions in node or parasitic card names can pass because only
-    persistent decks are screened. Incompatible with ``output``,
-    ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
+    ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in census-only
+    mode. It writes the full deck in a private temporary directory and discards it. The
+    writer contributes model substitution warnings to the report. Counts are preserved,
+    and the netlist path and hashes are null. Case collisions in node or parasitic card
+    names can pass because only persistent decks are screened. Incompatible with
+    ``output``, ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
 
-    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``)
-    is the opt-in final pass over the written deck that renames every node
-    and instance token to ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B``
-    to ``A_B``, ``M$1`` to ``M_1`` -- so an ngspice ``.control`` block can
-    name an internal node or a device current that today only parses. The
-    pass runs after every other post-pass (pin ties, pin order) and before
-    the hash, so ``netlist_sha256`` covers the renamed deck; see
-    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the
-    report, and only under the flag: every ``nets[]``/``devices[]`` entry
-    gains ``spice_name`` (``name`` is unchanged) and the ``safe_spice_names``
-    block lists the renames. ``--check --rerun`` replays the flag from that
-    block. Incompatible with ``no_netlist``, the ``--subcircuit`` family and
-    the runset engine (each refused by name). ``False`` (the default) is
-    byte-identical to before this parameter existed.
+    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``) is the opt-in
+    final pass over the written deck that renames every node and instance token to
+    ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B`` to ``A_B``, ``M$1`` to ``M_1``
+    -- so an ngspice ``.control`` block can name an internal node or a device current
+    that today only parses. The pass runs after every other post-pass (pin ties, pin
+    order) and before the hash, so ``netlist_sha256`` covers the renamed deck; see
+    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the report, and
+    only under the flag: every ``nets[]``/``devices[]`` entry gains ``spice_name``
+    (``name`` is unchanged) and the ``safe_spice_names`` block lists the renames.
+    ``--check --rerun`` replays the flag from that block. Incompatible with
+    ``no_netlist``, the ``--subcircuit`` family and the runset engine (each refused by
+    name). ``False`` (the default) is byte-identical to before this parameter existed.
 
-    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a
-    ``klt lvs --format json`` report whose ``net_correspondence[]`` -- the layout
-    net pairing the compare *proved* -- is replayed onto this extraction: every
-    top-circuit net it covers takes its reference name, every other net keeps its
-    own. Applied after every other net-rename pass, so ``nets[]``, the parasitics
-    passes, the SPEF writer and the written netlist all see one spelling.
+    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a ``klt lvs
+    --format json`` report whose ``net_correspondence[]`` -- the layout net pairing the
+    compare *proved* -- is replayed onto this extraction: every top-circuit net it
+    covers takes its reference name, every other net keeps its own. Applied after every
+    other net-rename pass, so ``nets[]``, the parasitics passes, the SPEF writer and
+    the written netlist all see one spelling.
     Fail-closed -- a report that does not describe this extraction raises before
     any net is renamed; see :mod:`klayout_tools.extract_net_renames` for the
     contract, the ``error.code`` values, the zero-rename ``warnings[]`` entry and
@@ -786,15 +784,12 @@ def run_extract(
 
     ``parasitics_delay`` (#9674): driver terminals for ``--parasitics-delay``.
 
-    ``parasitics_file`` (``klt extract --parasitics-file``, issue #11236) is a
-    JSON file whose R/C tables replace the deck's curated ones, loaded into an
-    ordinary :class:`~klayout_tools.decks.ParasiticsDeck` so the RC passes are
-    unchanged (:mod:`klayout_tools.parasitics_file`). It needs ``parasitics``
-    unless ``deck_name`` is ``None``, in which case the file's ``layers`` block
-    is also the deck: no curated deck is looked up, the report's ``deck`` is
-    ``None``, ``provenance.deck`` pins the file, and ``--pdk``/``--pdk-root``
-    and ``--substrate-spreading`` are refused. The additive
-    ``parasitics.coefficient_file`` names the file and its SHA-256.
+    ``parasitics_file`` (``--parasitics-file``, #11236) replaces the R/C tables
+    (:mod:`klayout_tools.parasitics_file`). It needs ``parasitics`` unless
+    ``deck_name`` is ``None``, when its ``layers`` block is also the deck
+    (``--pdk``/``--substrate-spreading`` are then refused).
+    ``resistance_temperature`` (#12122) evaluates the resistances at a given
+    temperature (:mod:`klayout_tools.parasitics_temperature`).
 
     ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
     the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
@@ -802,11 +797,10 @@ def run_extract(
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``), or is ``None`` for a deck-less
-    ``parasitics_file`` run. ``output`` overrides the written
-    SPICE path (default: ``path`` with its extension replaced by
-    ``.spice``, next to the input -- the "next to the input" convention
-    ``klt render``/``klt sim`` already use). ``top`` selects the top cell
-    when the stream has more than one (required in that case; otherwise
+    ``parasitics_file`` run. ``output`` overrides the written SPICE path (default:
+    ``path`` with its extension replaced by ``.spice``, next to the input -- the "next
+    to the input" convention ``klt render``/``klt sim`` already use). ``top`` selects
+    the top cell when the stream has more than one (required in that case; otherwise
     optional and must name the sole top cell if given).
 
     ``deck_options`` (``klt extract --deck-option <key>=<value>``, repeatable;
@@ -2190,6 +2184,9 @@ def run_extract(
         parasitics_deck = coefficient_file.parasitics
     elif parasitics:
         parasitics_deck = resolve_parasitics_deck(deck_name, requested_deck_options)
+    parasitics_deck, temperature = _rc_temperature.apply_resistance_temperature(
+        parasitics_deck, resistance_temperature, r_cut_ohm=resistance_graph_r_cut_ohm
+    )
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
@@ -2496,6 +2493,8 @@ def run_extract(
         parasitics_report, parasitic_nets, warnings, deck.substrate_net
     )
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
+    if temperature is not None:
+        temperature.attach(parasitics_report, path, warnings)
 
     spef_path = write_spef_block(
         circuit=circuit,
@@ -2903,6 +2902,7 @@ def check_extract_report(
         ),
         _netlist_sha256_check(committed, report_path, netlist_path),
         *([file_row] if file_row is not None else []),
+        *_rc_temperature.temperature_hash_rows(committed, report_path),
     ]
     unverifiable = netlist_path is not None and committed.get("netlist_sha256") is None
     return build_input_check_result(

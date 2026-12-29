@@ -56,6 +56,7 @@ from .extract_runset_flags import (
 from .extract_runset_spice import DeviceParams
 from .extract_spef import ExtractError
 from .parasitics_file import layer_source_file
+from .parasitics_temperature import ResistanceTemperature
 from .pex_errors import PexError
 
 
@@ -109,6 +110,8 @@ class PexExtractOptions:
     mom_rlc_inductance_nh: float | None = None
     # Issue #11236: the `--parasitics-file` coefficient file, or `None`.
     parasitics_file: str | None = None
+    # Issue #12122: evaluate the resistances at a temperature, or ``None``.
+    resistance_temperature: ResistanceTemperature | None = None
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
@@ -154,6 +157,7 @@ class PexExtractOptions:
             "mom_rlc_capacitance_ff": self.mom_rlc_capacitance_ff,
             "mom_rlc_inductance_nh": self.mom_rlc_inductance_nh,
             "parasitics_file": self.parasitics_file,
+            "resistance_temperature": self.resistance_temperature,
         }
 
     def device_only_kwargs(self, deck_name: str | None = None) -> dict[str, Any]:

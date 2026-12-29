@@ -41,6 +41,7 @@ from ..extract_progress_wrapper import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputLockError
 from ..output_lock_details import lock_details
+from ..parasitics_temperature import resistance_temperature_from_flags
 from ..pex import PexError, run_pex
 from ..pex_device_delta import (
     DEVICE_EQUIVALENCE_CODE,
@@ -106,6 +107,7 @@ _REQUEST_PATH_FIELDS = (
     "def_pins",
     # `--parasitics-file` (issue #11236): the coefficient file, likewise.
     "parasitics_file",
+    "resistance_tempco_file",
 )
 
 
@@ -400,6 +402,9 @@ def run(args: argparse.Namespace) -> int:
             # `--parasitics-file` (issue #11236): the JSON coefficient file
             # the extracted leg's R/C come from. `None` when never given.
             parasitics_file=args.parasitics_file,
+            resistance_temperature=resistance_temperature_from_flags(
+                args.resistance_temperature_c, args.resistance_tempco_file
+            ),
             **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact

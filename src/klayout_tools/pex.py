@@ -45,6 +45,7 @@ from .extract import ExtractError, run_extract
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_substrate_global import GlobalPortRenames
 from .parasitics_file import one_snapshot
+from .parasitics_temperature import ResistanceTemperature
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
@@ -1671,6 +1672,7 @@ def run_pex(
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
     parasitics_file: str | None = None,
+    resistance_temperature: ResistanceTemperature | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -1726,23 +1728,21 @@ def run_pex(
       committed ``klt extract`` netlist conventionally occupies (issue
       #10369); an explicit ``output`` is written exactly as given.
 
-    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
-    and the extraction options (``deck_options`` through
-    ``parasitics_file``, except ``tie_nets``) go to
-    :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
-    unless ``runset`` selects the runset engine
-    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
-    multi-top mode (:mod:`klayout_tools.pex_multi_top`). In every other mode
-    an omitted ``output`` keeps `klt extract`'s own ``<layout>.spice`` default.
-    ``device_equivalence`` is compiled up front, so a malformed expression
-    raises :class:`PexError` before any I/O; ``tie_nets`` is applied to the
-    extracted netlists after extraction, before any leg runs. ``backend``,
-    ``timeout_s`` and the batch sharding flags reach every
-    :func:`~klayout_tools.sim.run_sim` call; ``submit_only``/``attach`` run
-    every leg asynchronously (:mod:`klayout_tools.pex_async`, whose refusals
-    and ``"submitted"`` payload the guide details). ``artifacts_dir``
-    (default ``.klt/pex/`` beside ``layout_path``) receives the generated
-    testbench copies and the simulations' artifacts.
+    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output`` and the
+    extraction options (``deck_options`` through ``resistance_temperature``, except
+    ``tie_nets``) go to :func:`~klayout_tools.extract.run_extract` with
+    ``parasitics=True``, unless ``runset`` selects the runset engine
+    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select multi-top mode
+    (:mod:`klayout_tools.pex_multi_top`). In every other mode an omitted ``output``
+    keeps `klt extract`'s own ``<layout>.spice`` default. ``device_equivalence`` is
+    compiled up front, so a malformed expression raises :class:`PexError` before any
+    I/O; ``tie_nets`` is applied to the extracted netlists after extraction, before any
+    leg runs. ``backend``, ``timeout_s`` and the batch sharding flags reach every
+    :func:`~klayout_tools.sim.run_sim` call; ``submit_only``/``attach`` run every leg
+    asynchronously (:mod:`klayout_tools.pex_async`, whose refusals and ``"submitted"``
+    payload the guide details). ``artifacts_dir`` (default ``.klt/pex/`` beside
+    ``layout_path``) receives the generated testbench copies and the simulations'
+    artifacts.
 
     **The report.** ``status`` (``"pass"``, ``"fail"``, ``"error"`` or
     ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one
@@ -1765,13 +1765,12 @@ def run_pex(
     turns a passing one into ``"not_checked"``; ``backend_failure`` and
     ``unfinished`` record an extracted or device-only leg that failed or lost shards.
 
-    **Output-directory ownership.** The run holds ``artifacts_dir`` for its
-    whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a competing
-    cooperating run raises :class:`~klayout_tools.output_lock.OutputDirLockedError`.
-    The nested ``run_sim`` calls inherit that ownership; ``_ownership`` is internal.
+    **Output-directory ownership.** The run holds ``artifacts_dir`` for its whole
+    lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a competing run
+    raises :class:`~klayout_tools.output_lock.OutputDirLockedError`. The nested
+    ``run_sim`` calls inherit that ownership; ``_ownership`` is internal.
     """
-    # Issue #9409: a malformed `--device-equivalence` expression is refused
-    # before any I/O -- `run_pex_dry_run`'s first check too.
+    # Issue #9409: refuse a malformed `--device-equivalence` before any I/O.
     equivalence = require_device_equivalence(device_equivalence)
     # Issue #4619: refuse unrepresentable async combinations before any I/O.
     pex_async.validate_async_flags(
@@ -1902,6 +1901,7 @@ def run_pex(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         parasitics_file=parasitics_file,
+        resistance_temperature=resistance_temperature,
     )
     work_dir = _pex_work_dir(artifacts_dir, layout_path)
     # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
