@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 
+from ._text import read_text
 from .place_and_route_base import PlaceAndRouteError
 
 #: The boundaries :func:`_reject_def_empty_statements` has to look at while
@@ -20,13 +21,14 @@ _DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
 
 #: What decides where a DEF's statements fall, matched as KLayout's DEF reader
 #: reads it: a quoted string or a ``#`` comment opens only at the start of a
-#: token, and an escaped ``;`` is not a terminator. The leading lookahead and
+#: token, and an escaped ``;`` is not a terminator (an odd run of backslashes
+#: escapes it, as in ``_DEF_SCAN_BOUNDARY_RE``). The leading lookahead and
 #: the unrolled string pattern keep the scan quick on a large DEF.
 _DEF_LAYOUT_RE = re.compile(
-    r'(?=[";#E])(?:'
+    r'(?=[";#E\\])(?:'
     r'(?P<literal>(?<!\S)"[^"\\]*(?:\\.[^"\\]*)*")'
     r"|(?P<comment>(?<!\S)#[^\n]*)"
-    r"|(?P<terminator>(?<!\\);(?!\S))"
+    r"|(?P<terminator>(?<!\\)(?:\\\\)*;(?!\S))"
     r"|(?<![^\s;])END\s+(?P<section>BLOCKAGES|COMPONENTS|DESIGN|FILLS|GROUPS"
     r"|NETS|NONDEFAULTRULES|PINPROPERTIES|PINS|PROPERTYDEFINITIONS|REGIONS"
     r"|SCANCHAINS|SLOTS|SPECIALNETS|STYLES|VIAS)(?!\S)"
@@ -36,7 +38,7 @@ _DEF_LAYOUT_RE = re.compile(
 
 def _lay_out_token(match: re.Match[str]) -> str:
     if match["terminator"]:
-        return ";\n"
+        return f"{match['terminator']}\n"
     if match["section"]:
         return f"\nEND {match['section']}\n"
     if match["comment"]:
@@ -47,7 +49,8 @@ def _lay_out_token(match: re.Match[str]) -> str:
 def def_statement_lines(text: str) -> str:
     """``text`` laid out for a line-based scan: a line break after every
     statement's ``;`` and around every ``END <section>``, comments dropped and
-    no line break inside a quoted string.
+    no line break inside a quoted string. A string spanning lines has its line
+    breaks replaced by spaces, so strings are not preserved byte for byte.
 
     DEF is token-based, so where ``END <section>`` or the next header sits on
     a line says nothing (issue #12038). Line breaks are only added, so a
@@ -56,6 +59,13 @@ def def_statement_lines(text: str) -> str:
     one line.
     """
     return _DEF_LAYOUT_RE.sub(_lay_out_token, text)
+
+
+def read_def_statement_lines(path: str) -> str | None:
+    """The DEF at ``path`` laid out by :func:`def_statement_lines`, or ``None``
+    if it cannot be read (see :func:`~klayout_tools._text.read_text`)."""
+    text = read_text(path)
+    return None if text is None else def_statement_lines(text)
 
 
 def _scan_def_line_for_stray_terminator(

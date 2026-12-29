@@ -131,6 +131,8 @@ def test_stray_terminator_check_streams_the_def(tmp_path, monkeypatch):
         # `#`, `"` and `;` inside a name, and escapes, are part of the name
         ('a#b c"d e;f g\\;h \\# i ;', ['a#b c"d e;f g\\;h \\# i ;']),
         ('a\\; "q\\" ; END NETS" ;', ['a\\; "q\\" ; END NETS" ;']),
+        # an even run of backslashes escapes itself, not the `;`
+        ("A \\\\; B \\\\\\; C ;", ["A \\\\;", "B \\\\\\; C ;"]),
         # A component named `END` is not a section's end
         ("( END A ) ;", ["( END A ) ;"]),
     ],
