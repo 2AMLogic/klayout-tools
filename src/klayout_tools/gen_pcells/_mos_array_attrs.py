@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         metal_label_present: bool
         metal_layer: kdb.LayerInfo
         mfg_grid_um: float
+        min_reach_below_um: float
         mirror: bool
         npc_layer: kdb.LayerInfo
         npc_margin_um: float

@@ -12,12 +12,13 @@ gate rules are asserted, since the bare fixture draws no implant or tap.
 
 from __future__ import annotations
 
+import klayout.db as kdb
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.decks import get_deck, get_unmodeled_rules
-from klayout_tools.drc import run_drc
+from klayout_tools.drc import list_deck_rules, run_drc
 from klayout_tools.gen import _diff_pair_layout, generate
 from klayout_tools.gen_tap_pads import _esd_clearance_params, _ring_clearance_params
 from test_drc_gf180mcu_cut_containment import COMP, POLY2, SRAMCORE, _layout
@@ -263,3 +264,55 @@ def test_bottom_clearance_follows_the_family_not_the_end_cap_length():
     }
     shared_cap = _diff_pair_layout(2.0, 0.7, 2, True, bottom_endcap_um=0.25)
     assert shared_cap["ring_offset_um"][0] == shared_cap["ring_offset_um"][1]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"add_guard_ring": True},
+        {"add_guard_ring": False, "rows": 1, "cols": 11, "dummy": 0},
+    ],
+    ids=["ringed", "ringless"],
+)
+def test_mos_array_ring_and_tap_pads_clear_the_end_caps(tmp_path, extra):
+    """At this padding the `well_box` margin plus `ring_padding_um` is 0.50um,
+    0.05um short of the end cap plus `PL.5a_MV`."""
+    root = tmp_path / "pdk"
+    make_install(root, "gf180mcuD", assets=())
+    gds = tmp_path / "mos_array.gds"
+    report = generate(
+        {
+            "generator": "mos_array",
+            "pdk": {"variant": "gf180mcuD", "root": str(root)},
+            "params": {
+                "l_um": 0.7,
+                "voltage_flavor": "medium_voltage",
+                "ring_padding_um": 0.35,
+                **extra,
+            },
+            "options": {"output": str(gds)},
+        }
+    )
+    counts = run_drc(str(gds), "gf180mcu")["rule_counts"]
+    assert {rule: n for rule, n in counts.items() if rule in GATE_RULES} == {}
+    # The reported geometry follows the drawn one.
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    drawn = layout.top_cell().dbbox()
+    assert [report["bbox_um"][k] for k in ("x0", "y0", "x1", "y1")] == pytest.approx(
+        [drawn.left, drawn.bottom, drawn.right, drawn.top]
+    )
+    if not extra["add_guard_ring"]:
+        bottom = [
+            port["y_um"] + port["width_um"] / 2
+            for port in report["ports"]
+            if port["name"].startswith("TAP_PAD") and port["direction_deg"] == 270
+        ]
+        assert bottom == pytest.approx([-0.55] * len(bottom))
+        assert len(bottom) > 2
+
+
+def test_list_rules_names_the_sramcore_selection():
+    rules = {r["id"]: r for r in list_deck_rules("gf180mcu")["rules"]}
+    assert rules[SPACE_MV]["derived_layer"]["outside_layers"] == ["108/5"]
+    assert "outside_layers" not in rules[SPACE]["derived_layer"]

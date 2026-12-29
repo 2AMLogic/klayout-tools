@@ -379,6 +379,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 dogbone_terminals=self.dogbone_terminals,
                 gate_contacts=self.gate_contacts,
                 dummy_rows=self.dummy_rows,
+                min_reach_below_um=self.min_reach_below_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(

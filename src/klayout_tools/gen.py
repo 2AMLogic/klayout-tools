@@ -1147,6 +1147,7 @@ def _mos_array_layout(
     gate_contacts: str = "single",
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
     dummy_rows: int = 0,
+    min_reach_below_um: float = 0.0,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
     with ``dummy`` extra unit-device columns flanking each side and
@@ -1200,27 +1201,12 @@ def _mos_array_layout(
     capacitor marker (:data:`_PDK_MOS_CAP_MARK_LAYERS`) covers all units with no margin,
     excluding the guard ring (``_mos_array_shapes._mos_cap_mark_box_um``, #6170).
 
-    ``interior_channel_um`` (issue #1531, Phase 1) reserves a navigable
-    routing channel *inside* the array's own grid: when greater than zero it
-    is added to both ``col_pitch``/``row_pitch`` on top of the fixed
-    :data:`MIN_SAME_LAYER_SPACING_UM` gap already between adjacent unit
-    devices, and every resulting inter-row/inter-column gap band (one per
-    adjacent row pair when ``rows > 1``, one per adjacent column pair when
-    ``cols > 1``) is reported back as a rectangle in
-    ``navigable_regions_um`` -- metal-free space wide enough for `klt
-    gen-compose` (a future phase, not this one) to route a ``waypoints_um``
-    backbone through to an interior unit device's pin, rather than treating
-    the array's whole footprint as one opaque obstacle (see the issue's "The
-    gap" section). ``0.0`` (the default) adds nothing to either pitch and
-    reports an empty ``navigable_regions_um`` list, so every existing caller
-    keeps byte-for-byte identical geometry -- the same regression-safety
-    convention this generator's other additive params (``add_guard_ring``,
-    ``gate_pad_clearance_um``) already established. Reserving the channel
-    here (rather than teaching `gen-compose` to peek inside an otherwise-
-    opaque block) keeps the generator responsible for its own routability
-    the same way it is already responsible for its own DRC cleanliness;
-    ``res_array``/``diff_pair`` are expected to grow the same parameter in a
-    later phase, not this one.
+    ``interior_channel_um`` (issue #1531, Phase 1; ``0.0`` by default = off)
+    widens both ``col_pitch``/``row_pitch`` by that much on top of
+    :data:`MIN_SAME_LAYER_SPACING_UM`, and reports every resulting
+    inter-row/inter-column gap band in ``navigable_regions_um``: metal-free
+    space a ``waypoints_um`` backbone can use to reach an interior unit
+    device's pin instead of treating the array as one opaque obstacle.
 
     ``pitch_x_um``/``pitch_y_um`` (issue #3299, Phase 1) override the base
     column/row pitch (otherwise unit extent plus
@@ -1263,7 +1249,12 @@ def _mos_array_layout(
     :func:`~klayout_tools.gen_tap_pads._tap_pad_um`, which the harness
     resolves to the PCell and the describe path passes the same way. The
     ring band's width by default, so a ring-less cell that draws no pads
-    and every ring-drawn cell are unchanged."""
+    and every ring-drawn cell are unchanged.
+
+    ``min_reach_below_um`` (issue #12046, ``0.0`` by default) is the least
+    distance from the lowest unit's diffusion edge, where the gate end caps
+    start, down to the ring or tap pads. It deepens the bottom side only when
+    the ``well_box_um`` margin plus ``ring_padding_um`` falls short of it."""
     unit = _mos_unit_layout(
         w_um,
         l_um,
@@ -1392,15 +1383,19 @@ def _mos_array_layout(
             max(well_box[3], tap_box[3] + tap_margin),
         )
 
+    # #12046: `well_box` already covers part of `min_reach_below_um`.
+    min_below_um = min_reach_below_um - (min_y0 - well_box[1])
+
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
         padding = ring_padding_um
+        below = max(padding, min_below_um)
         ring_w = GUARD_RING_DEFAULT_WIDTH_UM
         inner_x0 = well_box[0] - padding
-        inner_y0 = well_box[1] - padding
+        inner_y0 = well_box[1] - below
         inner_w = (well_box[2] - well_box[0]) + 2 * padding
-        inner_h = (well_box[3] - well_box[1]) + 2 * padding
+        inner_h = (well_box[3] - well_box[1]) + padding + below
         ring = _ring_layout(
             inner_w,
             inner_h,
@@ -1413,7 +1408,12 @@ def _mos_array_layout(
         ring_offset = _snap_offset_um(inner_x0 - ring_w, inner_y0 - ring_w)
 
     tap_pads = _optional_tap_pads(
-        add_guard_ring, tap_reach_um, well_box, ring_padding_um, tap_pad_um
+        add_guard_ring,
+        tap_reach_um,
+        well_box,
+        ring_padding_um,
+        tap_pad_um,
+        min_below_um,
     )
 
     return {

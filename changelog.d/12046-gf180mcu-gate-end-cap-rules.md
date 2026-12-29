@@ -16,4 +16,7 @@
   now stands 0.35 um off, so the device is taller and `M1_G` moves up. The
   bottom side of either generator's guard ring, and a ring-less `diff_pair`'s
   bottom tap pads, sit at least 0.55 um from the device body (0.05 um further
-  out at the default `ring_padding_um`).
+  out at the default `ring_padding_um`). `mos_array`'s ring and ring-less
+  bottom tap pads keep the same distance; its geometry moves only when
+  `ring_padding_um` is below 0.4 um.
+  `--list-rules` reports a derived operand's `outside_layers` when set.

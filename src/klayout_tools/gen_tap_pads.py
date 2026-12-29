@@ -42,8 +42,8 @@ def _tap_pad_um(family: str) -> float:
     return _PDK_TAP_PAD_UM.get(family, GUARD_RING_DEFAULT_WIDTH_UM)
 
 
-#: Least distance (um) from a ``diff_pair``/``esd_device`` core down to its
-#: ring or tap pads, per family: gate end caps overhang that edge, and
+#: Least distance (um) from a ``mos_array``/``diff_pair``/``esd_device`` core
+#: down to its ring or tap pads, per family: gate end caps overhang that edge, and
 #: gf180mcu's 0.25um one plus ``PL.5a_MV``'s 0.3um field-Poly2 space exceeds
 #: the default padding (issue #12046; applied with or without ``Dualgate``).
 _PDK_MIN_REACH_BELOW_UM: dict[str, float] = {"gf180mcu": 0.55}
@@ -53,7 +53,8 @@ _PDK_ESD_GATE_PAD_CLEARANCE_UM: dict[str, float] = {"gf180mcu": 0.35}
 
 
 def _ring_clearance_params(family: str) -> dict[str, float]:
-    """``diff_pair``'s family-resolved ``PL.5a`` clearance; 0.0 is none."""
+    """``mos_array``/``diff_pair``'s family-resolved ``PL.5a`` clearance; 0.0 is
+    none."""
     return {"min_reach_below_um": _PDK_MIN_REACH_BELOW_UM.get(family, 0.0)}
 
 

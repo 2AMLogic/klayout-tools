@@ -121,7 +121,12 @@ from .gen_res_width import _res_narrow_width_warnings
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
-from .gen_tap_pads import _esd_clearance_params, _tap_pad_ports, _tap_pad_um
+from .gen_tap_pads import (
+    _esd_clearance_params,
+    _ring_clearance_params,
+    _tap_pad_ports,
+    _tap_pad_um,
+)
 from .gen_voltage_flavor import _voltage_flavor_hints
 
 
@@ -578,9 +583,8 @@ def _mos_array_describe(
     from .gen import _mos_array_layout
 
     family = pdk_family(pdk_info["variant"])
-    # Must match the same gate `_MosArrayPCell.produce_impl` uses (issue
-    # #1473), so the reported `well_box_um`/well-tap port line up with the
-    # geometry actually drawn.
+    # Same gate as `_MosArrayPCell.produce_impl` (#1473), so the reported
+    # `well_box_um`/well-tap port match the drawn geometry.
     draw_well_tap = (
         params["flavor"] == "pfet"
         and _role_layer_info(family, "well") is not None
@@ -596,9 +600,7 @@ def _mos_array_describe(
         params["topology"],
         params["gate_contact"],
         params["finger_topology"],
-        # Must match the values `_device_layer_params` threads to the PCell: the
-        # gate-pad clearance (issue #1450) moves the reported gate port, and the
-        # #1577 contact-gate offset below every seg/gate centre and the pitch.
+        # Match `_device_layer_params`: these move the ports (#1450, #1577).
         _gate_pad_clearance_um(family),
         draw_well_tap,
         params["add_guard_ring"],
@@ -621,23 +623,22 @@ def _mos_array_describe(
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
         dummy_rows=params["dummy_rows"],
+        **_ring_clearance_params(family),
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     poly_pair = PDK_ROLE_LAYERS[family]["poly"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     poly_layer = {"layer": poly_pair[0], "datatype": poly_pair[1], "name": None}
-    # #492: with `gate_contact` the gate terminal *is* a metal pad, so it is
-    # reported on the metal role exactly like S/D -- the whole point being
-    # that `klt gen-compose`'s router treats it identically. Without it the
-    # gate stays the bare-poly node #210 established.
+    # #492: with `gate_contact` the gate terminal *is* a metal pad, reported on
+    # the metal role so `klt gen-compose`'s router treats it like S/D. Without
+    # it the gate stays the bare-poly node #210 established.
     gate_layer = metal_layer if params["gate_contact"] else poly_layer
 
     # #781: with `finger_topology == "series"` and `fingers > 1` the unit is
     # genuinely `fingers` transistors, so every S/D segment and every gate
-    # finger is reported -- not just the two end segments and the first
-    # gate. `fingers == 1` has no interior segment either way, so it keeps
-    # reporting the plain `U<i>_S`/`U<i>_D`/`U<i>_G` triple, byte-for-byte
+    # finger is reported, not just the end segments and first gate. With
+    # `fingers == 1` it keeps reporting the plain `U<i>_S`/`_D`/`_G` triple,
     # unchanged under both topologies (#777/#780 pinned this).
     series_fingers = (
         params["finger_topology"] == "series"
