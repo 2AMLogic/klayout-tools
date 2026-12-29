@@ -182,7 +182,7 @@ def _adopt_checkpoint(
     written when none were."""
     from . import sim_batch_shards
 
-    completed, engine_version, _, recorded, libraries, _ = _load_checkpoint(
+    completed, engine_version, _, recorded, libraries, _, inits = _load_checkpoint(
         path, adoption.stored
     )
     digest = sim_batch_shards.resume_request_sha256(request)
@@ -206,5 +206,5 @@ def _adopt_checkpoint(
     adoption.record(list(verified), unverified)
     checkpoint = _Checkpoint(path, now)
     checkpoint.request_sha256 = digest
-    checkpoint.record_many(verified.items(), engine_version, libraries)
+    checkpoint.record_many(verified.items(), engine_version, libraries, dict(inits))
     return len(verified)
