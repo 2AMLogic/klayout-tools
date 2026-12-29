@@ -21,6 +21,7 @@ from typing import Any
 from ._provenance import sha256_file
 from .deck_global_defaults import _record_deck_default
 from .drc import DrcError
+from .drc_deck_define import DerivedDeck, record_defines
 from .drc_deck_includes import _deck_script_files
 from .pdk_native_drc import gf180_main_path
 
@@ -388,13 +389,19 @@ def _missing_host_commands_message(missing: dict[str, str]) -> str:
 
 
 def _with_deck_tree(
-    provenance: dict[str, Any], deck_file: str, native_deck: dict | None = None
+    provenance: dict[str, Any],
+    deck_file: str,
+    native_deck: dict | None = None,
+    derived: DerivedDeck | None = None,
 ) -> dict[str, Any]:
-    """Record the included files and any loaded macro in the deck identity."""
+    """Record the included files, any loaded macro and any constant override
+    (:mod:`klayout_tools.drc_deck_define`, issue #11721) in the deck identity."""
     tree = _deck_tree_identity(deck_file)
     deck = provenance.get("deck")
     if tree is not None and isinstance(deck, dict):
         deck["tree"] = tree
     if native_deck and "preludes" in native_deck:
         provenance["deck"]["preludes"] = native_deck["preludes"]
+    if derived is not None:
+        record_defines(provenance, derived)
     return provenance

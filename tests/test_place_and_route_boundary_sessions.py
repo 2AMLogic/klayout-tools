@@ -244,6 +244,26 @@ def test_resume_never_publishes_an_earlier_clean_run_corner_model(
         run_place_and_route(request, resume=True)
 
 
+def test_the_clean_run_corner_script_name_encodes_tcl_metacharacters(
+    tmp_path, monkeypatch
+):
+    """OpenROAD splices its script argument into Tcl source, so a Yosys
+    ``$paramod`` top must not reach the model session's file name as spelled
+    (issue #11679)."""
+    constraints = {"clock_port": "clk", "clock_period_ns": 1.1, "output_load_pf": 0.1}
+    request, calls = _view_setup(
+        tmp_path,
+        monkeypatch,
+        hdl_toplevel="gcd$x",
+        macro_views=True,
+        constraints=constraints,
+    )
+
+    run_place_and_route(request)
+
+    assert ("pnr_gcd%24x_timing_@lib.tcl", "write_timing_model") in calls
+
+
 def test_omitting_the_fields_leaves_scripts_and_response_as_before(
     tmp_path, monkeypatch
 ):

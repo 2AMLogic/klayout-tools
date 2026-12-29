@@ -46,9 +46,7 @@ function makeFakeGL(): WebGL2RenderingContext {
  * `makeFakeGL`-consuming suite needs verbatim.
  */
 export function installFakeGLContext() {
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-    // The cast lets this implementation, which always returns the fake WebGL
-    // context, stand in for `getContext`'s overloaded signature.
-    ((..._args: unknown[]) => makeFakeGL()) as any,
-  );
+  const gl = makeFakeGL();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(gl);
+  return gl;
 }

@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import run_openroad
-from ._openroad_io import write_script
+from ._openroad_io import script_stem, write_script
 from ._provenance import content_hash
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
@@ -170,7 +170,7 @@ def write_timing_models(
     if views.clean_run_corner:
         # `@` is percent-encoded in a corner's stem, so no corner takes this.
         session(
-            f"{views.hdl_toplevel}_timing_@lib",
+            f"{script_stem(views.hdl_toplevel)}_timing_@lib",
             run_corner,
             views.run_corner_model_line(),
             "route (timing model: pdk.corner)",
@@ -181,7 +181,7 @@ def write_timing_models(
         name = corner["name"]
         path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
         session(
-            f"{views.hdl_toplevel}_timing_{quote(name, safe='')}",
+            f"{script_stem(views.hdl_toplevel)}_timing_{quote(name, safe='')}",
             corner,
             views.corner_timing_model_line(name),
             f"route (timing model: {name})",

@@ -180,7 +180,15 @@ def test_cli_check_models_every_option_unresolved_is_not_checked(
     store(tmp_path, monkeypatch, runner=runner_with(poly_res="4k", mim_cap="9"))
 
     exit_code = main(
-        ["sim", "--check-models", body(tmp_path), "--pdk", VARIANT, "--format", "json"]
+        [
+            "sim",
+            "--check-models",
+            body(tmp_path),
+            "--pdk",
+            VARIANT,
+            "--format",
+            "json",
+        ]
     )
 
     payload = json.loads(capsys.readouterr().out)
