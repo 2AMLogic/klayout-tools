@@ -20,6 +20,8 @@ from klayout_tools.gen_compose_base import (
     orient_bbox_um,
     orient_port,
 )
+from klayout_tools.layout_plan_check import check_layout_plan_document
+from klayout_tools.layout_plan_composed_frame import placement_bboxes_um
 from test_gen_compose import _gen_block
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_derived_frame import _compose as _compose_macro
@@ -272,6 +274,53 @@ def test_label_derived_via_array_turns_with_the_metal(tmp_path, pdk_root, orient
     assert (cuts - _layer_region(layout, top, *met1)).is_empty()
 
 
+@pytest.mark.parametrize("encode", [int, float])
+@pytest.mark.parametrize(
+    "orientation,second_y", [("rotate_90", 12.0), ("rotate_270", -12.0)]
+)
+def test_report_direction_turns_however_the_number_is_encoded(
+    tmp_path, pdk_root, orientation, second_y, encode
+):
+    report = _gen_block(tmp_path, pdk_root, "resistor_strip", "r0")
+    directions = {p["name"]: p["direction_deg"] for p in report["ports"]}
+    for port in report["ports"]:
+        port["direction_deg"] = encode(port["direction_deg"])
+    response = compose(
+        {
+            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+            "blocks": [
+                {"id": name, "generator_report": report, "orientation": orientation}
+                for name in ("a", "b")
+            ],
+            "placement": {
+                "strategy": "explicit",
+                "order": ["a", "b"],
+                "origins_um": {
+                    "a": {"x": 0.0, "y": 0.0},
+                    "b": {"x": -2.0, "y": second_y},
+                },
+            },
+            "connectivity": [
+                {
+                    "net": "n1",
+                    "pins": [
+                        {"block": "a", "port": "P2"},
+                        {"block": "b", "port": "P1"},
+                    ],
+                }
+            ],
+            "pins": [{"net": "n1", "block": "a", "port": "P2"}],
+            "routing": {"layer_role": "metal", "width_um": 0.17},
+            "options": {"output": str(tmp_path / "routed.gds")},
+        }
+    )
+
+    assert response["unrouted_nets"] == []
+    step = {"rotate_90": 90, "rotate_270": 270}[orientation]
+    (pin,) = [p for p in response["ports"] if p["name"] == "n1"]
+    assert pin["direction_deg"] == (directions["P2"] + step) % 360
+
+
 # -- placement from the turned extents ----------------------------------------
 
 
@@ -347,6 +396,44 @@ def test_layout_plan_execute_places_a_turned_group_without_overlap(
     # Row spacing 1.0um, with the origin snapped up onto the 0.005um grid.
     assert 1.0 - 1e-9 <= p["x0"] - n["x1"] <= 1.005 + 1e-9
     assert p["y0"] == pytest.approx(n["y0"], abs=0.005)
+
+
+@pytest.mark.parametrize("constraint", ["row", "abutment"])
+@pytest.mark.parametrize("turned_group", ["n", "p"])
+@pytest.mark.parametrize("flip", ["none", "mirror_x", "mirror_y", "rotate_180"])
+@pytest.mark.parametrize("orientation", QUARTER_TURNS)
+def test_layout_plan_spaces_a_turned_group_from_a_flipped_neighbour(
+    tmp_path, pdk_root, orientation, flip, turned_group, constraint
+):
+    p_orientation = orientation if turned_group == "p" else flip
+    request = _inverter_request(
+        tmp_path, pdk_root, {"enabled": False}, p_orientation=p_orientation
+    )
+    n_group = request["device_groups"][0]
+    n_group["orientation"] = orientation if turned_group == "n" else flip
+    if constraint == "abutment":
+        request["rows"] = [{"order": ["n"]}]
+        request["abutment"] = [{"a": "n", "b": "p", "edge": "right", "gap_um": 1.0}]
+    response = _execute(tmp_path, request)
+
+    layout = kdb.Layout()
+    layout.read(response["gds_path"])
+    n, p = sorted(_instance_boxes(layout, layout.top_cell()), key=lambda box: box["x0"])
+    assert 1.0 - 1e-9 <= p["x0"] - n["x1"] <= 1.005 + 1e-9
+    groups = {g["id"]: g["bbox_um"] for g in response["device_groups"]}
+    assert _box(n) == pytest.approx(_box(groups["n"]))
+    assert _box(p) == pytest.approx(_box(groups["p"]))
+    check = check_layout_plan_document(
+        request, response["gds_path"], request_dir=str(tmp_path)
+    )
+    assert [c for c in check["checks"] if c["status"] == "violation"] == []
+
+
+def test_layout_plan_without_a_quarter_turn_keeps_the_reports_own_bboxes():
+    bbox = {"x0": -0.5, "y0": 0.0, "x1": 2.0, "y1": 1.0}
+    groups = [{"id": "a", "orientation": "mirror_x"}, {"id": "b"}]
+    generated = {"a": {"bbox_um": bbox}, "b": {"bbox_um": bbox}}
+    assert placement_bboxes_um(groups, generated) == {"a": bbox, "b": bbox}
 
 
 def test_layout_plan_schema_enum_matches_orientations():

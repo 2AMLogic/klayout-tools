@@ -228,7 +228,9 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
     (#1166): its ``x_um``/``y_um`` (if both are usable numbers -- mirrors
     :func:`_port_has_geometry`'s own tolerance for a port that reports none)
     via :func:`_apply_orientation_um`, and its ``direction_deg`` (if present)
-    via :data:`_ORIENTATION_DIRECTION_MAP`. A quarter turn also swaps a
+    via :data:`_ORIENTATION_DIRECTION_MAP`. A quarter turn remaps a
+    decimal-encoded direction (``180.0``) too; the other orientations leave
+    one as reported, keeping their earlier results. A quarter turn also swaps a
     ``via_array``'s ``rows``/``cols`` (#11831): the cuts were fitted to the
     block's own metal, which turns with it. Every other field (``name``,
     ``width_um``, ``layer``, ...) is copied unchanged -- orientation moves a
@@ -241,12 +243,15 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
             float(x_um), float(y_um), orientation
         )
     direction_deg = port.get("direction_deg")
+    quarter_turn = orientation in QUARTER_TURN_ORIENTATIONS
+    if quarter_turn and is_finite_number(direction_deg) and direction_deg % 90 == 0:
+        direction_deg = int(direction_deg)
     if is_int(direction_deg):
         oriented["direction_deg"] = _ORIENTATION_DIRECTION_MAP[orientation].get(
             direction_deg, direction_deg
         )
     array = port.get("via_array")
-    if orientation in QUARTER_TURN_ORIENTATIONS and isinstance(array, dict):
+    if quarter_turn and isinstance(array, dict):
         swapped = {"rows": array.get("cols"), "cols": array.get("rows")}
         oriented["via_array"] = {**array, **swapped}
     return oriented

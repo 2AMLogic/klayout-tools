@@ -5,5 +5,6 @@
   `navigable_regions` and `derived_ports` composed fields turn with it, and
   guard/collector rings are judged on their placed sides. `klt layout-plan`
   `device_groups[].orientation` accepts the same two values and
-  `layout-plan-execute` lays such groups out from their turned extents.
+  `layout-plan-execute` lays a plan with such a group out from every group's
+  placed footprint.
   `klt route` still rejects R90/R270 instances.

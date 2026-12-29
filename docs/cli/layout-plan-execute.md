@@ -382,11 +382,13 @@ than declared `drc_hints.min_spacing_um`" warning by default. `rows[].align`
 (`"bottom"`/`"top"`/`"center"`) positions each group within its own row's
 vertical band relative to the row's tallest member.
 
-A group with `orientation` `"rotate_90"` or `"rotate_270"` takes part in
-`rows[]` and `abutment[]` with its turned footprint, width and height swapped.
-The other orientations are still laid out from the generator's un-oriented
-`bbox_um`, so a mirrored group whose bbox is not centred on its origin can land
-closer to a neighbour than requested (issue #11844).
+In a plan where any group has `orientation` `"rotate_90"` or `"rotate_270"`,
+`rows[]` and `abutment[]` use every group's placed footprint: the generator's
+`bbox_um` under that group's own `orientation`, so a turned group has width and
+height swapped and a mirrored neighbour is measured where it lands. A plan with
+no quarter turn is still laid out from the un-oriented `bbox_um`, so a mirrored
+group whose bbox is not centred on its origin can land closer to a neighbour
+than requested (issue #11844).
 
 `rows[].spacing_um`, the horizontal gap between a row's adjacent groups,
 follows the same rule (issue #8613). When set explicitly (including `0.0`, a
