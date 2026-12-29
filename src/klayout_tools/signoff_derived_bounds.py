@@ -25,12 +25,14 @@ from .coverage import work_id
 #: :func:`~.coverage.work_id` gives `klt sim`'s per-corner checks
 #: (``limit:[corner_index, corner_id, name, key]``), its per-group ``derive``
 #: checks (``derived_limit:[name, group_id, key]``, issue #7184) and the
-#: summarised block's sample groups (issue #11820: ``limit_group:[name, key]``
-#: checked, or ``[name, key, reason]`` for a skip record).
+#: summarised block's skip records (issue #11820:
+#: ``limit_group:[name, key, reason]``). A *checked* sample group,
+#: ``limit_group:[name, key]``, is not read back here --
+#: :func:`grouped_limits_checked` matches it exactly.
 _BOUND_ID_SHAPES = {
     "limit": (2, {4}),
     "derived_limit": (0, {3}),
-    "limit_group": (0, {3, 4}),
+    "limit_group": (0, {3}),
 }
 
 
