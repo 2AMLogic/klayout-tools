@@ -4951,22 +4951,21 @@ def test_integration_real_icarus_sdf_drops_a_zero_delay_physical_only_interconne
 @SKIP_NO_COCOTB
 @pytest.mark.skipif(not HAVE_SIMULATOR["icarus"], reason="iverilog/vvp not installed")
 def test_integration_real_icarus_sdf_nonzero_physical_only_interconnect_fails_loud(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
-    """Non-zero entries for both diodes stay in the SDF. Icarus rejects the
-    first-declared diode with `Could not find intermodpath!`, so the
-    diagnostic gate still raises. The #2363 exemption is bounded by the
-    delay value to preserve the timing of any entry Icarus can apply."""
+    """Non-zero entries for both diodes stay in the SDF: the #2363 exemption is
+    bounded by the delay value. Icarus cannot annotate the first-declared
+    diode's, so the run is refused before the build (#11990)."""
     _stage_physical_only_diode_design(tmp_path, diode_delay="1.000:1.000:1.000")
     annotated = _physical_only_diode_request(
         tmp_path, "request-sdf.json", {"file": "route.sdf", "corner": "typ"}
     )
 
-    with pytest.raises(
-        FunctionalVerificationError, match="did not fully apply"
-    ) as excinfo:
+    monkeypatch.setattr(fv, "_run_build", lambda *_, **__: pytest.fail("built"))
+    with pytest.raises(FunctionalVerificationError, match="input bus") as excinfo:
         run_functional_verification(annotated)
-    assert "Could not find intermodpath" in str(excinfo.value)
+    assert "ui_in[0] → ANTENNA_diode_0.DIODE" in str(excinfo.value)
+    assert "ANTENNA_diode_1" not in str(excinfo.value)
 
 
 # --------------------------------------------------------------------------- #
