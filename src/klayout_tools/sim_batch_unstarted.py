@@ -7,7 +7,7 @@ blocking poller's never-started diagnostic and timeout check (moved out of
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import print_diagnostic
@@ -143,8 +143,8 @@ def unstarted_seconds(
     except ValueError:
         return None
     if written.tzinfo is None:
-        written = written.replace(tzinfo=timezone.utc)
-    age = ((now or datetime.now(timezone.utc)) - written).total_seconds()
+        written = written.replace(tzinfo=UTC)
+    age = ((now or datetime.now(UTC)) - written).total_seconds()
     return age if age >= sim_batch._BATCH_PROVISION_SLACK_S else None
 
 

@@ -24,7 +24,7 @@ Three tiers, mirroring `tests/test_synthesize.py`'s structure:
   These are **skipped, not failed, in CI**: neither `iverilog` nor
   `verilator` is installed on the CI runners today (the same posture
   `test_synthesize.py` takes toward `yosys` + a real sky130 install). cocotb
-  itself now installs on every leg of the matrix, 3.10 through 3.14 — the
+  itself now installs on every leg of the matrix, 3.11 through 3.14 — the
   extra's `python_version < "3.14"` marker was dropped in issue #2593 once
   cocotb 2.1.0 added 3.14 support. They run — and pass — on any machine with
   cocotb plus the simulator.
@@ -880,7 +880,7 @@ def _stub_cocotb_distribution(monkeypatch, wheel_text, *, version="2.0.1"):
 
 def test_cocotb_abi_mismatch_is_an_actionable_error(monkeypatch):
     """A `cp27` wheel tag can never match this repo's `requires-python >=
-    3.10` floor -- a deliberately unmistakable mismatch, so the test doesn't
+    3.11` floor -- a deliberately unmistakable mismatch, so the test doesn't
     depend on which CPython minor version actually runs it."""
     _stub_cocotb_distribution(
         monkeypatch,

@@ -9,7 +9,7 @@ test_sim_batch_resume_harvest_run.py."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -110,7 +110,7 @@ def test_mark_map_collected_preserves_completed_entries_and_timestamps(
             assert after[0]["collected_at"] == collected_at
         else:
             stamped = datetime.fromisoformat(after[0]["collected_at"])
-            assert stamped.tzinfo == timezone.utc
+            assert stamped.tzinfo == UTC
 
 
 def test_resume_harvest_collects_terminal_shards_and_skips_the_rest(

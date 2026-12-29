@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_submit_record
@@ -290,7 +290,7 @@ def _submit_sharded(
         "bucket": config.bucket,
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": manifest._location.get("request_sha256")
         or corner_request_sha256(request),
         "unit_count": job_ceiling["unit_count"],
@@ -352,7 +352,7 @@ def launch_prepared_job(
             recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if recorded is not None:
         recorded.launched()  # never raises: the job is paid for, its id returned
     sim_batch_submit_record.drop_submit_record(record, job_id)
