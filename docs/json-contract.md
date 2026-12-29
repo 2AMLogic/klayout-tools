@@ -279,6 +279,15 @@ widened selection. `klt place-and-route` rejects both keys by name. See
 [`docs/cli/sta.md`](cli/sta.md#a-cut-restricted-to-endpoints-false_paths-issue-11551)'s
 "A cut restricted to endpoints" and "A bound between two named ends".
 
+`klt place-and-route`'s `dont_touch` (issue #11745) is additive too: the
+request key `dont_touch` is an optional object with optional `instances` and
+`nets` arrays. An explicit `null` is a request error. The response key
+`applied.dont_touch` is present only when the request gave the field, with no
+`schema_version` bump. A name absent from the linked design or a protected
+net targeted by a global supply connection is a request error (exit 1).
+Older versions of `klt` reject the top-level key. See
+`docs/cli/place-and-route.md`'s "Protecting instances and nets".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
