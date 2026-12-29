@@ -24,6 +24,7 @@ _CONFLICTS = (
     ("--list-jobs", "list_jobs"),
     ("--op-lint", "op_lint"),
     ("--resume", "resume"),
+    ("--retry-errored", "retry_errored"),
     ("--plot", "plot"),
     ("--report-out", "report_out"),
     ("--command-approvals", "command_approvals"),

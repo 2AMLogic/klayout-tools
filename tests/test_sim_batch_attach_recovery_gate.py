@@ -2,7 +2,8 @@
 
 Only a shard that still needs its launch is held to the published runner
 version, feature, engine and PDK checks, and it is probed again after the
-pointer read those checks make.
+pointer read those checks make. A gated run with staged model inputs is not
+launched either (issue #11965).
 
 Offline only -- the fake S3 transport and the published-runner fixtures of
 ``test_sim_batch``; no fleet is reached.
@@ -15,7 +16,7 @@ import json
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_pdk
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _image, _launches, _unlaunch
 from test_sim_batch_async import _launch_dies_on
@@ -25,12 +26,12 @@ from test_sim_batch_resume_attach_map import HOSTS, UNITS, _fleet
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
 
-def _interrupted_submit(tmp_path, monkeypatch, **request):
+def _interrupted_submit(tmp_path, monkeypatch, *, gate=None, **request):
     world = _fleet(tmp_path, monkeypatch, **request)
     _publish(tmp_path, monkeypatch, _image(klt_version=RUNNER))
     _launch_dies_on(monkeypatch, nth=HOSTS)
     with pytest.raises(sim.SimError, match="killed during launch"):
-        world.run(submit_only=True)
+        world.run(submit_only=True, **(gate or {}))
     shards = world.read_map()["shards"]
     assert [s["state"] for s in shards] == ["launched"] * (HOSTS - 1) + ["submitted"]
     return world, shards[-1]["job_id"]
@@ -195,3 +196,64 @@ def test_attach_skips_gates_when_submitted_shard_needs_no_launch(
         assert [c["status"] for c in report["corners"]] == ["pass"] * UNITS
     assert reads == []
     assert _launches(world.runner) == launches
+
+
+@pytest.mark.parametrize("via_flag", [False, True], ids=["option", "flag"])
+def test_attach_does_not_launch_a_gated_shard_with_staged_models(
+    tmp_path, monkeypatch, via_flag
+):
+    """Every unit of that launch could only grade ``models_staged``. Such a
+    map was written by a client before issue #11965, so the refusal is lifted
+    for the submit alone."""
+    options = {"stage_model_inputs": True}
+    gate = {}
+    if via_flag:
+        gate["require_pdk_match"] = True
+    else:
+        options["require_pdk_match"] = True
+    with monkeypatch.context() as older_client:
+        older_client.setattr(
+            sim_batch_pdk, "_refuse_staged_model_inputs", lambda _: None
+        )
+        world, job_id = _interrupted_submit(
+            tmp_path, monkeypatch, gate=gate, options=options
+        )
+    _never_launched(world, job_id)
+    reads = _publish(tmp_path, monkeypatch, _image(klt_version=RUNNER))
+    launches = _launches(world.runner)
+
+    with pytest.raises(sim.SimError) as exc:
+        world.run(attach_job_id=str(world.map_path), **gate)
+
+    assert "cannot be combined with options.stage_model_inputs" in str(exc.value)
+    assert "no recovery instance was launched" in str(exc.value)
+    assert reads == []
+    assert _launches(world.runner) == launches
+    assert len(world.submitted) == HOSTS
+    entry = world.read_map()["shards"][-1]
+    assert (entry["job_id"], entry["state"]) == (job_id, "submitted")
+
+    partial = world.run(attach_job_id=str(world.map_path), collect_partial=True, **gate)
+
+    assert partial["environment"]["remote"]["unfinished_shards"] == [
+        {"index": HOSTS - 1, "job_id": job_id, "state": "unlaunched"}
+    ]
+    assert _launches(world.runner) == launches
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"stage_model_inputs": True}, {"require_pdk_match": True}],
+    ids=["staged-ungated", "gated-unstaged"],
+)
+def test_attach_still_launches_a_shard_with_only_one_of_the_two_options(
+    tmp_path, monkeypatch, options
+):
+    world, job_id = _interrupted_submit(tmp_path, monkeypatch, options=options)
+    _never_launched(world, job_id)
+    _publish(tmp_path, monkeypatch, _image(klt_version=RUNNER))
+    launches = len(_launches(world.runner))
+
+    world.run(attach_job_id=str(world.map_path))
+
+    assert [a[3] for a in _launches(world.runner)[launches:]] == [job_id]

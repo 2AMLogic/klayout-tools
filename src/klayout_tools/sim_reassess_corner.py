@@ -101,13 +101,11 @@ def regrade_corner(
     """Re-grade ``corner`` in place under the policy; one row per candidate.
 
     Each row carries the candidate's outcome and, once every candidate of the
-    corner is settled, the corner's status before and after. Nothing else in
-    the corner changes."""
+    corner is settled, the corner's status before and after. A verified log
+    can also supply a missing recovery diagnostic for any corner."""
     entries = _corner_measurements(corner, specs)
     _check_unselected_policy(entries, specs, selected)
     names = [n for n in selected if is_candidate(entries[n])]
-    if not names:
-        return []
     before = corner.get("status")
     window, post = _split_post_grade(corner.get("diagnostics") or [], lint)
     engine = [d for d in window if d.get("code") != MEASUREMENT_CODE]
@@ -129,9 +127,24 @@ def regrade_corner(
                 **row,
             }
         )
-    if any(row["outcome"] == REGRADED for row in rows):
+    needs_grading = any(row["outcome"] == REGRADED for row in rows)
+    # A matching digest binds the log even when every selected card has a value.
+    # Without a digest, a confirmed miss still corroborates the legacy log.
+    if (evidence.log.verified or needs_grading) and not any(
+        d.get("code") == sim_homotopy.TRANSIENT_OP_RECOVERY_CODE for d in window
+    ):
+        if fallback := sim_homotopy.transient_op_diagnostic(evidence.log.text):
+            window.append(fallback)
+            needs_grading = True
+    if needs_grading:
         _settle(
-            corner, window, post, specs, evidence.log, analysis_kind, fail_on_diagnostic
+            corner,
+            window,
+            post,
+            specs,
+            evidence.log.text,
+            analysis_kind,
+            fail_on_diagnostic,
         )
     for row in rows:
         row["corner_status"] = {"from": before, "to": corner.get("status")}
@@ -239,9 +252,9 @@ def _regrade_measurement(
     codes = sorted({str(d.get("code")) for d in engine if d.get("severity") == "error"})
     if any(code not in sim_stepping_narration.STEPPING_CODES for code in codes):
         return _retained(BLOCKED_BY_ENGINE_ERROR, _blocking(codes))
-    if evidence.log_problem is not None:
-        return _retained(LOG_NOT_RETAINED, evidence.log_problem)
-    if evidence.log_changed:
+    if evidence.log.problem is not None:
+        return _retained(LOG_NOT_RETAINED, evidence.log.problem)
+    if evidence.log.changed:
         return _retained(
             OBSERVATION_MISMATCH,
             "the retained log's digest differs from the archived log",
@@ -265,7 +278,7 @@ def _regrade_measurement(
             "the report records no request identity and the retained evidence "
             "cannot confirm the definition of: " + ", ".join(evidence.unattested),
         )
-    if blocks_not_reached(engine, evidence.log):
+    if blocks_not_reached(engine, evidence.log.text):
         return _retained(BLOCKED_BY_ENGINE_ERROR, _blocking(codes))
     index = _no_value_index(window, spec, entry["status"])
     if index is None:

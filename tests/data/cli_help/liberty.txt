@@ -1,10 +1,10 @@
-Check Liberty (.lib) files on their own -- no netlist, no PDK and no OpenROAD,
-which is what every other verb that reads Liberty needs. `check` parses each
-file, reports what it declares, and exits 1 on a finding. See
-docs/cli/liberty.md.
+Work on Liberty (.lib) files on their own -- no netlist, no PDK and no
+OpenROAD, which is what every other verb that reads Liberty needs. `check`
+parses each file, reports what it declares, and exits 1 on a finding; `merge`
+combines compatible libraries into a new one. See docs/cli/liberty.md.
 
 positional arguments:
-  <subcommand> check parse Liberty files, report their cells and timing, flag defects
+  <subcommand> check parse Liberty files, report their cells and timing, flag defects merge combine compatible Liberty files into one new .lib
 
 options:
   -h, --help show this help message and exit
@@ -30,4 +30,21 @@ options:
   --lef MACRO.lef path to a LEF file; each MACRO in it is compared with the Liberty cell of the same name in every file, pin by pin
   --check-area with --lef: also compare each cell's area (um^2) with its MACRO's SIZE (width x height), within --area- tolerance
   --area-tolerance REL relative tolerance for --check-area, as a fraction of the LEF area (default 1%); requires --check-area
+  --format {text,json} output format (default: text)
+
+--- klt liberty merge ---
+
+Write a new .lib holding the cells of two or more existing NLDM libraries of
+one corner and one grid, without re-simulating anything. Units, operating
+conditions, thresholds, other header fields and shared table templates must
+agree, and no cell name may repeat. A refusal exits 1, names the conflict and
+leaves the output path untouched. Runs offline: no PDK, netlist or simulator.
+See docs/cli/liberty.md.
+
+positional arguments:
+  FILE two or more Liberty (.lib) files; their cells are written in argument order, under the first file's header
+
+options:
+  -h, --help show this help message and exit
+  -o, --output OUT.lib path of the new library, which is named after the file stem; an existing file is replaced unless it is one of the inputs
   --format {text,json} output format (default: text)

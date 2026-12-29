@@ -233,6 +233,7 @@ def test_cli_text_marks_a_partial_set(tmp_path, store, capsys):
         ["--list-jobs"],
         ["--job-status", "klt-sim-000000000000"],
         ["--report-out", "r.json"],
+        ["--retry-errored"],
         ["--backend", "local"],
     ],
     ids=lambda f: f[0],
