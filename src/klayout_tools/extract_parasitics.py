@@ -168,16 +168,15 @@ if TYPE_CHECKING:
     from .extract_resistance_graph_caps import ResistanceGraphCaps
 
 
-#: Integer revision of the ``--parasitics`` R/C extraction model (issue #2957).
-#: Emitted as ``parasitics.model_revision``. Bump it whenever a change alters
-#: the R or C values extracted from identical input, so a consumer comparing
-#: two klt versions can tell "tool bumped, model unchanged" from "model
-#: changed". ``1`` is the 0.6.0-and-earlier model (series-R squares counted
-#: per merged net); ``2`` is 0.7.0's (squares counted per conductor fragment,
-#: #2392); ``3`` keys coupling by net id, so overlap between two nets that
-#: share a label is a coupling capacitor rather than ground capacitance
-#: (#9516); ``4`` gives a mixed net's dead-end gate poly to its MOS gate legs (#9918).
-PARASITICS_MODEL_REVISION = 4
+#: Integer revision of the ``--parasitics`` R/C extraction model (issue #2957),
+#: emitted as ``parasitics.model_revision``. Bump it whenever a change alters
+#: the R or C values extracted from identical input, so a consumer can tell
+#: "tool bumped, model unchanged" from "model changed". ``1``: 0.6.0 and earlier
+#: (series-R squares per merged net); ``2``: squares per conductor fragment
+#: (#2392); ``3``: coupling keyed by net id, so same-labelled nets couple
+#: (#9516); ``4``: a mixed net's dead-end gate poly on its gate legs (#9918);
+#: ``5``: SG13G2 MiM bottom plate shields the landing above it (#11781).
+PARASITICS_MODEL_REVISION = 5
 
 
 def _metal_port_regions(
@@ -944,6 +943,7 @@ def _compute_parasitics(
         net_ids=net_ids,
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
+        deck=deck,
     )
     references = (
         [
