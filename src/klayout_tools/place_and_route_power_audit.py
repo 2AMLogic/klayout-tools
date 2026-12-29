@@ -58,6 +58,7 @@ from typing import Any
 
 from ._text import read_text
 from .place_and_route_blockage_audit import IN_BLOCKAGE_UNMEASURED, in_blockage_counts
+from .place_and_route_def_syntax import def_statement_lines
 
 #: ``power.placed.evidence`` when the DEF was read and parsed: every count
 #: in the block is a real measurement, and a ``0`` means zero.
@@ -500,6 +501,7 @@ def _read_placed_masters(
     text = read_text(def_path)
     if text is None:
         return None, None, f"DEF '{os.path.basename(def_path)}' could not be read"
+    text = def_statement_lines(text)
     masters = parse_def_component_masters(text)
     if masters is None:
         return (

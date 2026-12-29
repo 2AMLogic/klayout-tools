@@ -120,3 +120,87 @@ def test_cli_missing_grid_on_a_layer_with_pins_is_still_reported(
     assert gds["matches_def"] is False
     assert "20/0" in gds["pdn_missing_layers"]
     assert gds["verified_grid_nets"] == []
+
+
+def _inline_end(def_text: str, section: str) -> str:
+    """``def_text`` with ``END <section>`` on the line of the last record."""
+    inline = def_text.replace(f";\nEND {section}\n", f"; END {section}\n")
+    assert inline != def_text
+    return inline
+
+
+#: One DEF per section the comparison opens or removes, each matching the
+#: committed GDS of ``_build_env``.
+_SECTION_DEFS = {
+    "PINS": _pinned_def(),
+    "BLOCKAGES": _pinned_def(_BLOCKAGES),
+    "NETS": _def_text(),
+    "SPECIALNETS": _def_text(),
+}
+
+
+@pytest.mark.parametrize("section", list(_SECTION_DEFS))
+def test_cli_inline_section_end_matches_as_on_its_own_line(
+    tmp_path, monkeypatch, capsys, section
+):
+    # Issue #12038: DEF is token-based, so where `END <section>` sits says nothing.
+    def_text = _inline_end(_SECTION_DEFS[section], section)
+    request, routed, gds_path = _env(tmp_path, monkeypatch, def_text=def_text)
+
+    _assert_grid_matches(_report(capsys, request, routed, "--gds", gds_path))
+
+
+def _one_line(def_text: str) -> str:
+    return " ".join(def_text.split()) + "\n"
+
+
+def _noisy(def_text: str) -> str:
+    """Section keywords in comments and a quoted property string, where they
+    open and close nothing."""
+    note = (
+        "PROPERTYDEFINITIONS\n"
+        '  DESIGN note STRING "kept;\nEND SPECIALNETS\nSPECIALNETS 0 ;" ;\n'
+        "END PROPERTYDEFINITIONS\n"
+    )
+    return def_text.replace("COMPONENTS ", f"{note}COMPONENTS ", 1).replace(
+        "  + USE POWER ;\n",
+        "  # END SPECIALNETS ;\n  + USE POWER ; # - VGND ; NETS 1 ;\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "relayout",
+    [
+        lambda text: _inline_end(text, "SPECIALNETS"),
+        lambda text: text.replace("END PINS\nSPECIALNETS", "END PINS SPECIALNETS"),
+        lambda text: _noisy(_inline_end(text, "SPECIALNETS")),
+        _one_line,
+    ],
+    ids=["inline-end", "header-after-end", "comments-and-strings", "one-line"],
+)
+@pytest.mark.parametrize("straps", [True, False], ids=["straps", "straps-removed"])
+def test_cli_special_routing_is_compared_however_the_def_is_laid_out(
+    tmp_path, monkeypatch, capsys, relayout, straps
+):
+    # A SPECIALNETS section that is not found skips the grid comparison, so a
+    # GDS without its straps would match (issue #12038).
+    request, routed, gds_path = _env(
+        tmp_path, monkeypatch, def_text=relayout(_pinned_def())
+    )
+    if not straps:
+        _edit_top(gds_path, lambda ly, top: top.shapes(ly.layer(*_M2)).clear())
+
+    report = _report(capsys, request, routed, "--gds", gds_path)
+
+    nets = report["power"]["placed"]["special_nets"]
+    assert [(n["name"], n["stripe_segments"], n["vias"]) for n in nets] == [
+        ("VPWR", 2, 1),
+        ("VGND", 2, 1),
+    ]
+    if straps:
+        _assert_grid_matches(report)
+        return
+    gds = report["from_def"]["gds"]
+    assert gds["matches_def"] is False
+    assert gds["pdn_missing_layers"] == ["20/0", "M2"]
+    assert gds["verified_grid_nets"] == []

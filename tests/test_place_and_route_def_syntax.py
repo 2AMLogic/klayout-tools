@@ -120,6 +120,29 @@ def test_stray_terminator_check_streams_the_def(tmp_path, monkeypatch):
     _check(def_path)
 
 
+@pytest.mark.parametrize(
+    ("text", "statements"),
+    [
+        ("A ; B ;", ["A ;", "B ;"]),
+        ("- n1 ; END NETS SPECIALNETS 1 ;", ["- n1 ;", "END NETS", "SPECIALNETS 1 ;"]),
+        ("- n1 ;END\nPINS END DESIGN", ["- n1 ;", "END PINS", "END DESIGN"]),
+        ('A ; # END NETS ; "\nB ;', ["A ;", "B ;"]),
+        ('P "x ;\nEND NETS # y" ;', ['P "x ; END NETS # y" ;']),
+        # `#`, `"` and `;` inside a name, and escapes, are part of the name
+        ('a#b c"d e;f g\\;h \\# i ;', ['a#b c"d e;f g\\;h \\# i ;']),
+        ('a\\; "q\\" ; END NETS" ;', ['a\\; "q\\" ; END NETS" ;']),
+        # A component named `END` is not a section's end
+        ("( END A ) ;", ["( END A ) ;"]),
+    ],
+)
+def test_def_statement_lines_breaks_only_between_statements(text, statements):
+    laid_out = place_and_route_def_syntax.def_statement_lines(text)
+
+    assert [line.strip() for line in laid_out.splitlines() if line.strip()] == (
+        statements
+    )
+
+
 def _def_line_of(text: str, prefix: str) -> int:
     return next(
         index

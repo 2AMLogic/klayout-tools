@@ -1,4 +1,5 @@
-"""Check DEF statement terminators before KLayout reads the layout."""
+"""DEF lexing: check statement terminators before KLayout reads the layout,
+and lay a DEF out for the line-based section scans."""
 
 from __future__ import annotations
 
@@ -15,6 +16,46 @@ from .place_and_route_base import PlaceAndRouteError
 #: makes it a literal, never a boundary, while an even run is part of the
 #: preceding token and the character is a real boundary.
 _DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
+
+
+#: What decides where a DEF's statements fall, matched as KLayout's DEF reader
+#: reads it: a quoted string or a ``#`` comment opens only at the start of a
+#: token, and an escaped ``;`` is not a terminator. The leading lookahead and
+#: the unrolled string pattern keep the scan quick on a large DEF.
+_DEF_LAYOUT_RE = re.compile(
+    r'(?=[";#E])(?:'
+    r'(?P<literal>(?<!\S)"[^"\\]*(?:\\.[^"\\]*)*")'
+    r"|(?P<comment>(?<!\S)#[^\n]*)"
+    r"|(?P<terminator>(?<!\\);(?!\S))"
+    r"|(?<![^\s;])END\s+(?P<section>BLOCKAGES|COMPONENTS|DESIGN|FILLS|GROUPS"
+    r"|NETS|NONDEFAULTRULES|PINPROPERTIES|PINS|PROPERTYDEFINITIONS|REGIONS"
+    r"|SCANCHAINS|SLOTS|SPECIALNETS|STYLES|VIAS)(?!\S)"
+    r")"
+)
+
+
+def _lay_out_token(match: re.Match[str]) -> str:
+    if match["terminator"]:
+        return ";\n"
+    if match["section"]:
+        return f"\nEND {match['section']}\n"
+    if match["comment"]:
+        return ""
+    return " ".join(match["literal"].splitlines())
+
+
+def def_statement_lines(text: str) -> str:
+    """``text`` laid out for a line-based scan: a line break after every
+    statement's ``;`` and around every ``END <section>``, comments dropped and
+    no line break inside a quoted string.
+
+    DEF is token-based, so where ``END <section>`` or the next header sits on
+    a line says nothing (issue #12038). Line breaks are only added, so a
+    section scan reads every layout of a DEF alike and no section name in a
+    comment or string opens or closes one. A header itself must still be on
+    one line.
+    """
+    return _DEF_LAYOUT_RE.sub(_lay_out_token, text)
 
 
 def _scan_def_line_for_stray_terminator(
