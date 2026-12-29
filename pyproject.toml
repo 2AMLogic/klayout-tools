@@ -8,7 +8,7 @@ description = "Tools for AI agents to work with IC layout (GDSII/OASIS via KLayo
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "2AM Logic", email = "robb@2amlogic.com" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # 0.30 floor: `klt extract --parasitics` reads per-net/per-layer geometry
     # via `LayoutToNetlist.polygons_of_net(net, layer_index)`, whose
@@ -124,14 +124,14 @@ yield = [
 #      path dependency like the checkout-local `mom` and `yield` groups)
 #      because -- unlike those in-repo Rust crates -- `PyNEC` is a real
 #      published PyPI package with no in-repo source of its own.
-#   2. `python_version >= "3.11"` mirrors `PyNEC`'s own declared
-#      `Requires-Python` floor (verified against its PyPI metadata) --
-#      without the marker, `uv sync --extra mom-cross-validation` on this
-#      repo's own 3.10 floor (`requires-python` above) would fail to
-#      resolve; the cross-validation test instead skips cleanly on 3.10 with
-#      a clear reason (see that test module's own skip logic).
+#   2. `PyNEC` declares `Requires-Python: >=3.11` (verified against its PyPI
+#      metadata) -- the same floor this repo's own `requires-python`
+#      declares (issue #11411), so the extra needs no `python_version`
+#      marker of its own. The cross-validation test still skips cleanly
+#      when the extra is not installed (see that test module's own skip
+#      logic).
 mom-cross-validation = [
-    "PyNEC>=2.3,<3; python_version >= \"3.11\"",
+    "PyNEC>=2.3,<3",
 ]
 # Backs `tests/test_mom_pypeec_cross_validation.py` (issue #1886, closing out
 # #1842's acceptance criterion 3): the external PEEC oracle used to cross-check
@@ -144,12 +144,11 @@ mom-cross-validation = [
 # It is its own extra, separate from `mom-cross-validation` above, for two
 # reasons:
 #   1. Different oracle, different gap. `mom-cross-validation` installs
-#      `PyNEC` for the *full-wave S-parameter* cross-check (#895) and is
-#      gated on Python >=3.11 by `PyNEC`'s own floor; this one installs
-#      `pypeec` for the *PEEC inductance* cross-check and has no such gate
-#      (`pypeec` declares `Requires-Python: >=3.10`, matching this repo's own
-#      floor). Keeping them separate means a failure in either CI step
-#      attributes to exactly one oracle.
+#      `PyNEC` for the *full-wave S-parameter* cross-check (#895); this one
+#      installs `pypeec` for the *PEEC inductance* cross-check (`pypeec`
+#      declares `Requires-Python: >=3.10`, inside this repo's own floor).
+#      Keeping them separate means a failure in either CI step attributes
+#      to exactly one oracle.
 #   2. Weight. `pypeec`'s declared dependencies include its plotting/GUI
 #      stack (`vtk`, `pyvista`, `pyside6`) with no extras to opt out of, so
 #      installing it is ~1.6 GB. That is fine for one opt-in CI step and
@@ -198,9 +197,10 @@ statime = [
 # job. Not a runtime dependency; the tests skip without it
 # (docs/guides/dependency-gated-ci.md).
 #
-# `>=2.2` with no upper cap: 2.2.x is the newest line that resolves on Python
-# 3.10, and capping at `<2.3` would force a downgrade of the numpy that
-# PyNEC's `mom-cross-validation` extra already resolves in `uv.lock`.
+# `>=2.2` with no upper cap: the lock resolves the newest numpy each
+# interpreter takes (2.4 on 3.11, 2.5 from 3.12), and a cap here would force
+# a downgrade of the numpy that PyNEC's `mom-cross-validation` extra already
+# resolves in `uv.lock`.
 numerical = [
     "numpy>=2.2",
 ]
@@ -325,7 +325,7 @@ exclude_also = [
 # and docs/type-checking.md. Not `strict`: the baseline records today's
 # diagnostics and the ratchet only blocks new ones.
 files = ["src"]
-python_version = "3.10"
+python_version = "3.11"
 ignore_missing_imports = false
 show_error_codes = true
 show_column_numbers = true
@@ -355,7 +355,7 @@ module = ["cocotb", "cocotb.*", "cocotb_tools", "cocotb_tools.*", "jsonschema", 
 ignore_missing_imports = true
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 src = ["src", "tests"]
 # `.loom/`, `.claude/`, and `.agents/` are vendored agent-tooling trees (Loom +
 # Claude skills + repo-skills' agent-portable mirror, added by repo-skills

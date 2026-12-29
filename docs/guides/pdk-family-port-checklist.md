@@ -542,6 +542,7 @@ notes or from another file's result.
 | TopMetal1 2.00µm both; TopMetal2 3.00µm SG13G2-only | **[verified]** | Each family's own process-spec PDF, §3.6 |
 | CMOS5L has no MIM (forbidden layer) | **[verified]** | `cmos5l_forbidden_check.lvs` |
 | CMOS5L MoM caps (`cap_cmomi`/`cap_cmomf`) exist and extract | **[verified]** | LVS rule files + xschem symbols |
+| CMOS5L MOS caps (`sg13_moscap_n`, `sg13_moscap_p`) extract and compare W/L | **[verified]** | Pinned MOS capacitor unit layouts and CDL geometry, synthetic extract/LVS pairs |
 | CMOS5L MoM caps "not validated on silicon, no corner/mismatch model" | **[release-notes]** | `ReleaseNote.md` only |
 | CMOS5L cannot build isolated NMOS (nBuLay forbidden) | **[verified]** | forbidden-layer list + DRC comment + absent symbols |
 | CMOS5L process spec still tabulates iNMOS/HV-iNMOS parameters | **[verified]** | `SG13CMOS5L_os_process_spec.pdf` §2.1.3/§2.1.6 |

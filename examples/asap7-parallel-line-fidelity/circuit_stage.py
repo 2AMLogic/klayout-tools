@@ -15,7 +15,7 @@ import os
 import re
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from generate_and_measure import HERE, REPO_ROOT, _sha256
 
@@ -276,7 +276,7 @@ def write_circuit_evidence(circuit: dict, report: dict, results_sha: str) -> str
     """Append one `evidence-record/1` under `evidence/sim/asap7-parallel-line-fidelity/`
     (the sky130 mom-coupling-fidelity shape: `supersedes`, `HEAD`)."""
     script_sha = _sha256(os.path.abspath(__file__))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     name = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{script_sha[:7]}.json"
     scope_dir = os.path.join(EVIDENCE_DIR, "circuit-fidelity")
     os.makedirs(scope_dir, exist_ok=True)

@@ -18,7 +18,7 @@ import pytest
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import post_route_sta, post_route_sta_path_classes
 from klayout_tools._digest import canonical_json_sha256
-from klayout_tools.cli import sta_cmd
+from klayout_tools.cli import main, sta_cmd
 from klayout_tools.post_route_sta import run_sta
 from klayout_tools.post_route_sta_path_classes import (
     _PATH_CLASSES_BEGIN,
@@ -284,6 +284,19 @@ def test_run_sta_path_classes_unavailable_when_the_engine_prints_nothing(
 
 
 # -- text -------------------------------------------------------------------- #
+
+
+def test_text_reports_path_classes_and_ideal_clock_skew(tmp_path, monkeypatch, capsys):
+    request_path, _ = _setup(
+        tmp_path, monkeypatch, _block(*_ROWS), report_path_classes=True
+    )
+
+    assert main(["sta", request_path, "--format", "text"]) == 0
+
+    out = capsys.readouterr().out
+    assert "path_classes.reg_to_reg.setup: reachable=1 timed=1 violating=0" in out
+    assert "clock_skew_ns: 0 (propagated through the clock network;" in out
+    assert "not in the reported slacks, which use ideal clocks)" in out
 
 
 def test_print_text_renders_one_line_per_class_and_side(capsys):

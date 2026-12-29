@@ -24,7 +24,7 @@ Three tiers, mirroring `tests/test_synthesize.py`'s structure:
   These are **skipped, not failed, in CI**: neither `iverilog` nor
   `verilator` is installed on the CI runners today (the same posture
   `test_synthesize.py` takes toward `yosys` + a real sky130 install). cocotb
-  itself now installs on every leg of the matrix, 3.10 through 3.14 — the
+  itself now installs on every leg of the matrix, 3.11 through 3.14 — the
   extra's `python_version < "3.14"` marker was dropped in issue #2593 once
   cocotb 2.1.0 added 3.14 support. They run — and pass — on any machine with
   cocotb plus the simulator.
@@ -880,7 +880,7 @@ def _stub_cocotb_distribution(monkeypatch, wheel_text, *, version="2.0.1"):
 
 def test_cocotb_abi_mismatch_is_an_actionable_error(monkeypatch):
     """A `cp27` wheel tag can never match this repo's `requires-python >=
-    3.10` floor -- a deliberately unmistakable mismatch, so the test doesn't
+    3.11` floor -- a deliberately unmistakable mismatch, so the test doesn't
     depend on which CPython minor version actually runs it."""
     _stub_cocotb_distribution(
         monkeypatch,
@@ -1275,8 +1275,8 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "env": {},
         "parameters": {},  # default without request.parameters (#5697)
         "plusargs": [],  # default without testbench.plusargs (#6906)
-        # Additive (issue #1002): `null` without `options.sdf` -- never mistakable.
-        "sdf": None,
+        "public": "all",  # default without options.public (#11911)
+        "sdf": None,  # additive (#1002): `null` without `options.sdf`
         "initial_state": None,  # additive (#2998): null without initial_state
         "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
@@ -1617,7 +1617,7 @@ def test_stubbed_coverage_run_composes_build_args_with_coverage_args(
     """`options.coverage: true` + `options.build_args` -- the effective args
     are `COVERAGE_BUILD_ARGS + options.build_args`, in that order, so a
     user-supplied flag can still override a coverage default (see
-    `_resolve_build_args`'s docstring and this module's merge-order note)."""
+    `resolve_build_args`'s docstring and this module's merge-order note)."""
     _setup_inputs(tmp_path)
     request_path = _write_request(
         tmp_path / "request.json",
@@ -4951,22 +4951,21 @@ def test_integration_real_icarus_sdf_drops_a_zero_delay_physical_only_interconne
 @SKIP_NO_COCOTB
 @pytest.mark.skipif(not HAVE_SIMULATOR["icarus"], reason="iverilog/vvp not installed")
 def test_integration_real_icarus_sdf_nonzero_physical_only_interconnect_fails_loud(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
-    """Non-zero entries for both diodes stay in the SDF. Icarus rejects the
-    first-declared diode with `Could not find intermodpath!`, so the
-    diagnostic gate still raises. The #2363 exemption is bounded by the
-    delay value to preserve the timing of any entry Icarus can apply."""
+    """Non-zero entries for both diodes stay in the SDF: the #2363 exemption is
+    bounded by the delay value. Icarus cannot annotate the first-declared
+    diode's, so the run is refused before the build (#11990)."""
     _stage_physical_only_diode_design(tmp_path, diode_delay="1.000:1.000:1.000")
     annotated = _physical_only_diode_request(
         tmp_path, "request-sdf.json", {"file": "route.sdf", "corner": "typ"}
     )
 
-    with pytest.raises(
-        FunctionalVerificationError, match="did not fully apply"
-    ) as excinfo:
+    monkeypatch.setattr(fv, "_run_build", lambda *_, **__: pytest.fail("built"))
+    with pytest.raises(FunctionalVerificationError, match="input bus") as excinfo:
         run_functional_verification(annotated)
-    assert "Could not find intermodpath" in str(excinfo.value)
+    assert "ui_in[0] → ANTENNA_diode_0.DIODE" in str(excinfo.value)
+    assert "ANTENNA_diode_1" not in str(excinfo.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -5180,17 +5179,13 @@ async def test_output_settles_within_two_ns(dut):
 
 @SKIP_NO_COCOTB
 @pytest.mark.skipif(not HAVE_SIMULATOR["icarus"], reason="iverilog/vvp not installed")
-def test_integration_real_icarus_sdf_bus_port_input_fanout_stays_unresolvable(tmp_path):
-    """Issue #1619 shape (b), root-caused rather than fixed -- see the
-    module-level comment above :func:`_split_sdf_bus_port_interconnects`
-    and #5705's measured mechanism: Icarus's one-modpath-per-bit-selected-
-    port-net cap annotates only the last-declared instance's destination,
-    so the `a[0] u1.in` entry is rejected deterministically, in either
-    SDF entry order (the survivor is fixed by netlist declaration order,
-    which the split never touches). This test pins that the run keeps
-    raising rather than silently passing, and (issue #5769) that the
-    refusal names the rejected arc `a[0] → u1.in` plus the buffer
-    workaround while never naming the surviving `u_d.in` arc."""
+def test_integration_real_icarus_sdf_bus_port_input_fanout_stays_unresolvable(
+    tmp_path, monkeypatch
+):
+    """Issue #1619 shape (b): #5705 measured that Icarus annotates only the
+    last-declared instance on a bit-selected port net, so `a[0] u1.in` can
+    never apply. Since #11990 the run is refused before the build, naming that
+    arc and the buffer workaround, never the annotatable `u_d.in`."""
     tmp_path.joinpath("bus_fanout_in.v").write_text(
         _BUS_PORT_FANOUT_INPUT_DUT_V, encoding="utf-8"
     )
@@ -5205,9 +5200,8 @@ def test_integration_real_icarus_sdf_bus_port_input_fanout_stays_unresolvable(tm
     }
     annotated = _write_request(tmp_path / "request-sdf.json", request)
 
-    with pytest.raises(
-        fv.FunctionalVerificationError, match="did not fully apply"
-    ) as excinfo:
+    monkeypatch.setattr(fv, "_run_build", lambda *_, **__: pytest.fail("built"))
+    with pytest.raises(fv.FunctionalVerificationError, match="input bus") as excinfo:
         run_functional_verification(annotated)
     message = str(excinfo.value)
     assert "a[0] → u1.in" in message

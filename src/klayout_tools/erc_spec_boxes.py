@@ -99,6 +99,9 @@ def _parse_expected_conductor_boxes(
 ) -> dict[str, list[tuple[float, float, float, float]]]:
     """Validate each role's expected footprint in selected-top coordinates.
 
+    Independent of ``nets[].roles`` (issue #11904): one entry may carry both,
+    and each check is graded from its own keys.
+
     An error whose message shows a ``stackup`` name as the spec wrote it
     carries the name, for the text error line to escape (issue #10818). The
     unknown-role error shows it through ``repr()``, which escapes itself.
@@ -112,13 +115,6 @@ def _parse_expected_conductor_boxes(
     raw = entry[key]
     if not isinstance(raw, dict) or not raw:
         raise ErcError(f"spec '{spec_path}': {field} must be a non-empty object")
-    for conflict in (
-        "roles",
-        "unlabelled_allowed_boxes",
-        "unlabelled_allow_device_connected",
-    ):
-        if conflict in entry:
-            raise ErcError(f"spec '{spec_path}': {field} conflicts with {conflict}")
     result = {}
     for role, boxes in raw.items():
         if role not in stackup_names:

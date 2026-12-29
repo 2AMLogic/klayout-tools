@@ -58,11 +58,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Kept in sync with pyproject.toml's [tool.ruff.lint.mccabe] max-complexity
-# by tests/test_check_complexity_baseline.py -- see that test's docstring
-# for why this is a plain duplicated constant rather than a runtime TOML
-# read (tomllib is stdlib only from Python 3.11, and this project's floor is
-# 3.10; see tests/test_design_evidence_tiers.py for the same tradeoff made
-# elsewhere in this repo).
+# by tests/test_check_complexity_baseline.py's drift guard. A duplicated
+# constant rather than a runtime TOML read: the script needs nothing from
+# pyproject.toml but this one number.
 MAX_COMPLEXITY = 10
 
 DEFAULT_BASELINE_PATH = REPO_ROOT / "complexity-baseline.json"
