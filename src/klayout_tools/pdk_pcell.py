@@ -65,11 +65,13 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from ._layout import write_layout
 from ._pdk_pcell_registration import (
+    check_shim_origin,
     diagnosed_reason,
     libraries_for_technology,
     live_libraries,
@@ -455,9 +457,9 @@ def _scan_libraries(
             ]
             loaded.extend((package, handle) for handle in existing)
             package_dir = os.path.join(lib_dir, package)
-            _apply_sys_path_hint(lib_dir, package)
             before = live_libraries(kdb)
             try:
+                _apply_sys_path_hint(lib_dir, package)
                 failure = load_package(package, lib_dir, kdb, imported_ids, existing)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
@@ -479,8 +481,9 @@ def _scan_libraries(
 
 
 def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
-    """Add ``package``'s known compat-shim directory (if any) to ``sys.path``
-    before it is imported (issue #1630).
+    """Put ``package``'s known compat-shim directory (if any) first on
+    ``sys.path`` before it is imported (issue #1630), and refuse a shim that
+    would still come from somewhere else (:func:`check_shim_origin`).
 
     A no-op for every package with no :data:`_VENDOR_COMPAT_SHIMS` entry --
     in particular sky130A's ``cells``, whose missing ``gdsfactory`` is a
@@ -498,8 +501,10 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     if shim is None:
         return
     hint_path = os.path.join(lib_dir, *shim.sys_path_hint)
-    if hint_path not in sys.path:
-        sys.path.insert(0, hint_path)
+    if hint_path in sys.path:
+        sys.path.remove(hint_path)
+    sys.path.insert(0, hint_path)
+    check_shim_origin(shim.provides_module, Path(hint_path))
 
 
 def _unavailable_entry(

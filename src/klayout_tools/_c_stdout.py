@@ -16,7 +16,7 @@ from typing import Any
 from ._broken_pipe import ignore_closed_stderr
 from ._magic_input import MagicInputError, magic_input_message, refuse_magic_input
 from ._oasis_span import require_oasis_span
-from ._process_output import process_streams_lock
+from ._process_output import flush_native, process_streams_lock
 from ._stream_dbu import stream_dbu_problem
 
 
@@ -28,6 +28,7 @@ def native_stdout_to_stderr() -> Iterator[None]:
             # Embedded callers can close the Python stream while fd 1 stays open.
             with suppress(ValueError):
                 sys.stdout.flush()
+        flush_native()  # What native code has buffered is still the caller's.
         try:
             saved = os.dup(1)
         except OSError as exc:
@@ -47,9 +48,13 @@ def native_stdout_to_stderr() -> Iterator[None]:
                 except MagicInputError:
                     # Discard diagnostics from the rejected read so the CLI
                     # can report the refusal as a single error.
+                    flush_native()
                     capture.truncate(0)
                     raise
                 finally:
+                    # ``puts`` on a pipe or file stays buffered until flushed,
+                    # and would otherwise follow klt's report onto stdout.
+                    flush_native()
                     os.dup2(saved, 1, inheritable=inheritable)
                     capture.seek(0)
                     with ignore_closed_stderr():

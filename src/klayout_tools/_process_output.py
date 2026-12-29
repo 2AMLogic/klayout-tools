@@ -41,7 +41,7 @@ def _flush(*streams: TextIO | None) -> None:
                 stream.flush()
 
 
-def _flush_native() -> None:
+def flush_native() -> None:
     """Drain C stdio buffers (``puts``/``printf`` from native code), which no
     Python stream flush reaches."""
     # No handle on the process's own C library where ``CDLL(None)`` fails.
@@ -98,7 +98,7 @@ def discard_process_output() -> Iterator[None]:
     with _redirect_lock:
         streams = sys.stdout, sys.stderr
         _flush(*streams)
-        _flush_native()  # What is already buffered still belongs to the caller.
+        flush_native()  # What is already buffered still belongs to the caller.
         sink = _discarding_stream()
         saved: list[tuple[int, int, bool]] = []
         try:
@@ -115,7 +115,7 @@ def discard_process_output() -> Iterator[None]:
             # Writes still buffered on the real streams (``sys.__stdout__``, a
             # kept reference) must drain while fds 1 and 2 are the null device.
             _flush(*streams, sys.__stdout__, sys.__stderr__, sink)
-            _flush_native()
+            flush_native()
             sys.stdout, sys.stderr = streams
             for fd, copy, inheritable in saved:
                 os.dup2(copy, fd, inheritable=inheritable)
