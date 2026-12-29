@@ -9,7 +9,10 @@ was (that file's own header): ``post_route_sta.py`` sits at its
 ``file-size-baseline.json`` ceiling and ``post_route_sta_path_groups.py``
 was already near the 500-line hard limit, so this feature's additions land
 here and ``post_route_sta`` keeps only call-site changes plus a re-export
-of every name its tests and script builders use.
+of every name its tests and script builders use. The per-corner violator
+*count* reports -- the marker constants and
+:func:`_violation_count_lines`, whose population this module's list
+enumerates -- moved here for the same reason (issue #11747).
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_int
+from ._openroad_engine import timing_violation_report_lines
 from .post_route_sta_errors import PostRouteStaError
 from .post_route_sta_path_groups import _path_group_entry, parse_side_path_block
 from .post_route_sta_register_nets import note_path_pins
@@ -29,6 +33,35 @@ from .post_route_sta_register_nets import note_path_pins
 #: ``ERROR\t<message>`` row when the query itself failed.
 _VIOLATING_ENDPOINTS_BEGIN = "===KLT_STA_VIOLATING_ENDPOINTS_BEGIN==="
 _VIOLATING_ENDPOINTS_END = "===KLT_STA_VIOLATING_ENDPOINTS_END==="
+
+#: Bracket the setup-side and hold-side violator reports of ``klt sta``'s own
+#: session (:func:`_violation_count_lines`) that ``count_violations`` scrapes.
+_SETUP_VIOLATIONS_BEGIN = "===KLT_STA_SETUP_VIOLATIONS_BEGIN==="
+_SETUP_VIOLATIONS_END = "===KLT_STA_SETUP_VIOLATIONS_END==="
+_HOLD_VIOLATIONS_BEGIN = "===KLT_STA_HOLD_VIOLATIONS_BEGIN==="
+_HOLD_VIOLATIONS_END = "===KLT_STA_HOLD_VIOLATIONS_END==="
+
+
+def _violation_count_lines() -> list[str]:
+    """Marker-delimited setup/hold violator reports for this module's
+    standalone ``klt sta`` session (single corner and each
+    ``corners[]`` entry -- every per-corner session calls this).
+
+    Delegates the check-family policy to
+    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
+    (issue #2741): the setup side counts data setup + recovery + clock-gating
+    setup and the hold side data hold + removal + clock-gating hold -- the
+    same populations ``report_worst_slack_metric``/``report_tns_metric``
+    measure, so ``setup_violation_count``/``hold_violation_count`` agree
+    with the WNS/TNS fields next to them. Unit: violating endpoints (one
+    ``-format end`` row per endpoint per path group), not enumerated paths.
+    """
+    return timing_violation_report_lines(
+        setup_begin=_SETUP_VIOLATIONS_BEGIN,
+        setup_end=_SETUP_VIOLATIONS_END,
+        hold_begin=_HOLD_VIOLATIONS_BEGIN,
+        hold_end=_HOLD_VIOLATIONS_END,
+    )
 
 
 def _validate_max_violating_endpoints(constraints: dict[str, Any]) -> int | None:

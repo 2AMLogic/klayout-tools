@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Any
 from ._sta_io_delay_clock import IoDelayMap, entry_clock, validate_port_delay_maps
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_boundary import default_port_lines, mapped_port_check_lines
 from .post_route_sta_errors import PostRouteStaError
 from .post_route_sta_port_check import (
     parse_port_check_errors,
     port_check_error_message,
-    port_check_lines,
 )
 
 if TYPE_CHECKING:
@@ -93,10 +93,13 @@ def port_delay_lines(
     input_delay_ns: float | None,
     output_delay_ns: float | None,
 ) -> list[str]:
-    """The port check, then each side's scalar default and mapped ports."""
+    """The port check, then each side's scalar default and mapped ports. The
+    check covers the run's boundary maps too (issue #11785)."""
     default_clock, _ = io_clocks(clocks)
     return [
-        *port_check_lines(clocks.input_delays, clocks.output_delays),
+        *mapped_port_check_lines(
+            clocks.boundary, clocks.input_delays, clocks.output_delays
+        ),
         *_side_lines(
             "input",
             input_delay_ns,
@@ -128,22 +131,12 @@ def _side_lines(
     command = f"set_{side}_delay"
     lines: list[str] = []
     if scalar is not None:
-        names = " ".join(map(tcl_literal, (*clock_ports, *mapping)))
-        excluded = f"klt_{side}_excluded"
-        default_ports = f"klt_{side}_default_ports"
-        lines += [
-            f"set {excluded} [list {names}]",
-            f"set {default_ports} {{}}",
-            f"foreach klt_port [all_{side}s] {{",
-            f"    if {{[lsearch -exact ${excluded} [get_full_name $klt_port]] < 0}} {{",
-            f"        lappend {default_ports} $klt_port",
-            "    }",
-            "}",
-            f"if {{[llength ${default_ports}] > 0}} {{",
-            f"    {command} {scalar} -clock {tcl_literal(default_clock)} "
-            f"${default_ports}",
-            "}",
-        ]
+        lines += default_port_lines(
+            side,
+            side,
+            (*clock_ports, *mapping),
+            f"{command} {scalar} -clock {tcl_literal(default_clock)}",
+        )
     for port, bounds in mapping.items():
         clock = tcl_literal(entry_clock(bounds, default_clock))
         lines += [

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import getpass
 import importlib
+import io
 import os
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from importlib.machinery import FileFinder, ModuleSpec, SourceFileLoader
 from importlib.util import find_spec
 from pathlib import Path
@@ -15,6 +16,11 @@ from pkgutil import get_importer
 from threading import local
 from types import ModuleType
 from typing import Any
+
+from ._broken_pipe import print_diagnostic
+from ._c_stdout import native_stdout_to_stderr
+from ._process_output import preserved_logging
+from .pdk_families import pdk_variant_family
 
 _COMPLETED_MODULES: set[ModuleType] = set()
 
@@ -33,6 +39,31 @@ class MissingLoginUser(LookupError):
             "looked up for this process to supply one; set USER to the local "
             "service account name and retry"
         )
+
+
+@contextmanager
+def vendor_stdout_to_stderr() -> Iterator[None]:
+    """Keep vendor PCell output off stdout, which carries klt's JSON report.
+
+    IHP's libraries warn through ``pya.Logger`` (native fd 1) and report draw
+    failures with ``print()`` (issue #11790). What vendor Python writes to
+    either stream is held until the call returns, so a stderr reader that has
+    gone cannot raise inside registration or drawing. A ``logging`` handler the
+    vendor binds to the held stream is removed with the rest of what the call
+    did to ``logging``, so the caller's later records are not swallowed. Also a
+    decorator.
+    """
+    held = io.TextIOWrapper(
+        io.BytesIO(), encoding="utf-8", errors="backslashreplace", write_through=True
+    )
+    try:
+        with native_stdout_to_stderr(), preserved_logging(held):
+            with redirect_stdout(held), redirect_stderr(held):
+                yield
+    finally:
+        # ``held`` stays open: a vendor may keep a reference to it.
+        if text := held.buffer.getvalue().decode("utf-8", "replace"):
+            print_diagnostic(text.removesuffix("\n"))
 
 
 @contextmanager
@@ -75,6 +106,47 @@ def _belongs_to_package(origin: str | None, package_dir: Path) -> bool:
     if not origin:
         return False
     return Path(origin).parent.resolve().is_relative_to(package_dir.resolve())
+
+
+def bind_compat_shim(name: str, shim_dir: Path) -> None:
+    """Make ``name`` resolve from ``shim_dir`` alone, or refuse it.
+
+    A shim already imported wins over ``sys.path``, whichever install it came
+    from. IHP's ``cni`` has no ``__init__.py``, and such a namespace package has
+    no origin of its own: check the directory it searches first, and every part
+    of it already imported. It also searches every ``sys.path`` entry, again
+    whenever ``sys.path`` changes, so it is then limited to that first directory:
+    neither a later install nor a module missing here can bring in another's.
+    """
+    spec = None
+    shim = sys.modules.get(name)
+    if shim is not None:
+        found = list(getattr(shim, "__path__", ()))[:1]
+    elif (spec := find_spec(name)) is not None:
+        parts = spec.submodule_search_locations
+        found = list(parts)[:1] if parts else [str(spec.origin)]
+    else:
+        return  # the package import reports it missing
+    found += [
+        file
+        for key, module in sys.modules.copy().items()
+        if key == name or key.startswith(name + ".")
+        if (file := getattr(module, "__file__", None))
+    ]
+    root = shim_dir.resolve()
+    for origin in found:
+        # A directory is judged by itself, a file by the directory holding it.
+        path = Path(origin)
+        if not (path if path.is_dir() else path.parent).resolve().is_relative_to(root):
+            raise VendorImportConflict(
+                f"compat shim {name!r} resolves to {origin!r}, but the selected PDK "
+                f"requires '{shim_dir}'. Use a fresh Python process with that PDK."
+            )
+    if spec is None or not spec.has_location:
+        shim = importlib.import_module(name)  # a namespace package runs no code
+        first = list(getattr(shim, "__path__", ()))[:1]
+        if first and getattr(shim, "__file__", None) is None:
+            shim.__path__ = first
 
 
 def import_vendor_module(name: str, package_dir: Path) -> ModuleType:
@@ -138,16 +210,36 @@ def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[Any]]:
 
 
 def libraries_for_technology(
-    loaded: list[tuple[str, Any]], technology: str, kdb: Any
+    loaded: list[tuple[str, Any]], variant: str, kdb: Any
 ) -> list[dict[str, Any]]:
-    """Select live libraries from this install for the requested technology."""
+    """Select live libraries from this install for the requested PDK variant.
+
+    A vendor binds a library to its KLayout *technology* name, which need not be
+    the install's variant name: ``ihp-sg13g2`` ships technology ``sg13g2``. So
+    a library bound to the variant or to its family name matches (issue #11790).
+    Under one library name the variant wins over the family, and either wins
+    over an unbound library.
+    """
+    family = pdk_variant_family(variant)
     selected: dict[str, dict[str, Any]] = {}
+    ranks: dict[str, int] = {}
     for package, handle in loaded:
         if handle._destroyed() or kdb.Library.library_by_id(handle.id()) is not handle:
             continue
         name = handle.name()
         technologies = handle.technologies()
-        if technology in technologies or (not technologies and name not in selected):
+        if variant in technologies:
+            rank = 2
+        elif family in technologies:
+            rank = 1
+        elif not technologies:
+            rank = 0
+        else:
+            continue
+        # Among equals, the last technology match and the first unbound one win.
+        best = ranks.get(name, -1)
+        if rank > best or (rank and rank == best):
+            ranks[name] = rank
             selected[name] = {"library": name, "package": package, "handle": handle}
     return [selected[name] for name in sorted(selected)]
 

@@ -124,10 +124,11 @@ def _current_pins(
     )
     fv._check_verilog_top_sdf(verilog_tb, sdf, doc.get("parameters"))
     fv._resolve_initial_state(options, engine, request_dir, require_netlist=False)
+    fv.resolve_runs(testbench, options)
     fv._resolve_parameters(doc.get("parameters"))
     fv._resolve_env(doc.get("env"), verilog_top=verilog_tb is not None)
     fv._requires_tool_entries(doc.get("requires_tools"))
-    fv._resolve_source_defines(options, sources, request_dir)
+    fv._resolve_source_defines(options, sources, request_dir, inputs.moved_sources)
     inputs.pin_sdf(sdf)
     pins = _input_pins(
         inputs.provenance, inputs.sources, inputs.from_synthesize, sdf is not None

@@ -74,7 +74,7 @@ def test_walk_skips_only_one_instance_even_if_an_escaped_name_matches():
         mac=_BLACKBOX_MODULE,
     )
 
-    assert _opaque_instance(design, "t", "sub.u") == ("sub.u", "mac")
+    assert _opaque_instance(design, "t", frozenset({"sub.u"})) == ("sub.u", "mac")
 
 
 def test_walk_keeps_a_literal_module_name_that_mentions_paramod():
@@ -108,7 +108,7 @@ def test_walk_visits_every_prefix_of_the_selected_path():
         mac=_BLACKBOX_MODULE,
     )
 
-    assert _opaque_instance(design, "t", "a.b.c") == ("a.b.b.c", "mac")
+    assert _opaque_instance(design, "t", frozenset({"a.b.c"})) == ("a.b.b.c", "mac")
 
 
 @pytest.mark.parametrize(

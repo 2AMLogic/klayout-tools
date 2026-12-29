@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -17,9 +18,13 @@ from klayout_tools import equiv, equiv_aux, equiv_coverage, equiv_sequential
 from klayout_tools._digest import sha256_file
 from klayout_tools._verilog_params import yosys_filename
 from klayout_tools.equiv import check_equiv_report, run_equiv
-from klayout_tools.equiv_aux import input_revision, read_at_one_revision
+from klayout_tools.equiv_aux import (
+    REVISION_ATTEMPTS,
+    input_revision,
+    read_at_one_revision,
+)
 from klayout_tools.equiv_errors import EquivError
-from klayout_tools.equiv_snapshot import InputSnapshot
+from klayout_tools.equiv_snapshot import InputSnapshot, PinnedReads
 
 needs_yosys = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed on this machine"
@@ -154,11 +159,12 @@ def test_an_input_edited_during_a_guarded_read_is_not_retried(tmp_path):
     source = _write(tmp_path / "top.v", BUFFER)
     reads = []
 
-    def read():
+    def read(pinned):
+        pinned.copy(str(source), str(tmp_path / "copy.v"))
         reads.append(source.write_text(BUFFER + "\n"))
 
     with pytest.raises(EquivError, match="read at one revision"):
-        read_at_one_revision([source], None, read)
+        read_at_one_revision([source], read)
     assert len(reads) == 1
 
 
@@ -216,19 +222,86 @@ def test_any_directory_stamp_counts_where_a_rename_may_not_leave_one(
     assert not after.directories_held_since(before)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
-def test_a_guarded_read_is_not_repeated_for_a_sibling_entry(tmp_path):
-    source = _write(tmp_path / "rtl" / "top.v", BUFFER)
-    reads = []
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("shared", ["ancestor", "system"])
+def test_entries_created_in_a_shared_ancestor_do_not_fail_the_capture(
+    tmp_path, engine, monkeypatch, shared
+):
+    """An entry appearing in an ancestor the inputs share with other writers,
+    throughout their copying, is not an input change (#11850): the copy is
+    checked by the file it opened, not by its ancestors' change times."""
+    _write(tmp_path / "rtl" / "gold.v", BUFFER)
+    _write(tmp_path / "rtl" / "gate.v", INVERTER)
+    request = _request(tmp_path, engine, "rtl/gold.v", "rtl/gate.v")
+    where = tmp_path if shared == "ancestor" else Path(tempfile.gettempdir())
+    copy, copies = PinnedReads.copy, []
 
-    def read():
-        time.sleep(0.02)
-        (tmp_path / f"unrelated{len(reads)}").mkdir()
-        reads.append(source)
-        return "copied"
+    def churning_copy(self, original, destination):
+        descriptor, name = tempfile.mkstemp(dir=where)
+        os.close(descriptor)
+        os.unlink(name)
+        copies.append(name)
+        return copy(self, original, destination)
 
-    assert read_at_one_revision([source], None, read) == "copied"
-    assert len(reads) == 1
+    monkeypatch.setattr(PinnedReads, "copy", churning_copy)
+    report = run_equiv(request)
+
+    assert report["status"] == "counterexample"
+    assert _gate_digest(report) == sha256_file(str(tmp_path / "rtl" / "gate.v"))
+    assert copies
+
+
+def _swap(moved: Path, stand_in: Path, parked: Path) -> None:
+    moved.rename(parked)
+    stand_in.rename(moved)
+
+
+def _unswap(moved: Path, stand_in: Path, parked: Path) -> None:
+    moved.rename(stand_in)
+    parked.rename(moved)
+
+
+@pytest.mark.parametrize("depth", [1, 2], ids=["parent", "grandparent"])
+@pytest.mark.parametrize("persists", [False, True], ids=["once", "every-read"])
+def test_a_directory_swapped_around_a_pinned_read_is_never_taken(
+    tmp_path, monkeypatch, depth, persists
+):
+    """A directory moved away and back around an open leaves the file's own
+    identity intact (#10887), so only the descriptor knows what was read.
+    A substituted read is repeated, never taken; one at every attempt refuses."""
+    source = tmp_path / "a" / "b" / "pair.v"
+    _write(source, BUFFER)
+    moved = tmp_path / "a" if depth == 2 else tmp_path / "a" / "b"
+    stand_in, parked = moved.parent / "alt", moved.parent / "hold"
+    _write(stand_in / "b" / "pair.v" if depth == 2 else stand_in / "pair.v", INVERTER)
+    copy, swaps = PinnedReads.copy, []
+
+    def swapping_copy(self, original, destination):
+        if swaps and not persists:
+            return copy(self, original, destination)
+        swaps.append(original)
+        _swap(moved, stand_in, parked)
+        try:
+            return copy(self, original, destination)
+        finally:
+            _unswap(moved, stand_in, parked)
+
+    monkeypatch.setattr(PinnedReads, "copy", swapping_copy)
+    target = tmp_path / "copy.v"
+
+    def copy_source(pinned):
+        return pinned.copy(str(source), str(target))
+
+    if persists:
+        with pytest.raises(EquivError, match="read at one revision"):
+            read_at_one_revision([source], copy_source)
+        assert len(swaps) == REVISION_ATTEMPTS
+    else:
+        read_at_one_revision([source], copy_source)
+        assert target.read_text(encoding="utf-8") == BUFFER
+        assert len(swaps) == 1  # the substituted read was repeated, not taken
+    assert source.read_text(encoding="utf-8") == BUFFER
 
 
 def test_mirror_links_to_undeclared_neighbours_are_relative(tmp_path):
