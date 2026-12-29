@@ -14,6 +14,7 @@ from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
+from .sim_batch_request_identity import SUBMITTED_TIMEOUT_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 from .sim_batch_shard_nonce import CLOSURE_KEY
 from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
@@ -93,6 +94,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "bucket_sha256",
         "request_sha256",
         "request_sections",
+        SUBMITTED_TIMEOUT_KEY,
         "pdk_requirement",
         CLOSURE_KEY,
         DISPATCH_DIGEST_FIELD,
