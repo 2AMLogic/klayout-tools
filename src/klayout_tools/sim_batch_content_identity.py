@@ -204,12 +204,13 @@ def narrow_to_job_units(
     the metadata accounts for the job's units, so one shard of a request that
     asks for ``remote.hosts`` is collectable by its id.
 
-    One ``job.json`` head read. A job staged without ``units-sha256``, or one
-    that is not there, leaves all three as they are."""
+    One ``job.json`` head read, none for a one-unit request: it has nothing to
+    narrow, and its attach may yet be refused as ``local``. A job staged without
+    ``units-sha256``, or one that is not there, leaves all three as they are."""
     from ._batch_common import is_job_id
 
     unchanged = points, evidence, hosts
-    if evidence.units or job_id is None or not is_job_id(job_id):
+    if evidence.units or job_id is None or not is_job_id(job_id) or len(points) < 2:
         return unchanged
     recorded = _recorded_units(resolved.request, job_id)
     if recorded is None or recorded[0] > len(points):
