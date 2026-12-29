@@ -22,6 +22,8 @@ import warnings
 from collections.abc import Callable, Iterator
 from typing import Any, BinaryIO, TypeVar
 
+from ._broken_pipe import silence
+
 #: Whether a limit can be enforced here. Without ``os.fork`` (Windows) the
 #: call runs in the calling process and is not limited.
 CAN_LIMIT = hasattr(os, "fork")
@@ -118,10 +120,15 @@ def _flush_std_streams() -> None:
     """Write out what the caller has buffered, so that the child does not
     inherit a copy of it and write it a second time."""
     for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
-        # Absent, closed or broken: nothing that can be written out.
-        with contextlib.suppress(AttributeError, OSError, ValueError):
-            if stream is not None:
-                stream.flush()
+        if stream is None:
+            continue
+        try:
+            stream.flush()
+        except BrokenPipeError:
+            # Drain the pending bytes so the interpreter's exit flush succeeds.
+            silence(stream)
+        except (AttributeError, OSError, ValueError):
+            pass
 
 
 def _open_pidfd(pid: int) -> int | None:

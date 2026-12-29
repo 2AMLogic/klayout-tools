@@ -910,7 +910,7 @@ def _run_single_corner(
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks.boundary
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -1335,9 +1335,8 @@ def _run_single_corner(
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
-        # Issue #11290: one Liberty timing model per swept corner, from the
-        # routed checkpoint and the SPEF just extracted -- after every stage,
-        # so `--resume` regenerates them.
+        # Issue #11290: a Liberty timing model per swept corner, from the routed
+        # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
         assert checkpoint_path is not None and io_spec is not None  # at "route"
         timing_models = _macro_models.write_timing_models(
             views,
@@ -1347,6 +1346,7 @@ def _run_single_corner(
             clocks=clocks,
             io_spec=io_spec,
             library=library,
+            run_corner={"name": corner, "path": liberty_path},
             threads=threads,
             engine_logs=engine_logs,
             repo_root=out_root,

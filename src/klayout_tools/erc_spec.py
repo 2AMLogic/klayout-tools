@@ -298,7 +298,7 @@ def _validate_antenna_limit_entry(
     if layer == gate_name:
         raise ErcError(
             f"spec '{spec_path}': {where}.layer {layer!r} is the gate "
-            "role, which is never antenna-graded"
+            "role; its perimeter rule is the top-level 'gate_antenna' key"
         )
     max_ratio = _validate_antenna_max_ratio(entry["max_ratio"], spec_path, where)
     source = entry["source"]

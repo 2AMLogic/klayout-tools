@@ -108,7 +108,10 @@ def test_only_the_swept_corners_are_modelled(tmp_path, monkeypatch):
     ).exists()
 
 
-def test_an_empty_sweep_models_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("boundary", [False, True])
+def test_empty_sweep_narrates_only_a_clean_run_corner_session(
+    tmp_path, monkeypatch, boundary
+):
     steps: list = []
     real_step = macro_models.post_route_step
     monkeypatch.setattr(
@@ -116,17 +119,25 @@ def test_an_empty_sweep_models_nothing(tmp_path, monkeypatch):
         "post_route_step",
         lambda step: steps.append(step) or real_step(step),
     )
+    constraints = {"clock_port": "clk", "clock_period_ns": 1.1}
+    if boundary:
+        constraints["output_load_pf"] = 0.1
     request_path, calls = _setup(
-        tmp_path, monkeypatch, macro_views=True, pdk={**SWEEP, "sweep_corners": []}
+        tmp_path,
+        monkeypatch,
+        macro_views=True,
+        constraints=constraints,
+        pdk={**SWEEP, "sweep_corners": []},
     )
 
     report = run_place_and_route(request_path)
 
     assert report["macro_views"]["timing_models"] == []
-    assert steps == []  # no `timing_models` pass for no session (#11743)
+    assert steps == (["timing_models"] if boundary else [])
+    model_session = "pnr_gcd_timing_@lib.tcl" if boundary else "pnr_gcd_route.tcl"
     assert calls == [
         ("pnr_gcd_route.tcl", "write_abstract_lef"),
-        ("pnr_gcd_route.tcl", "write_timing_model"),
+        (model_session, "write_timing_model"),
     ]
 
 

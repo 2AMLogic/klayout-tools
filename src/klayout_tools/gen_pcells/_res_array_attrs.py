@@ -28,6 +28,10 @@ if TYPE_CHECKING:
         metal_res_via_min_w_um: float
         metal_res_via_space_min_um: float
         mfg_grid_um: float
+        npc_layer: kdb.LayerInfo
+        npc_margin_um: float
+        npc_min_space_um: float
+        npc_present: bool
         num: int
         poly_layer: kdb.LayerInfo
         res_contact_space_um: float
