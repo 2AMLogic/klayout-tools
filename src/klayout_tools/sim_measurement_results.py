@@ -66,6 +66,21 @@ NOT_REACHED_DIAGNOSTIC_CODE = "measurement_not_reached"
 MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE = "margin_ambiguous"
 
 
+def not_reached_diagnostic(spec: dict[str, Any]) -> dict[str, Any]:
+    """The ``info`` :data:`NOT_REACHED_DIAGNOSTIC_CODE` diagnostic of a scalar
+    ``spice`` measurement whose target a completed analysis never reached
+    (issue #3108). One builder for the live grader below and for
+    ``klt sim-reassess``, which re-grades an archived miss offline under
+    ``on_unreached: "null"`` and must write the same entry (issue #11395)."""
+    return {
+        "severity": "info",
+        "code": NOT_REACHED_DIAGNOSTIC_CODE,
+        "message": f"measurement '{spec['name']}' target not reached: the "
+        "analysis completed but ngspice's .meas never satisfied "
+        f"its condition ({spec['spice'].strip()})",
+    }
+
+
 def _corner_measurement_results(
     measurement_values: dict[str, float],
     measurements_spec: list[dict[str, Any]],
@@ -220,15 +235,7 @@ def _corner_measurement_results(
                     "margin": None,
                 }
             )
-            diagnostics.append(
-                {
-                    "severity": "info",
-                    "code": NOT_REACHED_DIAGNOSTIC_CODE,
-                    "message": f"measurement '{name}' target not reached: the "
-                    "analysis completed but ngspice's .meas never satisfied "
-                    f"its condition ({spec['spice'].strip()})",
-                }
-            )
+            diagnostics.append(not_reached_diagnostic(spec))
             continue
         if value is None:
             result, diagnostic, was_attributed = _sim._no_value_measurement(

@@ -53,6 +53,7 @@ from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
+    _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
     _parse_resistance_paths,
@@ -467,20 +468,6 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
         batch_include=args.batch_include or (),
         batch_exclude=args.batch_exclude or (),
     )
-
-
-def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
-    """The requirement a parasitic-only flag breaks without ``--parasitics``
-    (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
-    ``None``. The runset engine is left to refuse ``--parasitics-file`` by
-    name itself, whichever other flags are given."""
-    if args.parasitics:
-        return None
-    if args.parasitic_variants:
-        return "--parasitic-variant requires --parasitics"
-    if args.parasitics_file and args.engine != RUNSET_ENGINE:
-        return "--parasitics-file requires --parasitics"
-    return None
 
 
 def _refuse_batch_coefficient_file(field: str) -> None:

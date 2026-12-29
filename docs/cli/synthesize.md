@@ -717,12 +717,13 @@ anywhere in this flow.
 - **`-constr <top>_abc.constr`** is passed whenever the resolved
   `pdk.cell_library` has an entry in `synthesize.py`'s own
   `_ABC_CONSTR_INPUTS` table (`sky130_fd_sc_hd`,
-  `gf180mcu_fd_sc_mcu9t5v0`, `gf180mcu_fd_sc_mcu7t5v0`, `sg13g2_stdcell`
-  today). Its `set_driving_cell`/
+  `gf180mcu_fd_sc_mcu9t5v0`, `gf180mcu_fd_sc_mcu7t5v0`, `sg13g2_stdcell`,
+  `sg13cmos5l_stdcell` today). Its `set_driving_cell`/
   `set_load` values are ORFS's own `ABC_DRIVER_CELL`/`ABC_LOAD_IN_FF` for
   that platform (IHP's own LibreLane platform config's `SYNTH_DRIVING_CELL`/
-  `OUTPUT_CAP_LOAD` for `sg13g2_stdcell`, which ships no ORFS platform
-  config of its own), cross-checked against the installed liberty — the
+  `OUTPUT_CAP_LOAD` for `sg13g2_stdcell` and `sg13cmos5l_stdcell`, whose
+  entries have no ORFS platform config behind them), cross-checked against the
+  PDK's liberty — the
   same "verified, never guessed" per-library reference-data posture
   `place_and_route_cell_libraries.py`'s `_CTS_BUFFER_CELLS` and
   `place_and_route_layers.py`'s `_ROUTING_LAYER_RANGE` tables already use.
@@ -749,7 +750,12 @@ anywhere in this flow.
   `sg13g2_lgcp_1`, `sg13g2_sighold`, `sg13g2_slgcp_1`, `sg13g2_sdfbbp_1`,
   `sg13g2_dfrbp_2` — IHP's own LibreLane platform config's
   `SYNTH_EXCLUDED_CELL_FILE` list of clock-gate/scan/sign-hold sequential
-  cells its own flow keeps out of mapping.
+  cells its own flow keeps out of mapping. For `sg13cmos5l_stdcell` (issue
+  #11776) it is the matching five from that library's `synth_exclude.cells`:
+  `sg13cmos5l_lgcp_1`, `sg13cmos5l_sighold`, `sg13cmos5l_slgcp_1`,
+  `sg13cmos5l_sdfbbp_1`, `sg13cmos5l_dfrbp_2`. `klt place-and-route` reads
+  the same table, so it applies these exclusions too (see
+  [Library cell exclusions](place-and-route.md#library-cell-exclusions)).
 - **`-dont_use <glob>` from the request**, once per
   `constraints.dont_use` entry (issue #2382) — see the sub-section
   immediately below.
@@ -1008,15 +1014,16 @@ table:
 | `gf180mcu_fd_sc_mcu9t5v0` | `gf180mcu_fd_sc_mcu9t5v0__tieh` `Z` | `gf180mcu_fd_sc_mcu9t5v0__tiel` `ZN` |
 | `gf180mcu_fd_sc_mcu7t5v0` | `gf180mcu_fd_sc_mcu7t5v0__tieh` `Z` | `gf180mcu_fd_sc_mcu7t5v0__tiel` `ZN` |
 | `sg13g2_stdcell` | `sg13g2_tiehi` `L_HI` | `sg13g2_tielo` `L_LO` |
+| `sg13cmos5l_stdcell` | `sg13cmos5l_tiehi` `L_HI` | `sg13cmos5l_tielo` `L_LO` |
 | `asap7sc7p5t_rvt`, `asap7sc7p5t_28_R` | `TIEHIx1_ASAP7_75t_R` `H` | `TIELOx1_ASAP7_75t_R` `L` |
 
 The first three rows are ORFS's own `TIEHI_CELL_AND_PORT`/`TIELO_CELL_AND_PORT`
 for that platform, cross-checked against the installed liberty (the sky130
 cell drives both constants from one instance; gf180mcu has two distinct
 cells, and its `__filltie` is a well-tie filler, not a logic constant driver
-— the sky130 shape is deliberately **not** carried over by analogy). IHP
-ships no ORFS platform config; the `sg13g2_stdcell` row (issue #1784) is
-IHP's own LibreLane platform config's `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`
+— the sky130 shape is deliberately **not** carried over by analogy). The
+`sg13g2_stdcell` (issue #1784) and `sg13cmos5l_stdcell` (issue #11776) rows
+are IHP's own LibreLane platform configs' `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`
 verbatim, the same two-distinct-cells shape as gf180mcu. This mirrors where
 ORFS runs the same pass, at the end of its own `synth.tcl`.
 
@@ -1176,9 +1183,9 @@ each carry a verified `sg13g2_stdcell` entry, sourced from a real fetched
 IHP-Open-PDK v0.3.0 install's own LibreLane platform config
 (`libs.tech/librelane/{,sg13g2_stdcell/}config.tcl` — IHP ships no ORFS
 platform config to cross-check against, unlike sky130/gf180mcu) and
-cross-checked against that same install's liberty/LEF files directly. See
-each table's own docstring in `synthesize.py` for the full per-value
-citation.
+cross-checked against that same install's liberty/LEF files directly. The
+per-value citations are under
+[IHP library data provenance](#ihp-library-data-provenance).
 
 **Naming convention (resolved, issue #1790).** A real IHP-Open-PDK v0.3.0
 fetch does not follow the open_pdks-wide `_fd_sc_`-marker/double-underscore
@@ -1203,6 +1210,41 @@ own `gcd.v` to a `status: "ok"` response — 369 instances, 5831.48 µm² area,
 in the mapped netlist) and leakage totalled through the existing
 `_LEAKAGE_UNIT_TO_NW["pw"]` entry this library's `"1pW"` liberty unit already
 matched.
+
+### IHP library data provenance
+
+Where the built-in `sg13g2_stdcell` and `sg13cmos5l_stdcell` values come from.
+Neither library has an ORFS platform config, so the source is IHP-Open-PDK's
+own LibreLane platform config, the analog of ORFS's `config.mk`. Paths are
+under each variant's `libs.tech/librelane/<cell_library>/`, and `<prefix>`
+below is `sg13g2` or `sg13cmos5l`.
+
+| | `sg13g2_stdcell` (#1784) | `sg13cmos5l_stdcell` (#11776) |
+| --- | --- | --- |
+| IHP-Open-PDK revision read | v0.3.0 | commit `f7bca32694fe` (`ihp-sg13cmos5l/`) |
+| Typ liberty cross-checked | `sg13g2_stdcell_typ_1p20V_25C.lib` | `sg13cmos5l_stdcell_typ_1p20V_25C.lib` |
+
+**Driving cell and load** (`config.tcl`): `SYNTH_DRIVING_CELL` is the library's
+`buf_4` and `OUTPUT_CAP_LOAD` is `6.0`. For `sg13cmos5l`, v.0.4.0 has the same
+values, with the driving cell spelled `sg13cmos5l_buf_4/X`. Both liberties
+declare `capacitive_load_unit (1,pf)` and give `buf_4` input pin `A`
+`capacitance : 0.00370215` (3.70 fF), so `6.0` is femtofarads, about 1.6
+single-input loads. Read as picofarads it would be an implausible 6000 fF
+(for `sg13g2`, 5x the buffer's own output `max_capacitance` of 1.2 pF).
+
+**Tie cells** (`config.tcl`, `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`, verbatim):
+`<prefix>_tiehi L_HI` and `<prefix>_tielo L_LO`. v.0.4.0 names the
+`sg13cmos5l` pairs `SYNTH_TIEHI_CELL`/`SYNTH_TIELO_CELL`. In each liberty
+`L_HI` has `function : "1"` and `L_LO` has `function : "0"`. In the `sg13g2`
+liberty these are each cell's only non-power pin, with `driver_type` of
+`open_drain` and `open_source` respectively.
+
+**Excluded cells** (`synth_exclude.cells`, the config's
+`SYNTH_EXCLUDED_CELL_FILE`): `<prefix>_lgcp_1`, `<prefix>_sighold`,
+`<prefix>_slgcp_1`, `<prefix>_sdfbbp_1` and `<prefix>_dfrbp_2`, the
+clock-gate, scan and sign-hold cells the PDK's own flow keeps out of mapping.
+The `sg13cmos5l` file is identical at v.0.4.0, and each of its five names is
+defined in the typ liberty above.
 
 ## Multicycle timing on the mapped netlist
 
@@ -1614,9 +1656,17 @@ is nothing to verify and `verification` is absent, like `reload_violations`.
 | `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
 | `determinism` | The repair is repeated at `-threads 1` and `-threads 2`, and each export must be byte-identical to the one published. `sha256` is that export's digest. |
 
-OpenROAD's flat export of the mapped netlist, `<top>_preplacement.original.v`,
-is what `connectivity` and `scope` compare against; it and each session's
-script and report stay beside the mapped netlist, like the repair's own.
+For a hierarchical design, Yosys flattens the mapped netlist to
+`<top>_preplacement.flat.v` before OpenROAD reads it. This preserves
+feedthrough assignments from top-level ports to internal nets. The
+structural checks compare the candidate with a bitwise Yosys reference,
+`<top>_preplacement.original.v`, produced from the repair input. They follow
+assignments in the direction of the signal and reject a load that loses any
+of its drivers, including an internal driver of an `inout` port or of the
+loads it feeds. Pin directions come from the Liberty files, then from the
+macros' Verilog declarations (a caller's `verilog_blackbox` or the stub
+generated from LEF), which Yosys reads with `preplacement_macros.ys`. Loads
+already undriven in the mapped design can remain undriven.
 
 ### Hierarchical designs
 
@@ -1626,13 +1676,11 @@ with `/` as the separator (`flatten_separator` in
 `preplacement_equiv/request.json`, see [`klt equiv`](equiv.md#request)) so the
 two spellings pair. A flat mapped netlist gets the same request as before.
 
-That pairing needs every object to keep its own name once the hierarchy is
-joined. An escaped identifier may itself contain `/`, and a name such as
-`\u_bank/r0` beside an instance `u_bank` with a net `r0` would make OpenROAD
-write two objects under one name. Synthesis fails on such a netlist, naming
-both, before anything is compared; rename one of them. Names containing `.`
-(generate blocks, for example) or `/` that collide with nothing work as they
-are.
+That pairing requires unique names after flattening. An escaped identifier
+may itself contain `/`. For example, a top-level net named `\u_bank/r0`
+and a net named `r0` inside instance `u_bank` both map to `u_bank/r0`.
+Verification reports both objects and asks you to rename one. Names containing
+`.` (as in generate blocks) or `/` are supported when they are unambiguous.
 
 ### Structural fallback for an inconclusive proof
 
@@ -1663,11 +1711,9 @@ report that carries a counterexample: `klt equiv` uses that verdict for a
 difference its simulation replay did not reproduce, which is evidence against
 the export rather than a proof out of reach.
 
-What this rests on is weaker than a proof. The two checks compare the export
-with OpenROAD's **own** flat export of the mapped netlist, so they trust
-OpenROAD's reading of it. They compare a resized cell's pins, directions and
-output functions, not its sequential state tables, so for a flip-flop or latch
-driver they trust the resizer's choice of an equivalent cell.
+The structural checks compare a resized cell's pins, directions and output
+functions. For flip-flop or latch drivers, they rely on the resizer to
+choose a cell with equivalent sequential state tables.
 
 Where an output has no Liberty `function` (a hard macro, or a cell described
 only by `state_function`) there is nothing to compare, so the fallback fails an
@@ -1810,7 +1856,11 @@ it did before this field existed, and `response.arithmetic` is `null`.
    script reads them (`-nowb`, issue #10949), so an adder inside a
    `(* whitebox *)` module is found and substituted too. Nothing at or above
    `min_width` is reported as `status: "no-wide-adders"` and the run continues
-   untouched.
+   untouched. The probe -- and each `auto` trial script below -- reads every
+   `request.macros` hard macro's blackbox declaration exactly as the
+   production script does (after the RTL, before `hierarchy`), so
+   `arithmetic` and `macros` combine and a macro instance survives into
+   every trial netlist (issue #11766).
 2. **Generate.** Each candidate architecture is generated at every probed
    width by [`klt arith-gen`](arith-gen.md)'s own generator, into
    `.klt/synthesize/<run_id>/arith/<architecture>/rtl/`.
@@ -2084,9 +2134,10 @@ instead of failing to elaborate (`Module ... is not part of the design`):
   To prove the logic *around* an instantiated macro, run `klt equiv` on the
   request this gate wrote (`equiv_request_<hdl_toplevel>.json` in the run
   directory, kept with the other artifacts) with `"engine":
-  "yosys-sequential"` and `"opaque_cut": "<instance name>"` added -- see
-  [`klt equiv`](equiv.md)'s "Proving around one macro". The gate itself does
-  not pass `opaque_cut` through.
+  "yosys-sequential"` and `"opaque_cut": "<instance name>"` (a list of
+  names for several macros, issue #11639) added -- see
+  [`klt equiv`](equiv.md)'s "Proving around one macro or several". The gate
+  itself does not pass `opaque_cut` through.
 
 A request with neither a library cell named in its RTL nor a `macros[]` entry
 produces the same equivalence request and scripts as before.
@@ -3465,8 +3516,8 @@ cell_library 'asap7sc7p5t_28_RVT' has no verified mapping for: ... setundef
 place-and-route). These capabilities were skipped. The closest cell_library
 with a verified tie-cell mapping is 'asap7sc7p5t_28_R'; the keys that do
 have one are: asap7sc7p5t_28_R, asap7sc7p5t_rvt, gf180mcu_fd_sc_mcu7t5v0,
-gf180mcu_fd_sc_mcu9t5v0, sg13g2_stdcell, sky130_fd_sc_hd -- pass one of
-these as pdk.cell_library if it is the library you meant.
+gf180mcu_fd_sc_mcu9t5v0, sg13cmos5l_stdcell, sg13g2_stdcell, sky130_fd_sc_hd
+-- pass one of these as pdk.cell_library if it is the library you meant.
 ```
 
 With no close name the hint says so rather than suggesting an unrelated
