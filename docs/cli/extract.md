@@ -7543,6 +7543,14 @@ digit or `_`) and
 measure MOS source/drain geometry, so without `active`/`nwell` they must model
 nothing (`null`, or for `diffusion_contacts` both roles `null`). Two conductor roles on one `layer/datatype` is an error.
 
+**`correspondence_ignore_layers`** (issue #11907, optional, with or without
+`--deck`) is an array of `layer/datatype` strings naming source layers the
+LVS runset never reads, such as a second copy of a metal on another datatype.
+Only the merged `klt pex --engine klayout-runset` route uses it, to identify
+unnamed runset layers; extraction itself is unaffected. A pair the effective
+extraction deck reads, or one listed twice, is an error. See
+[`pex.md`](pex.md#a-source-layer-that-repeats-a-conductor-issue-11907).
+
 **Strictness.** An unknown key, a missing key, a list of the wrong length, a
 negative or non-numeric value, a key written twice, a `layers` block beside
 `--deck`, and `diffusion` without `active`/`nwell` each exit `1` with
