@@ -321,9 +321,7 @@ class PlanningInputs:
                 f"{min(unknown)}"
             )
         previous, self.revision = self.revision, self.check_revision()
-        return (
-            opened <= self.declared or self.revision.directories == previous.directories
-        )
+        return opened <= self.declared or self.revision.directories_held_since(previous)
 
     def check_revision(self) -> DependencyRevision:
         self.inputs.verified_hashes()

@@ -231,8 +231,8 @@ def _read_stable_pair(
     # Keep raw -E files away from script/log artifact path restoration: these
     # must name the paths Yosys opened, including private mirrored inputs.
     with TemporaryDirectory(prefix="opaque-deps-", dir=output_dir) as scratch:
-        # A directory change can be unrelated to the input files (e.g.
-        # another process created a sibling). Retry validation a bounded
+        # Directory stamps can be unrelated to the input files (e.g. other
+        # processes created entries at two adjacent levels). Retry a bounded
         # number of times within the same timeout; never accept an unstable read.
         for attempt in range(REVISION_ATTEMPTS):
             deps = Path(scratch) / f"{attempt}.d"
@@ -252,7 +252,7 @@ def _read_stable_pair(
                 discovered = digests
             elif revision.files != previous.files or digests != discovered:
                 raise EquivError(_CHANGED_INPUT)
-            elif revision.directories == previous.directories:
+            elif revision.directories_held_since(previous):
                 return replace(run, elapsed_s=elapsed_s)
             previous = revision
             if elapsed_s >= timeout_s:

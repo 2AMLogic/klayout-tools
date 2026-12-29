@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from functools import partial
@@ -35,6 +36,9 @@ from .equiv_snapshot import InputSnapshot
 _T = TypeVar("_T")
 #: Reads tried before a directory that keeps changing ends the run.
 REVISION_ATTEMPTS = 9
+#: Linux file systems (ext4, XFS, Btrfs, tmpfs) stamp a directory's change time
+#: when it is renamed. POSIX leaves that open, so elsewhere any stamp counts.
+_RENAME_STAMPS_DIRECTORY = sys.platform == "linux"
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
@@ -192,6 +196,23 @@ class DependencyRevision:
     files: dict[str, tuple[int, ...]]
     directories: dict[str, tuple[int, int, int]]
 
+    def directories_held_since(self, earlier: DependencyRevision) -> bool:
+        """Whether no directory above the inputs moved after ``earlier``.
+
+        Creating or removing any entry stamps a directory's change time, so
+        one stamp cannot tell a swapped directory from an unrelated sibling
+        (#11866). Moving a directory away and back stamps it and its parent.
+        """
+        now, before = self.directories, earlier.directories
+        if not _RENAME_STAMPS_DIRECTORY or now.keys() != before.keys():
+            return now == before
+        stamped = {path for path in now if now[path] != before[path]}
+        return not any(
+            now[path][:2] != before[path][:2]  # another device or inode
+            or ((parent := os.path.dirname(path)) != path and parent in stamped)
+            for path in stamped
+        )
+
 
 def dependency_revision(
     deps: Path, script_path: str, context: str, private_root: str | None
@@ -256,10 +277,10 @@ def read_at_one_revision(
     for _ in range(REVISION_ATTEMPTS):
         result = read()
         after = input_revision(watched, "equivalence inputs", private_root)
-        if after == before:
-            return result
         if after.files != before.files:
             break  # an input itself changed: no retry
+        if after.directories_held_since(before):
+            return result
         before = after
     raise EquivError(
         "an equivalence input changed during the proof: the inputs could not be "

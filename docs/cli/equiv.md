@@ -1794,14 +1794,23 @@ instance on either side outside a validated `opaque_cut` ends the run
   discovers the files both sides read, including transitive headers and
   memory initialization files. A second read must use those same inputs
   and elaborate the same designs. Declared inputs come from their private
-  copies; live dependencies' file identities, change times, symlinks and
-  directory identities must stay stable during the validating read.
-  This catches a shared file replaced between the reads of gold and gate,
-  even if both passes elaborate the same inconsistent pair. If only a
-  directory changed, the check can retry validation within its timeout.
+  copies; live dependencies' file identities, change times and symlinks must
+  stay stable during the validating read, and no directory above them may
+  move. This catches a shared file replaced between the reads of gold and
+  gate, even if both passes elaborate the same inconsistent pair. If only a
+  directory moved, the check can retry validation within its timeout.
   An observed input change or repeated directory instability ends the run
   with exit `1` (`changed during the opaque-instance check`); if its timeout
   budget expires first, the check reports `inconclusive`.
+- **What counts as a moved directory** (issue #11866). Creating or removing
+  any entry changes a directory's change time. On Linux that alone does not
+  repeat a read: a directory counts as moved when its device or inode differs,
+  or when both its own change time and its parent's changed, as a rename away
+  and back leaves them. Unrelated entries created beside or above the inputs
+  are therefore ignored, unless two adjacent levels change during one read.
+  This relies on the file system updating a renamed directory's change time,
+  as ext4, XFS, Btrfs and tmpfs do. On other platforms any directory change
+  counts. The same rule covers opaque-cut planning and the private input copy.
 - **One source for the proof.** The check also writes each side's elaborated
   design as RTLIL (`equiv_opaque_{gold,gate}.il`, or `equiv_seq_opaque_*` for
   the sequential engine), and every proof stage reads those files, not the
@@ -2009,7 +2018,8 @@ uses the preprocessed Verilog from the same read that built the flattened
 design, including the expanded headers. If Yosys discovers additional inputs
 such as nested headers or memory images, the planner records their file,
 symlink and directory identities and repeats that read within the planning
-timeout. A read of a live file during which a directory above it moved is
+timeout. A read of a live file during which a directory above it moved (see
+"What counts as a moved directory" under "Opaque instances") is
 repeated, up to a fixed number of times. A changed input, or directories that
 keep changing, stop the run with exit `1`. The report captures the source,
 auxiliary, and selected PDK deck hashes before the solver starts. If a source
@@ -2110,7 +2120,8 @@ surviving engine still has only its own output paths.
   proved even if a directory is swapped during a read. The declared files and
   the directories above them must also hold still across the copy, so that two
   files (or two links to one file) are not taken from different revisions of a
-  swapped directory. A directory that moved repeats the copy; an edited file,
+  swapped directory. A directory that moved (see "Opaque instances") repeats
+  the copy; an edited file,
   or directories that keep changing, end the run. Reports use the original
   paths. Ordinary proofs check the originals' file identity,
   modification time and change time before publishing the verdict or
