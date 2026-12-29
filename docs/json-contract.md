@@ -1228,6 +1228,15 @@ upgrade and carries the new `side: "layout"` warning.
 `docs/schemas/lvs-response.schema.json` describes the new key. See
 `docs/cli/lvs.md`'s "`device.class_paired`".
 
+`klt lvs` on `"engine": "klayout"` gains one new `mismatches[].category` value
+(`device.parameter_tile_matched`, always `"warning"`), additive with no
+`schema_version` bump (issue #11832). One upgrade-visible behaviour change
+rides along: a `cap_cmomi` device's size is now compared by the number of unit
+tiles the PCell draws, so a reference stating the cell's own `w`/`l` against
+the extracted marker extents can flip from `"mismatch"` to `"match"`, with the
+new warning. Extracted `w_um`/`l_um` values are unchanged. See
+`docs/cli/lvs.md`'s "`cap_cmomi` size is compared by PCell tile count".
+
 `klt lvs` on `"engine": "klayout-runset"` gains two additive response fields
 and one accepted request shape (issue #9731), with no `schema_version` bump.
 `hints.short_nets.nets` — `{"short_nets": {"nets": [[canonical, net, ...]]}}`
