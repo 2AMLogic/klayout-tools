@@ -129,17 +129,17 @@ from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
 from .sim_batch_failure import (
+    _annotate_preflight_rejection,
+    _annotate_unrecovered_preflight_reject,
     _poll_status_reader,
+    _poll_timeout_corners,
     classify_collected_report,
     read_stderr_envelope,
 )
 from .sim_batch_failure import read_collected_report as read_collected_report
 from .sim_batch_features import (
     _feature_diagnostic,
-    annotate_gap,
-    annotate_unrecovered_failure,
     collected_report_env,
-    gap_note,
     refusal_diagnostic,
 )
 from .sim_batch_hints import (
@@ -1871,93 +1871,6 @@ def _recover_failed_job_corners(
     return [recovered.get(i, corner) for i, corner in enumerate(corners)], identity
 
 
-def _annotate_preflight_rejection(
-    corners: list[dict[str, Any]],
-    runner_error: dict[str, Any] | None,
-    identity: dict[str, Any],
-) -> None:
-    """When the runner preflight rejected the job before ``klt sim`` ran
-    (a version mismatch/unknown ``runner_error``), carry the two ``klt``
-    identities on each matching diagnostic so the cause is machine-readable.
-    A no-op for any other failure."""
-    if runner_error is None or runner_error.get("code") not in (
-        BATCH_RUNNER_MISMATCH_CODE,
-        BATCH_RUNNER_UNKNOWN_CODE,
-        BATCH_RUNNER_FEATURE_CODE,
-    ):
-        return
-    for corner in corners:
-        for diagnostic in corner.get("diagnostics") or []:
-            if diagnostic.get("runner_code") == runner_error["code"]:
-                annotate_gap(diagnostic, identity, versions=True)
-
-
-def _annotate_unrecovered_preflight_reject(
-    corners: list[dict[str, Any]],
-    status: dict[str, Any],
-    identity: dict[str, Any],
-) -> None:
-    """Issue #4161: a job that exited :data:`_BATCH_PREFLIGHT_REJECT_EXIT` but whose
-    klt error envelope could not be recovered (no ``report.json``, no ``stderr.log``)
-    would otherwise read as the bare ``job command exited 87``. Say what the exit means
-    and, when the post-run runner identity shows a major.minor mismatch, classify the
-    failure as a version mismatch (``runner_code`` :data:`BATCH_RUNNER_MISMATCH_CODE`
-    plus both klt identities). Any other non-zero exit code gets the generic
-    :func:`.sim_batch_features.annotate_unrecovered_failure` wording (issue #4217)."""
-    exit_code = status_exit_code(status)
-    if exit_code is None or exit_code == 0:
-        return
-    if exit_code != _BATCH_PREFLIGHT_REJECT_EXIT:
-        annotate_unrecovered_failure(corners, exit_code)
-        return
-    note = (
-        f"exit {_BATCH_PREFLIGHT_REJECT_EXIT} is the runner preflight reject "
-        "(the fleet runner's klt version/feature gate refused the request "
-        "before klt sim ran); the runner's error envelope was not recovered"
-    )
-    mismatch = identity.get("runner_compatibility") == "mismatch"
-    if mismatch:
-        note += (
-            f"; the runner ran klt {identity.get('runner_klt_version')} but the "
-            f"client is {identity.get('client_klt_version')} -- update the "
-            "runner image, use a compatible client, or set "
-            'request.batch.runner_version_check to "warn" to submit anyway'
-        )
-    note += gap_note(identity)
-    for corner in corners:
-        for diagnostic in corner.get("diagnostics") or []:
-            if diagnostic.get("code") != "batch_job_failed":
-                continue
-            diagnostic["message"] = f"{diagnostic['message']} [{note}]"
-            annotate_gap(diagnostic, identity, versions=mismatch)
-            if mismatch:
-                diagnostic["runner_code"] = BATCH_RUNNER_MISMATCH_CODE
-
-
-def _poll_timeout_corners(
-    corner_points: list[CornerPoint],
-    measurements_spec: list[dict[str, Any]],
-    exc: BatchPollTimeout,
-) -> list[dict[str, Any]]:
-    """Every unit of a job whose wall-clock poll budget elapsed, reported
-    through the shared unrun-corner shape (``batch_poll_timeout``, or
-    ``batch_job_interrupted`` for :class:`BatchJobInterrupted`). The job
-    may well still be running on the fleet -- which is exactly why this is
-    not a ``SimError``: the sweep reports what it knows instead of claiming
-    the run failed."""
-    return [
-        _unrun_corner_report(
-            point,
-            measurements_spec,
-            "batch_job_interrupted"
-            if isinstance(exc, BatchJobInterrupted)
-            else "batch_poll_timeout",
-            message=str(exc),
-        )
-        for point in corner_points
-    ]
-
-
 def _prepare_batch_job_spec(
     request: dict[str, Any],
     netlist_path: str,
@@ -2084,6 +1997,9 @@ class _ShardManifest:
         #: This run's PDK requirement is not the host's own stamp, so a job it
         #: mints drops the map's ``pdk_requirement`` (issue #10900).
         self.pinned_launches = False
+        #: An adopted legacy attach writes nothing (issue #11555): the map is
+        #: the record of shards it must leave as written.
+        self.read_only = False
 
     @classmethod
     def open(
@@ -2171,6 +2087,17 @@ class _ShardManifest:
                 raise unrecorded_launch(str(entry["job_id"]), self.path)
             self._entries = entries
 
+    def confirm_finished_allocation(self, job_id: str) -> None:
+        """Record a late allocation sighting of shard ``job_id`` in the map on
+        disk, unless this manifest is read-only (an adopted legacy attach,
+        issue #11555, leaves its map as written)."""
+        from . import sim_batch_shard_map
+
+        if not self.read_only:
+            sim_batch_shard_map.confirm_finished_allocation(
+                self.path, job_id, sharded=True
+            )
+
     def mark_interrupted(self, index: int) -> None:
         """Stamp ``interrupted_at`` -- the poller's first observation of the
         job ``interrupted`` (issue #8518) -- without advancing ``state``: the
@@ -2240,6 +2167,8 @@ class _ShardManifest:
     def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
         from . import sim_batch_shard_map
 
+        if self.read_only:
+            return
         document = sim_batch_shard_map.map_document(self, entries)
         self.unsaved = not _write_batch_receipt(self.path, document)
 
@@ -2725,6 +2654,7 @@ def _run_batch(
     attach_job_id: str | None = None,
     attach_evidence: AttachEvidence = DISPATCHED,
     collect_partial: bool = False,
+    adopt_legacy_fingerprint: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
     netlist_sha256: str | None = None,
     batch_netlist: BatchNetlist | None = None,
@@ -2781,9 +2711,12 @@ def _run_batch(
             request_dir=request_dir,
             shard_fingerprint=shard_fingerprint,
             collect_partial=collect_partial,
+            adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         )
     if attach_job_id is not None:
-        return attach_recorded_job(
+        from . import sim_batch_legacy_fingerprint
+
+        attached = attach_recorded_job(
             config=config,
             job_id=attach_job_id,
             attach_evidence=attach_evidence,
@@ -2799,6 +2732,9 @@ def _run_batch(
             request=request,
             measurements_spec=measurements_spec,
             request_dir=request_dir,
+        )
+        return sim_batch_legacy_fingerprint.verified_attach(
+            attached, artifacts_dir, corner_points, measurements_spec
         )
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
@@ -2993,9 +2929,11 @@ class _BatchFleetRun:
         attach_only: bool = False,
         collect_partial: bool = False,
         captured_netlist: sim_staging.StagedNetlist | None = None,
+        legacy_adoption: Any = None,
     ) -> None:
         self.attach_only = attach_only
         self.collect_partial = collect_partial
+        self.legacy_adoption = legacy_adoption
         self.unfinished: dict[int, dict[str, Any]] = {}
         self.job_observer = sim_batch_observer.retry_observer(config.capacity_retries)
         # Issue #8518: a capped run's shards get the short interrupted grace.
@@ -3199,6 +3137,15 @@ class _BatchFleetRun:
                 sim_batch_transport.scope_sharded_metadata_env(),
             ):
                 result = body(shard_points, index)
+            if self.legacy_adoption is not None:
+                from . import sim_batch_legacy_fingerprint
+
+                result = sim_batch_legacy_fingerprint.verified_result(
+                    result,
+                    shard_points,
+                    self.measurements_spec,
+                    self.legacy_adoption,
+                )
             if not self.attach_only:
                 self.version_refusal.observe(index, result)
             self.capacity_refused.discard(index)
@@ -3280,6 +3227,35 @@ class _BatchFleetRun:
         _mark_collected(manifest, index, result)
         return _mark_resumed(result, False)
 
+    def report_environment(
+        self,
+        config: BatchConfig,
+        environment: dict[str, Any] | None,
+        *,
+        shard_count: int,
+        resume: bool,
+    ) -> dict[str, Any] | None:
+        """The merged ``environment`` plus what holds for the whole run: the
+        launch block, resumability, unfinished shards and a legacy adoption."""
+        from . import sim_batch_shards
+
+        environment = fleet_launch_environment(
+            config,
+            environment,
+            shard_count=shard_count,
+            resume=resume,
+            attach_only=self.attach_only,
+            interrupted=self.abort.is_set(),
+        )
+        environment = _batch_common.resumable(environment, self.manifest)
+        if self.unfinished:
+            environment = sim_batch_shards.with_unfinished(
+                environment, self.unfinished, self.manifest
+            )
+        if self.legacy_adoption is not None:
+            environment = self.legacy_adoption.attach(environment)
+        return environment
+
     def on_interrupt(self, exc: BaseException) -> str | None:
         if not isinstance(exc, (KeyboardInterrupt, BatchClientInterrupted)):
             return None
@@ -3313,6 +3289,8 @@ def _run_batch_fleet(
     batch_netlist: BatchNetlist | None = None,
     job_ceiling: dict[str, Any] | None = None,
     host_budget: int | None = None,
+    legacy_adoption: Any = None,
+    read_only: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
@@ -3348,8 +3326,20 @@ def _run_batch_fleet(
     collected and a live one polled, and nothing is launched. Only a job
     that cannot be followed is shard-dispatched afresh
     (:mod:`sim_batch_resume_receipt`).
+
+    ``legacy_adoption`` (issue #11555) is the ``--attach <shard map>
+    --collect-partial --adopt-legacy-fingerprint`` read of a pre-#8390 map;
+    a map that records an earlier adoption supplies its own. Either way each
+    collected corner is verified against the request's drawn seeds and
+    ``environment.remote`` carries ``legacy_fingerprint``. ``read_only``
+    (that attach form) never writes the map.
     """
-    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
+    from . import (
+        sim_batch_legacy_fingerprint,
+        sim_batch_resume_receipt,
+        sim_batch_shard_map,
+        sim_batch_shards,
+    )
     from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
@@ -3390,6 +3380,11 @@ def _run_batch_fleet(
         attach=attach_only,
         host_budget=host_budget,
     )
+    if manifest is not None:
+        manifest.read_only = read_only
+    legacy_adoption = legacy_adoption or sim_batch_legacy_fingerprint.manifest_adoption(
+        manifest
+    )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only, config, timeout_s, job_ceiling
     )
@@ -3413,6 +3408,7 @@ def _run_batch_fleet(
         attach_only=attach_only,
         collect_partial=collect_partial,
         captured_netlist=staged,
+        legacy_adoption=legacy_adoption,
     )
 
     prev_handlers: dict[int, Any] = {}
@@ -3437,19 +3433,9 @@ def _run_batch_fleet(
                 fleet, shards, (corners, engine_version, environment)
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
-        environment = fleet_launch_environment(
-            config,
-            environment,
-            shard_count=len(shards),
-            resume=resume,
-            attach_only=attach_only,
-            interrupted=fleet.abort.is_set(),
+        environment = fleet.report_environment(
+            config, environment, shard_count=len(shards), resume=resume
         )
-        environment = _batch_common.resumable(environment, manifest)
-        if fleet.unfinished:
-            environment = sim_batch_shards.with_unfinished(
-                environment, fleet.unfinished, manifest
-            )
         environment = sim_batch_resume_receipt.with_replaced_launch(
             environment, replaced_launch
         )

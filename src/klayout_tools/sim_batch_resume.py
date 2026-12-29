@@ -1,10 +1,6 @@
 """Harvest retained batch shards before computing the ``--resume`` dispatch.
 
-Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
-(#3896). The harvest collects terminal jobs through the attach path and
-records their corners in the checkpoint (#5775). Dispatch then covers only
-the outstanding units.
-"""
+Terminal jobs are collected through attach and checkpointed (#3896, #5775)."""
 
 from __future__ import annotations
 
@@ -15,6 +11,7 @@ from functools import partial
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
+from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
@@ -58,18 +55,14 @@ UNRUN_BATCH_CODES = frozenset(
 )
 
 
-#: Every code that marks a unit that never started: the synthesized batch ones
-#: above plus the budget, orphan and fail-fast-probe ones, i.e. the "Units that
-#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Resume excludes all these
-#: codes. The lost-corner count uses only the synthesized batch codes above.
+#: Resume excludes both batch losses and worker skips. Only batch losses
+#: count toward the lost-corner total.
 NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
 
-#: The never-ran codes a *worker* reports for a unit it skipped itself: the
-#: sweep's wall-clock budget ran out, its launcher exited, or the fail-fast
-#: probe aborted the grid. The client synthesizes the rest of
-#: ``NEVER_RAN_CODES`` (``UNRUN_BATCH_CODES``) for a shard that never returned.
+#: Workers report budget, orphan and fail-fast skips. The client synthesizes
+#: UNRUN_BATCH_CODES for shards that never returned.
 WORKER_SKIP_CODES = NEVER_RAN_CODES - UNRUN_BATCH_CODES
 
 
@@ -300,7 +293,8 @@ def harvest_resume_shards(
     Return corners, engine version and fleet provenance in map order. Only
     shards with executed corners contribute provenance, possibly ``None``; a
     held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
-    Nothing found returns ``([], None, None)``; a mismatched request raises
+    Nothing found returns ``([], None, None)``, but legacy adoption is
+    reported even with no collected shards. A mismatched request raises
     ``batch_shard_manifest``, which ``run`` (a ``RunFingerprint``) only words.
     """
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -308,6 +302,7 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
+    adoption = legacy.recorded_adoption(document, path, fingerprint)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -351,6 +346,9 @@ def harvest_resume_shards(
                 fleet.append(None)  # a lost shard keeps its fleet[] slot
             continue
         corners, entry_engine_version, environment, index = outcome
+        corners = legacy.verified_entry(
+            adoption, corners, entry, by_id, measurements_spec, replacement_jobs
+        )
         corners_out.extend(corners)
         if any(_corner_ran(corner) for corner in corners):
             harvested_indexes.append(index)
@@ -374,9 +372,11 @@ def harvest_resume_shards(
         document[sim_batch_shard_map.REPLACEMENT_JOBS_KEY] = sorted(replacement_jobs)
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
+    # An adoption is reported however many shards this harvest collected.
+    block = legacy.harvested_block(adoption)
     if not fleet:
-        return corners_out, engine_version, None
-    harvested = {"fleet": fleet}
+        return corners_out, engine_version, block or None
+    harvested = {"fleet": fleet, **block}
     set_shared_selection(harvested, fleet)
     return corners_out, engine_version, harvested
 
