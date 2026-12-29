@@ -14,8 +14,14 @@ import pytest
 
 from klayout_tools._verilog_params import UNSET_WHITEBOX_LINE, chparam_lines
 from klayout_tools.equiv_errors import EquivError
-from klayout_tools.equiv_opaque_check import _opaque_instance, opaque_check
+from klayout_tools.equiv_opaque_check import (
+    OpaqueStop,
+    _opaque_instance,
+    guard_stop,
+    opaque_check,
+)
 from klayout_tools.equiv_yosys import (
+    INSTANCE_GUARD,
     _side_prep_lines,
     _side_read_lines,
     _YosysRunResult,
@@ -411,3 +417,73 @@ def test_check_budget_exhausted_by_discovery_is_a_timeout(tmp_path):
     assert runs == [5.0]
     assert [d["code"] for d in stop.diagnostics] == ["process_timeout"]
     assert stop.design_hash() is None
+
+
+# --- the guard of a request that declares nothing (#10911) ------------------
+
+_TRIPPED = "ERROR: Assertion failed: selection is not empty: =* * %d %C * %i"
+
+
+def test_every_side_preparation_ends_its_elaboration_with_the_guard():
+    side = {"top": "t", "sources": ["/a.v"], "liberty": None}
+    prep = _side_prep_lines("gold", side, {})
+
+    assert prep[prep.index("proc") + 1] == INSTANCE_GUARD
+    checked = _side_prep_lines("gold", {**side, "checked_design": "/g.il"}, {})
+    assert INSTANCE_GUARD not in checked
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _YosysRunResult(False, 0, _TRIPPED, "", 0.1),
+        _YosysRunResult(False, 1, "", "ERROR: something else", 0.1),
+        _YosysRunResult(True, None, "", "", 0.1),
+    ],
+    ids=["succeeded", "another-error", "timed-out"],
+)
+def test_guard_stop_ignores_a_run_the_guard_did_not_abort(run):
+    def unexpected(**kwargs):
+        pytest.fail("the check ran for a proof the guard did not abort")
+
+    assert guard_stop(run, unexpected, 1.0) is None
+
+
+def test_guard_stop_runs_the_check_and_charges_the_time_already_spent():
+    diagnostic = {"severity": "error", "code": "opaque_cell_unprovable"}
+    calls = []
+
+    def check(**kwargs):
+        calls.append(kwargs)
+        return OpaqueStop(0.5, "s.ys", "s.log", [diagnostic])
+
+    run = _YosysRunResult(False, 1, "", _TRIPPED, 0.1)
+    stop = guard_stop(run, check, 1.25)
+
+    assert calls == [{"instance_found": True}]
+    assert stop.diagnostics == [diagnostic]
+    assert stop.elapsed_s == 1.75
+
+
+def test_guard_stop_never_passes_a_proof_the_check_cannot_explain():
+    """The sources changed between the proof's read and the check's."""
+    run = _YosysRunResult(False, 1, _TRIPPED, "", 0.1)
+
+    with pytest.raises(EquivError, match="changed during the opaque-instance"):
+        guard_stop(run, lambda **kwargs: OpaqueStop(0.0, "s.ys", "s.log", []), 0.0)
+
+
+def test_an_instance_found_by_the_guard_is_checked_without_a_declaration(tmp_path):
+    def run(script_path, timeout_s, yosys_binary, deps):
+        _write_deps(deps, script_path)
+        for label in ("gold", "gate"):
+            design = _design(t={**_module(u="mac"), **_TOP}, mac=_BLACKBOX_MODULE)
+            (tmp_path / f"equiv_opaque_{label}.json").write_text(json.dumps(design))
+        return _YosysRunResult(False, 0, "", "", 0.1)
+
+    side = {"top": "t", "sources": ["/a.v"], "liberty": None}
+    stop = opaque_check(
+        side, side, str(tmp_path), 5.0, "yosys", run_yosys=run, instance_found=True
+    )
+
+    assert [d["code"] for d in stop.diagnostics] == ["opaque_cell_unprovable"] * 2

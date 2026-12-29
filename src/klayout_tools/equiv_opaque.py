@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 import os
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 from time import monotonic as _clock
 from typing import Any
@@ -91,38 +90,6 @@ class _PlanningBudget:
                 f"{CUT_FIELD}: planning exhausted its timeout before {phase}"
             )
         return remaining
-
-
-def stage1_failure_report(
-    report_ctx: Any,
-    stage1: Any,
-    *,
-    elapsed_s: float,
-    diagnostics: list[dict[str, str]],
-    blacklist_path: str | None,
-) -> dict[str, Any]:
-    """What ``"yosys-sequential"`` returns when its stage 1 exits nonzero.
-
-    A genuine elaboration/build error raises :class:`EquivError` (this engine
-    has no sequential-cell guard -- it is *for* sequential designs), except a
-    stop at a declared opaque instance, which is the ``"inconclusive"`` report
-    from ``report_ctx`` (a ``_SequentialReportContext``) with the
-    ``opaque_cell_unprovable`` diagnostic appended to ``diagnostics``.
-    """
-    opaque = opaque_cell_diagnostic(
-        stage1.stdout, stage1.stderr, report_ctx.gold, report_ctx.gate
-    )
-    if opaque is None:
-        raise EquivError(
-            yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
-        )
-    return replace(report_ctx, stage1_completed=False).build(
-        status="inconclusive",
-        elapsed_s=elapsed_s,
-        counterexample=None,
-        diagnostics=diagnostics + [opaque],
-        stage1_blacklist_path=blacklist_path,
-    )
 
 
 # --------------------------------------------------------------------------- #

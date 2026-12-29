@@ -1,4 +1,10 @@
-"""Find declared opaque instances before Yosys can optimize them away (#10887)."""
+"""Find opaque instances before Yosys can optimize them away (#10887, #10911).
+
+A request that declares a blackbox is checked before any proof. A blackbox can
+also come from the sources themselves (inline, included, or an empty module):
+every proof script stops at such an instance (:data:`~klayout_tools.equiv_yosys.
+INSTANCE_GUARD`) and :func:`guard_stop` then runs the same check.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ from .equiv_aux import (
 )
 from .equiv_errors import EquivError
 from .equiv_yosys import (
+    INSTANCE_GUARD,
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
@@ -33,6 +40,11 @@ from .equiv_yosys import (
 #: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
 #: instance, ``<type>`` the module it instantiates.
 _NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)")
+
+#: How Yosys reports that :data:`INSTANCE_GUARD` aborted a script.
+_GUARD_TRIPPED = "selection is not empty: " + INSTANCE_GUARD.removeprefix(
+    "select -assert-none "
+)
 
 #: The side fields that declare an opaque module.
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
@@ -145,14 +157,15 @@ def opaque_check(
     sequential: bool = False,
     private_root: str | None = None,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
+    instance_found: bool = False,
 ) -> OpaqueStop:
     """Check both sides before optimization can drop an unused macro (#10887).
 
-    Only requests with a declaration need these extra Yosys runs: two reads of
-    both sides, sharing one timeout. The first discovers dependencies, the
-    second validates their identities and supplies the proof's designs.
-    A cut instead uses the planner's own dump
-    (:func:`check_planned_instances`).
+    Only a request with a declaration, or one whose proof found an instance
+    (``instance_found``), needs these extra Yosys runs: two reads of both
+    sides, sharing one timeout. The first discovers dependencies, the second
+    validates their identities and supplies the proof's designs. A cut instead
+    uses the planner's own dump (:func:`check_planned_instances`).
     """
     # The workspace publishes only the current engine's artifacts.
     stem = os.path.join(
@@ -160,7 +173,7 @@ def opaque_check(
     )
     script_path = f"{stem}.ys"
     log_path = f"{stem}.log"
-    if not _declares_blackbox(gold, gate):
+    if not (instance_found or _declares_blackbox(gold, gate)):
         return OpaqueStop(0.0, script_path, log_path, [])
     dumps = {label: f"{stem}_{label}.json" for label in ("gold", "gate")}
     designs = {label: f"{stem}_{label}.il" for label in ("gold", "gate")}
@@ -199,6 +212,22 @@ def opaque_check(
     if run.returncode != 0:
         raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
     return replace(stop, diagnostics=_instance_diagnostics(gold, gate, dumps))
+
+
+def guard_stop(
+    run: Any, check: Callable[..., OpaqueStop], elapsed_s: float
+) -> OpaqueStop | None:
+    """The stop for a proof :data:`INSTANCE_GUARD` aborted, else ``None``.
+
+    ``check`` is :func:`opaque_check` bound to the proof's own arguments, and
+    ``elapsed_s`` the time already spent, the aborted ``run`` included.
+    """
+    if run.returncode == 0 or _GUARD_TRIPPED not in f"{run.stderr}\n{run.stdout}":
+        return None
+    stop = check(instance_found=True)
+    if not stop.diagnostics:  # The sources no longer hold what the proof read.
+        raise EquivError(_CHANGED_INPUT)
+    return replace(stop, elapsed_s=round(elapsed_s + stop.elapsed_s, 3))
 
 
 _CHANGED_INPUT = (
@@ -276,8 +305,6 @@ def check_planned_instances(
     The caller already charges the planning time.
     """
     gold, gate = sides["gold"], sides["gate"]
-    if not _declares_blackbox(gold, gate):
-        return None
     diagnostics = _instance_diagnostics(gold, gate, designs, selected)
     if not diagnostics:
         return None

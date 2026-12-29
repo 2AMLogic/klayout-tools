@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import os
 import subprocess  # noqa: F401 -- tests patch ``equiv.subprocess.run``
+from functools import partial
 from typing import Any
 
 from . import equiv_sequential
@@ -80,7 +81,7 @@ from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
-from .equiv_opaque_check import opaque_check
+from .equiv_opaque_check import guard_stop, opaque_check
 from .equiv_paths import validate_engine_paths
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
@@ -353,14 +354,15 @@ def _run_combinational(
     request_doc: dict[str, Any],
     request_dir: str,
 ) -> dict[str, Any]:
-    """Check for declared macros before building the miter."""
+    """Stop at an opaque instance instead of proving through or around it."""
     script_path = os.path.join(output_dir, "equiv.ys")
     netlist_path = os.path.join(output_dir, "equiv_netlist.v")
     log_path = os.path.join(output_dir, "equiv.log")
 
     inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
-    stop = opaque_check(
+    check = partial(
+        opaque_check,
         inputs.gold,
         inputs.gate,
         output_dir,
@@ -369,6 +371,7 @@ def _run_combinational(
         private_root=inputs.snapshot.root,
         run_yosys=run_yosys,
     )
+    stop = check()
     elapsed_s = stop.elapsed_s
     run: _YosysRunResult | None = None
     if not stop.diagnostics:
@@ -384,9 +387,10 @@ def _run_combinational(
         run = run_yosys(script_path, effective_timeout_s, yosys_binary)
         _write_yosys_log(log_path, run)
         elapsed_s = round(elapsed_s + run.elapsed_s, 3)
+        if guarded := guard_stop(run, check, elapsed_s):
+            stop, run, elapsed_s = guarded, None, guarded.elapsed_s
 
     engine_version = yosys_version(yosys_binary)
-
     status, counterexample, diagnostics = "inconclusive", None, list(stop.diagnostics)
     if run is None:
         script_path, netlist_path, log_path = stop.script_path, "", stop.log_path

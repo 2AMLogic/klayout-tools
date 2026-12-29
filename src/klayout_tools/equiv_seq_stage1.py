@@ -13,11 +13,10 @@ from typing import Any
 from ._yosys_script import yosys_path_token
 from .equiv_aux import ProofInputs
 from .equiv_coverage import committed_stage1_coverage
-from .equiv_elaboration import paired_design_lines
+from .equiv_elaboration import paired_design_lines, stage1_failure_report
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
 from .equiv_fsm_reset import run_reset_check
-from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
 from .equiv_reset_start import with_reset_echo
