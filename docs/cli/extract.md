@@ -7019,30 +7019,24 @@ the substrate internally, but no separate substrate pin is emitted on the
 
 ### Device-card node order matches the bound subcircuit's own declared order (issue #1673)
 
-Every bound `X` card's terminal order comes from a **fixed, hand-curated
-tuple per device kind** — `pdk_models.DeviceBinding.terminals` — not from
-KLayout's own extraction order, and not derived dynamically from the
-resolved subcircuit at bind time. The writer joins nets in exactly that
-tuple's order (`_ModelBindingSpiceWriterDelegate.write_device`: `pins = "
-".join(net_str(terminal) for terminal in binding.terminals)`), so the
-position of, say, a MOS gate on the emitted card is a property of the
-*device kind*, verified once against the real vendor subcircuit's own
-declaration — never a property of the particular extraction run, the
-layout, or the order KLayout happened to discover the device's terminals
-in:
+The SPICE writer emits each bound `X` card's nodes in the order given by
+`pdk_models.DeviceBinding.terminals`. For sky130 MiM capacitors, the first
+subcircuit pin (`c0`) is the **top plate** and the second (`c1`) is the
+**bottom plate**. This also applies to the device's nodes after
+`--parasitics` inserts series resistances. The default KLayout LVS engine
+accepts either reference plate order, so check the `X` card itself when
+verifying which electrode is `c0`.
 
 | Device kind | Node order on the `X` card | Matches |
 |---|---|---|
 | `mos` (`nfet`/`pfet`) | `D G S B` | sky130's/gf180mcu's/sg13g2's MOS subcircuits' own `d g s b` declaration |
 | `resistor` (2-terminal) | `A B` | the target `.subckt`'s own two-pin declaration |
 | `resistor` (bulk-tied — sg13g2's `rsil`/`rppd`/`rhigh`) | `A B W` | the target `.subckt`'s own three-pin declaration, bulk tie last |
-| `capacitor` | `A B` | the target `.subckt`'s own two-pin declaration |
+| `capacitor` (sky130 MiM) | `B A` | `sky130_fd_pr__cap_mim_m3_1` takes capm then met3. `sky130_fd_pr__cap_mim_m3_2` takes capm2 then met4. Both match Magic's `ext2spice` order. |
+| `capacitor` (gf180mcu, sg13g2) | `A B` | the extraction terminals in their existing binding order |
 | `bipolar` (sky130 `pnp`) | `C B E` | the vendor subcircuit's own `c b e` declaration |
 
-This is identical across every curated family — `resolve_device_bindings`
-builds the same per-kind tuple regardless of `family` (sky130, gf180mcu,
-sg13g2), so a caller does not need to special-case a PDK to know where a
-gate sits on a card. Two real emitted cards confirming the `mos` row:
+The MOS gate is pin 2 across the curated families. Both cards below put gate `A` there.
 
 ```
 XM1 Y A VGND VGND sky130_fd_pr__nfet_01v8 L=0.15u W=0.65u   # D=Y G=A S=VGND B=VGND
@@ -7081,13 +7075,9 @@ Only the MOS case reorders; every other class this repo extracts writes its
 bare card in the same order `terminal_definitions()` reports. **Do not
 assume `terminal_definitions()` order for an unbound MOS card** — check the
 actual written card (or KLayout's own writer source) instead, not the raw
-terminal declaration. For every device kind this repo curates, the unbound
-order above happens to coincide with the bound order in the first table
-(`D G S B`, `A B[ W]`, `C B E`) — so the receiver/driver classification
-described above holds identically whether or not `--pdk` was given, even
-though the bound and unbound orders are produced by two unrelated
-mechanisms (a hand-curated tuple checked against the vendor subcircuit, vs.
-KLayout's own built-in primitive-card writer).
+terminal declaration. A bare sky130 MiM `C` card writes `A B` (bottom then
+top). Reading a bound sky130 MiM subcircuit call back into a plain-element
+netlist restores that order. For MOS, the gate is pin 2 in both forms.
 
 **Scope limits** (deliberately narrower than the general PDK-device-metadata
 resolver `docs/design/pdk-device-corner-metadata-spike.md` proposes as a

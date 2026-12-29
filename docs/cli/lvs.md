@@ -680,7 +680,7 @@ status is `mismatch`.
 the reference into a temporary plain-element netlist before it is passed to
 the runset as `schematic`; your file is not modified and no hand-derived copy is
 needed. A sky130 schematic MIM cap `XC1 a b sky130_fd_pr__cap_mim_m3_1 W=10u L=5u`
-becomes `C1 a b sky130_fd_pr__model__cap_mim A=50P P=30U` (W/L in
+becomes `C1 b a sky130_fd_pr__model__cap_mim A=50P P=30U` (W/L in
 micrometres turned into area and perimeter in SI units), and is no longer
 reported as an unresolved call. The applied mapping is recorded in the
 report's `reference_conversion` block (`form`, `deck`, `device_map`), and
