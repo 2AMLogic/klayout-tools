@@ -70,7 +70,7 @@ import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
@@ -381,7 +381,7 @@ def _record(
         "error": outcome[1],
         "output_tail": output_tail,
         "warnings": [dict(warning) for warning in warnings],
-        "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "klt_version": build_version(),
     }
     _write_atomically(

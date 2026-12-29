@@ -96,7 +96,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -366,6 +366,7 @@ from .sim_batch_job_timeout import (
     _resolve_max_units_per_job,
     assess_caller_job_timeout,
     resolve_job_timeout_s,
+    resolve_launch_timeout_s,
     resolve_poll_interval_s,
     resolve_poll_timeout_s,
 )
@@ -475,6 +476,7 @@ class BatchConfig:
     request_listing_sha256: str | None = field(
         default_factory=submitting_sha256, compare=False
     )
+    launch_timeout_s: float = _BATCH_LAUNCH_TIMEOUT_S  #: Per paid launch (#11162).
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -655,24 +657,22 @@ def resolve_batch_config(
     for_launch: bool = False,
     check_budget_ceiling: bool = True,
 ) -> BatchConfig:
-    """Resolve every ``batch.*`` knob, raising
-    :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
-    resolution order: ``request.batch.<field>``, then a ``KLT_BATCH_*``
-    environment variable, then 2am's own ``batch-fleet.env`` beside the
-    provision script, then (profile and jobs prefix only) a documented
-    literal default. An unresolvable bucket errors naming all three sources;
-    ``models.pdk`` is validated first, even without a fleet configuration.
+    """Resolve every ``batch.*`` knob, raising :class:`~klayout_tools.sim.SimError`
+    before any S3 write. Per-field resolution order: ``request.batch.<field>``, then a
+    ``KLT_BATCH_*`` environment variable, then 2am's own ``batch-fleet.env`` beside the
+    provision script, then (profile and jobs prefix only) a documented literal default.
+    An unresolvable bucket errors naming all three sources; ``models.pdk`` is validated
+    first, even without a fleet configuration.
 
-    Last, the runner ``klt`` the batch image pointer publishes is compared with
-    this client (:func:`_assess_published_runner`, issue #2851): under
-    ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
-    unknown runner only warns on stderr, issue #9009). A pin excluded by
-    every published engine version also fails before any upload or launch
-    (#5851). Collection skips these gates (#11251) and the ceiling (#10357).
-    A *minimum* pin a published runner ``klt`` may not parse leaves a held
-    warning on the config (#11264); it never refuses.
-    ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
-    budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
+    Last, the runner ``klt`` the batch image pointer publishes is compared with this
+    client (:func:`_assess_published_runner`, issue #2851): under ``enforce`` a known
+    mismatch raises ``batch_runner_version_mismatch`` (an unknown runner only warns on
+    stderr, issue #9009). A pin excluded by every published engine version also fails
+    before any upload or launch (#5851). Collection skips these gates (#11251) and the
+    ceiling (#10357). A *minimum* pin a published runner ``klt`` may not parse leaves a
+    held warning on the config (#11264); it never refuses. ``capacity_wait_flag``
+    preserves the CLI source (#9729). With no explicit budget, ``for_launch`` lets ``klt
+    sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
@@ -743,6 +743,7 @@ def resolve_batch_config(
         max_launch_attempts=max_launch_attempts,
         capacity=capacity,
         staged_capacity=batch_spec.get("capacity") if sim_set else None,
+        launch_timeout_s=resolve_launch_timeout_s(batch_spec),
         capacity_retries=resolve_capacity_retries(batch_spec),
         runner_version_check=runner_version_check,
         max_job_seconds=max_job_seconds,
@@ -1129,20 +1130,19 @@ def launch_job(
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
 
-    Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
-    capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
-    ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). So does an unconfirmed reservation, up to its own retry
-    limit (#10485, :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All
-    other failures (including :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise
-    immediately. Every launch gets the AWS metadata timeout/attempt defaults.
-    ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
-    on such a refusal, and ``allocated`` when the fleet confirms an instance.
-    A shared vCPU budget refusal serializes paid launches until one succeeds
-    (#11274); backoff ends early once a fleet status fits the named hold
+    Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered capped
+    backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling ``on_refusal``
+    before each sleep (#4018) and tracking elapsed wait in ``history`` (#9729). So does
+    an unconfirmed reservation, up to its own retry limit (#10485,
+    :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All other failures (including
+    :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Every launch gets the AWS
+    metadata timeout/attempt defaults. ``on_phase`` records ``launching`` before each
+    paid command, ``launch_refused`` on such a refusal, and ``allocated`` when the fleet
+    confirms an instance. A shared vCPU budget refusal serializes paid launches until
+    one succeeds (#11274); backoff ends early once a fleet status fits the named hold
     (#11399). ``abort`` raises before a retry or while queued, once interrupted.
-    ``capacity_backoff_cap_s`` caps each retry delay (#11352).
-    ``capacity_wait_s`` sets the total wait budget.
+    ``capacity_backoff_cap_s`` caps each retry delay (#11352). ``capacity_wait_s`` sets
+    the total wait budget.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1886,7 +1886,7 @@ def _prepare_batch_job_spec(
 def _utc_now() -> str:
     """The current wall clock as an RFC3339 UTC string (the default ``now``
     seam of :func:`_run_batch_job`)."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2466,7 +2466,7 @@ def _poll_and_collect(
         receipt_path,
         receipt,
         state=status.get("state"),
-        completed_at=datetime.now(timezone.utc).isoformat(),
+        completed_at=datetime.now(UTC).isoformat(),
     )
     environment = {**batch_environment(config, job_id, status), **timestamps}
     environment.update(capacity_wait_field(config, capacity_wait))

@@ -1,6 +1,7 @@
 """The PDK revision gate on batch deck-list jobs (issue #9399): where it
 applies, how an asynchronous job is graded at collection, and how a split
-run keeps and grades each shard's own worker stamp. The single-job grading
+run keeps and grades each shard's own worker stamp. ``--resume`` under the
+gate is in ``test_sim_decks_resume_pdk_match.py`` (issue #11978). The single-job grading
 matrix lives in ``test_sim_decks_worker_env.py``; the corner gate it reuses
 in ``test_sim_batch_pdk_match.py``."""
 
@@ -76,7 +77,7 @@ def _shard_map(tmp_path):
 
 
 class TestDeckPdkMatchGate:
-    """Where the gate applies: ``batch`` only, kept there, never with resume."""
+    """Where the gate applies: ``batch`` only, and kept there."""
 
     @pytest.mark.parametrize("backend", ["local", "local-parallel", "remote"])
     @pytest.mark.parametrize("via_flag", [True, False])
@@ -110,23 +111,6 @@ class TestDeckPdkMatchGate:
 
         assert report["backend"] == "batch"
         assert _codes(report["units"][0]) == ["pdk_stamp_mismatch"]
-
-    @pytest.mark.parametrize("via_flag", [True, False])
-    def test_resume_is_refused_before_any_transport_call(
-        self, tmp_path, monkeypatch, via_flag
-    ):
-        calls = TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
-        request = batch_deck_request(tmp_path)
-        request["options"]["require_pdk_match"] = True
-        if not via_flag:
-            request["options"]["resume"] = True
-        path = write_request(tmp_path, request)
-
-        with pytest.raises(sim.SimError, match="--resume.*--require-pdk-match"):
-            sim.run_sim(str(path), backend="batch", resume=True if via_flag else None)
-
-        assert calls == []
-        assert not (tmp_path / ".klt").exists()
 
     def test_resume_without_the_gate_is_unchanged(self, tmp_path):
         write_stub_engine(tmp_path)

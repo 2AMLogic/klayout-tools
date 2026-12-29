@@ -27,15 +27,8 @@ STAGE_DIRNAME = ".klt/place-and-route"
 #: ``job.json``'s ``tool`` label.
 BATCH_JOB_TOOL = "openroad"
 
-#: The fleet profiles a place-and-route job may run on (issue #9421), first
-#: entry the default for ``request.batch.image_profile``: ``heavy``, the one
-#: published profile whose image carries ``openroad`` (2am's
-#: ``batch-fleet-provision.sh`` ``profile_name_for``; its
-#: ``repo-script-submit.py`` lists heavy as "yosys, OpenROAD, klt"). The
-#: ``sim`` image has no ``openroad``, so a job there fails on the runner after
-#: an instance was launched. Known by name only: whether the image actually
-#: carries the tool is not knowable from this repo.
-PAR_IMAGE_PROFILES = ("heavy",)
+#: Both profiles run the fleet's OpenROAD image. The first is the default.
+PAR_IMAGE_PROFILES = ("heavy", "heavylong")
 
 BATCH_THREADS_EXCEED_VCPUS_CODE = "batch_threads_exceed_vcpus"
 
@@ -49,10 +42,8 @@ def resolve_fleet_config(
     """:func:`sim_batch.resolve_batch_config` fed a synthetic request, so the
     fleet config resolves exactly as for ``klt sim``/``klt netlist``, except
     that ``request.batch.image_profile`` is read against
-    :data:`PAR_IMAGE_PROFILES` (issue #9421): omitted means ``heavy``, and
-    ``sim``/``simlong`` or any other name is refused here, before any S3
-    write. ``no_fallback`` closes each error, as the calling backend phrases
-    it."""
+    :data:`PAR_IMAGE_PROFILES` before any S3 write. ``no_fallback`` closes
+    each error, as the calling backend phrases it."""
     synthetic: dict[str, Any] = {}
     if pdk_variant:
         synthetic["models"] = {"pdk": pdk_variant}

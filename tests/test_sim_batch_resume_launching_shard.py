@@ -21,7 +21,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_resume as sbr
+from klayout_tools import sim_batch_harvest as sbh
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _launches
 from test_sim_batch_resume_running_shard import (
@@ -39,7 +39,7 @@ _UNREADABLE = [UNREADABLE]
 _LAUNCHED = ["launched"] * 4
 #: One resume's reads of the shard when its harvest cannot read the status
 #: at all and the dispatch's own first poll then finds the job ``running``.
-_READ_BY_THE_POLL = [UNREADABLE] * sbr._STATUS_READ_ATTEMPTS + ["running"]
+_READ_BY_THE_POLL = [UNREADABLE] * sbh._STATUS_READ_ATTEMPTS + ["running"]
 
 
 def _entry(fleet, job):
@@ -137,7 +137,7 @@ def _assert_launch_survives_unreadable_resumes(fleet, job):
     fleet.scripts[job] = _UNREADABLE
     for _ in range(2):
         assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
-        assert fleet.reads[job] > sbr._STATUS_READ_ATTEMPTS  # polled after harvest
+        assert fleet.reads[job] > sbh._STATUS_READ_ATTEMPTS  # polled after harvest
         assert fleet.entry(job)["launched_at"] == observed["launched_at"]
         assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
 
@@ -193,7 +193,7 @@ def _launching_shard(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("options", "reads"),
     [
-        ({"resume": True}, [*_UNREADABLE * sbr._STATUS_READ_ATTEMPTS, "running"]),
+        ({"resume": True}, [*_UNREADABLE * sbh._STATUS_READ_ATTEMPTS, "running"]),
         ({"resume": True}, ["running", UNREADABLE]),
         ({"attach": True}, ["running"]),
     ],
