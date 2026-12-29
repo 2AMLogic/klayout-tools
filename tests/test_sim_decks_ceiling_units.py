@@ -15,6 +15,7 @@ which sits at its file-size ceiling. Same fake fleet as
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -241,6 +242,26 @@ def test_the_remedy_survives_a_ceiling_below_the_overhead(tmp_path, monkeypatch)
     )
     request["batch"]["job_timeout_s"] = 100
     assert _dry_run(tmp_path, request)["job_ceiling"]["exceeds_ceiling"] is False
+
+
+def test_the_displayed_maxima_are_accepted_when_copied_back(tmp_path, monkeypatch):
+    """Six significant digits would print both limits of a 3599.999s ceiling
+    rounded up, to values that are refused again."""
+    _fleet(monkeypatch)
+    batch = {"job_ceiling_check": "split", "max_job_seconds": 3599.999}
+
+    with pytest.raises(SimError) as err:
+        _dry_run(tmp_path, _timed(tmp_path, [3600], **batch))
+
+    message = str(err.value)
+    stated = re.search(r"batch\.job_timeout_s \(at most ([\d.]+)s", message)
+    summed = re.search(r"decks\[\]\.timeout_s to at most ([\d.]+)s", message)
+    assert stated and summed
+    for request in (
+        _timed(tmp_path, [3600], job_timeout_s=float(stated[1]), **batch),
+        _timed(tmp_path, [float(summed[1])], **batch),
+    ):
+        assert _dry_run(tmp_path, request)["job_ceiling"]["exceeds_ceiling"] is False
 
 
 # --------------------------------------------------------------------------- #
