@@ -55,17 +55,29 @@ seeds stay identical: on ngspice 47, seeded sky130 `tt_mm` samples moved by 1
 to 3 % with and without it. See "Seed contract" in
 [`sim.md`](sim.md#monte-carlo-sampling). So pairing also reads each report's
 `environment.ngspice_init` (its `observed` block on a batch report) and
-compares the effective init lines once klt's own `set num_threads=N` pin is
-dropped: that pin follows the host's load, not the request.
+compares the physical lines of the init file ngspice read (an entry holding a
+newline is two lines; blank lines are left out).
+
+klt writes its own `set num_threads=N` pin as the first line, following the
+host's load rather than the request. That leading line is set aside only when
+nothing after it could read the value: every later command is `set`, `unset`,
+`option(s)`, `optran`, `osdi` or `pre_osdi`, with no `$` or backquote
+substitution. With an `if $num_threads ...` or any other command, the pin can
+change which settings apply, so it is compared like any line. Every later
+`set num_threads=N` is the request's own assignment and is always compared.
 
 - Settings **known to differ** are an **error** (exit `1`, `error.code:
   "init_settings_differ"`) naming the difference: a difference in
-  `ngbehavior` is reported as different draws, any other differing line (or
+  `ngbehavior` is reported as different draws when both values can be read
+  from direct `set`/`unset` commands (the first assignment on one `set`
+  command wins; case is ignored). Any other differing line, an init that
+  branches or substitutes (or
   two different home init files, compared by `sha256` because their contents
-  are not recorded) as settings whose draws are not known to agree.
+  are not recorded) is reported as settings whose draws are not known to agree.
 - Nothing is **confirmed** when a report records no usable settings (an older
   report without the block, `source: "runner"` without `observed`, a `null`
-  block) or when one report records lines and the other only a digest. The
+  block, a digest that is not `sha256:` plus 64 lowercase hex digits) or when
+  one report records lines and the other only a digest. The
   values are still compared, `init_settings.status` reads `unknown`, and the
   verdict and exit code are those of the values.
 - Settings that agree read `match`, and the verdict and exit code are what
@@ -137,7 +149,7 @@ The [shared envelope](../json-contract.md): the payload on stdout for exits
 | `compared_count` | integer | sample values compared, over all selected measurements |
 | `difference_count` | integer | compared values above tolerance |
 | `not_compared_count` | integer | selected pairs that could not be compared |
-| `init_settings` | object | `{status, a, b}`: whether both reports drew under the same ngspice init settings (see "Ngspice init settings"). `status` is `match` (both record their settings and they agree once klt's `set num_threads=N` pin is dropped; two recorded digests match when equal) or `unknown` (a report records nothing usable, or one records lines and the other only a digest). `a` and `b` say what each records: `lines`, `none` (no init file), `digest` or `unrecorded`. Settings known to differ are an error, so `status` is never `differ` |
+| `init_settings` | object | `{status, a, b}`: whether both reports drew under the same ngspice init settings (see "Ngspice init settings"). `status` is `match` (both record their settings and they agree, an unread leading `set num_threads=N` pin aside; two recorded digests match when equal) or `unknown` (a report records nothing usable, or one records lines and the other only a digest). `a` and `b` say what each records: `lines`, `none` (no init file), `digest` or `unrecorded`. Settings known to differ are an error, so `status` is never `differ` |
 | `measurements` | array | per measurement: `name`, `status`, `tolerance`, `compared_count`, `difference_count`, `not_compared_count`, `max_abs_difference` (`null` when nothing was compared) |
 | `differences` | array | one per value above tolerance: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b`, `abs_difference` (`null` if it overflows), `tolerance` |
 | `not_compared` | array | one per pair not compared: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b` (`null` when there is none), `reason` |

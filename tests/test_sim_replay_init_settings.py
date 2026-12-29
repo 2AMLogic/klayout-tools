@@ -249,6 +249,11 @@ def test_unrecorded_settings_are_unknown_and_never_a_match(
         _block("request", ["set ngbehavior=hsa", 3]),
         _block("thread_pin", "set num_threads=1"),
         _block("home"),
+        _block("home", sha=""),
+        _block("home", sha="sha256:"),
+        _block("home", sha="sha256:" + "A" * 64),
+        _block("home", sha="sha256:" + "0" * 63),
+        _block("home", sha="0" * 64),
         _block("runner"),
         _block("spiceinit"),
         "set ngbehavior=hsa",
@@ -273,28 +278,173 @@ def test_a_report_without_an_environment_records_nothing():
         (["set ngbehavior=hsa"], "hsa"),
         (['set ngbehavior = "hsa"'], "hsa"),
         (["set num_threads=1 ngbehavior=hsa numdgt=12"], "hsa"),
-        (["set ngbehavior=hsa", "unset ngbehavior"], None),
+        (["set ngbehavior=hsa", "unset ngbehavior"], ""),
         (["unset ngbehavior", "set ngbehavior = 'a h'"], "a h"),
         (["set ngbehavior=hsa", "set ngbehavior=hs"], "hs"),
-        (["set NGBEHAVIOR=hsa"], None),
-        (["* set ngbehavior=hsa"], None),
-        ([], None),
+        # ngspice 47 reads names and values without regard to case.
+        (["SET NGBEHAVIOR=HSA"], "hsa"),
+        # The first assignment on one ``set`` command wins.
+        (["set ngbehavior=hsa ngbehavior=ps"], "hsa"),
+        (["set noaskquit ; set ngbehavior=hsa"], "hsa"),
+        (["set noaskquit\nset ngbehavior=hsa"], "hsa"),
+        (["* set ngbehavior=hsa"], ""),
+        ([], ""),
+        # Not established: the lines branch or substitute.
+        (["if 0", "set ngbehavior=hsa", "end"], None),
+        (["set ngbehavior=$mode"], None),
+        (["source other.sp"], None),
     ],
 )
-def test_ngbehavior_is_the_last_assignment_among_the_lines(lines, expected):
+def test_ngbehavior_is_read_the_way_ngspice_sets_it(lines, expected):
     block = _block("request", lines, "sha256:" + "0" * 64)
 
     assert settings({"environment": {"ngspice_init": block}}).ngbehavior == expected
 
 
-def test_klts_thread_pin_is_not_part_of_the_settings():
-    block = _block(
-        "request", ["set num_threads=1", " set num_threads = 2 ", "set ngbehavior=hsa"]
+@pytest.mark.parametrize(
+    ("lines", "unpinned"),
+    [
+        (["set num_threads=1", "set noaskquit"], ("set noaskquit",)),
+        # Only the leading line can be klt's: a later assignment is kept.
+        (["set num_threads=1", "set num_threads=2"], ("set num_threads=2",)),
+        (["set noaskquit", "set num_threads=2"], None),
+        # Not klt's spelling.
+        ([" set num_threads = 2 "], None),
+        # Something after it may read the count.
+        (["set num_threads=1", "if $num_threads = 2", "end"], None),
+        (["set num_threads=1", "set n=$num_threads"], None),
+        (["set num_threads=1", "source other.sp"], None),
+    ],
+)
+def test_only_an_unread_leading_pin_is_set_aside(lines, unpinned):
+    read = settings({"environment": {"ngspice_init": _block("request", lines)}})
+
+    assert read.identity == tuple(lines)
+    assert read.unpinned == (tuple(lines) if unpinned is None else unpinned)
+
+
+def _conditional(pin: int, *assignments: str) -> dict:
+    """An init that selects ``hsa`` only when the thread count reads 2."""
+    lines = [
+        f"set num_threads={pin}",
+        *assignments,
+        "if $num_threads = 2",
+        "set ngbehavior=hsa",
+        "end",
+    ]
+    return _block("request", lines, "sha256:" + str(pin) * 64)
+
+
+@pytest.mark.parametrize(
+    ("block_a", "block_b"),
+    [
+        # The request's own assignment, behind klt's pin, picks the mode.
+        (
+            _conditional(1, "set num_threads=1"),
+            _conditional(1, "set num_threads=2"),
+        ),
+        # So does the pin itself when nothing overrides it.
+        (_conditional(1), _conditional(2)),
+        # An explicit assignment is part of the request even when unread.
+        (
+            _block("request", ["set num_threads=1", "set num_threads=2"]),
+            _block("request", ["set num_threads=1", "set num_threads=4"]),
+        ),
+    ],
+)
+def test_a_thread_count_the_request_sets_or_reads_is_compared(
+    tmp_path, capsys, block_a, block_b
+):
+    code, out, err = run_cli(
+        tmp_path,
+        capsys,
+        with_init(two_samples(), block_a),
+        with_init(two_samples(), block_b),
+        "--tolerance",
+        "0.00001",
     )
 
-    assert settings({"environment": {"ngspice_init": block}}).identity == (
-        "set ngbehavior=hsa",
+    assert (code, out) == (1, "")
+    error = json.loads(err)["error"]
+    assert error["code"] == INIT_SETTINGS_DIFFER
+    assert "set num_threads=" in error["message"]
+    assert "is not known" in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("lines_a", "lines_b"),
+    [
+        # One entry holding two lines writes the file two entries write.
+        (
+            ["set noaskquit\nset ngbehavior=hsa"],
+            ["set noaskquit", "set ngbehavior=hsa"],
+        ),
+        (["set ngbehavior=hsa\n"], ["set ngbehavior=hsa"]),
+        (
+            ["set num_threads=1\nset ngbehavior=hsa"],
+            ["set num_threads=8", "set ngbehavior=hsa"],
+        ),
+        # The request's own count, on a pinned host and on an unpinned one.
+        (
+            ["set num_threads=1", "set num_threads=2", "set noaskquit"],
+            ["set num_threads=2", "set noaskquit"],
+        ),
+    ],
+)
+def test_inits_ngspice_reads_alike_match(tmp_path, capsys, lines_a, lines_b):
+    code, out, err = run_cli(
+        tmp_path,
+        capsys,
+        with_init(two_samples(), _block("request", lines_a)),
+        with_init(two_samples(), _block("request", lines_b)),
+        "--tolerance",
+        "0",
     )
+
+    assert (code, err) == (0, "")
+    assert json.loads(out)["init_settings"]["status"] == "match"
+
+
+@pytest.mark.parametrize("sha", ["", "sha256:", "not a digest"])
+def test_a_malformed_digest_confirms_nothing(tmp_path, capsys, sha):
+    block = _block("home", sha=sha)
+
+    code, out, err = run_cli(
+        tmp_path,
+        capsys,
+        with_init(two_samples(), block),
+        with_init(two_samples(), block),
+        "--tolerance",
+        "0",
+    )
+
+    assert (code, err) == (0, "")
+    assert json.loads(out)["init_settings"] == {
+        "status": "unknown",
+        "a": UNRECORDED,
+        "b": UNRECORDED,
+    }
+
+
+@pytest.mark.parametrize(
+    "lines_a",
+    [
+        # ngspice takes ``hsa`` here, the same mode as report B.
+        ["set ngbehavior=hsa ngbehavior=ps"],
+        # Which mode this leaves depends on a variable.
+        ["if $x = 1", "set ngbehavior=ps", "end"],
+    ],
+)
+def test_different_draws_are_claimed_only_for_an_established_mode(tmp_path, lines_a):
+    error = refusal(
+        tmp_path,
+        with_init(two_samples(), _block("request", lines_a)),
+        with_init(two_samples(), _block("request", ["set ngbehavior=hsa"])),
+    )
+
+    assert error.code == INIT_SETTINGS_DIFFER
+    assert "different draws" not in str(error)
+    assert "is not known" in str(error)
 
 
 # --------------------------------------------------------------------------- #

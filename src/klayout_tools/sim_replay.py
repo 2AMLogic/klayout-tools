@@ -272,7 +272,7 @@ def _check_init_settings(a: _Report, b: _Report) -> dict[str, str]:
     x, y = a.init.identity, b.init.identity
     if x is None or y is None or type(x) is not type(y):
         return {"status": INIT_UNKNOWN, **reports}
-    if x == y:
+    if sim_replay_init.agree(a.init, b.init):
         return {"status": INIT_MATCH, **reports}
     raise SimReplayError(
         sim_replay_init.difference(a.init, b.init), code=INIT_SETTINGS_DIFFER

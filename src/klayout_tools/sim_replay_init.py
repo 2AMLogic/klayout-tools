@@ -10,11 +10,14 @@ samples by seed only when both reports drew under the same settings.
 
 :func:`settings` reads a report's ``environment.ngspice_init`` -- the
 ``observed`` worker block of a corner-mode ``batch`` report when it has one
--- as one of four kinds. A ``set num_threads=N`` line is dropped first: klt's
-own pin (:func:`~klayout_tools.sim_spiceinit.with_thread_pin`) follows the
-host's load, not the request, and the thread count does not change draws. A
-report that records only a digest (``source: "home"``) or nothing usable is
-never presented as confirmed equal.
+-- as one of four kinds, comparing the physical lines of the file ngspice
+read. A leading ``set num_threads=N`` line may be klt's own pin
+(:func:`~klayout_tools.sim_spiceinit.with_thread_pin`), which follows the
+host's load, not the request, and the thread count does not change draws. It
+is set aside only when nothing after it could read the value: an init that
+branches on ``$num_threads`` can select a different compatibility mode. Every
+other assignment is compared. A report that records only a digest (``source:
+"home"``) or nothing usable is never presented as confirmed equal.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
+
+from .sim_staging_worker_libs import init_commands, init_ngbehavior
 
 #: What a report records about its effective init settings.
 LINES = "lines"
@@ -34,10 +39,16 @@ UNRECORDED = "unrecorded"
 #: compared verbatim: a difference refuses the replay as draws unknown.
 NGBEHAVIOR = "ngbehavior"
 
-_PIN = re.compile(r"^\s*set\s+num_threads\s*=\s*\d+\s*$")
-_SET = re.compile(r"^\s*set\s")
-_ASSIGNMENT = re.compile(r"(?<![\w.])([\w.]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|(\S*))")
-_UNSET = re.compile(r"^\s*unset\s+(.+?)\s*$")
+#: klt's pin, exactly as ``with_thread_pin`` spells it.
+_PIN = re.compile(r"set num_threads=\d+")
+#: Commands that only set or load something. Without ``$`` or a backquote
+#: none of them reads a variable; any other command might.
+_DIRECT_VERBS = frozenset(
+    {"set", "unset", "option", "options", "optran", "osdi", "pre_osdi"}
+)
+_SUBSTITUTION = re.compile(r"[$`]")
+#: The digest ``sim_spiceinit`` records.
+_DIGEST_FORMAT = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -45,33 +56,55 @@ class InitSettings:
     """One report's effective init settings.
 
     ``kind`` is one of the four above. ``identity`` is what two settings are
-    compared on: the lines without klt's pin (``LINES``; empty for ``NONE``),
-    the file's ``sha256:<hex>`` (``DIGEST``), or ``None`` when nothing is
-    recorded. ``ngbehavior`` is the variable's last assignment in those lines,
-    ``None`` when unset or unreadable.
+    compared on: the physical lines (``LINES``; empty for ``NONE``), the
+    file's ``sha256:<hex>`` (``DIGEST``), or ``None`` when nothing is
+    recorded. ``unpinned`` is ``identity`` without a leading line that may be
+    klt's pin and that nothing can read. ``ngbehavior`` is the variable as
+    those lines leave it (``""`` unset), ``None`` when that is not
+    established: unreadable, or the lines branch or substitute.
     """
 
     kind: str
     identity: tuple[str, ...] | str | None
+    unpinned: tuple[str, ...] | str | None
     ngbehavior: str | None
 
 
-_UNRECORDED_SETTINGS = InitSettings(UNRECORDED, None, None)
+_UNRECORDED_SETTINGS = InitSettings(UNRECORDED, None, None, None)
 
 
-def _ngbehavior(lines: tuple[str, ...]) -> str | None:
-    """The last ``set``/``unset`` of the variable among ``lines``."""
-    value = None
-    for line in lines:
-        if (unset := _UNSET.match(line)) and NGBEHAVIOR in unset.group(1).split():
-            value = None
-            continue
-        if not _SET.match(line):
-            continue
-        for match in _ASSIGNMENT.finditer(line):
-            if match.group(1) == NGBEHAVIOR:
-                value = next(part for part in match.groups()[1:] if part is not None)
-    return value
+def _physical_lines(entries: list[str]) -> tuple[str, ...]:
+    """The lines ngspice reads from the file ``entries`` serialize to (an
+    entry may hold several), blank ones left out."""
+    return tuple(
+        line for entry in entries for line in entry.split("\n") if line.strip()
+    )
+
+
+def _is_direct(lines: tuple[str, ...]) -> bool:
+    """Whether ``lines`` only set things: nothing branches or reads a variable."""
+    if any(
+        _SUBSTITUTION.search(line)
+        for line in lines
+        if not line.lstrip().startswith("*")
+    ):
+        return False
+    return all(
+        command.split()[0].lower() in _DIRECT_VERBS
+        for command in init_commands(lines)
+        if command.strip()
+    )
+
+
+def _lines_settings(lines: tuple[str, ...]) -> InitSettings:
+    unpinned = lines
+    if lines and _PIN.fullmatch(lines[0]) and _is_direct(lines[1:]):
+        unpinned = lines[1:]
+    mode = None
+    if _is_direct(unpinned):
+        # ngspice reads names and values without regard to case.
+        mode = init_ngbehavior(unpinned).strip("\"'").lower()
+    return InitSettings(LINES, lines, unpinned, mode)
 
 
 def settings(doc: Mapping[str, Any]) -> InitSettings:
@@ -88,18 +121,31 @@ def settings(doc: Mapping[str, Any]) -> InitSettings:
         lines = block.get("lines")
         if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
             return _UNRECORDED_SETTINGS
-        kept = tuple(line for line in lines if not _PIN.match(line))
-        return InitSettings(LINES, kept, _ngbehavior(kept))
+        return _lines_settings(_physical_lines(lines))
     if source == "none":
-        return InitSettings(NONE, (), None)
-    if source == "home" and isinstance(block.get("sha256"), str):
-        return InitSettings(DIGEST, block["sha256"], None)
+        return InitSettings(NONE, (), (), "")
+    digest = block.get("sha256")
+    if (
+        source == "home"
+        and isinstance(digest, str)
+        and _DIGEST_FORMAT.fullmatch(digest)
+    ):
+        return InitSettings(DIGEST, digest, digest, None)
     return _UNRECORDED_SETTINGS
+
+
+def agree(a: InitSettings, b: InitSettings) -> bool:
+    """Whether two recorded settings are the same, klt's pin aside.
+
+    A leading ``set num_threads=N`` is spelled alike whether klt or the
+    request wrote it, so each report is read both ways.
+    """
+    return bool({a.identity, a.unpinned} & {b.identity, b.unpinned})
 
 
 def _mode(init: InitSettings) -> str:
     value = init.ngbehavior
-    return f"{NGBEHAVIOR}={value}" if value is not None else f"no {NGBEHAVIOR}"
+    return f"{NGBEHAVIOR}={value}" if value else f"no {NGBEHAVIOR}"
 
 
 def _line(lines: tuple[str, ...], index: int) -> str:
@@ -110,8 +156,9 @@ def difference(a: InitSettings, b: InitSettings) -> str:
     """Why two settings known to differ refuse the comparison.
 
     Only called for two ``LINES``/``NONE`` settings or two ``DIGEST`` ones
-    whose identities differ. Names the variable when it differs, since then
-    the draws differ too; otherwise the first differing line.
+    that do not :func:`agree`. Names the variable when both values are
+    established and differ, since then the draws differ too; otherwise the
+    first differing line.
     """
     if DIGEST in (a.kind, b.kind):
         return (
@@ -121,14 +168,15 @@ def difference(a: InitSettings, b: InitSettings) -> str:
             "under them is not known. Declare the needed lines in "
             "options.ngspice_init to make each request self-contained"
         )
-    if a.ngbehavior != b.ngbehavior:
+    modes = (a.ngbehavior, b.ngbehavior)
+    if None not in modes and a.ngbehavior != b.ngbehavior:
         return (
             f"different draws: report A's ngspice init sets {_mode(a)} and "
             f"report B's sets {_mode(b)}; the same seed draws different "
             "samples under different compatibility settings"
         )
-    lines_a = cast(tuple[str, ...], a.identity)
-    lines_b = cast(tuple[str, ...], b.identity)
+    lines_a = cast(tuple[str, ...], a.unpinned)
+    lines_b = cast(tuple[str, ...], b.unpinned)
     index = next(
         i
         for i in range(max(len(lines_a), len(lines_b)))

@@ -16257,7 +16257,8 @@ read `Id` of 3.994e-05 and 4.092e-05 A with no init file and 4.030e-05 and
 4.224e-05 A under `set ngbehavior=hsa`, while the nominal `tt` section agreed
 to printed precision — and the echoed seeds are identical either way. So
 samples from runs whose recorded init settings differ (klt's own
-`set num_threads=N` pin excepted) must not be paired by seed, whatever
+`set num_threads=N` pin excepted, when no later init command could read it)
+must not be paired by seed, whatever
 `environment.engine_version` says; `klt sim-replay` refuses such a pair with
 exit `1` ("Pairing" in [sim-replay.md](sim-replay.md#pairing)).
 Each sample derives two independent components — `process_seed`
