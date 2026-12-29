@@ -1106,16 +1106,19 @@ def _pull_unit_trees(
     job: remote_transport.JobDescription,
     transport: dict[str, Any],
     outdir: str,
+    report: dict[str, Any] | None = None,
 ) -> None:
     """Pull the remote job's unit trees into a fresh temp directory and
     install them via :func:`_install_unit_trees`. Every unit directory in
     ``outdir`` is cleared *before* the pull, so a pull that fails (and
-    raises ``RemoteTransportError``) leaves no stale tree behind either."""
+    raises ``RemoteTransportError``) leaves no stale tree behind either.
+    A worker ``report`` is completed from that same directory (#11902)."""
     _install_unit_trees(units, outdir=outdir, source_root=None)
     with tempfile.TemporaryDirectory(prefix="klt-sim-decks-pull-") as pulled:
         remote_transport.pull_artifacts(
             **transport, local_artifacts_dir=pulled, job=job
         )
+        sim_decks_record.fill_missing_row_hashes(report, units, collected_root=pulled)
         _install_unit_trees(units, outdir=outdir, source_root=pulled)
 
 
@@ -1219,7 +1222,9 @@ def _run_decks_remote(
                         "deck-list report -- is the runner image's klt new "
                         "enough to know deck-list requests?"
                     )
-                _pull_unit_trees(units, job=job, transport=transport, outdir=outdir)
+                _pull_unit_trees(
+                    units, job=job, transport=transport, outdir=outdir, report=report
+                )
                 remote_transport.cleanup_job(**transport)
     except (RemoteLaunchError, remote_transport.RemoteTransportError) as exc:
         raise SimError(f"remote backend failed: {exc}") from exc
@@ -1495,11 +1500,6 @@ def _run_decks_offhost(
             capacity_wait_flag=capacity_wait_flag,
             resume=resume,
         )
-    # An older worker can return a complete report with paths alone.
-    for result in report.get("units", []):
-        if "output_sha256" not in result:
-            names = [*result.get("outputs", ()), *result.get("missing_outputs", ())]
-            result.update(sim_decks_record.content_hashes(names))
     if resume:
         from . import sim_decks_resume
 
