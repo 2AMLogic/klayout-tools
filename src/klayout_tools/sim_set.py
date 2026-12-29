@@ -42,6 +42,7 @@ from typing import Any
 from . import _warn
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
+from .sim_batch_errored_retry import refuse_set_member
 from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_set_dry_run import dry_run_report
@@ -267,6 +268,7 @@ def _preflight_set(
     attaches: list[dict[str, Any]],
     *,
     dry_run: bool,
+    dirs: list[str],
 ) -> dict[int, dict[str, Any]]:
     """Collect built-in dry-run plans in order and report all preflight failures."""
     plans: dict[int, dict[str, Any]] = {}
@@ -281,6 +283,7 @@ def _preflight_set(
                 options["plan_out"] = plans[i]
         try:
             preflight(path, **options)
+            refuse_set_member(path, {**attach, **run_kwargs}, dirs[i])
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
@@ -413,7 +416,7 @@ def run_sim_set(
     plans = {}
     if preflight is not None:
         plans = _preflight_set(
-            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run
+            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run, dirs=dirs
         )
 
     if dry_run:

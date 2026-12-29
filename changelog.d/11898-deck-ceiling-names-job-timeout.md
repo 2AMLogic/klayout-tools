@@ -1,0 +1,1 @@
+- **`klt sim` deck lists: the over-ceiling message names `batch.job_timeout_s`** (#11898). The `batch_job_ceiling_exceeded` refusal and the warning for a deck list whose serial bound exceeds the fleet's whole-job ceiling now also name `batch.job_timeout_s`, at most that ceiling, as a way to state the real whole-job bound. Bounds, verdicts and error codes are unchanged.

@@ -1114,7 +1114,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `elapsed_s` | number | Elapsed seconds for the proof stages and the opaque-instance check (#10887). With `opaque_cut`, this includes the wall-clock time of the entire planning pass, which covers both Yosys and Python validation. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
-| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
+| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run, except that an `opaque_cut` whose direct macro wiring passes through a Liberty buffer cell adds `opaque_cut_liberty_buffer_assumed_wire` (severity `warning`, issue #11734) after any other entry -- see "What a macro output may be". |
 | `coverage` | object | **Issue #11252.** What the verdict compared — the compared top-level output bits, and for `"yosys-sequential"` the `$equiv` cells and registers of stage 1's final refinement pass. Always present, both engines; a value the run did not establish is `null`, never `0`. See "Coverage" below. Evidence, not bookkeeping: `--check --rerun` diffs it. |
 | `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. When the opaque-instance check stops the run, `script_path` and `log_path` name the check's script and log and `netlist_path` is `null`. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. A cut also retains the validated, content-addressed RTLIL designs. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. |
@@ -1672,9 +1672,19 @@ reproduce *from this request*".
     directory needed quoting and the proof had no opaque cut. A missing
     digest reports `drifted`. After the file and request-value checks pass,
     `--check` recomputes a recorded digest by asking Yosys to elaborate the
-    current request in a temporary directory. A different digest or a
-    failed elaboration reports `drifted`. Use the original source paths
-    and Yosys build to verify elaborated evidence.
+    current request in a temporary directory. A different digest reports
+    `drifted`. Use the original source paths and Yosys build to verify
+    elaborated evidence.
+  - **A digest that cannot be recomputed is `unverifiable`, not drift**
+    (#12009): nothing was compared. That covers a missing `yosys`, a Yosys
+    error, a timeout of the elaboration or of the opaque-instance check, a
+    report with no positive `timeout_s`, a temporary directory that cannot be
+    written, and inputs or their directories changing while they are read.
+    `status` is `"unverifiable"` (exit `4`), and the
+    `provenance.input.elaboration_hash` entry of `checks[]` carries `status:
+    "unverifiable"`, `actual: null` and a `reason` string. A source edit that
+    stops Yosys from elaborating reports this too: the entry is not a claim
+    that the inputs are unchanged.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -1717,8 +1727,10 @@ reproduce *from this request*".
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,
   `3` = `status: "drifted"` (naming which hash moved or which fields
-  changed), `1` = the report could not be verified at all (missing,
-  unparseable, unresolvable request). A recorded hash of `null` is never
+  changed), `4` = `status: "unverifiable"` (cheap mode could not recompute
+  the elaboration digest; see above), `1` = the report could not be verified
+  at all (missing, unparseable, unresolvable request). A gate must treat `4`
+  as not verified. A recorded hash of `null` is never
   a pass — a report predating `content_hash` renders `"drifted"`, never a
   false `"match"`; one predating `aux_content_hash` is the `skipped` case
   above.
@@ -1854,12 +1866,17 @@ instance on either side outside a validated `opaque_cut` ends the run
   An observed input change or repeated directory instability ends the run
   with exit `1` (`changed during the opaque-instance check`); if its timeout
   budget expires first, the check reports `inconclusive`.
-- **What counts as a moved directory** (issue #11866). Creating or removing
-  any entry changes a directory's change time. On Linux that alone does not
-  repeat a read: a directory counts as moved when its device or inode differs,
-  or when both its own change time and its parent's changed, as a rename away
-  and back leaves them. Unrelated entries created beside or above the inputs
-  are therefore ignored, unless two adjacent levels change during one read.
+- **What counts as a moved directory** (issues #11866, #12009). Creating or
+  removing any entry changes a directory's change time. On Linux that alone
+  does not repeat a read, and neither do unrelated entries created at several
+  levels beside or above the inputs. A directory counts as moved when its
+  device or inode differs, or when inotify reports that it was renamed.
+  Change times alone cannot tell the last case from two busy levels: a rename
+  away and back changes the directory's and its parent's, as do entries
+  created in both. So where a directory cannot be watched, the read is
+  repeated whenever both changed. That is the case on network and FUSE file
+  systems, whose moves by another machine inotify does not report, when the
+  directory is not readable, and when no inotify instance or watch is left.
   This relies on the file system updating a renamed directory's change time,
   as ext4, XFS, Btrfs and tmpfs do. On other platforms any directory change
   counts. The same rule covers opaque-cut planning. The private input copy does
@@ -2075,7 +2092,28 @@ macro output, through logic and registers, and refuses the cut if it reaches:
   anywhere cannot certify direct macro wiring (a macro's own feedback or
   macro to macro), so a cut with such wiring on that side is refused. A
   Liberty buffer cell is not such a primitive: it is read by its two-state
-  `function` and treated as a wire.
+  `function` and treated as a wire, which the report discloses (below).
+
+**A Liberty buffer on direct macro wiring** (issue #11734). A cell from
+`liberty` or `liberty_fallback` whose `function` passes its input through
+(`"A"`, `"(A)"`) may sit on a macro's own feedback or on a macro-to-macro
+wire, alone or in series. The wiring is accepted and the verdict is what the
+same `assign` would give, because post-layout netlists carry such buffers. It
+rests on an assumption the proof cannot check: a physical buffer does not pass
+a released (`z`) macro output through as `z`. So `diagnostics` carries one
+warning-severity `opaque_cut_liberty_buffer_assumed_wire` entry per side for
+each instance input port wired that way, naming the side, the instance, the
+port and the affected bits:
+
+```json
+{"severity": "warning", "code": "opaque_cut_liberty_buffer_assumed_wire",
+ "message": "request.opaque_cut 'u_sram': on gate, the direct macro wiring to input 'D' bits 0, 1 passes through a Liberty buffer cell, which the cut assumed to be a plain wire. Its two-state 'function' does not say what the physical cell does with a released ('z') macro output, so the verdict does not cover that"}
+```
+
+The entry is present whatever the `status`, on fresh and `--resume` runs
+alike, and `--format text` prints it with the other diagnostics. A plain
+`assign` adds none, and neither does a Liberty buffer anywhere else: on logic
+or a design input feeding a macro input, or on the way to a design output.
 
 On paths to the design outputs, logic and arithmetic operators, `==`, `!=`,
 `?:`, and variable reads are accepted. The proof compares defined binary

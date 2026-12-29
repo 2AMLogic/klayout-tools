@@ -16,7 +16,7 @@ launched again; that contract lives in test_sim_batch_launch_unknown_resume.py.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -46,7 +46,7 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 LONG_AGO = "2020-01-01T00:00:00+00:00"
 STAMP = "unstarted_waited_at"
 #: A frozen clock for the rule's age, so a window left is exact.
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 #: The launch of a shard whose window is still open began this long ago.
 BEGAN_S = 100.0
 

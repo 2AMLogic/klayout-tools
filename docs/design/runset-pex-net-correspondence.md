@@ -82,6 +82,16 @@ the circuit to omit whole islands. Containment of at least 99 % of the
 runset area identifies *candidate* metal roles. A match requires exactly one
 candidate, equal island geometry, and no equally good non-metal source.
 This distinguishes a via inside a pad from the metal that surrounds it.
+
+An exact copy of a metal on another layer/datatype is such an equally good
+source (issue #11907). Nothing in the database says which of the two an
+anonymous layer came from, and neither an unnamed source mask nor its absence
+as a named database layer is evidence, because derived layers lose that
+identity. The nets stay withheld, and the report names every fitting pair
+(`coincident_layers`). The one way to set a copy aside is the user's explicit
+`correspondence_ignore_layers` declaration in the parasitics file. It is
+refused for a pair the deck reads or the database itself connects (shapes or
+text labels), and it is echoed in the report.
 The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact

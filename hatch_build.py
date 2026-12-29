@@ -125,9 +125,8 @@ _GIT_TIMEOUT_S = 15
 #: Matches a ``uv.lock`` ``[[package]]`` entry for ``klayout`` -- ``uv.lock``
 #: always emits ``name = "..."`` immediately followed by ``version = "..."``
 #: (verified against this repo's own lockfile), so a small anchored regex is
-#: enough without adding a TOML-parsing dependency (``tomllib`` is stdlib
-#: only from Python 3.11, and this build hook must work under the 3.10 floor
-#: `pyproject.toml` declares).
+#: enough: a malformed or half-written lockfile reads as ``None``, never a
+#: parse error.
 _UV_LOCK_KLAYOUT_RE = re.compile(
     r'\[\[package\]\]\s*\nname = "klayout"\s*\nversion = "([^"]+)"'
 )

@@ -2099,7 +2099,7 @@ _WRITE_DB_RE = re.compile(rf"^write_db {_TCL_PATH_WORD}$")
 _WRITE_DEF_RE = re.compile(rf"^write_def {_TCL_PATH_WORD}$")
 # write_verilog can append a -remove_cells list after its path.
 _WRITE_VERILOG_RE = re.compile(rf"^write_verilog {_TCL_PATH_WORD}(?: |$)")
-_OUTPUT_DRC_RE = re.compile(r"^detailed_route -output_drc (\S+) -output_maze")
+_OUTPUT_DRC_RE = re.compile(rf"^detailed_route -output_drc {_TCL_PATH_WORD} ")
 
 
 def _script_lines(script_path: str) -> list[str]:
@@ -2109,7 +2109,7 @@ def _script_lines(script_path: str) -> list[str]:
 
 def _decode_tcl_path(word: str) -> str:
     """Apply the backslash substitutions used by tcl_literal in one pass."""
-    controls = {"n": "\n", "r": "\r", "t": "\t"}
+    controls = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
     return re.sub(r"\\(.)", lambda m: controls.get(m[1], m[1]), word)
 
 
@@ -2141,7 +2141,7 @@ def _script_output_drc_path(script_path: str) -> str | None:
     for line in reversed(_script_lines(script_path)):
         match = _OUTPUT_DRC_RE.match(line)
         if match:
-            return match.group(1)
+            return _decode_tcl_path(match[1])
     return None
 
 
