@@ -3851,11 +3851,18 @@ that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `netlist_sha256` (present only when a netlist digest is recorded),
 `netlist_closure` (present only when the include closure was keyed, see
 [Netlist digest scope](#environmentnetlist_closure_scope-issue-8400) below),
-`unit_count`, `units_sha256` and `state`. `unit_count` is the number of
+`unit_count`, `units_sha256`, `corner_ids` and `state`. `unit_count` is the number of
 dispatched units ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350));
 `units_sha256` is the ordered digest over the dispatched units' corner ids,
 present only when every dispatched point carries one
-([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)). `state` is
+([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)).
+`corner_ids` lists the dispatched units' corner ids in dispatch order and is
+present exactly when `units_sha256` is; `--resume --retry-errored` reads it to
+recover that job's exact group of units
+([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)). A receipt
+without it is matched by `unit_count` and `units_sha256` against the
+outstanding units, those plus the checkpointed limit-stopped ones, or the whole
+grid. `state` is
 `launching` from before the `launch` command until its outcome is known, then
 `null` until the job reaches a terminal state, so a receipt
 that still has `state: null` means the client died (or timed out polling) while
