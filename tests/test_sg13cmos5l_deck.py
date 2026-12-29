@@ -1232,20 +1232,15 @@ def test_sg13cmos5l_recognises_the_three_poly_resistor_flavours():
         "rppd",
         "rhigh",
     }
-    # The generic `"resistor"` device class is now live on this deck (it was
-    # absent while `resistors` was empty), preceded by the two MoM capacitor
-    # classes issue #1466 added (`mom_capacitors` entries take the same
-    # "device-class role" position `capacitors` entries would -- see
-    # `ExtractionDeck.device_classes`). No diode/bipolar class joins them, so
-    # this starter's remaining device-recognition gaps stay visible here,
-    # except the two spiral inductors of cmos5l's own LVS rule (#10072; see
-    # `sg13cmos5l_inductor.py`). `capacitors` stays empty: cmos5l's only
-    # capacitor family is the MoM one (#1463), whose shape fits no `CapacitorDevice`.
+    # The deck has MoM and text-labelled MOS capacitors, the resistor role
+    # and two spiral inductor classes.
     assert EXTRACTION_DECK.device_classes == (
         "nfet",
         "pfet",
         "cap_cmomi",
         "cap_cmomf",
+        "sg13_moscap_n",
+        "sg13_moscap_p",
         "resistor",
         *("inductor", "inductor3"),
     )
@@ -1673,7 +1668,7 @@ def test_sg13cmos5l_mom_capacitor_card_drops_params_keyword_and_suffixes_geometr
 _MOM_CAPACITOR_UNMEASURED_SUBCKT_PARAMS = ("feed", "subblock", "mm_ok")
 
 #: The parameters a written `cap_cmomi`/`cap_cmomf` card DOES carry, in the
-#: order the writer emits them (`_unbound_mom_capacitor_card` in
+#: order the writer emits them (`_geometry_capacitor_card_line` in
 #: `pdk_spice_cards.py`): the two #2355 geometry parameters followed by issue
 #: #2435's measured finger-stack metal range.
 _MOM_CAPACITOR_WRITTEN_CARD_PARAMS = ["W", "L", "MMIN", "MMAX"]

@@ -393,6 +393,8 @@ def _print_devices_text(report: dict) -> None:
             print(f"  marker: {_expression_text(entry['marker_expression'])}")
         else:
             print(f"  marker: {_layer_text(entry['marker'])}")
+        if "marker_text" in entry:
+            print(f"  marker text: {entry['marker_text']} (case-insensitive)")
         for terminal in entry["terminals"]:
             print(f"  terminal {terminal['name']}:")
             print(f"    layer: {_layer_text(terminal['layer'])}")

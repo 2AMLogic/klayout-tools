@@ -338,6 +338,12 @@ def _parse_module_chunk(
     return GateLevelModule(name, ports, port_directions, instances, aliases, net_widths)
 
 
+def raw_module_wiring(chunk: str) -> GateLevelModule:
+    """One comment-stripped ``module`` chunk (no ``endmodule``) with its net
+    names as written: no SPICE-style flattening, so no name clash to raise."""
+    return _parse_module_chunk(chunk)
+
+
 def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     """The module list of :func:`_parse_with_names` (issue #4810)."""
     return _parse_with_names(text)[0]

@@ -350,12 +350,12 @@ def _intermodpath_line(path: Path, line: int) -> str:
 
 
 def test_cocotb_refusal_names_rejected_arcs_and_workaround(tmp_path, monkeypatch):
-    """End to end on the stubbed-runner tier (the real-Icarus twin is
-    `test_integration_real_icarus_sdf_bus_port_input_fanout_stays_
-    unresolvable`): the injected rejection of the non-survivor `a[0]
-    u1.in` entry is attributed through the run's own deferred SDF, and
-    the message names that arc and the buffer workaround -- never the
-    surviving `u_d.in` destination, which annotated and emitted nothing."""
+    """End to end on the stubbed-runner tier (the instance-less DUT gets past
+    the #11990 pre-build refusal, so the gate is reached): the injected
+    rejection of the non-survivor `a[0] u1.in` entry is attributed through the
+    run's own deferred SDF, and the message names that arc and the buffer
+    workaround -- never the surviving `u_d.in` destination, which annotated
+    and emitted nothing."""
     _write(tmp_path / "fan.v", _FAN_DUT_V)
     _write(tmp_path / "test_fan.py", _TESTBENCH)
     _write(tmp_path / "route.sdf", _FAN_SDF)

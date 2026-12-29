@@ -26,21 +26,28 @@ back by it, so the dependency stays one-directional.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
-from ._verilog_netlist_parse import flat_gate_level_wiring
+from ._verilog_netlist_parse import raw_module_wiring
+from ._verilog_text import split_verilog_modules
 from .functional_verification_base import FunctionalVerificationError
 from .functional_verification_sdf import (
-    _SDF_INTERCONNECT_HEAD_RE,
-    _VERILOG_MODULE_CHUNK_TEMPLATE,
     _drop_sdf_interconnect_entries,
     _read_sdf_text,
     _read_verilog_source_texts,
     _resolve_sdf_scope_module,
-    _sdf_interconnect_is_zero_delay,
+    _split_sdf_scope,
 )
 from .functional_verification_sdf_instance import _find_gate_level_module
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
 from .functional_verification_sdf_steps import _write_sdf_drop_step
+from .sdf_syntax import (
+    child_clauses,
+    delay_is_zero,
+    file_clauses,
+    mask_comments,
+    mask_syntax,
+)
 
 # --------------------------------------------------------------------------- #
 # Issue #6075: the one-modpath-per-bit-selected-net cap recorded for #1619
@@ -128,6 +135,23 @@ SDF_INTERNAL_BUS_NET_REASONS: dict[str, str] = {
 #: normalization).
 _SDF_BIT_SELECT_CONN_RE = re.compile(r"^(.+)\[(\d+)\]$")
 
+#: An ``INTERCONNECT`` head in any spelling Icarus reads: any keyword case,
+#: space after the paren. Match it against a comment-masked entry.
+_SDF_ARC_HEAD_RE = re.compile(
+    r"\(\s*INTERCONNECT\s+((?:\\.|[^\s()\\])+)\s+((?:\\.|[^\s()\\])+)",
+    re.IGNORECASE,
+)
+_SDF_CELL_CLAUSE_RE = re.compile(r"\(\s*CELL\b", re.IGNORECASE)
+_SDF_ROOT_INSTANCE_RE = re.compile(r"\(\s*INSTANCE\s*\)", re.IGNORECASE)
+_SDF_DELAY_CLAUSE_RE = re.compile(r"\(\s*DELAY\b", re.IGNORECASE)
+
+#: A ``module <name>`` header. Escaped identifiers and strings are consumed
+#: whole, so a ``module`` inside one is not read as a header.
+_VERILOG_HEADER_RE = re.compile(
+    r'\\\S+|"(?:\\.|[^"\\])*"|(?<![\w$`])module\s+(?P<name>\\\S+|[\w$]+)'
+)
+_VERILOG_CONDITIONAL_RE = re.compile(r"`(?:ifdef|ifndef|elsif|else|endif)\b")
+
 
 def _collect_sdf_internal_bus_net_pins(
     source_paths: list[str], hdl_toplevel: str
@@ -182,29 +206,72 @@ def _collect_sdf_internal_bus_net_pins(
     return pins
 
 
-def _collect_sdf_internal_vector_bit_pins(
-    source_paths: list[str], hdl_toplevel: str
-) -> dict[str, str]:
-    """``<instance>.<port>`` -> net, for the pins whose net (``assign``
-    aliases resolved) is one bit of an internal vector wider than one bit --
-    the nets across which Icarus 13.0 applies no ``INTERCONNECT`` delay
-    (issue #11977).
+def _conditional_depth_change(text: str) -> int:
+    return len(re.findall(r"`ifn?def\b", text)) - len(re.findall(r"`endif\b", text))
 
-    Unlike :func:`_collect_sdf_internal_bus_net_pins`, nets keep the raw
-    parser's escaping of literal brackets (a scalar named ``\\nb[2]`` is not
-    a bit of ``nb``). A pin written as a port bit is left out. Returns an
-    empty map, never raises, when the module is outside the gate-level
-    grammar: the post-run diagnostic gate still applies.
+
+def _unambiguous_module_definition(source_texts: list[str], name: str) -> str | None:
+    """The only definition of module ``name`` (the exact identifier) in
+    ``source_texts``, from its ``module`` keyword, comments stripped and
+    without ``endmodule``. ``None`` when there is none or more than one, or
+    when a preprocessor conditional surrounds or sits inside it: which text
+    is compiled is then not known here."""
+    found: list[str | None] = []
+    for text in source_texts:
+        depth = 0
+        for chunk in split_verilog_modules(text)[:-1]:
+            start = next(
+                (
+                    header.start()
+                    for header in _VERILOG_HEADER_RE.finditer(chunk)
+                    if header["name"] and header["name"].removeprefix("\\") == name
+                ),
+                None,
+            )
+            if start is not None:
+                depth_here = depth + _conditional_depth_change(chunk[:start])
+                body = chunk[start:]
+                conditional = depth_here or _VERILOG_CONDITIONAL_RE.search(body)
+                found.append(None if conditional else body)
+            depth += _conditional_depth_change(chunk)
+    return found[0] if len(found) == 1 else None
+
+
+def _sdf_refusal_module(
+    source_texts: list[str], hdl_toplevel: str, scope: str | None
+) -> tuple[str, str] | None:
+    """``(name, definition)`` of the module at ``scope`` under
+    ``hdl_toplevel``, or ``None`` when it, or any module on the way to it,
+    has no unambiguous definition. A refusal must not read a look-alike
+    module's wiring."""
+    name = hdl_toplevel
+    for part in _split_sdf_scope(scope) if scope else []:
+        parent = _unambiguous_module_definition(source_texts, name)
+        if parent is None:
+            return None
+        child = _resolve_sdf_scope_module([f"{parent}\nendmodule"], name, part)
+        if child is None:
+            return None
+        name = child
+    definition = _unambiguous_module_definition(source_texts, name)
+    return None if definition is None else (name, definition)
+
+
+def _collect_sdf_internal_vector_bit_pins(definition: str) -> dict[str, str]:
+    """``<instance>.<port>`` -> net, for the pins of the module ``definition``
+    whose net (``assign`` aliases resolved) is one bit of an internal vector
+    wider than one bit -- the nets across which Icarus 13.0 applies no
+    ``INTERCONNECT`` delay (issue #11977).
+
+    Unlike :func:`_collect_sdf_internal_bus_net_pins`, this reads the raw
+    wiring, never the flattened SPICE-style names: nets keep the escaping of
+    literal brackets, so a scalar named ``\\nb[2]`` is neither taken for a
+    bit of ``nb`` nor a name clash with one. A pin written as a port bit is
+    left out. Returns an empty map, never raises, when the module is outside
+    the gate-level grammar: the post-run diagnostic gate still applies.
     """
-    chunk_re = re.compile(
-        _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(hdl_toplevel)), re.DOTALL
-    )
-    texts = _read_verilog_source_texts(source_paths)
-    chunk = next(filter(None, map(chunk_re.search, texts)), None)
-    if chunk is None:
-        return {}
     try:
-        module, _ = flat_gate_level_wiring(chunk.group(0))
+        module = raw_module_wiring(definition)
     except Exception:
         return {}
     ports = set(module.ports)
@@ -226,12 +293,13 @@ def _collect_sdf_internal_vector_bit_pins(
 
 def _sdf_internal_bus_net_arc(
     entry_text: str, internal_bus_net_pins: dict[str, str], divider: str
-) -> tuple[str, str, str] | None:
-    """``(source, destination, net)`` when ``entry_text`` is an
+) -> tuple[str, str, str, bool] | None:
+    """``(source, destination, net, delayed)`` when ``entry_text`` is an
     ``INTERCONNECT`` entry whose endpoints are both single-level
     ``<instance><divider><pin>`` pairs that ``internal_bus_net_pins``
     resolves to the *same* net; ``None`` otherwise. The endpoints are the
-    SDF's own spelling.
+    SDF's own spelling; ``delayed`` is ``True`` when any delay member is
+    non-zero. Comments and keyword case do not matter.
 
     Split endpoints on unescaped occurrences of the SDF file's declared
     ``divider``, decode backslash escapes in each component (for example
@@ -242,7 +310,8 @@ def _sdf_internal_bus_net_arc(
     outside the map (or mapping to different nets) is not such an entry,
     whatever its delays.
     """
-    head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
+    entry = mask_comments(entry_text)
+    head = _SDF_ARC_HEAD_RE.match(entry)
     if head is None:
         return None
     nets = []
@@ -254,7 +323,9 @@ def _sdf_internal_bus_net_arc(
         if net is None:
             return None
         nets.append(net)
-    return (head.group(1), head.group(2), nets[0]) if nets[0] == nets[1] else None
+    if nets[0] != nets[1]:
+        return None
+    return head.group(1), head.group(2), nets[0], not delay_is_zero(entry[head.end() :])
 
 
 def _sdf_interconnect_is_zero_delay_internal_bus_net(
@@ -267,7 +338,26 @@ def _sdf_interconnect_is_zero_delay_internal_bus_net(
     entry on (issue #6075).
     """
     arc = _sdf_internal_bus_net_arc(entry_text, internal_bus_net_pins, divider)
-    return arc is not None and _sdf_interconnect_is_zero_delay(entry_text)
+    return arc is not None and not arc[3]
+
+
+def _sdf_root_interconnect_entries(text: str) -> Iterator[str]:
+    """Each ``INTERCONNECT`` entry of the root cell (empty ``(INSTANCE)``),
+    found structurally, so that spacing, comments and keyword case cannot
+    hide one."""
+    syntax = mask_syntax(text)
+    for cell, _ in file_clauses(syntax):
+        if not _SDF_CELL_CLAUSE_RE.match(syntax, cell):
+            continue
+        fields = [start for start, _ in child_clauses(syntax, cell + 1)]
+        if not any(_SDF_ROOT_INSTANCE_RE.match(syntax, start) for start in fields):
+            continue
+        for delay in fields:
+            if not _SDF_DELAY_CLAUSE_RE.match(syntax, delay):
+                continue
+            for group, _ in child_clauses(syntax, delay + 1):
+                for start, end in child_clauses(syntax, group + 1):
+                    yield text[start:end]
 
 
 def _reject_sdf_internal_bus_delays(
@@ -283,26 +373,23 @@ def _reject_sdf_internal_bus_delays(
     error's ``details`` count the zero-delay entries #6075 would have
     dropped from the same SDF, so that accounting is not lost.
     """
-    module = _resolve_sdf_scope_module(
+    found = _sdf_refusal_module(
         _read_verilog_source_texts(source_paths), hdl_toplevel, scope
     )
-    if module is None:
+    if found is None:
         return
-    pins = _collect_sdf_internal_vector_bit_pins(source_paths, module)
+    module, definition = found
+    pins = _collect_sdf_internal_vector_bit_pins(definition)
     text = _read_sdf_text(sdf_path) if pins else None
     if text is None:
         return
     divider = _sdf_divider(text)
     rejected: list[str] = []
-
-    def _inspect(entry_text: str) -> bool:
-        arc = _sdf_internal_bus_net_arc(entry_text, pins, divider)
-        if arc is not None and not _sdf_interconnect_is_zero_delay(entry_text):
+    for entry in _sdf_root_interconnect_entries(text):
+        arc = _sdf_internal_bus_net_arc(entry, pins, divider)
+        if arc is not None and arc[3]:
             bit = re.sub(r"\\(.)", r"\1", arc[2])
             rejected.append(f"{arc[0]} → {arc[1]} (shared bit '{bit}')")
-        return False  # Only the walk is wanted: nothing is removed here.
-
-    _drop_sdf_interconnect_entries(text, _inspect, top_only=True)
     if not rejected:
         return
     more = f" (+{len(rejected) - 5} more)" if len(rejected) > 5 else ""
@@ -317,12 +404,14 @@ def _reject_sdf_internal_bus_delays(
         "names pins, so it needs no change (issue #11977)",
         carried=tuple(rejected[:5]),
     )
-    zero = _drop_sdf_zero_delay_internal_bus_net_interconnects(
-        sdf_path, _collect_sdf_internal_bus_net_pins(source_paths, module)
+    zero_pins = _collect_sdf_internal_bus_net_pins(source_paths, module)
+    zero_count = sum(
+        _sdf_interconnect_is_zero_delay_internal_bus_net(entry, zero_pins, divider)
+        for entry in _sdf_root_interconnect_entries(text)
     )
-    if zero is not None:
+    if zero_count:
         klass = SDF_INTERNAL_BUS_NET_DROPPED_CLASS
-        report = {"count": zero[1], "reason": SDF_INTERNAL_BUS_NET_REASONS[klass]}
+        report = {"count": zero_count, "reason": SDF_INTERNAL_BUS_NET_REASONS[klass]}
         error.details = {"sdf": {"dropped": {klass: report}}}
     raise error
 

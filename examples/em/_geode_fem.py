@@ -52,9 +52,8 @@ def geode_fem_version(geode_fem_dir: Path) -> str | None:
 
 
 # --------------------------------------------------------------------------
-# Minimal TOML reader (avoids adding a `tomllib`/`tomli` dependency for one
-# generator script; `requires-python = ">=3.10"` predates stdlib `tomllib`,
-# which landed in 3.11). Handles exactly the subset geode-fem's own
+# Minimal TOML reader for one generator script, kept free of any TOML
+# dependency. Handles exactly the subset geode-fem's own
 # hand-rolled TOML `Display` writer emits: `[section]` / `[section.sub]`
 # headers, scalar/array values whose literal syntax is a strict subset of
 # Python's (quoted strings, ints, floats incl. scientific notation, and

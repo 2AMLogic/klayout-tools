@@ -124,7 +124,9 @@ runset devices. The correspondence joins nets; a second, *terminal* join
   device's same terminal sits on the matched runset net — the net
   correspondence is the evidence; a terminal on an unmatched net, or on an
   ambiguous label, verifies nothing and contradicts nothing;
-- a pairing is used only when it is unique on both sides. Everything else
+- a pairing is used only when it is unique on both sides, or when it is a
+  group of interchangeable parallel units pairing uniquely with a group of the
+  same size (below). Everything else
   is reported and keeps its place on the hub, so nothing is guessed by
   name or by order and no node floats;
 - each mapped runset terminal moves to `<net>__kltt<i>` (`i` its index in
@@ -146,6 +148,27 @@ runset devices. The correspondence joins nets; a second, *terminal* join
   `model.resistance` says so in its own words: the curated text it replaced
   describes a ladder this route never writes and points at `cut_landings[]`,
   which this route does not emit.
+
+**Parallel units (issue #11908).** A matched analog pair is usually drawn as
+several units a side, and uniqueness alone refused all of them: N units on the
+same nets give N × N allowed pairs, so no signal net of a matched cell got a
+series R in its path. `pex_merged_groups.py` pairs whole groups instead. The
+choices, and what they rest on:
+
+- **Interchangeability is decided inside one extraction** (class, parameters
+  other than junction geometry, terminal set, identified net cluster on every
+  terminal). The cross-engine check cannot do it: it skips unmatched nets and
+  ambiguous labels, so devices on different nets both "agree".
+- **Group pairing is global.** Uniqueness is judged over the allowed pairs of
+  every matched net at once, so a group cannot take one partner on one net and
+  another on the next.
+- **Equal counts are required, and only veto.** A count never picks between
+  two candidates.
+- **Even share, not a permutation.** The curated legs differ by terminal
+  position and the runset report carries no positions, so assigning individual
+  values would be a guess that could also differ from net to net. An even
+  share keeps the group's total, is independent of device order, and is
+  marked on each leg (`group.resistance_rule`).
 
 The selected subcircuit owns these cards. A cluster ID joins each probe match
 to the curated R/C row even when disconnected islands share a label.

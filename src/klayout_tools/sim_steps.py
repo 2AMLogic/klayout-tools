@@ -91,7 +91,7 @@ from typing import Any
 
 from . import sim_derive, sim_eye, sim_noise, sim_step_evidence
 from ._jsonnum import is_finite_number
-from .sim_alter_scan import AlterNetlistScan
+from .sim_alter_scan import AlterNetlistScan, has_ac_value
 from .sim_errors import SimError
 from .sim_op_args import default_op_args
 from .sim_step_evidence import step_outcomes as step_outcomes
@@ -126,13 +126,13 @@ _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 #: (``@m1[w]``) targets are out of scope.
 _ALTER_TARGET_RE = re.compile(r"^[VIRCLvircl][A-Za-z0-9_]*$")
 
-#: The suffix that retargets an ``alter`` key from a source's DC value to its
-#: AC magnitude (``"VDM.ac": 1`` -> ``alter VDM ac = 1``).
+#: Key suffix retargeting ``alter`` to the AC value: a source's magnitude
+#: (``"VDM.ac": 1`` -> ``alter VDM ac = 1``) or a resistor's AC-only value.
 _AC_SUFFIX = ".ac"
 
 
 def is_ac_alter_target(target: str) -> bool:
-    """True for an ``alter`` key of the ``"<SRC>.ac"`` (AC magnitude) form."""
+    """True for an ``alter`` key of the ``"<NAME>.ac"`` (AC value) form."""
     return target.lower().endswith(_AC_SUFFIX)
 
 
@@ -419,12 +419,6 @@ def _resolve_alter(alter: Any, step: str) -> list[list[Any]]:
     seen: set[str] = set()
     for target, value in alter.items():
         base = target[: -len(_AC_SUFFIX)] if is_ac_alter_target(target) else target
-        if is_ac_alter_target(target) and base[:1].lower() in tuple("rcl"):
-            raise SimError(
-                f"step {step!r}: alter target {target!r}: the .ac form sets a "
-                "source's AC magnitude, so it takes a V or I source name "
-                "(R/C/L elements have no AC magnitude)"
-            )
         if "." in base or not _ALTER_TARGET_RE.match(base):
             suffix_hint = (
                 f' (the only supported key suffix is {_AC_SUFFIX!r}, e.g. "VDM.ac")'
@@ -437,13 +431,19 @@ def _resolve_alter(alter: Any, step: str) -> list[list[Any]]:
                 "followed by [A-Za-z0-9_]); hierarchical and device-parameter "
                 f"targets are not supported{suffix_hint}"
             )
+        if is_ac_alter_target(target) and not has_ac_value(base):
+            raise SimError(
+                f"step {step!r}: alter target {target!r}: the .ac form sets an AC "
+                "value, so it takes a V or I source or a resistor (R) name "
+                "(C/L elements have no AC value)"
+            )
         if target.lower() in seen:
             raise SimError(f"step {step!r}: alter target {target!r} is repeated")
         seen.add(target.lower())
         if isinstance(value, dict) and is_ac_alter_target(target):
             raise SimError(
                 f"step {step!r}: alter target {target!r}: the .ac form takes a "
-                "finite number (an AC magnitude), not a pwl object"
+                "finite number (an AC value), not a pwl object"
             )
         if isinstance(value, dict):
             value = _resolve_pwl_alter(value, target, step)

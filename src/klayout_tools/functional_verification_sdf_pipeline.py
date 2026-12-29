@@ -48,8 +48,6 @@ from .functional_verification_sdf import (
     _drop_sdf_zero_delay_physical_only_interconnects,
     _parse_toplevel_parameters,
     _parse_toplevel_ports,
-    _reject_sdf_escaped_divider_interconnects,
-    _reject_sdf_mis_scoped_top_cell,
     _sdf_scope_reference,
     _split_sdf_bus_port_interconnects,
     _write_sdf_annotate_shim,
@@ -58,14 +56,14 @@ from .functional_verification_sdf import (
 from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
 from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
-from .functional_verification_sdf_instance import (
-    _reject_sdf_unresolvable_scopes,
-    _sdf_scope_and_ports,
-)
+from .functional_verification_sdf_instance import _sdf_scope_and_ports
 from .functional_verification_sdf_internal_bus import (
     SDF_INTERNAL_BUS_NET_REASONS,
     _apply_sdf_internal_bus_net_drop,
-    _reject_sdf_internal_bus_delays,
+)
+from .functional_verification_sdf_preflight import (
+    _reject_sdf_bus_port_fanout_interconnects,
+    _reject_unannotatable_sdf,
 )
 from .functional_verification_sdf_rename import _apply_sdf_escaped_divider_rename
 from .functional_verification_sdf_steps import (
@@ -260,33 +258,6 @@ def _capture_sdf(sdf: dict[str, Any], output_dir: str) -> str:
     return snapshot
 
 
-def _reject_unannotatable_sdf(
-    snapshot: str,
-    sdf: dict[str, Any],
-    sources: list[str],
-    hdl_toplevel: str,
-    parameters: dict[str, Any],
-) -> None:
-    """Refuse, before generating the build scaffolding: what would abort
-    ``vvp`` -- an escaped-divider ``INTERCONNECT`` pin/port (#1890; such an
-    *instance* is renamed, #2897), an SDF rooted below the annotation scope
-    (#4521), an endpoint naming a missing instance (#3740); a delay on an
-    internal bus bit, which never annotates (#11977); and
-    ``request.parameters``, which would target the wrapper, not the DUT (#1056)."""
-    _reject_sdf_escaped_divider_interconnects(snapshot)
-    _reject_sdf_mis_scoped_top_cell(snapshot, sources, hdl_toplevel, sdf.get("scope"))
-    _reject_sdf_unresolvable_scopes(snapshot, sources, hdl_toplevel, sdf.get("scope"))
-    _reject_sdf_internal_bus_delays(snapshot, sources, hdl_toplevel, sdf.get("scope"))
-    if parameters:
-        raise FunctionalVerificationError(
-            "request.parameters cannot currently be combined with "
-            "options.sdf on Icarus: the top-level-port workaround "
-            "(issue #1056) elaborates a generated wrapper module as the "
-            "new -s root, and cocotb's own parameter-override syntax "
-            "would then target that wrapper instead of the real DUT"
-        )
-
-
 def _write_annotation_shim(
     output_dir: str,
     verilog_tb: dict[str, Any] | None,
@@ -441,6 +412,15 @@ def prepare_sdf_annotation(
     )
     annotate_source_path = _apply_sdf_internal_bus_net_drop(
         annotate_source_path, output_dir, sources, sdf_module, pre_dropped_counts
+    )
+    # What the drops left is nonzero: refuse what cannot annotate (#11990).
+    _reject_sdf_bus_port_fanout_interconnects(
+        annotate_source_path,
+        sources,
+        sdf_module,
+        sdf_ports,
+        renamed,
+        _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs),
     )
     sdf_paths, shim_path = _write_annotation_shim(
         output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports
