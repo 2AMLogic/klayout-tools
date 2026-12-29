@@ -683,8 +683,9 @@ draws that the spec never declared" below.
     narrow, and the declaration would read as honoured while doing
     nothing); `null` or `[]` is the undeclared form.
   - `expected_conductor_boxes` (optional) declares where this net must have
-    reachable conductor on a shared routing layer. For example, this net
-    entry checks a 20 µm by 2 µm strap on the stackup role named `wire`.
+    reachable conductor. It claims no ownership of the layer, so it works on
+    a shared routing layer. For example, this net entry checks a 20 µm by
+    2 µm strap on the stackup role named `wire`.
 
     ```json
     {"name": "P", "kind": "supply", "expected_conductor_boxes": {"wire": [[0, 0, 20, 2]]}}
@@ -695,8 +696,18 @@ draws that the spec never declared" below.
     cell's coordinate system. Each box must have positive width and height
     after rounding to the layout grid. ERC merges boxes per role and echoes
     the declaration in the report's `nets[]` entry. Use this option with a
-    label-resolved net and omit `roles`, `unlabelled_allowed_boxes` and
-    `unlabelled_allow_device_connected` from that entry.
+    label-resolved net (not `extractor_global`).
+
+    The same entry may also declare `roles` (issue #11904), for example for
+    a supply strap on a dedicated layer that must be complete and must also
+    have no orphaned pieces. The two checks are graded independently: the
+    footprint produces `erc.missing_conductor` and
+    `erc.unreachable_conductor`, `roles` produces `erc.unlabelled_conductor`,
+    and neither suppresses the other, so one severed fragment can be reported
+    by both. `unlabelled_allowed_boxes` and
+    `unlabelled_allow_device_connected` still need a non-empty `roles`, and
+    they narrow only `erc.unlabelled_conductor`, never the footprint
+    findings.
   - `unlabelled_allow_device_connected` (boolean, optional, default `false`,
     issue #4374) — when `true`, unlabelled clusters on the owned `roles`
     that drive a gate (`kind: "device_connected"`, e.g. an internal signal
