@@ -1403,9 +1403,9 @@ def run_sim(
       ``status: "inconclusive"``; an unrecognised code raises
       :class:`SimError`. See the guide's
       "Grading a recovered diagnostic as inconclusive".
-    - ``require_pdk_match``: ``batch`` corner and deck-list requests --
-      grade each unit against its worker's PDK revision. See the guide's
-      "Requiring a PDK revision match".
+    - ``require_pdk_match``: ``batch`` corner and deck-list requests -- grade
+      each unit against its worker's PDK revision; an unpinned blocking run
+      with no local stamp is refused. See "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
@@ -1651,11 +1651,10 @@ def _dispatch_deck_request(
             f"unsupported backend '{resolved_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    # A deck request's engine is always ngspice (plan_deck_units
-    # enforces it), so the host-default's ngspice-only condition holds. A
-    # single deck is one unit: like a one-corner request it stays local
-    # under a host default rather than waiting on a Spot instance -- unless
-    # a required PDK match (issue #9399) keeps it on batch, or is refused.
+    # Deck engines are always ngspice (plan_deck_units enforces it). A single
+    # deck is one unit: like a one-corner request it stays local under a host
+    # default rather than waiting on a Spot instance -- unless a required PDK
+    # match (issue #9399) keeps it on batch, or is refused.
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         sim_batch_pdk.allow_backend_fallback(
@@ -1698,6 +1697,7 @@ def _dispatch_deck_request(
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
+    sim_batch_pdk.require_expected_stamp(request, submit_only or attach_job_id)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #3625: the `engine_version` pin (issue #3041) applies to decks too
     # -- they run on ngspice just like corners. Local backends are probed
@@ -2606,12 +2606,11 @@ def _run_sim_corners(
     submit_token: str | None = None,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """The corner-sweep body of :func:`run_sim` -- every parameter, the
-    request/response contract, and the deck-list dispatch alternative
-    are documented there. Kept as its own function so the deck dispatch
-    in ``run_sim`` adds nothing to this sweep's own complexity budget.
-    ``request`` is ``run_sim``'s already-loaded request, passed through so
-    the request file is read and expanded once per run."""
+    """The corner-sweep body of :func:`run_sim`, which documents every
+    parameter, the request/response contract and the deck-list alternative.
+    Its own function so the deck dispatch adds nothing to this sweep's
+    complexity budget. ``request`` is ``run_sim``'s already-loaded one, so the
+    file is read and expanded once per run."""
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -2632,6 +2631,7 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
+    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
