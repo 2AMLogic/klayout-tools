@@ -1110,6 +1110,12 @@ inputs are unchanged can flip from `"match"` to `"mismatch"` on upgrade —
 callers gating on `status` should expect that (see `docs/cli/lvs.md`,
 "`reference.unresolved_subckt_call`").
 
+Issue #11759's `klt lvs` category `pin.short` (with `details.ports` and
+`details.labels`) is additive in the same way, with no `schema_version` bump,
+and likewise **forces** `status: "mismatch"`: a layout whose top-cell labels
+connect two separate reference ports can flip from `"match"` (exit 0) to
+`"mismatch"` (exit 3) on upgrade (see `docs/cli/lvs.md`, "`pin.short`").
+
 `klt lvs`'s `body_verification` block gains an `inspected_count` integer
 (issue #5749): how many MOS devices the body check actually examined, across
 every eligible class (generic and `compare_mos_flavour`-flavoured), present
