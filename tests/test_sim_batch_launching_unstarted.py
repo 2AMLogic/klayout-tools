@@ -2,11 +2,13 @@
 
 A sharded ``--submit-only`` interrupted mid-launch leaves that shard in state
 ``launching`` (outcome unknown, ``job.json`` uploaded). Re-running submit does
-not launch it again (#4686); ``--attach`` and ``--resume`` must bound the
-no-``status.json`` wait to ``_LAUNCHING_UNSTARTED_LIMIT_S`` rather than the
-full ``poll_timeout_s``, while leaving ``launched`` / ``submitted`` /
-``collected`` shards and any ``launching`` shard that publishes a
-``status.json`` on their full poll budget.
+not launch it again (#4686); ``--attach`` must bound the no-``status.json``
+wait to ``_LAUNCHING_UNSTARTED_LIMIT_S`` rather than the full
+``poll_timeout_s``, while leaving ``launched`` / ``submitted`` / ``collected``
+shards and any ``launching`` shard that publishes a ``status.json`` on their
+full poll budget. Under ``--resume`` such a shard is launched again under its
+recorded id once its launch can no longer land (#11574); until then it is
+polled with the same bound.
 
 Lives beside ``tests/test_sim_batch_async.py`` rather than inside it: that
 module sits at its file-size ratchet ceiling.
@@ -293,12 +295,17 @@ def test_attach_launching_shard_that_publishes_status_keeps_full_budget(
     assert all(c["status"] == "pass" for c in report["corners"])
 
 
-def test_resume_dispatch_bounds_launching_shard_then_resubmits_on_next_resume(
-    tmp_path, monkeypatch
+def test_resume_relaunches_a_launching_shard_under_its_recorded_id(
+    tmp_path, monkeypatch, capsys
 ):
-    """Test plan (e): under --resume, a `launching` shard with no status.json
-    is bounded to _LAUNCHING_UNSTARTED_LIMIT_S during fleet re-attach; once
-    sibling shards are checkpointed, --resume re-submits the unrun units."""
+    """Test plan (e), since #11574: under --resume, a ``launching`` shard
+    whose launch left a known outcome and no instance is launched again under
+    its recorded job id, once its launch can no longer land -- here 1800 s
+    after it began, because the inventory cannot be read. The job is then
+    polled like a fresh one, under ``poll_timeout_s`` and not the 600 s bound,
+    and a later --resume polls it again: nothing is submitted under a new id.
+    Before #11574 the first resume waited 600 s, stamped the shard, and the
+    second submitted its units again."""
     runner, req_path, artifacts_dir, manifest_path, shards = (
         _submit_two_shards_with_shard1_state(tmp_path, monkeypatch, "launching")
     )
@@ -322,24 +329,28 @@ def test_resume_dispatch_bounds_launching_shard_then_resubmits_on_next_resume(
         return inner(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", _shard0_finishes_shard1_never_starts)
+    launches = len(runner.argvs_matching("launch", "--apply"))
 
     first = sim.run_sim(str(req_path), artifacts_dir=artifacts_dir, resume=True)
-    assert clocks[shard1_job].now == sb._LAUNCHING_UNSTARTED_LIMIT_S
+
     assert _exit_code_for(first, False) == 4
-    # Shard 1 keeps its job_id in the map while outstanding so a late-booting
-    # instance remains harvestable by id.
+    assert "waiting up to 1800s for it before launching it again" in (
+        capsys.readouterr().err
+    )
+    relaunched = runner.argvs_matching("launch", "--apply")[launches:]
+    assert [argv[3] for argv in relaunched] == [shard1_job]
+    # Shard 1 keeps its job_id, now as a job this resume paid for.
     retained = json.loads(open(manifest_path, encoding="utf-8").read())
     assert retained["shards"][1]["job_id"] == shard1_job
-    assert retained["shards"][1]["state"] == "launching"
+    assert retained["shards"][1]["state"] == "launched"
+    assert clocks[shard1_job].now == POLL_TIMEOUT_S
 
-    # Follow-up --resume: shard 0's 4 units are checkpointed, so shard 1's 4
-    # unrun units are submitted under a fresh job id and complete cleanly.
+    # A job that never starts after its relaunch is polled, not replaced.
     second = sim.run_sim(str(req_path), artifacts_dir=artifacts_dir, resume=True)
-    assert _exit_code_for(second, False) == 0
-    assert all(c["status"] == "pass" for c in second["corners"])
-    assert second["environment"]["remote"]["job_id"] not in {shard0_job, shard1_job}
-    assert len(runner.argvs_matching("launch", "--apply")) == 3
-    assert not os.path.exists(manifest_path)
+
+    assert _exit_code_for(second, False) == 4
+    assert len(runner.argvs_matching("launch", "--apply")) == launches + 1
+    assert os.path.exists(manifest_path)
 
 
 def test_attach_then_resume_harvests_late_terminal_launching_shard_by_id(

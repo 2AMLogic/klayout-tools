@@ -321,6 +321,7 @@ def check_attach_receipt(
     """Refuse ``--attach`` with a request other than the one the job was
     submitted from, when the local submit receipt says so. No receipt, an
     unreadable one, or one for a different job id -> proceed, nothing verified.
+    Settings a ``--batch-set`` flag writes may differ (issue #11816).
 
     Returns what the receipt vouched for; ``closure_verified`` is ``False``
     whenever it records nothing this run can vouch for. A recorded closure
@@ -331,7 +332,7 @@ def check_attach_receipt(
     recorded an ``unresolved`` closure still refuses: that nonce can never be
     satisfied."""
     from . import sim_batch
-    from .sim_batch_resume_receipt import _accepted_digests
+    from .sim_batch_resume_receipt import _accepted_digests, attach_request_sha256
 
     receipt = _read_receipt(artifacts_dir)
     if receipt is None or receipt.get("job_id") != job_id:
@@ -339,8 +340,10 @@ def check_attach_receipt(
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
-    if isinstance(recorded, str) and recorded not in _accepted_digests(
-        receipt, request
+    if (
+        isinstance(recorded, str)
+        and recorded not in _accepted_digests(receipt, request)
+        and receipt.get("attach_request_sha256") != attach_request_sha256(request)
     ):
         raise SimError(
             f"--attach {job_id}: the supplied request (sha256 {supplied}) is not "
@@ -441,7 +444,7 @@ def resumable_job(
         os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
         for_resume=batch_netlist is not None,
     )
-    if receipt is None:
+    if receipt is None or receipt.get("units_orphaned"):
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):

@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Protocol
 
 from . import gf180mcu_ldmos
+from ._pdk_pcell_registration import vendor_stdout_to_stderr
 from .pdk_output_dbu import resolve_output_dbu
 from .pdk_pcell_checks import check_pcell_counts, check_pcell_length, check_pcell_size
 from .pdk_pcell_env import VariantEnv, add_variant, variant_env
@@ -108,6 +109,7 @@ def with_post_draw(
     return report
 
 
+@vendor_stdout_to_stderr()
 def produce_pdk_pcell(
     entry: dict[str, Any],
     pcell_name: str,

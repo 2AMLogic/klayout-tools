@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
     sim_batch_launch_record,
+    sim_batch_never_launched,
     sim_batch_observer,
     sim_batch_receipt,
 )
@@ -411,7 +412,7 @@ def _resume_one_job(
             **job_kwargs,
         )
 
-    if sim_batch_launch_record.never_launched(config, resume_job):
+    if sim_batch_never_launched.never_launched(config, resume_job):
         result = sim_batch_launch_record.relaunch(
             os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
             resume_job,

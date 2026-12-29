@@ -195,7 +195,7 @@ from .gen import GenError, generate, pdk_family, resolve_expected_device_class
 from .gen_compose import translate_bbox
 from .layout_plan_clearance import group_clearance_um
 from .layout_plan_compaction import compaction_inputs
-from .layout_plan_composed_frame import device_groups_response
+from .layout_plan_composed_frame import device_groups_response, placement_bboxes_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_flavors import _resolve_family
@@ -945,9 +945,7 @@ def execute_layout_plan(
             family = pdk_family(generated[group["id"]]["pdk"]["variant"])
             warnings.extend(_device_class_mismatch_warnings(group, params, family))
 
-        bboxes_um = {
-            group["id"]: generated[group["id"]]["bbox_um"] for group in device_groups
-        }
+        bboxes_um = placement_bboxes_um(device_groups, generated)
         group_ids = {group["id"] for group in device_groups}
         min_spacing_um_by_group = {
             group_id: group_clearance_um(generated[group_id]) for group_id in group_ids

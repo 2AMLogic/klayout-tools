@@ -19,6 +19,7 @@ from .lvs import (
     _resolve_layout,
     select_circuit,
 )
+from .lvs_checkpoint import PORT_LABELS_STATE
 from .lvs_combine import (
     _combine_circuit_devices_safely,
     _correct_combine_parameters,
@@ -98,6 +99,9 @@ class _LayoutStage(NamedTuple):
     #: Issue #11647: what ``options.resume_extract`` did -- ``{}`` when it
     ## was not asked for.
     checkpoint: dict[str, Any]
+    #: Issue #11759: the layout top's nets carrying two or more top-cell
+    #: labels, for `pin.short` (`[]` for every engine but `"klayout"`).
+    port_label_nets: list[dict[str, Any]]
 
 
 @crash_stage("layout resolution")
@@ -127,6 +131,7 @@ def _resolve_layout_stage(
     ignored_device_cells: list[dict[str, Any]] = []
     deck_missing_warnings: list[dict[str, Any]] = []
     checkpoint: dict[str, Any] = {}
+    port_labels: list[dict[str, Any]] = []  # issue #11759, for `pin.short`
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -167,11 +172,13 @@ def _resolve_layout_stage(
         hierarchical=opts.hierarchical,
         resume_extract=opts.resume_extract,
         checkpoint_out=checkpoint,
+        port_labels_out=port_labels,
     )
     if checkpoint.get("resumed"):
         # A retained netlist carries no drawn label and no extractor: as
         # `layout.netlist`, the compare reads no locations back.
         net_locations = None
+        port_labels = checkpoint["record"]["state"][PORT_LABELS_STATE]
     if net_locations is not None:
         net_locations.label_positions = layout_net_label_positions
     extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
@@ -387,6 +394,7 @@ def _resolve_layout_stage(
         deck_missing_warnings,
         extraction_deck,
         checkpoint,
+        port_labels,
     )
 
 

@@ -21,7 +21,6 @@ from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_resume as sbr
-from klayout_tools import sim_batch_shard_map as sbm
 from klayout_tools.cli.sim_cmd import _exit_code_for
 from test_sim_batch import (
     _batch_request,
@@ -34,7 +33,6 @@ from test_sim_batch import (
     _write_request,
 )
 from test_sim_batch_launching_unstarted import (
-    _hide_status_for,
     _install_per_job_clocks,
     _submit_two_shards_with_shard1_state,
 )
@@ -366,39 +364,49 @@ def test_resume_with_another_hosts_count_keeps_every_running_shard(
     assert [job["resumed"] for job in _fleet(second)] == [True] * before
 
 
-def test_a_launching_shard_waits_once_after_its_sibling_was_harvested(
-    tmp_path, monkeypatch
+def test_a_launching_shard_is_relaunched_under_its_id_by_the_same_resume(
+    tmp_path, monkeypatch, capsys
 ):
-    """Issue #9100's bound still holds: a ``launching`` shard that published no
-    status waits 600 s once, under its recorded job id; a later ``--resume``
-    submits its units again instead of waiting twice."""
+    """Issue #9100's bound still holds while the launch may still land, and
+    since #11574 the same ``--resume`` then acts on it: a ``launching`` shard
+    whose launch began long ago and that published no status, with no
+    instance to show for it, is launched again under its recorded job id
+    once the inventory and the status have been checked. No second
+    ``--resume`` is needed, and nothing is submitted under a new id."""
     runner, req_path, artifacts_dir, manifest_path, shards = (
         _submit_two_shards_with_shard1_state(tmp_path, monkeypatch, "launching")
     )
-    launching = shards[1]["job_id"]
-    _hide_status_for(monkeypatch, launching)
-    clocks = _install_per_job_clocks(monkeypatch)
+    relaunching = shards[1]["job_id"]
+    document = json.loads(open(manifest_path, encoding="utf-8").read())
+    for entry in document["shards"]:
+        if entry["job_id"] == relaunching:
+            entry["launch_started_at"] = "2020-01-01T00:00:00+00:00"
+    with open(manifest_path, "w", encoding="utf-8") as handle:
+        json.dump(document, handle)
+    inner = sb._run_subprocess
+    hidden = {"on": True}
+
+    def _starts_once_relaunched(argv, timeout_s):
+        if hidden["on"] and f"{relaunching}/status.json" in " ".join(argv):
+            return fake_completed("", returncode=1, stderr="404 Not Found")
+        result = inner(argv, timeout_s)
+        if "launch" in argv and "--apply" in argv and relaunching in argv:
+            hidden["on"] = False
+        return result
+
+    monkeypatch.setattr(sb, "_run_subprocess", _starts_once_relaunched)
     launches = len(runner.argvs_matching("launch", "--apply"))
 
-    first = sim.run_sim(str(req_path), artifacts_dir=artifacts_dir, resume=True)
+    report = sim.run_sim(str(req_path), artifacts_dir=artifacts_dir, resume=True)
 
-    assert _exit_code_for(first, False) == 4
-    assert clocks[launching].now == sb._LAUNCHING_UNSTARTED_LIMIT_S
-    assert len(runner.argvs_matching("launch", "--apply")) == launches
-    (entry,) = [
-        e
-        for e in json.loads(open(manifest_path, encoding="utf-8").read())["shards"]
-        if e["job_id"] == launching
-    ]
-    assert entry["state"] == "launching"
-    assert entry["units"] == [_unit(index) for index in range(4, 8)]
-
-    second = sim.run_sim(str(req_path), artifacts_dir=artifacts_dir, resume=True)
-
-    assert _exit_code_for(second, False) == 0
-    assert all(c["status"] == "pass" for c in second["corners"])
-    assert len(runner.argvs_matching("launch", "--apply")) == launches + 1
+    assert _exit_code_for(report, False) == 0
+    assert all(c["status"] == "pass" for c in report["corners"])
+    relaunched = runner.argvs_matching("launch", "--apply")[launches:]
+    assert [argv[3] for argv in relaunched] == [relaunching]
     assert not os.path.exists(manifest_path)
+    assert "had been submitted but never launched; launched it" in (
+        capsys.readouterr().err
+    )
 
 
 @pytest.mark.parametrize("read", [UNREADABLE, THROTTLED], ids=["queued", "throttled"])
@@ -424,7 +432,7 @@ def test_a_launched_shard_without_a_status_is_polled_by_every_resume(
         assert len(_launches(fleet.runner)) == launches
         entry = fleet.entry(silent)
         assert (entry["state"], entry["units"]) == ("launched", [_unit(2), _unit(3)])
-        assert entry[sbm.UNSTARTED_WAITED_FIELD] is None
+        assert entry["launched_at"]
 
     fleet.scripts = {other: ["done"], silent: ["done"]}
 
@@ -435,48 +443,35 @@ def test_a_launched_shard_without_a_status_is_polled_by_every_resume(
     assert len(fleet.submitted) == 2
 
 
-def test_a_waited_out_shard_later_read_running_is_not_launched_again(
+def test_a_launching_shard_later_read_running_is_not_launched_again(
     tmp_path, monkeypatch
 ):
-    """A ``launching`` shard is stamped by the resume that waits it out. Once a
-    later one reads its job ``running``, the stamp is gone: a status read that
-    fails after that starts a new wait, never a second launch."""
+    """A ``launching`` shard an earlier client stamped as waited out keeps
+    its job (issue #11574): the stamp counts for nothing. Once a resume reads
+    that job ``running``, the stamp is cleared and the entry is ``launched``.
+    A status read that fails after that starts a new wait, never a second
+    launch or a new job."""
     fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
     _abandoned(fleet)
     late = fleet.job(_unit(2))
     fleet.set_launching(late)
+    document = fleet.read_map()
+    for entry in document["shards"]:
+        if entry["job_id"] == late:
+            entry["unstarted_waited_at"] = "2026-12-01T00:00:00+00:00"
+    fleet.map_path.write_text(json.dumps(document))
     launches = len(_launches(fleet.runner))
-
-    fleet.scripts[late] = [UNREADABLE]
-    fleet.run(resume=True)
-    assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD]
 
     fleet.scripts[late] = ["running"]
     fleet.run(resume=True)
-    assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD] is None
+    entry = fleet.entry(late)
+    assert (entry["state"], entry["job_id"]) == ("launched", late)
+    assert entry["unstarted_waited_at"] is None
+    assert entry["launched_at"]
 
     fleet.scripts[late] = [UNREADABLE] * sbr._STATUS_READ_ATTEMPTS + ["done"]
     last = fleet.run(resume=True)
 
     assert all(c["status"] == "pass" for c in last["corners"])
-    assert len(_launches(fleet.runner)) == launches
-    assert len(fleet.submitted) == 2
-
-
-def test_submitting_again_does_not_launch_a_waited_out_shard(tmp_path, monkeypatch):
-    """``--submit-only`` runs no harvest, so nothing says the stamped job is
-    gone: it keeps its job id, as a ``launching`` shard does (issue #4686)."""
-    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
-    _abandoned(fleet)
-    late = fleet.job(_unit(2))
-    fleet.set_launching(late)
-    fleet.scripts = {fleet.job(_unit(0)): ["running"], late: [UNREADABLE]}
-    fleet.run(resume=True)
-    assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD]
-    launches = len(_launches(fleet.runner))
-
-    payload = fleet.run(submit_only=True)
-
-    assert payload["shards"][1]["job_id"] == late
     assert len(_launches(fleet.runner)) == launches
     assert len(fleet.submitted) == 2

@@ -192,3 +192,28 @@ def test_a_checkpoint_only_completion_keeps_the_adoption_record(tmp_path, monkey
     record = sim_batch_complete.record_path(str(campaign.artifacts))
     with open(record, encoding="utf-8") as handle:
         assert json.load(handle)["remote"]["legacy_fingerprint"] == block
+
+
+def test_a_worker_skip_is_retried_without_counting_as_unverified(tmp_path, monkeypatch):
+    """A skipped unit of an adopted shard never ran, so it is no evidence
+    either way (#10610): it is verified as such before the harvest drops it."""
+    pending = [True]
+
+    def skip_once(corner, point):
+        if point.sample_index == 0 and pending:
+            pending.clear()
+            corner["status"] = "error"
+            corner["diagnostics"] = [
+                dict(code="budget_exceeded", severity="error", message="skipped")
+            ]
+
+    campaign = legacy_campaign(tmp_path, monkeypatch, mutate=skip_once)
+    skipped = campaign.units[0][0]
+
+    report = campaign.run(resume=True, adopt_legacy_fingerprint=True)
+
+    assert passed(report) == all_units(campaign)
+    assert sorted(campaign.fleet.uploaded_ids()) == sorted(
+        [*units(campaign, FAILED), skipped]
+    )
+    assert _unverified(report) == {}

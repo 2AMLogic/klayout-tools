@@ -155,6 +155,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "parasitics_net_patterns": "--parasitics-net-pattern",
     "strict_net_patterns": "--strict-net-patterns",
     "parasitics_top_cell_only": "--parasitics-top-cell-only",
+    "parasitics_exclude_mom_cap_metal": "--parasitics-exclude-mom-cap-metal",
     "parasitics_delay": "--parasitics-delay",
     "resistance_graph": "--resistance-graph",
     "resistance_graph_r_cut_ohm": "--resistance-graph-r-cut",
