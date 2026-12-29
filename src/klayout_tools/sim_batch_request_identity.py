@@ -11,11 +11,17 @@ import json
 from typing import Any
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
-#: spot capacity, how many jobs to keep in flight) and never change what a
-#: shard computes. They are left out of :func:`request_sha256` so a sharded
-#: ``--submit-only --wait-for-capacity`` can be collected by an
-#: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
-_SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
+#: spot capacity or for one launch command, how many jobs to keep in flight) and
+#: never change what a shard computes. They are left out of
+#: :func:`request_sha256` so a sharded ``--submit-only --wait-for-capacity`` can
+#: be collected by an ``--attach <map>`` that (by design) cannot repeat that flag
+#: (issue #4878), and a ``--resume`` after a launch timeout can raise
+#: ``launch_timeout_s`` (issue #11162).
+_SUBMISSION_ONLY_BATCH_FIELDS = (
+    "capacity_wait_s",
+    "launch_timeout_s",
+    "max_concurrent_jobs",
+)
 
 
 def _canonical_sha256(document: Any) -> str:

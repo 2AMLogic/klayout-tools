@@ -54,6 +54,7 @@ from .sim_batch_job_timeout import (
     _resolve_job_ceiling_check,
     _resolve_max_units_per_job,
     resolve_job_timeout_s,
+    resolve_launch_timeout_s,
 )
 from .sim_errors import SimError
 
@@ -475,6 +476,7 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     _resolve_max_units_per_job(batch_spec, job_ceiling_check)
     _resolve_max_concurrent_jobs(batch_spec)
     resolve_job_timeout_s(batch_spec)
+    resolve_launch_timeout_s(batch_spec)
     resolve_capacity_retries(batch_spec)
     _resolve_interrupted_grace_s(batch_spec)
     raw_pointer_timeout = batch_spec.get("image_pointer_timeout_s")
