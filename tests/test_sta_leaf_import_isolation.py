@@ -18,6 +18,7 @@ LEAVES = {
     "post_route_sta_verify",
     "cli.sta_cmd",
     "cli.sta_group_stages_text",
+    "cli.sta_power_text",
 }
 
 # None marks leaves with no validation call in this guard.

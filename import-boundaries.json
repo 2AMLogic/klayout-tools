@@ -2243,6 +2243,7 @@
       "modules": [
         "klayout_tools.cli.sta_cmd",
         "klayout_tools.cli.sta_group_stages_text",
+        "klayout_tools.cli.sta_power_text",
         "klayout_tools._sta_activity_common",
         "klayout_tools._sta_activity_file",
         "klayout_tools._sta_activity_saif",
