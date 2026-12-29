@@ -188,9 +188,10 @@ def _unconditional(masked: str, start: int, end: int, *, paren: bool) -> bool:
     )
 
 
-def runs_plainly(masked: str, start: int, *, cases: int = 0) -> bool:
-    """Whether the call at ``masked[start:]`` is a statement of its own, with no
-    modifier, in no block but ``cases`` enclosing ``case`` ones."""
+def own_statement(masked: str, start: int) -> bool:
+    """Whether the call at ``masked[start:]`` is a statement of its own: it
+    starts its line, continues no statement before it, and nothing follows it
+    on the line but a comment -- so no modifier may keep it from running."""
     line_start = masked.rfind("\n", 0, start) + 1
     if (
         masked[line_start:start].strip()
@@ -204,16 +205,34 @@ def runs_plainly(masked: str, start: int, *, cases: int = 0) -> bool:
             close = at
             break
     tail = masked[close + 1 :].split("\n", 1)[0]
-    if re.fullmatch(r"[ \t]*(?:;.*)?", tail) is None:
-        return False
-    before = _LOOP_DO_RE.sub(r"\1  ", masked[:start])
-    opened: list[str] = []
-    for match in _BLOCK_RE.finditer(before):
+    return re.fullmatch(r"[ \t]*(?:;.*)?", tail) is not None
+
+
+def open_blocks(before: str) -> list[tuple[int, str]]:
+    """The blocks still open at the end of ``before`` (a prefix of a masked
+    deck), outermost first, each as ``(offset of its opener, its keyword)``."""
+    opened: list[tuple[int, str]] = []
+    for match in _BLOCK_RE.finditer(_LOOP_DO_RE.sub(r"\1  ", before)):
         if match["open"] is not None:
-            opened.append(match["open"].strip())
+            opened.append((match.start(), match["open"].strip()))
         elif opened:
             opened.pop()
-    return opened == ["case"] * cases
+    return opened
+
+
+def enclosing(masked: str, start: int) -> list[tuple[int, str]] | None:
+    """:func:`open_blocks` around the call at ``masked[start:]``, or ``None``
+    when it is not a statement of its own (:func:`own_statement`)."""
+    if not own_statement(masked, start):
+        return None
+    return open_blocks(masked[:start])
+
+
+def runs_plainly(masked: str, start: int, *, cases: int = 0) -> bool:
+    """Whether the call at ``masked[start:]`` is a statement of its own, with no
+    modifier, in no block but ``cases`` enclosing ``case`` ones."""
+    stack = enclosing(masked, start)
+    return stack is not None and [kind for _, kind in stack] == ["case"] * cases
 
 
 def _gated_glob(masked: str, start: int) -> bool:

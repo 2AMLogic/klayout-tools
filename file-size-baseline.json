@@ -148,10 +148,6 @@
       "lines": 623
     },
     {
-      "path": "src/klayout_tools/_openroad_engine.py",
-      "lines": 627
-    },
-    {
       "path": "src/klayout_tools/_provenance.py",
       "lines": 964
     },

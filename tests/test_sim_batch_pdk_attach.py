@@ -398,13 +398,16 @@ def test_attach_refusal_wording_is_shared_by_the_manifest_open(tmp_path):
 
 def test_run_fingerprint_is_computed_once_per_requirement():
     calls: list = []
+    keyed: list = []
 
-    def compute(requirement):
+    def compute(requirement, closure):
         calls.append(requirement)
+        keyed.append(closure)
         return json.dumps(requirement, sort_keys=True)
 
     own = {"variant": "sky130A", "scheme": "sources-sha256", "stamp_sha256": "a"}
-    run = sbf.RunFingerprint(compute, own)
+    closure = [{"host_resolved": "$PDK_ROOT/x", "reason": "env_var", "nonce": "n"}]
+    run = sbf.RunFingerprint(compute, own, lambda: closure)
 
     assert run() == run() == json.dumps(own, sort_keys=True)
     assert calls == [own]
@@ -412,8 +415,17 @@ def test_run_fingerprint_is_computed_once_per_requirement():
     assert run.matches_recorded_stamp(other, json.dumps(other, sort_keys=True))
     assert run.matches_recorded_stamp(dict(other), json.dumps(other, sort_keys=True))
     assert calls == [own, other]
+    # Issue #11581: the run's own closure key is read once, never re-keyed
+    # (a fresh nonce would make the second hashing miss), and a recorded
+    # key can stand in for it.
+    assert keyed == [closure, closure]
+    assert run.closure is closure
+    recorded = [{**closure[0], "nonce": "recorded"}]
+    assert run.under(own, recorded) == json.dumps(own, sort_keys=True)
+    assert keyed == [closure, closure, recorded]
     # A run keyed with no requirement (ungated) is cached the same way.
     assert sbf.RunFingerprint(compute, None)() == "null"
+    assert sbf.RunFingerprint(compute, None).closure is None
 
 
 def test_attach_fingerprint_with_a_plain_or_missing_fingerprint():

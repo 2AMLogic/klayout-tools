@@ -119,8 +119,9 @@ from .op_sanity_diagnostics import (
     _triode_margin_v,
     _wiring_findings,
 )
+from .op_sanity_includes import IncludedLine, IncludeState, expand_includes
 from .op_sanity_pdk import resolve_lint_pdk
-from .sim_alter_scan import resolve_netlist_include
+from .op_sanity_rails import _classify_rails, _rail_supply_v
 from .sim_case_names import validate_request_measurements
 from .sim_corner_point import CornerPoint
 from .sim_corners import expand_corners
@@ -155,20 +156,6 @@ _OP_PARAM_KEYS = {
 #: analog blocks this repo targets (the 5T OTA reference runs a 20 uA tail)
 #: and well above the leakage a genuinely-off BSIM4 device reports.
 _DEFAULT_OFF_CURRENT_A = 1e-9
-
-#: Node names always treated as ground, independent of what the request
-#: declares. ``0`` is SPICE's own global ground; the rest are the
-#: conventional spellings sky130/gf180mcu netlists and this repo's own
-#: extracted netlists use.
-_DEFAULT_GROUND_NODES = frozenset(
-    {"0", "gnd", "gnd!", "gnda", "gndd", "vss", "vssa", "vssd", "vgnd", "vsubs"}
-)
-
-#: Node names treated as the positive supply when the request declares no
-#: ``corners.supply_v`` axis to derive it from (see :func:`_classify_rails`).
-_DEFAULT_SUPPLY_NODES = frozenset(
-    {"vdd", "vdda", "vddd", "vcc", "vcca", "vccd", "vpwr", "vpb"}
-)
 
 #: Case-insensitive substrings mapping a model/subcircuit name to a MOS
 #: channel type. Complements ``sim.py``'s ``_SUBCKT_FAMILY_KEYWORDS`` (which
@@ -286,8 +273,8 @@ class ParsedNetlist:
         self.nodes: set[str] = set()
         #: node name -> number of element terminals attached to it
         self.node_degree: dict[str, int] = {}
-        #: independent voltage sources: name (lower-cased, no `V` prefix) ->
-        #: ``(plus_node, minus_node, value_or_None)``
+        #: independent voltage sources: full element name (lower-cased, type
+        #: letter included) -> ``(plus_node, minus_node, value_or_None)``
         self.sources: dict[str, tuple[str, str, float | None]] = {}
         self.params: dict[str, float] = {}
         #: instance names that look like MOS devices but whose channel type
@@ -364,12 +351,10 @@ def _op_candidates(instance: str, model: str, override: str | None) -> list[str]
 #: total number of subcircuit instances expanded (a deep fan-out hierarchy
 #: grows exponentially even within the depth cap).
 _MAX_SUBCKT_DEPTH = 16
-_MAX_INCLUDE_FILES = 64
 _MAX_EXPANDED_INSTANCES = 20000
 
 _SUBCKT_CARD_RE = re.compile(r"^\.subckt\b", re.IGNORECASE)
 _ENDS_CARD_RE = re.compile(r"^\.(ends|eom)\b", re.IGNORECASE)
-INCLUDE_CARD_RE = re.compile(r"^\.(include|inc)\s+(.+)$", re.IGNORECASE)
 
 
 class _SubcktDef:
@@ -386,56 +371,13 @@ class _SubcktDef:
         self.from_include = from_include
 
 
-class IncludeState:
-    """Bookkeeping for one parse's include expansion."""
-
-    __slots__ = ("seen", "base_dir")
-
-    def __init__(self, base_dir: str | None) -> None:
-        self.seen: dict[str, str] = {}  # real path -> path as included
-        self.base_dir = base_dir
-
-
-def expand_includes(
-    lines: list[str], base_dir: str | None, state: IncludeState
-) -> list[str]:
-    """Replace each resolvable ``.include``/``.inc`` card with the logical
-    lines of the file it names (recursively, relative to that file's own
-    directory). A reference that is unresolved, uses a ``$VAR``, or would
-    exceed the file cap is dropped rather than failing -- the structural lint
-    never assumes more than it can read."""
-    out: list[str] = []
-    for line in lines:
-        card = INCLUDE_CARD_RE.match(line)
-        if card is None:
-            out.append(line)
-            continue
-        if base_dir is None:
-            continue
-        reference = card.group(2).strip().strip("\"'")
-        if "$" in reference:
-            continue
-        path = resolve_netlist_include(reference, base_dir)
-        if path is None:
-            continue
-        real = os.path.realpath(path)
-        if real in state.seen or len(state.seen) >= _MAX_INCLUDE_FILES:
-            continue
-        state.seen[real] = path
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        out.extend(expand_includes(_logical_lines(text), os.path.dirname(path), state))
-    return out
-
-
 def _split_subckts(
     lines: list[str], defs: dict[str, _SubcktDef], from_include: bool
 ) -> list[str]:
     """Register every ``.subckt`` block in ``lines`` into ``defs`` (nested
-    definitions are registered globally) and return the top-level lines."""
+    definitions are registered globally) and return the top-level lines.
+    A definition from an include -- ``from_include``, or its own line says so
+    -- never replaces one, and one from the body replaces it."""
     top: list[str] = []
     stack: list[_SubcktDef] = []
     for line in lines:
@@ -445,9 +387,11 @@ def _split_subckts(
             if "params:" in ports:
                 ports = ports[: ports.index("params:")]
             name = tokens[1].lower() if len(tokens) > 1 else ""
-            definition = _SubcktDef(name, ports, [], from_include)
-            if name:
-                defs.setdefault(name, definition)
+            included = from_include or isinstance(line, IncludedLine)
+            definition = _SubcktDef(name, ports, [], included)
+            known = defs.get(name)
+            if name and (known is None or (known.from_include and not included)):
+                defs[name] = definition
             stack.append(definition)
             continue
         if _ENDS_CARD_RE.match(line):
@@ -470,8 +414,8 @@ def parse_netlist(
     is how the supply rails are identified).
 
     User subcircuits -- ``.subckt`` blocks in the body or in files it
-    ``.include``s (resolved relative to ``base_dir``, the netlist's own
-    directory) -- are expanded where an ``X`` line instantiates them: their
+    ``.include``s (each read as ngspice loads it, from ``base_dir``, the netlist's
+    own directory) -- are expanded where an ``X`` line instantiates them: their
     MOS devices are reported with hierarchical names (``xdut.m1``) and their
     nodes mapped through the port list. A definition nothing instantiates
     contributes nothing. An ``X`` line whose subcircuit cannot be resolved
@@ -485,14 +429,11 @@ def parse_netlist(
 
     body_lines = _logical_lines(text)
     defs: dict[str, _SubcktDef] = {}
-    # Definitions in the body win over same-named ones from an include.
-    top_lines = _split_subckts(body_lines, defs, from_include=False)
-    top_lines = expand_includes(top_lines, base_dir, state)
-    # Includes can also sit inside a subckt body; expand those before the
-    # definitions are used so the flat DUT file is visible to the walk.
-    for definition in list(defs.values()):
-        definition.lines = expand_includes(definition.lines, base_dir, state)
-    top_lines = _split_subckts(top_lines, defs, from_include=True)
+    # Includes are read in textual order, as ngspice reads them, wherever they
+    # sit; definitions in the body win over same-named ones from an include.
+    top_lines = _split_subckts(
+        expand_includes(body_lines, base_dir, state), defs, from_include=False
+    )
     for definition in list(defs.values()):
         if any(_SUBCKT_CARD_RE.match(entry) for entry in definition.lines):
             definition.lines = _split_subckts(definition.lines, defs, True)
@@ -673,7 +614,7 @@ def _walk_passive(
     nodes = mapped(tokens[1 : 1 + count])
     if element == "V" and len(nodes) == 2 and not prefix:
         rest = " ".join(tokens[3:])
-        parsed.sources[leaf[1:].lower()] = (
+        parsed.sources[leaf.lower()] = (
             nodes[0],
             nodes[1],
             _source_value(rest, parsed.params),
@@ -741,72 +682,6 @@ def _source_value(rest: str, params: dict[str, float]) -> float | None:
     if tokens:
         return _parse_number(tokens[0], params)
     return None
-
-
-# --------------------------------------------------------------------------- #
-# Rail classification
-# --------------------------------------------------------------------------- #
-
-
-def _classify_rails(
-    parsed: ParsedNetlist,
-    supply_keys: list[str],
-    overrides: dict[str, Any],
-) -> tuple[set[str], set[str]]:
-    """Ground and positive-supply node sets for this netlist.
-
-    Three sources, in increasing precedence: the conventional node-name
-    spellings (:data:`_DEFAULT_GROUND_NODES`/:data:`_DEFAULT_SUPPLY_NODES`),
-    the request's own ``corners.supply_v`` keys -- which name **source
-    elements** ``klt sim`` ``alter``s, so each one's positive terminal is by
-    construction a declared supply rail -- and an explicit
-    ``op_lint.rails`` override.
-
-    Deliberately narrow: a node is *not* promoted to "supply" merely because
-    some voltage source drives it. A testbench's own stimulus source (``Vin
-    in 0 DC 0.9``) drives a node to a nonzero DC voltage without that node
-    being a rail, and treating it as one would turn every input-driven
-    drain into a false ``drain_tied_to_rail`` finding.
-    """
-    ground = {node for node in _DEFAULT_GROUND_NODES if node in parsed.nodes}
-    ground.add("0")
-    supply = {node for node in _DEFAULT_SUPPLY_NODES if node in parsed.nodes}
-
-    for key in supply_keys:
-        entry = parsed.sources.get(key.lower())
-        if entry is None:
-            continue
-        plus, minus, value = entry
-        if value is not None and value < 0:
-            plus, minus = minus, plus
-        if minus in ground or minus == "0":
-            supply.add(plus)
-
-    _propagate_zero_volt_ground(parsed.sources, ground)
-
-    declared_ground = overrides.get("ground")
-    if isinstance(declared_ground, list):
-        ground |= {str(node).lower() for node in declared_ground}
-    declared_supply = overrides.get("supply")
-    if isinstance(declared_supply, list):
-        supply |= {str(node).lower() for node in declared_supply}
-
-    return ground, supply - ground
-
-
-def _propagate_zero_volt_ground(
-    sources: dict[str, tuple[str, str, float | None]], ground: set[str]
-) -> None:
-    """A source tied across two nodes with a resolvable 0 V value is a
-    short -- the far node is the same rail as the near one (this is how
-    ``Vvsubs vsubs 0 DC 0`` style substrate ties read). Updates ``ground``
-    in place, walking ``sources`` once in declaration order."""
-    for plus, minus, value in sources.values():
-        if value == 0.0:
-            if minus in ground:
-                ground.add(plus)
-            elif plus in ground:
-                ground.add(minus)
 
 
 # --------------------------------------------------------------------------- #
@@ -1192,7 +1067,7 @@ def run_op_sanity(
         raise OpSanityError(str(exc)) from exc
 
     ground, supply = _classify_rails(
-        parsed, sorted(point.supply_v), op_lint.get("rails") or {}
+        parsed, _rail_supply_v(corners_spec, point), op_lint.get("rails") or {}
     )
 
     probe_nodes = sorted(node for node in parsed.nodes if node != "0")

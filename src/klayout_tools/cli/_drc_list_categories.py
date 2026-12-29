@@ -38,6 +38,7 @@ ACCEPTED_DESTS = (
     "allow_missing_host_tools",
     "deck",
     "deck_file",
+    "deck_define",
     "deck_var",
     "engine",
     "klayout_binary",
@@ -49,8 +50,9 @@ ACCEPTED_DESTS = (
 
 #: The option strings behind :data:`ACCEPTED_DESTS`, for the refusal text.
 _ACCEPTED_OPTIONS = (
-    "--deck, --deck-file, --pdk, --pdk-root, --deck-var, --timeout-s, "
-    "--klayout-binary, --min-klayout-version, --allow-missing-host-tools"
+    "--deck, --deck-file, --pdk, --pdk-root, --deck-var, --deck-define, "
+    "--timeout-s, --klayout-binary, --min-klayout-version, "
+    "--allow-missing-host-tools"
 )
 
 
@@ -77,6 +79,10 @@ def print_rule_category_list(listing: dict) -> None:
         notes.append(f"deck vars: {pairs}")
     else:
         notes.append("deck vars: (none)")
+    defines = listing["provenance"]["deck"].get("defines")
+    if defines:
+        pairs = ", ".join(f"{c['name']}={c['to']}" for c in defines["changes"])
+        notes.append(f"deck defines (derived deck launched): {pairs}")
     notes.extend(
         f"limitation [{e['category']}]: {e['text']}" for e in listing["limitations"]
     )
@@ -146,6 +152,7 @@ def run_list_rule_categories(
                 f"--list-rule-categories takes only {_ACCEPTED_OPTIONS}; "
                 f"also given: {', '.join(extra)}"
             )
+        defines = native_deck.deck_defines(args)
         deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(
             args
         )
@@ -156,6 +163,7 @@ def run_list_rule_categories(
                 deck_file,
                 timeout_s=native_deck.deck_timeout_s(args),
                 deck_vars=deck_vars,
+                deck_defines=defines,
                 native_deck=native,
                 pdk_variant=args.pdk,
                 pdk_root=args.pdk_root,

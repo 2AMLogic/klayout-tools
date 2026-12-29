@@ -35,6 +35,7 @@ from .sim_decks_shard_map import (
     units_digest,
 )
 from .sim_errors import SimError
+from .sim_report_destination import protect_recovery_files
 
 #: Key of a map entry or receipt holding deck id -> digest of its inputs.
 DECK_INPUTS_KEY = "deck_inputs"
@@ -180,16 +181,16 @@ def refuse_record_collisions(
     outdir: str,
     units: list[dict[str, Any]],
     report_out: str | None,
-    submit_only: bool = False,
 ) -> None:
-    """Refuse, before anything is submitted, a report or deck directory that
-    would replace a file holding job ids: the next ``--resume`` would pay for
-    those decks again. ``submit_only`` leaves the shard map name to
-    :mod:`sim_decks_split_submit`, which knows whether it splits."""
-    names = [sim_batch.BATCH_RECEIPT_FILENAME, EARLIER_JOBS_FILENAME]
-    if not submit_only:
-        names.append(sim_batch.BATCH_SHARDS_FILENAME)
-    records = {os.path.realpath(os.path.join(outdir, name)): name for name in names}
+    """Protect the job IDs future resumes need before any work starts."""
+    names = (
+        sim_batch.BATCH_RECEIPT_FILENAME,
+        EARLIER_JOBS_FILENAME,
+        sim_batch.BATCH_SHARDS_FILENAME,
+    )
+    paths = [os.path.join(outdir, name) for name in names]
+    protect_recovery_files(*paths)
+    records = {os.path.realpath(path): os.path.basename(path) for path in paths}
     if report_out and (name := records.get(os.path.realpath(report_out))):
         raise SimError(
             f"--report-out '{report_out}' is {name}, which records the batch jobs "
@@ -356,8 +357,7 @@ def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
         return []
     recorded = receipt.get(DECK_INPUTS_KEY)
     if not isinstance(recorded, dict):
-        # An older request_sha256 also changes with a client's wait settings, so
-        # :meth:`RecordedJob.identified` reads what the job runs instead.
+        # request_sha256 changes with client waits: `identified` reads the job.
         if {"netlist_sha256", "units_sha256"} & receipt.keys():
             return []  # a corner sweep's receipt
         recorded = dict.fromkeys(d["id"] for d in request[sim_decks.DECKS_FIELD])
@@ -461,6 +461,12 @@ def keep_records(request: dict[str, Any], outdir: str) -> None:
         return
     if jobs:
         _publish_earlier(outdir, list(jobs.values()), abandoned)
+
+
+def keep_reported_job(request: dict[str, Any], outdir: str) -> None:
+    """Keep a legacy job ID before collection can replace its only report."""
+    if _report_job(outdir):
+        keep_records(request, outdir)
 
 
 def _set_aside_unreadable(outdir: str) -> None:

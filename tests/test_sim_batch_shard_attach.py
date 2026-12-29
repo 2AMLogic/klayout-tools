@@ -92,12 +92,25 @@ def test_shard_map_without_section_digests_names_worker_override():
     assert mismatch is not None and "--max-workers" in mismatch
 
 
+def test_map_without_batch_accepts_only_submission_settings_on_attach():
+    request = {"netlist": "body.spice"}
+    document = {"request_sha256": sbs.legacy_request_sha256(request)}
+    wait_only = {**request, "batch": {"capacity_wait_s": 30}}
+    assert sbs.shard_map_mismatch(document, wait_only) is None
+    different = {
+        **request,
+        "batch": {"capacity_wait_s": 30, "capacity_backoff_cap_s": 30},
+    }
+    assert sbs.shard_map_mismatch(document, different) is not None
+
+
 def test_attach_shard_map_accepts_a_legacy_full_request_digest(tmp_path, monkeypatch):
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, payload = _submit_shards(tmp_path)
     path = payload["manifest_path"]
     document = json.loads(open(path).read())
+    request["batch"]["capacity_wait_s"] = 60
     document["request_sha256"] = sbs.legacy_request_sha256(request)
     open(path, "w").write(json.dumps(document))
 
@@ -117,21 +130,29 @@ def _identity(path):
     }
 
 
-def test_shard_points_for_job_scopes_to_that_shards_points(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["recorded", "legacy"])
+def test_bare_attach_scopes_to_that_shards_points(tmp_path, monkeypatch, legacy):
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     _, payload = _submit_shards(tmp_path)
     points = _corner_points(10)
-    artifacts = str(tmp_path / "artifacts")
-
+    resolved = types.SimpleNamespace(
+        backend="batch", artifacts_dir=str(tmp_path / "artifacts"), corner_points=points
+    )
     second = payload["shards"][1]
-    scoped = sbs.shard_points_for_job(artifacts, second["job_id"], points)
+    if legacy:
+        path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
+        document = json.loads(path.read_text())
+        document["shards"][1].pop("units")
+        path.write_text(json.dumps(document))
+    scoped, evidence = sbs.shard_attach_scope(resolved, second["job_id"])
 
     expected = points[
         second["unit_start"] : second["unit_start"] + second["unit_count"]
     ]
     assert [p.corner_id for p in scoped] == [p.corner_id for p in expected]
-    assert sbs.shard_points_for_job(artifacts, "klt-sim-unknown", points) is None
+    assert evidence.launched
+    assert sbs.shard_attach_scope(resolved, "klt-sim-x") == (points, (False, False))
 
 
 def test_submit_only_into_a_dir_holding_another_requests_map_is_refused(

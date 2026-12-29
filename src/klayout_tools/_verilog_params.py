@@ -14,6 +14,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._yosys_script import literal_path_problem, yosys_path_token
+
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: A ``parameters`` key: ``PARAM`` (top module) or ``module.PARAM`` (issue
 #: #4698: a parameter of another module).
@@ -144,7 +146,7 @@ def yosys_filename(path: object) -> str:
     delimiter is quoted.
     """
     text = re.sub(r"([\\*?\[])", r"\\\1", str(path))
-    return f'"{text}"' if re.search(r"[\s;#]", text) else text
+    return yosys_path_token(text)
 
 
 def engine_liberty_target(path: str) -> str:
@@ -153,16 +155,9 @@ def engine_liberty_target(path: str) -> str:
     safely in a Yosys script, else ``path``."""
     resolved = os.path.realpath(path)
 
-    # POSIX can return undecodable filename bytes as surrogate characters.
-    # Keep the link name when the UTF-8 script cannot represent its target.
-    try:
-        resolved.encode("utf-8")
-    except UnicodeEncodeError:
-        return path
-
-    # Preserve the supplied link if its target cannot be quoted safely.
-    # Native Yosys can still follow the link, and sandbox failures get a hint.
-    if re.search(r'["\r\n*?\[\]\\]', resolved):
+    # Keep the link when its target would require pattern escapes or cannot
+    # be represented in the script. The snapshot copies the file it names.
+    if "]" in resolved or literal_path_problem(resolved):
         return path
     return resolved
 
@@ -287,3 +282,44 @@ def synthesize_source_lines(
         for source in sources
     ]
     return [*lines, UNSET_WHITEBOX_LINE]
+
+
+def macro_blackbox_lines(
+    macro_inputs: tuple[dict[str, str], ...], spell: Callable[[str], str] = str
+) -> list[str]:
+    """One ``-lib`` read line per declared hard macro (issue #2635), in
+    request order::
+
+        read_liberty -lib <macro liberty>     # source == "liberty"
+        read_verilog -lib <macro blackbox>    # source == "verilog_blackbox"/"lef"
+
+    Every script that re-elaborates the sources on its own emits these
+    **after** :func:`synthesize_source_lines` and **before** ``hierarchy
+    -check`` / ``chparam``. The position is load-bearing: ``hierarchy -check
+    -top`` is exactly the pass that rejects a module instantiated but never
+    read (``Module `\\<cell>' referenced in module `\\<top>' in cell
+    `\\<inst>' is not part of the design``), so each declaration must already
+    be loaded when it runs. ``-lib`` on either reader is what makes the
+    module a **blackbox**: its instance survives ``synth``/``abc``/``clean``
+    untouched into ``write_verilog``'s netlist and ``stat``'s own
+    ``num_cells_by_type``, instead of being implemented out of standard cells
+    -- which is the entire point of a hard macro, and the thing that feeding
+    the vendor's behavioural Verilog through ``sources`` gets exactly
+    backwards.
+
+    One definition for the mapping script, the memory-evidence side script
+    and the arithmetic probe: issue #11766 was the probe carrying its own
+    reads with no macro line among them, so ``arithmetic`` and ``macros``
+    failed together. ``spell`` renders each macro's ``path`` the way the
+    calling script spells its paths; the default leaves it as given. `()`
+    emits nothing.
+    """
+    lines: list[str] = []
+    for macro_input in macro_inputs:
+        reader = (
+            "read_liberty -lib"
+            if macro_input["source"] == "liberty"
+            else "read_verilog -lib"
+        )
+        lines.append(f"{reader} {spell(macro_input['path'])}")
+    return lines
