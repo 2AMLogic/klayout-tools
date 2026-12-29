@@ -262,3 +262,135 @@ def test_a_group_never_takes_one_partner_on_a_net_and_another_on_the_next():
         matched=("INP", "OUTP"),
     )
     _assert_nothing_moved(plan, NET_IDS["INP"], NET_IDS["OUTP"])
+
+
+def _ambiguities(plan, *net_names):
+    """``{(side, device): ambiguity}`` over the named nets' rows, every one of
+    which must explain itself exactly when it is ``ambiguous_device``."""
+    found = {}
+    for name in net_names:
+        for row in plan[NET_IDS[name]].report()["unmapped_terminals"]:
+            assert ("ambiguity" in row) == (row["reason"] == "ambiguous_device"), row
+            if "ambiguity" in row:
+                found[row["side"], row["device"]] = row["ambiguity"]
+    return found
+
+
+def _on(devices, names, **nets):
+    return [
+        {**d, "nets": {**d["nets"], **nets}} if d["name"] in names else d
+        for d in devices
+    ]
+
+
+def _sized(devices, names):
+    return [
+        {**d, "params": {"w_um": 2.0}} if d["name"] in names else d for d in devices
+    ]
+
+
+#: The one record every side A device of the different-size case shares.
+TWO_SIZES = {
+    "cause": "multiple_partner_groups",
+    "curated_groups": [["A1", "A2"], ["A3", "A4"]],
+    "runset_groups": [["$2", "$4"], ["$6", "$8"]],
+    "unverified_nets": [],
+}
+
+
+def test_two_sizes_on_the_same_nets_name_the_groups_that_cannot_be_told_apart():
+    curated = _sized(CURATED, ("A3", "A4"))
+    runset = _sized(_runset(), ("$6", "$8"))
+    plan = _join(runset, curated=curated)
+
+    found = _ambiguities(plan, "INP", "OUTP", "TAIL")
+    assert set(found) == {("curated", f"A{i}") for i in range(1, 5)} | {
+        ("runset", unit) for unit in A_UNITS
+    }
+    assert all(record == TWO_SIZES for record in found.values())
+    # Side B is untouched and takes nothing of side A's.
+    assert _sides(plan[NET_IDS["OUTN"]]) == {("B", False)}
+    assert plan[NET_IDS["OUTN"]].unmapped == []
+
+    shuffled = _join(
+        runset[::-1], curated=curated[::-1], parasitics=_parasitics(curated)
+    )
+    assert {k: n.report() for k, n in shuffled.items()} == {
+        k: n.report() for k, n in plan.items()
+    }
+
+
+def test_a_drain_on_an_unmatched_net_names_that_net_and_the_two_groups():
+    nets = [*NETS, {"name": "X", "net_id": 7}]
+    curated = _on(CURATED, ("A4",), d="X")
+    runset = _on(_runset(), ("$8",), d="X")
+    plan = _join(runset, curated=curated, curated_nets=nets, runset_nets=nets)
+
+    found = _ambiguities(plan, "INP", "OUTP", "TAIL")
+    assert {device for _, device in found} >= {"A1", "A4", "$2", "$8"}
+    record = found["curated", "A1"]
+    assert all(other == record for other in found.values())
+    assert record == {
+        "cause": "multiple_partner_groups",
+        "curated_groups": [["A1", "A2", "A3"], ["A4"]],
+        "runset_groups": [["$2", "$4", "$6"], ["$8"]],
+        "unverified_nets": [
+            {"side": "curated", "net": "X", "cluster_id": 7, "reason": "unmatched_net"}
+        ],
+    }
+
+
+def test_groups_of_different_size_say_so():
+    plan = _join(_runset(a_units=A_UNITS[:3]))
+    record = _ambiguities(plan, "INP", "OUTP")["curated", "A1"]
+    assert record["cause"] == "group_size_mismatch"
+    assert record["curated_groups"] == [["A1", "A2", "A3", "A4"]]
+    assert record["runset_groups"] == [["$2", "$4", "$6"]]
+    # The body net is unmatched, but every unit is on it: it is not the reason.
+    assert record["unverified_nets"] == []
+
+
+def test_a_group_that_cannot_move_as_a_whole_says_so():
+    parasitics = _parasitics(CURATED)
+    for net in parasitics:
+        for leg in net["terminals"]:
+            if (leg["device"], leg["terminal"]) == ("A1", "G"):
+                leg["resistance_ohm"] = 0.0
+    plan = _join(parasitics=parasitics)
+
+    found = _ambiguities(plan, "INP")
+    assert found["runset", "$2"]["cause"] == "group_not_whole"
+    assert found["curated", "A2"]["curated_groups"] == [["A1", "A2", "A3", "A4"]]
+    assert found["curated", "A2"]["runset_groups"] == [list(A_UNITS)]
+    assert _ambiguities(plan, "OUTP") == {}
+
+
+def test_sides_told_apart_only_by_unmatched_drains_name_both_drain_nets():
+    shared = {"g": "INP"}
+    curated = [{**device, "nets": {**device["nets"], **shared}} for device in CURATED]
+    plan = _join(
+        _runset({**SIDE_A, **shared}, {**SIDE_B, **shared}),
+        curated=curated,
+        matched=("INP", "TAIL"),
+    )
+    record = _ambiguities(plan, "INP", "TAIL")["curated", "B1"]
+    assert record["cause"] == "multiple_partner_groups"
+    assert [row["net"] for row in record["unverified_nets"]] == ["OUTN", "OUTP"]
+
+
+@pytest.mark.parametrize(
+    ("side", "cluster_side"),
+    [("runset", "runset_nets"), ("curated", "curated_nets")],
+)
+def test_a_label_on_two_nets_is_named_as_why_no_units_group(side, cluster_side):
+    plan = _join(**{cluster_side: [*NETS, {"name": "VWELL", "net_id": 7}]})
+    record = _ambiguities(plan, "INP")["curated", "A1"]
+    assert record["cause"] == "multiple_partner_groups"
+    assert record["unverified_nets"] == [
+        {
+            "side": side,
+            "net": "VWELL",
+            "cluster_id": None,
+            "reason": "ambiguous_label",
+        }
+    ]

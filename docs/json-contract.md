@@ -269,6 +269,19 @@ missing `path_group_stages` means the query did not run. See
 [`docs/cli/sta.md`](cli/sta.md#stage-tables-for-every-path-group-constraintsreport_path_group_stages-issue-11855)'s
 "Stage tables for every path group".
 
+`klt sta`'s selected net measurements are another such case (issue #11998):
+the additive request key `constraints.report_nets` (a list of `{"pin": name}`
+/ `{"net": name}` selections, `verilog` mode only) and the additive response key
+`net_electrical`, one result per selection in request order, on the
+single-corner response and on every `corners[]` entry. A measured `0` stays a
+number; anything not measured is `null` next to a `status`, and a limit check
+that compared nothing has `violators: null`, not `[]`. There is no
+`schema_version` bump, and a request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` silently ignores the key, so a
+missing `net_electrical` means nothing was measured. See
+[`docs/cli/sta.md`](cli/sta.md#selected-net-measurements-constraintsreport_nets-issue-11998)'s
+"Selected net measurements".
+
 `klt sta`'s per-path-class report is another (issue #11747): the additive
 request key `constraints.report_path_classes` (a boolean, `false` when
 omitted; an explicit `null` is a request error) and the additive response
