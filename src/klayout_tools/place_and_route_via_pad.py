@@ -64,6 +64,7 @@ from typing import Any
 from .pdk_families import pdk_variant_family
 from .place_and_route_def_drcfill import scan_def_drcfill
 from .place_and_route_via_enclosure import repair_m1_v1_enclosures
+from .place_and_route_via_index import wire_index
 from .place_and_route_via_tip import check_via_pad_tips
 from .place_and_route_via_tip_repair import (
     repair_m1_landing_pairs,
@@ -240,10 +241,8 @@ def _trim_one_layer(
     a cell once however many of its layers it edits)."""
     # Index the existing merged geometry once. Each placement then needs only
     # the pieces near its pad, including wire that merely touches its edge.
-    # Trapezoids keep the union while no query fetches a whole row-long rail.
     wire = _wire_region(kdb, top_cell, metal_index, via_indices)
-    wire_shapes = kdb.Shapes()
-    wire_shapes.insert(wire.decompose_trapezoids_to_region())
+    wire_shapes = wire_index(kdb, wire)
     counts = {"pads_trimmed": 0, "pads_shrunk": 0, "pads_left": 0}
     for via in via_cells:
         pads = kdb.Region(via.shapes(metal_index)).merged()

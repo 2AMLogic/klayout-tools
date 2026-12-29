@@ -4,65 +4,80 @@
 query after an insert or erase, so a loop that edits and queries in turn costs
 edits x block size. The repair passes therefore keep the geometry they edit in
 a :class:`ShapeGrid`, and read what they never edit from ``kdb.Shapes`` built
-once (:class:`FixedContacts`, and :class:`TipMetal`'s placed-cell metal).
+once (:func:`wire_index`, :class:`FixedContacts`, and :class:`TipMetal`'s
+placed-cell metal).
 """
 
 from __future__ import annotations
 
-#: Bin edge of the fine grid, about one ASAP7 standard-cell height.
+from itertools import product
+
+#: Bin edge of the finest grid level, about one ASAP7 standard-cell height.
 _BIN_NM = 250.0
-#: Fine bins along one side of a coarse bin; also how many fine bins an entry
-#: may cover before it is filed in the coarse grid instead.
-_COARSE = 64
+#: Ratio of the bin edges of successive grid levels.
+_STEP = 8
+#: The most bins an entry may cover along one axis. Each axis takes the finest
+#: level that keeps to it.
+_SPAN = 8
 
 
 class ShapeGrid:
     """Boxed items on a hashed grid: insert, remove and query each cost the
-    neighbourhood's entries, not the block's."""
+    neighbourhood's entries, not the block's.
+
+    The two axes pick their bin size separately, so an entry is filed in at
+    most ``_SPAN`` squared bins however large its box is (a sparse conductor
+    can span the block), while a long thin rail keeps narrow bins across it."""
 
     def __init__(self, dbu_um):
-        fine = max(1, round(_BIN_NM / (dbu_um * 1000.0)))
-        self._sizes = (fine, fine * _COARSE)
-        self._bins = ({}, {})
+        self._fine = max(1, round(_BIN_NM / (dbu_um * 1000.0)))
+        self._bins = {}  # (bin width, bin height) -> {(column, row): keys}
         self._entries = {}
         self._next = 0
 
-    def _span(self, box, level):
-        size = self._sizes[level]
+    def _edge(self, low, high):
+        """The bin edge along one axis for an entry from ``low`` to ``high``."""
+        edge = self._fine
+        while high // edge - low // edge >= _SPAN:
+            edge *= _STEP
+        return edge
+
+    @staticmethod
+    def _span(box, sizes):
+        width, height = sizes
         return (
-            range(box.left // size, box.right // size + 1),
-            range(box.bottom // size, box.top // size + 1),
+            range(box.left // width, box.right // width + 1),
+            range(box.bottom // height, box.top // height + 1),
         )
 
     def insert(self, box, item):
         """File ``item`` under ``box``; return the key that removes it."""
-        columns, rows = self._span(box, 0)
-        level = int(len(columns) * len(rows) > _COARSE)
-        if level:
-            columns, rows = self._span(box, level)
+        sizes = self._edge(box.left, box.right), self._edge(box.bottom, box.top)
         key, self._next = self._next, self._next + 1
-        self._entries[key] = (box, item, level)
-        for x in columns:
-            for y in rows:
-                self._bins[level].setdefault((x, y), set()).add(key)
+        self._entries[key] = (box, item, sizes)
+        bins = self._bins.setdefault(sizes, {})
+        for cell in product(*self._span(box, sizes)):
+            bins.setdefault(cell, set()).add(key)
         return key
 
     def remove(self, key):
-        box, _, level = self._entries.pop(key)
-        columns, rows = self._span(box, level)
-        for x in columns:
-            for y in rows:
-                self._bins[level][x, y].discard(key)
+        box, _, sizes = self._entries.pop(key)
+        for cell in product(*self._span(box, sizes)):
+            self._bins[sizes][cell].discard(key)
 
     def touching(self, box):
         """``(key, item)`` of every entry whose box touches ``box`` (edge and
         corner contact included), oldest first."""
         found = set()
-        for level, bins in enumerate(self._bins):
-            columns, rows = self._span(box, level)
-            for x in columns:
-                for y in rows:
-                    found.update(bins.get((x, y), ()))
+        for sizes, bins in self._bins.items():
+            columns, rows = self._span(box, sizes)
+            # Never walk more bins than are in use: a query box can be large.
+            if len(columns) * len(rows) > len(bins):
+                cells = (c for c in bins if c[0] in columns and c[1] in rows)
+            else:
+                cells = product(columns, rows)
+            for cell in cells:
+                found.update(bins.get(cell, ()))
         entries = self._entries
         return [(k, entries[k][1]) for k in sorted(found) if entries[k][0].touches(box)]
 
@@ -76,6 +91,19 @@ def merged_grid(region, dbu_um):
     for polygon in region.each_merged():
         grid.insert(polygon.bbox(), polygon)
     return grid
+
+
+def wire_index(kdb, wire):
+    """The merged ``wire`` region as ``Shapes`` the pad trim only queries.
+
+    It is cut into trapezoids, so a pad on a row-long rail does not fetch the
+    whole rail. Only rectilinear outlines cut exactly: an oblique one (a macro
+    pin) would move on the integer grid, so it is stored whole.
+    """
+    shapes = kdb.Shapes()
+    shapes.insert(wire.rectilinear().decompose_trapezoids_to_region())
+    shapes.insert(wire.non_rectilinear())
+    return shapes
 
 
 class FixedContacts:

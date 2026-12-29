@@ -135,8 +135,10 @@ def test_grid_finds_what_a_full_scan_finds_through_edits():
 
     def box():
         x, y = rng.randrange(-40_000, 40_000), rng.randrange(-40_000, 40_000)
-        width = rng.choice((0, 18, 250, 500, 60_000))  # the last spans the coarse grid
-        return kdb.Box(x, y, x + width, y + rng.choice((0, 18, 250, 3000)))
+        # The long sides reach coarser grid levels, on either axis or both.
+        width = rng.choice((0, 18, 250, 500, 60_000, 8_000_000))
+        height = rng.choice((0, 18, 250, 3000, 8_000_000))
+        return kdb.Box(x, y, x + width, y + height)
 
     for number in range(600):
         shape = box()
@@ -209,3 +211,67 @@ def test_trim_queries_fetch_pieces_of_a_long_rail(monkeypatch):
             assert _run(layout, top)["pads_trimmed"] == 1
         largest.append(max(fetched))
     assert largest[0] == largest[1]
+
+
+def _filed(grid):
+    """How many bins hold an entry, summed over the grid's entries."""
+    return sum(len(keys) for bins in grid._bins.values() for keys in bins.values())
+
+
+@pytest.mark.parametrize("shape", ["sparse", "row", "column"])
+def test_grid_files_a_large_box_in_a_bounded_number_of_bins(shape):
+    """A thin L-shaped conductor has a box as large as its arms, and every edit
+    removes and refiles it, so its bin count must not follow its empty area."""
+    for arm in (1_000_000, 8_000_000, 64_000_000):
+        width, height = {
+            "sparse": (arm, arm),
+            "row": (arm, 100),
+            "column": (100, arm),
+        }[shape]
+        grid = ShapeGrid(0.001)
+        key = grid.insert(kdb.Box(0, 0, width, height), "wire")
+        assert 0 < _filed(grid) <= 64
+        grid.remove(key)
+        assert _filed(grid) == 0
+        grid.insert(kdb.Box(0, 0, width, height), "wire")
+        assert 0 < _filed(grid) <= 64
+        assert grid.items(kdb.Box(width, height, width, height)) == ["wire"]
+
+
+def test_grid_keeps_long_rails_apart_across_their_narrow_side():
+    grid = ShapeGrid(0.001)
+    for row in range(100):
+        grid.insert(kdb.Box(0, row * 270, 8_000_000, row * 270 + 18), row)
+    probe = kdb.Box(4_000_000, 50 * 270, 4_000_000, 50 * 270)
+    sizes, bins = next(iter(grid._bins.items()))
+    assert len(grid._bins) == 1
+    assert len(bins[probe.left // sizes[0], probe.bottom // sizes[1]]) == 1
+    assert grid.items(probe) == [50]
+
+
+def test_trim_keeps_contact_with_an_oblique_macro_pin():
+    """Trapezoid cutting rounds an oblique outline to the grid, which hid the
+    pad's contact with this pin and let the shrink open the conductor."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    metal, cut = layout.layer(20, 0), layout.layer(21, 0)
+    top, via = layout.create_cell("top"), layout.create_cell("VIA_12")
+    outline = [(0, 0), (100, 0), (73, 60), (40, 64), (20, 95)]
+    top.shapes(metal).insert(kdb.Polygon([kdb.Point(x, y) for x, y in outline]))
+    via.shapes(metal).insert(kdb.Box(-14, -20, 14, 20))
+    via.shapes(cut).insert(kdb.Box(-9, -9, 9, 9))
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(-11, 34)))
+
+    def conductors():
+        return kdb.Region(top.begin_shapes_rec(metal)).merged().count()
+
+    assert conductors() == 1
+    report = via_pad.trim_via_pads(
+        kdb,
+        layout=layout,
+        top_cell=top,
+        variant="asap7",
+        lef_to_gds={"M2": (20, 0), "V1": (21, 0)},
+    )
+    assert conductors() == 1
+    assert report["pads_left"] == 1 and report["pads_shrunk"] == 0
