@@ -386,7 +386,8 @@ klt liberty merge inv_demo.lib nand2_demo.lib -o combined.lib
 ```
 
 - `FILE FILE...` -- two or more libraries of one corner and one grid. They
-  are only read.
+  are only read. Each must be UTF-8 and self-contained: a byte that does not
+  decode, or an `include_file` directive, is refused.
 - `-o` / `--output` -- where to write. The library is named after the file
   stem (the convention `klt liberty check` enforces). Missing parent
   directories are created and an existing file is replaced, but the output may
@@ -413,6 +414,8 @@ two differences.
   included**, even when every table carries its own axes. Comments, line
   continuations and the spacing between tokens are ignored; the tokens,
   quoted index strings included, are otherwise compared as text.
+  A template whose spelling hides that two inputs share its name (a trailing
+  comma in its argument list, say) is refused rather than written twice.
 - **Cell names** must be unique across the inputs.
 - Each input must hold **exactly one `library` group**: anything but comments
   and `;` after it would be dropped from the output, so it is refused.

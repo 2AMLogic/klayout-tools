@@ -113,7 +113,8 @@ def merge_liberty(paths: list[str]) -> str:
 
     texts = [_read(path) for path in paths]
     # Earlier cache entries may have missed differences between repeated groups
-    # (v2), or a duplicate cell declared with a comment before its name (v3).
+    # (v2), or a duplicate cell declared with a comment or line continuation
+    # before its name (v3).
     digest = hashlib.sha256(b"liberty-merge-v3\0")
     for text in texts:
         digest.update(hashlib.sha256(text.encode("utf-8")).digest())

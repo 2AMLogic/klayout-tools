@@ -190,6 +190,13 @@ def _after_last_cell(declaration: str) -> str:
     return f"  }}\n  {declaration} {{ area : 9; }}\n}}\n"
 
 
+_TEMPLATE_HEAD = """lu_table_template (klt_char_template) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    index_1 ("0.02, 0.08, 0.24");
+"""
+
+
 # Each edit changes the second input only; the diagnostic must name the conflict.
 _CONFLICTS = {
     "unit": ('time_unit : "1ns"', 'time_unit : "1ps"', "'time_unit' differs"),
@@ -237,6 +244,31 @@ _CONFLICTS = {
         _END,
         _after_last_cell("cell \\\n (inv_demo)"),
         "duplicate cell 'inv_demo'",
+    ),
+    "duplicate-cell-trailing-comma": (
+        _END,
+        _after_last_cell("cell (inv_demo,)"),
+        "duplicate cell 'inv_demo'",
+    ),
+    "template-axis-after-continuation": (
+        _TEMPLATE_HEAD,
+        _TEMPLATE_HEAD.replace("(klt_", "(\\\nklt_").replace("0.24", "0.30"),
+        "template 'klt_char_template' differs",
+    ),
+    "template-axis-behind-trailing-comma": (
+        _TEMPLATE_HEAD,
+        _TEMPLATE_HEAD.replace("template)", "template,)").replace("0.24", "0.30"),
+        "define template 'klt_char_template' more than once",
+    ),
+    "include-in-header": (
+        "delay_model : table_lookup;",
+        'delay_model : table_lookup;\n  include_file ("extra.lib");',
+        "uses include_file",
+    ),
+    "include-in-cell": (
+        "area : 3.6;",
+        'area : 3.6;\n    include_file("pins.lib") ;',
+        "uses include_file",
     ),
     "second-library": (
         _END,
@@ -300,6 +332,18 @@ _REFORMATTED = {
         'index_1 ("0.02, 0.08, 0.24");',
         'index_1( /* slew */ \\\n "0.02, 0.08, 0.24" ) ;',
     ),
+    "continuation-after-paren": (
+        "lu_table_template (klt_char_template)",
+        "lu_table_template (\\\n klt_char_template)",
+    ),
+    "continuation-before-paren": (
+        "lu_table_template (klt_char_template) {",
+        "lu_table_template \\\n (klt_char_template) \\\n {",
+    ),
+    "continuation-inside-index": (
+        'index_1 ("0.02, 0.08, 0.24");',
+        'index_1 ("0.02, 0.08, \\\n0.24");',
+    ),
     "power-template": (
         "power_lut_template (klt_char_power_template) {",
         "power_lut_template(klt_char_power_template){",
@@ -319,19 +363,59 @@ def test_template_formatting_is_not_a_conflict(tmp_path, capsys, libs, case):
     library = parse_liberty(str(output), strict=True)
     assert len(library.children("lu_table_template")) == 1
     assert len(library.children("power_lut_template")) == 1
-    cached = liberty_merge.merge_liberty([str(inv), str(nand)])
-    assert list(_cells(Path(cached))) == ["inv_demo", "nand2_demo"]
+    cached = Path(liberty_merge.merge_liberty([str(inv), str(nand)]))
+    assert list(_cells(cached)) == ["inv_demo", "nand2_demo"]
+    assert len(parse_liberty(str(cached)).children("lu_table_template")) == 1
 
 
-def test_a_comment_between_cell_and_its_name_is_only_a_comment(tmp_path, capsys, libs):
+@pytest.mark.parametrize(
+    "declaration", ["cell /* note */ (nand2_demo)", "cell \\\n (nand2_demo)"]
+)
+def test_text_between_cell_and_its_name_is_immaterial(
+    tmp_path, capsys, libs, declaration
+):
     inv, nand = libs
-    nand.write_text(
-        _edit(_NAND, "cell (nand2_demo)", "cell /* note */ (nand2_demo)"),
-        encoding="utf-8",
-    )
+    nand.write_text(_edit(_NAND, "cell (nand2_demo)", declaration), encoding="utf-8")
     code, out, _ = _merge(capsys, inv, nand, output=tmp_path / "c.lib")
     assert code == 0
     assert json.loads(out)["cells"] == ["inv_demo", "nand2_demo"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_an_input_that_is_not_utf8_is_refused_untouched(
+    tmp_path, capsys, libs, existing
+):
+    inv, nand = libs
+    inv.write_bytes(
+        _edit(_INV, "  cell (inv_demo) {", "  cell (inv_demo) {\n    /* 25 C */")
+        .encode()
+        .replace(b"25 C */", b"25 \xb0C */")
+    )
+    output = tmp_path / "combined.lib"
+    if existing:
+        output.write_text("keep me\n", encoding="utf-8")
+
+    code, out, err = _merge(capsys, inv, nand, output=output)
+
+    assert (code, out) == (1, "")
+    message = json.loads(err)["error"]["message"]
+    assert str(inv) in message and "not valid UTF-8 (byte 0xb0" in message
+    if existing:
+        assert output.read_text(encoding="utf-8") == "keep me\n"
+    else:
+        assert not output.exists()
+
+
+def test_utf8_text_inside_a_cell_is_copied_unchanged(tmp_path, capsys, libs):
+    inv, nand = libs
+    inv.write_text(
+        _edit(_INV, "  cell (inv_demo) {", "  cell (inv_demo) {\n    /* 25 \u00b0C */"),
+        encoding="utf-8",
+    )
+    output = tmp_path / "c.lib"
+
+    assert _merge(capsys, inv, nand, output=output)[0] == 0
+    assert "/* 25 \u00b0C */".encode() in output.read_bytes()
 
 
 def test_comments_and_semicolons_may_follow_the_library(tmp_path, capsys, libs):

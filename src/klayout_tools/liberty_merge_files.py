@@ -12,8 +12,11 @@ output and the result describes itself. On top of the shared rules:
   would be copied into the output without having been compared;
 * an input holds one library: the strict reader and the shared splitter both
   stop at its closing brace, so anything after it would be silently dropped;
-* cell names are unique as the strict reader reads them, not only as the shared
-  text scan does;
+* cell and template names are unique as the strict reader reads them, not only
+  as the shared text scan does;
+* inputs are self-contained UTF-8: an ``include_file`` would leave the output
+  depending on a file it does not carry, and a byte that does not decode would
+  be rewritten;
 * the inputs' ``comment`` attributes and klt's generated banners, which list
   only their own cells, are replaced by ones that list the merged cells;
 * every input and the output must parse in the strict reader, and the output's
@@ -34,6 +37,7 @@ from .liberty_header_diff import _TRANSITION_RECOVERY
 from .liberty_merge import LibertyMergeError, collect_members
 from .liberty_merge_syntax import (
     _IDENT_RE,
+    _TEMPLATE_KINDS,
     _colon_attr,
     _find_matching,
     _group_opener,
@@ -64,6 +68,8 @@ def merge_liberty_files(paths: list[str], output: str) -> dict[str, Any]:
     name = _library_name(output)
     _refuse_input_as_output(paths, output)
     digests, texts = zip(*(_read_input(path) for path in paths), strict=True)
+    for path, text in zip(paths, texts, strict=True):
+        _require_self_contained(path, text)
     libraries = [_parse(path, text) for path, text in zip(paths, texts, strict=True)]
     try:
         header, extra, bodies = collect_members(
@@ -86,10 +92,12 @@ def merge_liberty_files(paths: list[str], output: str) -> dict[str, Any]:
         f"{len(names)} cell(s): {', '.join(names)}."
     )
     merged = _render(name, banner, header, extra, bodies, texts)
-    if _parse(output, merged).children("cell") != cells:
+    result = _parse(output, merged)
+    if result.children("cell") != cells:
         raise LibertyMergeError(
             "the merged text does not reproduce the input cells; nothing was written"
         )
+    _require_unique_templates(result)
     _write(output, merged)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -138,11 +146,27 @@ def _read_input(path: str) -> tuple[str, str]:
             data = handle.read()
     except OSError as exc:
         raise LibertyMergeError(f"cannot read Liberty file '{path}': {exc}") from exc
-    text = data.decode("utf-8", errors="replace")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise LibertyMergeError(
+            f"Liberty file '{path}' is not valid UTF-8 (byte 0x{data[exc.start]:02x} "
+            f"at offset {exc.start}), so its text cannot be copied unchanged"
+        ) from exc
     return (
         hashlib.sha256(data).hexdigest(),
         text.replace("\r\n", "\n").replace("\r", "\n"),
     )
+
+
+def _require_self_contained(path: str, text: str) -> None:
+    """Refuse ``include_file``, wherever it appears outside comments and
+    strings: the included text is neither compared nor carried into the output."""
+    if any(text[start:end] == "include_file" for _, start, end in _tokens(text)):
+        raise LibertyMergeError(
+            f"'{path}' uses include_file, which a standalone output cannot carry; "
+            "replace the directive with the included text"
+        )
 
 
 def _parse(path: str, text: str) -> Group:
@@ -165,6 +189,23 @@ def _require_unique_cells(paths: list[str], libraries: list[Group]) -> None:
                     f"'{seen[name]}')"
                 )
             seen[name] = path
+
+
+def _require_unique_templates(merged: Group) -> None:
+    """The shared engine emits each template name it finds once, so a second
+    definition in the reader's view means its text scan did not see that two
+    declarations share a name, and never compared them."""
+    seen: set[tuple[str, ...]] = set()
+    for group in merged.groups:
+        if group.kind not in _TEMPLATE_KINDS:
+            continue
+        name = (group.kind, *group.args)
+        if name in seen:
+            raise LibertyMergeError(
+                f"the merged library would define template '{', '.join(group.args)}' "
+                "more than once; give it one spelling in every input"
+            )
+        seen.add(name)
 
 
 def _require_one_library(path: str, text: str) -> None:

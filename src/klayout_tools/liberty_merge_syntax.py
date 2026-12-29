@@ -66,13 +66,15 @@ def _skip_string_or_comment(text: str, i: int) -> int | None:
 
 
 def _next_significant(text: str, start: int) -> tuple[int, str]:
-    """``(index, char)`` of the next char that is neither whitespace nor a
-    comment; ``(len(text), "")`` at end of text."""
+    """``(index, char)`` of the next char that is neither whitespace, a line
+    continuation nor a comment; ``(len(text), "")`` at end of text."""
     i, n = start, len(text)
     while i < n:
         ch = text[i]
         if ch.isspace():
             i += 1
+        elif text.startswith("\\\n", i):
+            i += 2
         elif ch == "/" and (stop := _skip_comment(text, i)) is not None:
             i = stop
         else:
@@ -142,14 +144,19 @@ def _tokens(text: str):
 
 
 def _normalize_header(header: str) -> str:
-    """Header text with comments, whitespace and the library name ignored."""
+    """Header text with comments, whitespace and the library name ignored. A
+    line continuation is whitespace, quoted strings included, as the strict
+    reader takes it."""
     parts: list[str] = []
     i, n = 0, len(header)
     while i < n:
         ch = header[i]
         if ch == '"' and (close := _skip_string_or_comment(header, i)) is not None:
-            parts.append(header[i:close])
+            parts.append(header[i:close].replace("\\\n", " "))
             i = close
+        elif header.startswith("\\\n", i):
+            parts.append(" ")
+            i += 2
         elif ch == "/" and (stop := _skip_comment(header, i)) is not None:
             i = stop
             parts.append(" ")
@@ -163,7 +170,7 @@ def _normalize_header(header: str) -> str:
 def _token_key(text: str) -> str:
     """``text`` as its tokens, one space apart, for comparing definitions:
     comments, line continuations and the spacing between tokens are immaterial."""
-    return " ".join(_LEXEME_RE.findall(_normalize_header(text.replace("\\\n", " "))))
+    return " ".join(_LEXEME_RE.findall(_normalize_header(text)))
 
 
 def _group_name(text: str, opener: tuple[int, int, int]) -> str:
@@ -308,7 +315,7 @@ def _index_value(text: str, end: int) -> tuple[int, int] | None:
     closing = _find_matching(text, opening, "(", ")")
     if _next_significant(text, closing + 1)[1] != ";":
         return None
-    value = _normalize_header(text[opening + 1 : closing].replace("\\\n", " "))
+    value = _normalize_header(text[opening + 1 : closing])
     numbers = re.findall(r'[^\s,"]+', value)
     if not numbers or not all(_NUMBER.fullmatch(n) for n in numbers):
         return None
