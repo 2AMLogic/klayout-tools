@@ -49,6 +49,7 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_init_lines,
+    sim_batch_legacy_skips,
     sim_batch_observer,
     sim_batch_resume,
     sim_batch_reuse,
@@ -60,13 +61,13 @@ from .sim_batch_complete_identity import (  # noqa: F401 -- ``sim`` calls it her
     netlist_identity,
     units_sha256,
 )
-from .sim_batch_errored_retry import (
-    attempts_in,
-    covers,
-    record_lacks_units,
-    recorded_attempts,
+from .sim_batch_errored_retry import attempts_in, covers, recorded_attempts
+from .sim_batch_record_resume import (
+    ReusedRecord,
+    harvest_after_record,
+    plan_record,
+    reuse_record,
 )
-from .sim_batch_record_resume import ReusedRecord, harvest_after_record, reuse_record
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -239,30 +240,29 @@ def finish(
     complete record on replay. Replace a reopened one with the whole result,
     including timed-out retries. Return False if the last receipt is still needed.
     """
-    if backend != "batch" or outstanding or attach_job_id is not None:
+    if backend != "batch" or attach_job_id is not None:
+        return True
+    path = record_path(artifacts_dir)
+    if outstanding:
+        sim_batch_legacy_skips.retire_orphaned_job(artifacts_dir, corners, remote)
+        sim_batch_legacy_skips.note_skipped_retry(
+            path, corners, remote, checkpoint, history
+        )
         return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    path = record_path(artifacts_dir)
     request_sha256 = (
         sim_batch_shards.resume_request_sha256(request)
         if checkpoint is None
         else checkpoint.request_sha256
     )
     has_map = os.path.isfile(map_path)
-    reopened_record = record_lacks_units(
-        path, {point.corner_id for point in corner_points}
+    write, receipt_limits = plan_record(
+        path, has_map, resume_subset, request_sha256, corner_points, checkpoint
     )
-    retried = bool(recorded_attempts(checkpoint))
-    needs_new_record = has_map or (
-        (resume_subset or retried) and request_sha256 is not None
-    )
-    if reopened_record or (needs_new_record and not os.path.isfile(path)):
-        # The last job's receipt checks every option; this record ignores
-        # execution limits, so a new unsharded one keeps the receipt's behavior.
-        # A re-opened record persists even a timed-out retry: no second billing.
-        if not (has_map or reopened_record or retried) and any(
-            map(sim_batch_shards.stopped_by_limit, corners)
-        ):
+    if write:
+        # Keep the checkpoint paired with the last job's receipt, which checks
+        # every option: the same limits collect the job and changed ones rerun it.
+        if receipt_limits and any(map(sim_batch_shards.stopped_by_limit, corners)):
             return False
         document = {
             "schema_version": _SCHEMA_VERSION,
@@ -389,8 +389,8 @@ def reuse_or_harvest(
                 checkpoint,
                 corner_points,
                 netlist_sha,
-                harvest_kwargs["request"],
                 pre_completed,
+                harvest_kwargs,
                 retry_errored=retry_errored,
             )
             if record is not None and not record.reopened:

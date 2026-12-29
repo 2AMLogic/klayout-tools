@@ -9440,8 +9440,8 @@ def test_unknown_pdk_error_lists_all_supported_pdks(tmp_path):
     spec = tmp_path / "basic.erc.json"
     _basic_fixture(gds)
     _basic_spec(spec)
-
-    with pytest.raises(ErcError, match=r"supported: gf180mcu, ihp-sg13g2, sky130"):
+    names = "gf180mcu, ihp-sg13cmos5l, ihp-sg13g2, sky130"
+    with pytest.raises(ErcError, match=f"supported: {names}"):
         run_erc(str(gds), str(spec), pdk="nope")
 
 

@@ -25,8 +25,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 class ReusedRecord(NamedTuple):
     """What a completion record supplied to a resume: its engine version,
-    provenance and history, and how many units a retry re-opened (``0`` for
-    a record that covers the whole sweep)."""
+    provenance and history, and how many units it leaves unsettled -- re-opened
+    by a retry or a worker skip that no longer binds (``0`` for a record that
+    settles the whole sweep)."""
 
     version: str | None
     remote: dict[str, Any] | None
@@ -43,12 +44,11 @@ def prepare(
     corner_points: list[CornerPoint],
     pre_completed: dict[str, dict[str, Any]],
     **resume_kwargs: Any,
-) -> tuple[
-    str | None, dict[str, Any] | None, dict[str, Any] | None, bool, dict[str, Any]
-]:
+) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
     """Recover earlier results, select retries, and capture their report fields."""
     from .sim_batch_complete import reuse_or_harvest
     from .sim_batch_errored_retry import environment, record_error, reopen
+    from .sim_batch_history import REDISPATCH
     from .sim_checkpoint_file import CheckpointWriteError
 
     try:
@@ -74,13 +74,38 @@ def prepare(
             raise record_error(exc.filename, exc, "checkpoint") from exc
         raise
     offline = _note_offline_replay(record, selected, len(corner_points), artifacts_dir)
-    return (
-        version,
-        remote,
-        record.history if record else None,
-        offline,
-        environment(retry_errored, selected, checkpoint),
-    )
+    history = record.history if record else None
+    if record is not None and not offline:
+        # Units are dispatched, so this is the run's next round (#10610).
+        history = {**(history or {}), REDISPATCH: True}
+    return version, remote, history, environment(retry_errored, selected, checkpoint)
+
+
+def plan_record(
+    path: str,
+    has_map: bool,
+    resume_subset: bool,
+    request_sha256: str | None,
+    corner_points: list[CornerPoint],
+    checkpoint: _Checkpoint | None,
+) -> tuple[bool, bool]:
+    """``(write, receipt_limits)`` for :func:`sim_batch_complete.finish`:
+    whether to write the completion record at ``path``, and whether a corner
+    stopped by an execution limit leaves it to the last job's receipt instead:
+    this record ignores those limits, the receipt checks them.
+
+    A record still there is the one this run replayed (a fresh run discards it
+    first). It is rewritten only if it is an older one with skips now retried
+    (#10610) or one ``--retry-errored`` re-opened (#11689). A retried sweep's
+    record is written even for a timed-out retry: no second billing."""
+    from .sim_batch_errored_retry import record_lacks_units, recorded_attempts
+    from .sim_batch_legacy_skips import holds_skips
+
+    reopened = record_lacks_units(path, {point.corner_id for point in corner_points})
+    retried = bool(recorded_attempts(checkpoint))
+    new = has_map or ((resume_subset or retried) and request_sha256 is not None)
+    write = holds_skips(path) or reopened or (new and not os.path.isfile(path))
+    return write, not (has_map or reopened or retried)
 
 
 def reuse_record(
@@ -88,21 +113,29 @@ def reuse_record(
     checkpoint: _Checkpoint,
     corner_points: list[CornerPoint],
     netlist_sha: str | None,
-    request: dict[str, Any],
     pre_completed: dict[str, dict[str, Any]],
+    harvest_kwargs: dict[str, Any],
     *,
     retry_errored: bool,
 ) -> ReusedRecord | None:
     """Load the completion record under ``artifacts_dir`` into
-    ``pre_completed`` and the checkpoint, or ``None`` when there is none (an
-    unsharded run's partial checkpoint is then prepared as before). A record
-    is admitted by :func:`sim_batch_complete.load`: every unit it covers, or
+    ``pre_completed`` and the checkpoint. ``None`` when there is none (an
+    unsharded run's partial checkpoint is then prepared as before), or when a
+    shard map newer than the record's worker skips has to be harvested first
+    (:func:`sim_batch_legacy_skips.restore_record`, #10610). A record is
+    admitted by :func:`sim_batch_complete.load`: every unit it covers, or
     re-opened by a retry, belongs to this sweep."""
     from . import sim_batch, sim_batch_complete, sim_batch_shards  # deferred
+    from .sim_batch_legacy_skips import discard_checkpoint_skips, restore_record
 
     path = sim_batch_complete.record_path(artifacts_dir)
+    discard_checkpoint_skips(pre_completed, checkpoint)
     loaded = sim_batch_complete.load(
-        path, checkpoint.fingerprint, corner_points, netlist_sha, request
+        path,
+        checkpoint.fingerprint,
+        corner_points,
+        netlist_sha,
+        harvest_kwargs["request"],
     )
     if loaded is None:
         map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -124,28 +157,37 @@ def reuse_record(
     for unit in reopened_units - current:
         pre_completed.pop(unit, None)
         checkpoint.completed.pop(unit, None)
-    pre_completed.update(corners)
     # A completed retry may be newer than the record. Keep its worker
     # evidence alongside the record's evidence for all the other corners.
-    checkpoint.worker_models_lib = libraries | {
+    libraries = libraries | {
         unit: value
         for unit, value in checkpoint.worker_models_lib.items()
         if unit in current
     }
-    checkpoint.worker_ngspice_init = inits | {
+    inits = inits | {
         unit: value
         for unit, value in checkpoint.worker_ngspice_init.items()
         if unit in current
     }
     checkpoint.retried_units = attempts
-    reopened = len(corner_points) - len(corners)
-    if reopened:
+    restored = restore_record(
+        path,
+        (corners, engine_version, remote, history, libraries, inits),
+        pre_completed,
+        checkpoint,
+        corner_points,
+        harvest_kwargs,
+    )
+    if restored is None:
+        return None
+    unsettled = len(corner_points) - len(corners.keys() & pre_completed.keys())
+    if unsettled:
         print_diagnostic(
-            f"klt sim: --resume reused {len(corners)} of {len(corner_points)} "
-            f"unit(s) of a completed run from {path}; {reopened} re-opened "
-            "unit(s) stay outstanding"
+            f"klt sim: --resume reused {len(corner_points) - unsettled} of "
+            f"{len(corner_points)} unit(s) of a completed run from {path}; "
+            f"{unsettled} re-opened or skipped unit(s) stay outstanding"
         )
-    return ReusedRecord(engine_version, remote, history, reopened)
+    return ReusedRecord(*restored, unsettled)
 
 
 def _note_offline_replay(

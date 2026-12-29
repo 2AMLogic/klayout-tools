@@ -66,7 +66,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from .coverage import coverage_refusal_reason, work_id
-from .signoff_derived_bounds import derived_bounds_checked, limit_work_names
+from .signoff_derived_bounds import (
+    derived_bounds_checked,
+    grouped_limits_checked,
+    limit_work_names,
+)
 from .signoff_evidence_pin import (
     PIN_STALE,
     PIN_UNVERIFIABLE,
@@ -179,7 +183,12 @@ def _bounds_checked(
     corners: Any,
     record: tuple[set[str], set[str]] | None,
 ) -> bool:
-    """Confirm each declared bound for each reported corner using its full work ID."""
+    """Confirm each declared bound for each reported corner using its full work ID.
+
+    A summarised block (issue #11820) carries one group identity per checked
+    sample group instead of the per-corner ones, so that form is settled by
+    :func:`~.signoff_derived_bounds.grouped_limits_checked`, which reads each
+    corner's graded result -- still behind the ``name in skipped`` gate."""
     name = measurement.get("name")
     keys = _limit_keys(measurement.get("limits"))
     if not isinstance(name, str) or not name or not keys:
@@ -191,6 +200,8 @@ def _bounds_checked(
     checked, skipped = record
     if name in skipped or not isinstance(corners, list) or not corners:
         return False
+    if grouped_limits_checked(name, keys, checked, corners):
+        return True
     for index, corner in enumerate(corners):
         corner_id = corner.get("corner_id") if isinstance(corner, dict) else None
         if not isinstance(corner_id, str):

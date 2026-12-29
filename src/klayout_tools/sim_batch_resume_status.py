@@ -99,11 +99,10 @@ def terminal_resume_status(
         _skip_notice(entry, "still interrupted after its grace; planning a replacement")
     elif status is None:
         # An unconfirmed paid launch is never replaced: dispatch waits for it.
-        if not (
-            recheck
-            or shard_launch_unconfirmed(entry)
-            or sim_batch_shard_map.given_up(entry, probed)
-        ):
+        # Any other ``launching`` shard is checked against its ``job.json``
+        # here; dispatch then polls it, or launches the recorded job again
+        # once nothing shows it ever got an instance (#11574).
+        if not (recheck or shard_launch_unconfirmed(entry)):
             sim_batch.require_recorded_job(config, job_id)
         _skip_notice(entry, "status unreadable")
     else:

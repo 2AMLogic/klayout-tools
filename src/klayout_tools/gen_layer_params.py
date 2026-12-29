@@ -33,6 +33,7 @@ from .gen_cap_level import (
     cap_level_layers,
     check_cap_level_supported,
 )
+from .gen_cap_unit import cap_top_contact_array
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_layer_params` moved to `gen_diff_pair_describe.py`
     # (file-size ratchet); re-exported here so `gen`'s
@@ -2079,9 +2080,8 @@ def _cap_array_layer_params(
     Also resolves, all of them harness-computed from the resolved family and
     never request-facing (each declared ``hidden=True``, issue #6757):
 
-    - the :data:`_CAP_GEOMETRY_MIN_KEYS` geometry floors (issues #1455/#1555,
-      see :func:`_cap_geometry_min_um`) -- ``0.0`` each for a family that
-      overrides nothing, leaving the generic geometry untouched;
+    - the :data:`_CAP_GEOMETRY_MIN_KEYS` floors (:func:`_cap_geometry_min_um`,
+      ``0.0`` = generic) and ``cap_top_contact_array`` (issue #11782);
     - :data:`_MAX_CAP_TOP_PLATE_REQUIRES` ``cap_top_requires_<i>_layer``/
       ``cap_top_requires_<i>_present`` slot pairs (issue #1555), the extra
       masks that must cover the top plate for this family's own MiM device
@@ -2089,8 +2089,7 @@ def _cap_array_layer_params(
       ``res_array``'s own ``res_flavor_<i>_*`` slots, with a family needing
       fewer masks leaving its tail slots absent;
     - the separate-plate bank's ``cap_bank_*`` floors and ``cap_bank_present``
-      (issue #8882), resolved from the variant for ``connect="parallel"``,
-      inactive defaults otherwise."""
+      (#8882), from the variant for ``connect="parallel"``, else inactive."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
@@ -2118,6 +2117,7 @@ def _cap_array_layer_params(
         ),
         "cap_top_via_metal_present": top_via_metal is not None,
         **cap_level_floors(family, params, _cap_geometry_min_um(family)),
+        "cap_top_contact_array": cap_top_contact_array(family),
     }
     stack_geometry = _PDK_CAP_STACK_GEOMETRY_UM.get(family)
     for name in ("cap2_top_plate", "cap2_top_via", "cap2_top_via_metal"):

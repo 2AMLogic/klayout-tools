@@ -14,12 +14,13 @@ from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_launch_process as launch_process
-from ._broken_pipe import ignore_closed_stderr
+from ._broken_pipe import ignore_closed_stderr, print_best_effort
 from .sim_batch_capacity import CapacityWaitLedger
 from .sim_batch_contract import BatchError
-from .sim_batch_observer import report_awaiting_retry
+from .sim_batch_observer import current_job_observer, report_awaiting_retry
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_refusal import one_line_reason, refusal_fields
+from .sim_batch_staged import staged_job_message
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, _ShardManifest
@@ -78,7 +79,6 @@ def _refusal_evidence(exc: BatchError) -> tuple[str, ...]:
 
 class _CapacityWatch:
     """Fleet-wide view of shards waiting out a capacity refusal (issue #4018).
-
     Each shard's :func:`launch_job` retries on its own thread; this folds
     their refusals into one stderr line -- ``K of M shards pending`` and the
     last refusal's code and limit -- printed when the set of waiting shards
@@ -340,19 +340,14 @@ class _CapacityWatch:
     def summary(self) -> None:
         """The end-of-run launch summary (issue #8558): the progress line
         once more, with shards that stayed ``submitted`` -- refused, never
-        launched -- counted on their own instead of as ``pending``.
-
-        The progress view's final line only prints once nothing is pending,
-        so a run whose shards were refused ended on whatever line was last,
-        and the shards it lost were not in it. That line can also print
-        *before* a refusal lands: a resumed run seeds a re-attached shard as
-        ``launched``, so collecting the others reads as nothing pending, and
-        only then is its expired job's replacement launch refused. The
-        summary therefore reads the shards' states at the end of the run, not
-        whether the final line already printed. Printed once at the end of a
-        run that leaves shards unlaunched; a run with none prints nothing
-        new (the progress view's lines stand, and a shard still ``launching``
-        at the end -- its outcome unknown -- is not one of these)."""
+        launched -- counted on their own instead of as ``pending``. The
+        progress view's final line only prints once nothing is pending, so a
+        run whose shards were refused ended on whatever line was last, and
+        the shards it lost were not in it; it can also print *before* a
+        refusal lands (a resumed run seeds a re-attached shard as
+        ``launched``), so the summary reads the shards' states at the end of
+        the run. Printed once when shards stay unlaunched; a run with none
+        prints nothing new, and a shard still ``launching`` is not counted."""
         with self._lock:
             if self._total <= 1:
                 return
@@ -406,20 +401,16 @@ class _SingleJobRefusal:
     """The stderr line for a capacity refusal a lone job's launch is about to
     wait out (issue #10649): what :class:`_CapacityWatch` prints for a run of
     shards, for a launch that runs alone (``--submit-only``, the one-job
-    blocking path, a deck list, a command list). It is the ``on_refusal``
+    blocking path, a deck list, a command list) -- the ``on_refusal``
     :func:`launch_single_job` hands :func:`sim_batch.launch_job`.
-
     ``klt sim: waiting for capacity: job <id>: launch refused [<code>] --
     <the provisioner's reason>; attempt <n>, <left>s of <budget>s capacity
-    wait left``. It prints on the first refusal, again as soon as the reason
-    changes, and otherwise at most once per
-    :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S` -- the sharded heartbeat's
-    cadence. A refusal that ends the launch is not reported here: nothing is
-    waited out, and the caller's error carries it.
-
-    :func:`sim_batch.launch_job` calls this inside its retry loop, so a line
-    that cannot be written (stderr's reader has gone) is dropped: a progress
-    line never decides whether the job launches.
+    wait left``, on the first refusal, again as soon as the reason changes,
+    and otherwise at most once per :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S`.
+    A refusal that ends the launch is not reported here: nothing is waited
+    out; :func:`launch_single_job` names the job it leaves instead (#11334).
+    A line that cannot be written is dropped: a progress line never decides
+    whether the job launches.
     """
 
     def __init__(
@@ -467,19 +458,30 @@ def launch_single_job(
     """:func:`sim_batch.launch_job` for a job that launches alone, with the
     single-job refusal line wired in (issue #10649): a capacity refusal the
     launch waits out prints :class:`_SingleJobRefusal`'s line before each
-    backoff, its budget measured on the launch's own clock. A caller's own
-    ``on_refusal`` (a fleet shard's watch, :meth:`_CapacityWatch.launch`)
-    reports instead, so nothing is printed twice. Every other keyword is
-    :func:`sim_batch.launch_job`'s own."""
+    backoff, its budget measured on the launch's own clock; a caller's own
+    ``on_refusal`` (a fleet shard's watch) reports instead, nothing twice. A
+    refusal that ends the launch names the job it leaves on the fleet (issue
+    #11334) unless a set member owns the launch: the set names it when the
+    member ends. Every other keyword is :func:`sim_batch.launch_job`'s own."""
     from . import sim_batch
 
     on_refusal: Callable[[BatchError, int], None] | None = kwargs.pop(
         "on_refusal", None
     )
-    if on_refusal is None:
-        on_refusal = _SingleJobRefusal(
-            job_id,
-            config.capacity_wait_s,
-            monotonic=kwargs.get("monotonic") or sim_batch.time.monotonic,
-        )
-    return sim_batch.launch_job(config, job_id, on_refusal=on_refusal, **kwargs)
+    if on_refusal is not None:
+        return sim_batch.launch_job(config, job_id, on_refusal=on_refusal, **kwargs)
+    on_refusal = _SingleJobRefusal(
+        job_id,
+        config.capacity_wait_s,
+        monotonic=kwargs.get("monotonic") or sim_batch.time.monotonic,
+    )
+    try:
+        return sim_batch.launch_job(config, job_id, on_refusal=on_refusal, **kwargs)
+    except BatchError as exc:
+        if exc.code in _RETRYABLE_LAUNCH_CODES and current_job_observer() is None:
+            print_best_effort(
+                staged_job_message(
+                    job_id, exc.code, refusal_reason(exc, config.capacity_wait_s)
+                )
+            )
+        raise

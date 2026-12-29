@@ -192,7 +192,6 @@ def test_a_record_reuse_is_no_round_and_an_open_history_still_outranks_it(tmp_pa
             True,
             None,
             record,
-            offline_replay=True,
         )
 
     reused = begin("record", carried)

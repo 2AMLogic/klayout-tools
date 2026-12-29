@@ -195,7 +195,7 @@ def test_a_completed_submit_leaves_only_its_receipt(tmp_path, bucket, case):
         # Recorded before the paid launch (#10591), as the blocking path's is.
         expected |= {"launch_started_at"}
         expected |= {"netlist_sha256", "netlist_closure", "unit_count", "units_sha256"}
-        expected |= {"corner_ids", "units_request_sha256"}
+        expected |= {"attach_request_sha256", "corner_ids", "units_request_sha256"}
         assert len(receipt["corner_ids"]) == receipt["unit_count"]
     else:
         expected |= {"deck_inputs", "location"}

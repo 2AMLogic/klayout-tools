@@ -173,7 +173,13 @@ def test_reopened_record_uses_only_results_from_the_same_retry(tmp_path, attempt
     reused = dict(checkpoint.completed)
 
     sim_batch_record_resume.reuse_record(
-        str(tmp_path), checkpoint, points, "net", {}, reused, retry_errored=True
+        str(tmp_path),
+        checkpoint,
+        points,
+        "net",
+        reused,
+        {"request": {}, "timeout_s": 60.0},
+        retry_errored=True,
     )
 
     assert (unit in reused) == bool(attempt)
@@ -237,7 +243,7 @@ def test_reuse_or_harvest_keeps_a_reopened_record_outstanding_with_its_jobs(
     assert checkpoint.retried_units == {ids[1]: 1}
     err = capsys.readouterr().err
     assert "reused 2 of 3 unit(s)" in err
-    assert "1 re-opened unit(s) stay outstanding" in err
+    assert "1 re-opened or skipped unit(s) stay outstanding" in err
 
 
 def test_reopen_keeps_worker_evidence_only_for_the_reports_it_keeps(tmp_path):

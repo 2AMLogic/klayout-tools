@@ -29,9 +29,10 @@ klt erc --pnr-response <run.json> [--format json]
   exactly one root to analyse, unlike `klt layers`, which defaults to
   summing across every top cell).
 - `--pdk` — select a PDK antenna-ratio limit table (`sky130`, `ihp-sg13g2`,
-  or `gf180mcu`). Without `--pdk`, only non-gate `stackup` levels covered by
-  a spec `antenna_limits` entry are graded (see "Antenna-ratio verdict"). The
-  gate role's own rule is graded only when the spec asks for it (see
+  `ihp-sg13cmos5l`, or `gf180mcu`). Without `--pdk`, non-gate `stackup` levels
+  are graded only where a spec `antenna_limits` entry applies (see
+  "Antenna-ratio verdict"). The gate role's own rule is graded only when the
+  spec asks for it (see
   [Gate-layer perimeter rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774)).
   The command reports `status: "not_checked"` and exits 4 only when
   no level is graded. Gate on `erc_status` for connectivity
@@ -120,11 +121,14 @@ klt erc --check erc.json --format json
 ```
 
 Generation writes the spec itself. It uses the Sky130 extraction deck's
-gate, active, li1–met5, label and cut layers. The n-well check requires
-a dedicated tap connected through a drawn licon1 cut to li1 and the power
-net. The response must identify the HD library, its tap master, a resolved
-Sky130 layer map and supported strap layers. Macro grids are outside this
-profile.
+gate, active, li1–met5, label and cut layers. Each `ties[]` entry requires
+a dedicated tap connected through a drawn licon1 cut to li1 and its
+declared net: the n-well tie (`nwell_tap`, `well_layer` `64/20`) to the
+power net, and beside it the substrate tie (`substrate_tap`,
+`well_layer: null` with `well_complement_of` naming that same n-well
+layer, issue #11661) to the ground net. The response must identify the HD
+library, its tap master, a resolved Sky130 layer map and supported strap
+layers. Macro grids are outside this profile.
 
 For renamed supplies, `power.library_rail_labels` records which configured
 nets the applied global-connect rules tie to VPWR and VGND. The generator
@@ -133,11 +137,34 @@ both supplies already have their native names. If the mapping is missing
 for renamed supplies, rerun P&R or write and verify the aliases in your
 spec. A custom pin regex with ambiguous matches requires an explicit spec.
 
-Add any design-specific substrate regions, fill exclusions and exclusive
-layer ownership assertions after inspecting the block. Signal routing can
-share a strap layer. The generated n-well declaration does not cover the
-substrate. Read the layout run's `erc_findings` and `erc_coverage` to see
-which physical checks ran.
+The generated substrate tie assumes a bulk p-substrate: its region is the
+**selected** top cell's bounding box minus the drawn n-well, so it follows
+the routed rows with no design-specific input, and the two entries together
+are the well and substrate ties T1 item 11 of the design-evidence checklist
+reads (`docs/design-evidence-tiers.md`). Do not append your own substrate
+tie to a generated spec; drop that step, the second `ties[]` entry already
+covers it. Run ERC on the whole routed block rather than on a single row:
+the complement is clipped to the selected cell's extent, so a row whose
+supply rail overhangs its n-well reports an untapped strip that the
+block-level run does not — see [A row boundary that clips the substrate
+complement (issue #9176)](#a-row-boundary-that-clips-the-substrate-complement-issue-9176).
+
+Add any fill exclusions and exclusive layer ownership assertions after
+inspecting the block. Signal routing can share a strap layer. Read the
+layout run's `erc_findings` and `erc_coverage` to see which physical
+checks ran: with both taps intact, `erc_coverage.checked` names
+`erc.missing_tie:["nwell_tap"]` and `erc.missing_tie:["substrate_tap"]`,
+and `checked_by_well_assertion` the substrate tie; a missing tap or
+licon1 cut on one side reports `erc.missing_tie` for that tie alone.
+
+The generator declares a `label_layer` on all seven conductor levels
+without reading the layout. A level the block leaves without text — `poly`,
+or a strap metal no label sits on — prints the advisory stderr warning of
+issue #2401 ("declares `label_layer`, but that layer carries no text"). It
+changes no `erc_findings`, `status` or exit code, and
+`provenance.label_layers[].label_text_count` records `0` for exactly those
+levels; confirm that every level you expect to carry supply labels does
+before dismissing it.
 
 ## Phase scope: what `klt erc` is, and what has shipped so far
 
@@ -3755,11 +3782,10 @@ is no gate to grade.
 
 **Not covered.** Only the gate role is graded on perimeter: `li1` and the
 metals keep the cumulative-area comparison, although sky130 states their rules
-on perimeter too. gf180mcu's `ANT.1` (the whole Poly2 outline) and SG13G2's
-`Ant.a` (an area ratio over field oxide) are different quantities with no
-built-in here, so those runs report `not_built_in` even when a spec
-`gate_antenna` supplies values — the verdict is then this quantity, not the
-PDK's rule.
+on perimeter too. gf180mcu's `ANT.1` uses the whole Poly2 outline. The `Ant.a`
+rule in SG13G2 and SG13CMOS5L uses an area ratio over field oxide. These runs
+report `not_built_in` for the PDK's gate rule even when the spec supplies
+`gate_antenna` values for the perimeter check.
 
 ### Sky130 antenna-ratio limits
 
@@ -3940,9 +3966,30 @@ with-diode limits) are not used because `klt erc` does not model protection
 diodes. A spec that names its layers differently (e.g. `met1`) leaves those
 levels `unchecked` and rolls up to `clean_partial`.
 
-An unrecognised `--pdk` name (anything other than `sky130`, `ihp-sg13g2` or
-`gf180mcu`) is a clean exit-1 error, checked eagerly before the layout is even
-loaded — see "Exit codes" below.
+An unrecognised `--pdk` name (anything other than `sky130`, `ihp-sg13g2`,
+`ihp-sg13cmos5l` or `gf180mcu`) is a clean exit-1 error, checked eagerly before
+the layout is even loaded — see "Exit codes" below.
+
+### SG13CMOS5L antenna-ratio limits
+
+`--pdk ihp-sg13cmos5l` uses the antenna limit `Ant_b` from CMOS5L's own
+[`ihp-sg13cmos5l/libs.tech/klayout/tech/drc/rule_decks/sg13cmos5l_tech_default.json`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13cmos5l/libs.tech/klayout/tech/drc/rule_decks/sg13cmos5l_tech_default.json)
+(cumulative metal area / gate area, *without* a protection diode). The runset
+that applies it is
+[`rule_decks/antenna.drc`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13cmos5l/libs.tech/klayout/tech/drc/rule_decks/antenna.drc).
+No IHP-Open-PDK release includes SG13CMOS5L yet, so both links are pinned to a
+commit. The `stackup` role names are the IHP layer names:
+
+| `stackup` role name | Limit | Source rule id |
+| -------------------- | ----: | --------------- |
+| `Metal1` … `Metal4`   | 200   | `Ant_b` |
+| `TopMetal1`            | 200   | `Ant_b` |
+
+`Metal5` and `TopMetal2` are forbidden layers in SG13CMOS5L and have no entry,
+so a level with either name stays `unchecked` unless the spec's
+`antenna_limits` supplies a limit. The scope notes under
+[SG13G2](#sg13g2-antenna-ratio-limits) apply here too: `Ant.a`, `Ant.c`,
+`Ant.d` and the with-diode `Ant.e`/`Ant.f` are not modeled.
 
 ### gf180mcu antenna-ratio limits
 
@@ -3990,7 +4037,7 @@ deck's geometry and connectivity rules.
 
 ### Caller-supplied antenna limits (`antenna_limits`, issue #4090)
 
-A process with no built-in `--pdk` table (ASAP7 and sg13cmos5l) can still be antenna-graded, and a
+A process with no built-in `--pdk` table (ASAP7) can still be antenna-graded, and a
 role a built-in table lacks (sky130's `met3` and above — see
 [Sky130 antenna-ratio limits](#sky130-antenna-ratio-limits)) can be filled the same way: the
 spec file takes an optional top-level `antenna_limits` array.
@@ -4177,9 +4224,9 @@ issue #2179 each carries its own roll-up:
 | `erc_status` | The `erc_findings` rules alone: `erc.unconnected_net`, `erc.multiply_driven_net`, `erc.supply_short`, `erc.expected_short_missing`, `erc.unlabelled_conductor`, `erc.missing_conductor`, `erc.unreachable_conductor`, `erc.floating_gate`, `erc.missing_tie`, `erc.supply_domain` (issue #8931) | No |
 
 The distinction is not academic. `--pdk` resolves against a limit table
-**this command carries for sky130, ihp-sg13g2 and gf180mcu only** (see "Sky130
-antenna-ratio limits", "SG13G2 antenna-ratio limits" and "gf180mcu
-antenna-ratio limits" above); any other PDK
+**this command carries for sky130, ihp-sg13g2, ihp-sg13cmos5l and gf180mcu only**
+(see "Sky130 antenna-ratio limits", "SG13G2 antenna-ratio limits", "SG13CMOS5L
+antenna-ratio limits" and "gf180mcu antenna-ratio limits" above); any other PDK
 name is an exit-1 error, so a design on another PDK is run
 with `--pdk` omitted. Its spec can still supply `antenna_limits` for
 individual layers (see "Caller-supplied antenna limits" above).

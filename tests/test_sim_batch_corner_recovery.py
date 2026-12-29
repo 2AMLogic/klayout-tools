@@ -55,6 +55,10 @@ class WorkerFleet(_FakeRunner):
             shutil.copytree(source, self.root / job_id_of(uri) / "inputs")
         if "cp" in argv:
             source, dest = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
+            if dest == "-" and source.endswith("/inputs/request.json"):
+                return fake_completed(
+                    (self.root / job_id_of(source) / "inputs/request.json").read_text()
+                )
             if dest.startswith("s3:") and dest.endswith("/job.json"):
                 job = job_id_of(dest)
                 self.contracts[job] = Path(source).read_text()

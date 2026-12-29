@@ -12,6 +12,9 @@ from . import sim_batch, sim_batch_resume_receipt, sim_batch_shards
 from .sim_batch_resume import NEVER_RAN_CODES
 
 _FILENAME = "batch-run-history.json"
+#: Marks a completion record's stored history whose invocation still dispatches:
+#: it is a new round of that run, not a re-report of it (issue #10610).
+REDISPATCH = "redispatch"
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -190,12 +193,12 @@ def begin(
     reused: bool,
     attach: str | None,
     record: dict[str, Any] | None = None,
-    *,
-    offline_replay: bool = False,
 ) -> RunHistory | None:
     """Open the run's history for one invocation. ``record`` is the completion
-    record's stored observations, which carry forward when replaying it or
-    retrying its errored units. Only an offline replay skips counting a round."""
+    record's stored observations when this invocation reads that record (issue
+    #9356), so they carry forward -- from the history file when it is still
+    open, else from the record. A re-report (nothing harvested or dispatched)
+    is no round; one marked :data:`REDISPATCH` is the next round."""
     batch = request.get("batch")
     split = isinstance(batch, dict) and (
         batch.get("max_units_per_job") or batch.get("job_ceiling_check") == "split"
@@ -213,7 +216,9 @@ def begin(
     entries = _map(root, fingerprint, request)
     if hosts == 1 and not (split or prior or (resume and entries)):
         return None
-    legacy = resume and bool(entries or reused)
+    # A record is an earlier round even when it left no observations to carry.
+    legacy = resume and bool(entries or reused or record is not None)
+    replay = record is not None and not record.get(REDISPATCH)
     history = RunHistory(
         root,
         fingerprint,
@@ -222,7 +227,7 @@ def begin(
         prior.get("declared_hosts", None if legacy else hosts),
         prior.get("from_start", not legacy),
         prior["observed_rounds"]
-        if offline_replay and prior
+        if replay and prior
         else prior.get("observed_rounds", 0) + 1,
         {},
         set() if resume else {row["job_id"] for row in entries},

@@ -5,6 +5,7 @@ while the retry's own job is harvested like any other."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -166,6 +167,7 @@ def test_a_map_defers_to_the_receipt_only_once_its_jobs_are_superseded(tmp_path)
 @pytest.mark.parametrize("stamp", [None, ""])
 def test_empty_supersession_stamp_keeps_a_job_available(tmp_path, stamp):
     entry = {
+        "job_id": "job-a",
         "units": ["a"],
         "units_sha256": sim_batch._ids_digest(["a"]),
         "state": "launched",
@@ -174,5 +176,26 @@ def test_empty_supersession_stamp_keeps_a_job_available(tmp_path, stamp):
     path = tmp_path / "batch-shards.json"
     path.write_text(json.dumps({"shards": [entry]}))
 
-    assert not sim_batch_shard_map.given_up(entry, {})
+    assert sim_batch_shard_map.attached(entry, {"job-a": None})
     assert not retry.map_defers_to_receipt(str(path), {"a"})
+
+
+@pytest.mark.parametrize("index", ["0", "1"], ids=["in-place", "moved"])
+def test_a_superseded_shard_is_neither_attached_nor_kept(index):
+    entry = {
+        "job_id": "job-a",
+        "units": ["a"],
+        "units_sha256": sim_batch._ids_digest(["a"]),
+        "state": "launched",
+        retry.SUPERSEDED_FIELD: "2026-01-01T00:00:00+00:00",
+    }
+
+    assert not sim_batch_shard_map.attached(entry, {"job-a": None})
+    reusable, pending = sim_batch_shard_map.dispatch_entries(
+        {index: entry},
+        [[SimpleNamespace(corner_id="a")]],
+        {"job-a": None},
+        frozenset({"job-a"}),
+    )
+    assert reusable == {}
+    assert pending["0"]["job_id"] != "job-a"
