@@ -158,7 +158,9 @@ def coincidence_warnings(incomplete: Sequence[Mapping[str, Any]]) -> list[str]:
     return [
         "net correspondence: an unnamed runset layer fits source layers "
         f"{', '.join(fits)} equally, so no parasitics are attached to net(s) "
-        f"{', '.join(sorted(names))}. If the runset does not read one of them, "
-        "list it in correspondence_ignore_layers in the --parasitics-file"
+        f"{', '.join(sorted(names))}. If neither the runset nor the extraction "
+        "deck reads one of them, list it in correspondence_ignore_layers in the "
+        "--parasitics-file. Otherwise have the runset connect the conductor's "
+        "input layer itself, so its database keeps the layer/datatype"
         for fits, names in sorted(nets.items())
     ]
