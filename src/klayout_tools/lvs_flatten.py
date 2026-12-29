@@ -7,6 +7,7 @@ per-file size ceiling.
 from __future__ import annotations
 
 import fnmatch
+from glob import escape
 from typing import Any
 
 
@@ -60,7 +61,7 @@ def resolved_keep(
         if _is_pin_only(circuit)
     }
     keep = [
-        circuit.name
+        escape(circuit.name)
         for circuit in reference_netlist.each_circuit()
         if _is_pin_only(circuit) and circuit.name.upper() in black_boxes
     ]

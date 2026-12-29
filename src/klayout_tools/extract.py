@@ -172,6 +172,7 @@ from .deck_module_replay import deck_drift_result
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
+    FinFETExtractionDeck,
     MosCapacitorDevice,
     ParasiticsDeck,
     deck_content_hash,
@@ -3421,8 +3422,6 @@ def extract_netlist_from_layout(
         deck=deck,
         refuse_options={
             "--top-cell-pins": top_cell_pins_only,
-            "--abstract-cells": bool(abstract_cell_patterns),
-            "--abstract-cell-lef": bool(abstract_cell_lef_paths),
             "--mom-net": mom_net is not None,
             "--critical-net": bool(critical_nets)
             or (net_selectors is not None and net_selectors.has_critical),
@@ -3528,7 +3527,7 @@ def extract_netlist_from_layout(
         abstract_cell_file_labels = apply_declared_pin_labels(
             layout, deck, abstract_instances, abstract_cell_pins
         )
-        if abstract_instances:
+        if abstract_instances and not isinstance(deck, FinFETExtractionDeck):
             mask_layers = _abstract_cell_mask_layers(deck)
             matched_cell_indices = dict.fromkeys(
                 cell_index for cell_index, _trans in abstract_instances
@@ -3587,13 +3586,11 @@ def extract_netlist_from_layout(
             )
             _erase_abstracted_cell_geometry(layout, matched_cell_indices, mask_layers)
         if abstract_cell_lef_paths:
-            lef_macros = load_abstract_cell_lefs(abstract_cell_lef_paths)
-            # Issue #2658: the LEF layer name -> deck metal level lookup
-            # that lets each `PORT` box be probed on its own metal first.
-            # Resolved here, beside the LEF read it serves, and only when
-            # there is an `--abstract-cell-lef` to apply it to -- an empty
-            # dict (no `--pdk`, or a PDK shipping no KLayout `.map` file)
-            # leaves every LEF point role-free, exactly as before.
+            lef_macros = load_abstract_cell_lefs(
+                abstract_cell_lef_paths, outlines=isinstance(deck, FinFETExtractionDeck)
+            )
+            # Planar extraction maps LEF layers through the PDK (#2658).
+            # FinFET port footprints use the deck's numbered metal stack.
             abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
 
     (

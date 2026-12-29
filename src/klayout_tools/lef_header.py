@@ -15,6 +15,7 @@ gives ``klt extract --abstract-cells`` pin access points for black-box cells
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Collection, Iterator
 from typing import Any
@@ -363,7 +364,7 @@ def parse_lef_header(
     }
 
 
-def _port_boxes(body: str) -> Iterator[dict[str, Any] | None]:
+def _port_boxes(body: str, outlines: bool) -> Iterator[dict[str, Any] | None]:
     """Yield one box per PORT shape, or None for an unclassified shape."""
     layer: str | None = None
     for keyword, raw_args in PORT_STATEMENT_RE.findall(body):
@@ -372,11 +373,11 @@ def _port_boxes(body: str) -> Iterator[dict[str, Any] | None]:
         if key == "LAYER":
             layer = args[0] if args else None
         elif key not in ("CLASS", "WIDTH"):
-            bbox = _shape_bbox(key, args)
-            yield {"layer": layer, "bbox_um": bbox} if layer and bbox else None
+            shape = _port_shape(key, args, outlines)
+            yield {"layer": layer, **shape} if layer and shape else None
 
 
-def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
+def _port_shape(key: str, args: list[str], outlines: bool) -> dict[str, Any] | None:
     if key not in ("RECT", "POLYGON"):
         return None
     # A mask index labels the shape and is never a vertex coordinate.
@@ -388,16 +389,27 @@ def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
             coords.append(float(token))
         except ValueError:
             continue
+    if outlines and (
+        len(coords) != len(args)
+        or not all(map(math.isfinite, coords))
+        or (key == "RECT" and len(coords) != 4)
+    ):
+        return None
     if key == "RECT" and len(coords) >= 4:
         x0, y0, x1, y1 = coords[:4]
-        return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+        return {"bbox_um": [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]}
     if key == "POLYGON" and len(coords) >= 6 and len(coords) % 2 == 0:
         xs, ys = coords[0::2], coords[1::2]
-        return [min(xs), min(ys), max(xs), max(ys)]
+        shape = {"bbox_um": [min(xs), min(ys), max(xs), max(ys)]}
+        if outlines:
+            shape["polygon_um"] = coords
+        return shape
     return None
 
 
-def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
+def _pin_boxes(
+    pin_body: str, require_complete: bool, outlines: bool
+) -> list[dict[str, Any]]:
     port_bodies = PORT_BLOCK_RE.findall(pin_body)
     if require_complete:
         # Count possible openings independently of the supported block layout.
@@ -407,7 +419,7 @@ def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
             return []
     boxes = []
     for port_body in port_bodies:
-        for box in _port_boxes(port_body):
+        for box in _port_boxes(port_body, outlines):
             if box is not None:
                 boxes.append(box)
             elif require_complete:
@@ -416,50 +428,41 @@ def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
 
 
 def parse_lef_macro_pin_ports(
-    text: str, *, require_complete: bool = False
+    text: str, *, require_complete: bool = False, outlines: bool = False
 ) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Parse every macro pin's ``PORT`` bounding boxes out of raw LEF ``text``
-    (issue #620).
+    """Return each macro pin's PORT shapes, in declaration order (#620).
 
-    Returns ``{<macro name>: {<pin name>: [{"layer": <LEF layer name>,
-    "bbox_um": [x0, y0, x1, y1]}, ...]}}`` -- one entry per ``RECT``/
-    ``POLYGON`` statement inside that pin's ``PORT`` block(s), in source
-    order, in **macro-local micrometres** (the frame every LEF ``MACRO``
-    declares via ``ORIGIN``; see :mod:`klayout_tools.lef_abstract`, which
-    emits exactly this frame).
+    Each RECT or POLYGON supplies its LEF layer and a four-coordinate
+    ``bbox_um`` in macro-local micrometres. With ``outlines=True``, polygons
+    also carry their original x/y coordinates in ``polygon_um``.
 
-    A pin with no ``PORT`` geometry at all maps to ``[]`` rather than being
-    omitted, so a caller can tell "declared but unroutable" apart from "not
-    declared" -- the same distinction ``klt lef-abstract``'s
-    ``unroutable_pins[]`` draws.
-
-    With ``require_complete=True``, a single unclassified shape in any PORT
-    makes the whole pin map to ``[]``. By default the known boxes are retained.
-
-    Complements :func:`parse_lef_header` rather than extending it: that
-    function's returned shape is a published contract several verbs already
-    consume, so the geometry lives behind its own entry point. Never raises
-    on malformed/partial LEF text, matching :func:`parse_lef_header`.
+    A declared pin with no readable geometry maps to an empty list. With
+    ``require_complete=True``, any unclassified shape also empties that pin's
+    list. Otherwise known shapes are retained.
     """
     macros: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for kind, name, body in top_level_blocks(lef_statements(text)):
         if kind != "MACRO":
             continue
         macros[name] = {
-            pin_name: _pin_boxes(pin_body, require_complete)
+            pin_name: _pin_boxes(pin_body, require_complete, outlines)
             for pin_name, pin_body in PIN_RE.findall(body)
         }
     return macros
 
 
-def read_lef_macro_pin_ports(path: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
+def read_lef_macro_pin_ports(
+    path: str, *, outlines: bool = False
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """:func:`parse_lef_macro_pin_ports` for the LEF file at ``path``.
 
     Raises :class:`OSError` (unchanged) if the file cannot be read -- same
     convention as :func:`read_lef_header`.
     """
     with open(path, encoding="utf-8", errors="replace") as handle:
-        return parse_lef_macro_pin_ports(handle.read())
+        return parse_lef_macro_pin_ports(
+            handle.read(), outlines=outlines, require_complete=outlines
+        )
 
 
 def read_lef_header(

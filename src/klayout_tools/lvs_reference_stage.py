@@ -267,6 +267,9 @@ def _read_reference_stage(
             "with its own power/ground pins, so supply connectivity takes part "
             "in the ordinary compare (a 'match' evidences it) and the "
             "stub-form power-pin check does not apply"
+            if not layout_abstracted_cells
+            else "reference.form is 'gate-level-verilog' on a FinFET layout.deck: "
+            "macro pins and transistor-level supplies take part in the ordinary compare"
         )
     elif gate_level_form == "gate-level-verilog":
         supply_universe, power_connectivity = _apply_gate_level_steps(
@@ -364,9 +367,13 @@ def _read_reference_stage(
     # compare cannot grade (a hard macro whose `.SUBCKT` has pins and no
     # devices), at the same pre-flatten point and beneath the same root --
     # `reference_reachable` visits it first. `power_connectivity` is derived
-    # from that compare later, and only when this is empty.
+    # later, after crediting any named macro interfaces the compare kept.
     ungraded_cells = (
-        ungraded_device_less_cells(reference_reachable[1:], opts.supply_nets)
+        ungraded_device_less_cells(
+            reference_reachable[1:],
+            opts.supply_nets,
+            include_all=bool(layout_abstracted_cells),
+        )
         if reference_form == "gate-level-verilog" and opts.finfet_layout
         else []
     )

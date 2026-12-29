@@ -2281,8 +2281,7 @@ the request error.
 declared macro whose pins `klt extract` can resolve (issue #9312), so the GDS
 hierarchy a `gds` view merged is never searched for devices, and abstracts the
 platform's standard cells as well (issue #9324) — see "Hard macros are
-abstracted" under "Post-route SPEF STA" below. Not on a FinFET deck (`asap7`),
-where `klt extract` refuses the abstraction and the macro is extracted flat
+abstracted" under "Post-route SPEF STA" below. On a FinFET deck (`asap7`) the pass searches the macro for devices
 (issue #10309).
 
 **Macro-pin routability cross-check (#464).** A macro LEF pin that `klt
@@ -4548,10 +4547,8 @@ commits to disk.
 `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R` (issues #4559 and #7001).
 The ORFS key `asap7sc7p5t_28` supports the PDN preset only. Both RVT keys
 select `klt extract --deck asap7`, whose FinFET path
-honours the `--def-net-names` and `--pins` options the pass passes, and
-refuses the abstraction and `--pdk` the pass applies on a planar deck: an
-ASAP7 pass extracts flat and abstracts neither `request.macros` nor the
-standard cells (issue #10309; "Hard macros are abstracted" below). Both
+honours the pass's `--def-net-names` and `--pins` options. The pass
+searches both macros and standard cells for devices (issue #10309; "Hard macros are abstracted" below). Both
 gf180mcu standard-cell families are supported —
 `gf180mcu_fd_sc_mcu9t5v0` and `gf180mcu_fd_sc_mcu7t5v0` (issue #5825)
 resolve to the same `klt extract --deck gf180mcu` parasitics deck, which is
@@ -4672,20 +4669,10 @@ and use no deck.
 
 ### Hard macros are abstracted (`request.macros`, issue #9312)
 
-**Not on a FinFET deck (issue #10309).** `klt extract` refuses
-`--abstract-cells`, `--abstract-cell-lef` and `--pdk` on `asap7` before it
-reads a device ([`extract.md`](extract.md#asap7-finfet-extraction-issue-2761),
-"Not supported"), so a `post_route_spef` pass on either ASAP7 RVT library
-abstracts nothing: the macros and the standard cells are left as they are and
-their interiors are searched for devices, as before #9312 and #9324. The SPEF
-still carries the routed DEF's nets with their `*CONN` entries
-(`tests/test_place_and_route_asap7_spef_sdf.py` runs that route). That is
-what the pass did at `klayout-tools` 0.10.0. At 0.10.9 it handed the FinFET
-path the standard-cell abstraction and exited with that refusal after the
-route and the DEF→GDS merge had completed, writing no SPEF and no SDF; the
-pass now withholds the abstraction instead. A `request.macros` entry is
-searched flat on that deck too — the case #9312 exists to avoid on a real
-hard macro, whose hierarchy has no FinFET black-box mode.
+**ASAP7 post-route SPEF (issue #10309).** On either ASAP7 RVT library the
+pass searches the macro and standard-cell interiors for devices. It uses the
+routed DEF's nets for the SPEF `*CONN` entries. Pin-only abstraction is an
+explicit option of direct [FinFET extraction](extract.md#pin-only-hard-macros).
 
 **Abstract-only macros on the FinFET deck (issue #10321).** A hard macro
 placed from an abstract LEF view contributes pin metal and no devices to the
@@ -5977,7 +5964,7 @@ live re-measurement above.
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected. A range that includes a layer below the platform's minimum, e.g. `li1` on sky130hd, is applied and warned about -- see "Signal range below the platform minimum" (#10008)); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry (`extract_deck` excepted, next rows). A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
 | `library.extract_deck` | `"asap7"` \| `"gf180mcu"` \| `"sg13cmos5l"` \| `"sg13g2"` \| `"sky130"` \| omitted | Additive field (issue #11834). The `klt extract` deck for a library with no built-in one, used by `post_route_spef` and the routed pin-connectivity audit. A built-in library accepts only its own deck here. The deck must match the resolved PDK's process family. See [Naming the extract deck for a custom library](#naming-the-extract-deck-for-a-custom-library-libraryextract_deck-issue-11834). |
-| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
+| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) the pass searches all cells for devices (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
 | `post_route_sdf` | boolean \| omitted | Default `false`. **Requires `post_route_spef: true`** (exit 1 otherwise). Adds one `write_sdf` call to that same post-`read_spef` OpenSTA session and reports the written file as `spef_sta.sdf_path` — see "SDF export" above (issue #1002). Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |
 | `macro_views` | boolean \| omitted | Additive field (issue #11141). Default `false`. At stage `route`, also writes an abstract LEF and a Liberty timing model of the routed block, plus one model per corner `pdk.sweep_corners` covers (issue #11290) — see [Abstract LEF and timing model of the routed block](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141). |
 | `post_route_sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive (issue #8332). **Requires `post_route_sdf: true`** (exit 1 otherwise, and for any other value). Rewrites the written SDF exactly into this unit and adds `spef_sta.sdf_time_unit`, `sdf_converted_from` and `sdf_content_hash`. Omitted (the default) leaves the SDF in the Liberty `time_unit` and the report unchanged. See "SDF time unit" above. Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |

@@ -684,16 +684,15 @@ def _texts_excluding_abstract_cells(
 
 def load_abstract_cell_lefs(
     lef_paths: tuple[str, ...],
+    *,
+    outlines: bool = False,
 ) -> dict[str, tuple[str, dict[str, list[dict[str, Any]]]]]:
     """Read every ``--abstract-cell-lef`` file into ``{<MACRO name>: (<lef
     path>, {<pin name>: [port box, ...]})}``.
 
-    A path may be a LEF file or a directory (every ``*.lef``/``*.tlef`` file
-    directly inside it is read, sorted by name for determinism). A macro
-    declared by more than one LEF resolves to the **first** path given, so
-    the flag's order is the precedence order -- an explicit block abstract
-    passed ahead of a PDK's merged standard-cell LEF wins, rather than the
-    result depending on directory iteration order.
+    Read a file or the sorted ``*.lef`` and ``*.tlef`` files in a directory.
+    The first definition of a macro wins. ``outlines`` retains each polygon's
+    vertices for FinFET pin footprints and requires complete port geometry.
 
     Raises :class:`ExtractError` for an unreadable path -- a mistyped LEF
     path must not silently degrade to "this cell has no LEF fallback".
@@ -710,7 +709,7 @@ def load_abstract_cell_lefs(
             entries = [path]
         for entry in entries:
             try:
-                parsed = read_lef_macro_pin_ports(entry)
+                parsed = read_lef_macro_pin_ports(entry, outlines=outlines)
             except OSError as exc:
                 raise ExtractError(
                     f"could not read --abstract-cell-lef '{entry}': {exc}"

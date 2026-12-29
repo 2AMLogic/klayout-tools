@@ -483,7 +483,7 @@ def test_cli_json_success_uses_shared_envelope(tmp_path, capsys):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"abstract_cell_patterns": ("X*",)},
+        {"top_cell_pins_only": True},
         {"pdk_variant": "asap7"},
         # Issue #2722: hierarchical emission is planar-only in increment 1.
         {"hierarchical_cells": ("STAGE",)},

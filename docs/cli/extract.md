@@ -4827,10 +4827,30 @@ different `cluster_id`s, or one `found: false`, where `klt erc` reports the
 column as one gate. A point inside the `GCut` is `found: false` unless `LIG`
 crosses it there.
 
+### Pin-only hard macros
+
+```bash
+klt extract block.gds --deck asap7 --abstract-cells 'SRAM*' --abstract-cell-lef sram.lef -o block.spice
+```
+
+Each matched master gets a pin-only `.SUBCKT`. Its placements remain calls
+in their parent circuits. The rest of the layout goes through the FinFET
+recogniser, and a routed net that reaches only macro pins survives extraction.
+
+An in-cell text on a deck metal, gate or well label layer names the connected
+pad on that conductor. The optional LEF supplies missing pins through its
+`PORT` rectangles and polygons. On ASAP7, `M1` through `M9` name the
+corresponding routing levels. Multiple accesses of one named port connect
+within that master. The parent wire or via must physically land on a port
+to connect the instance. An unlanded port stays on the interface. A missing
+pin source, unsupported port layer or ambiguous pin conductor raises an
+extraction error naming the macro. `abstracted_cells` records the pin
+source, pin count and placement count for each matched master.
+
 ### Not supported (refused by name)
 
 `--pdk`/`--pdk-root`, `--top-cell-pins`,
-`--abstract-cells`, `--abstract-cell-lef`, `--mom-net`,
+`--mom-net`,
 `--critical-net`, `--parasitics-net`, `--def-pins`, `--pin-source-cells`,
 `--subcircuit`, `--hierarchical-cells`, `--substrate-spreading` and
 `--label-scope` (issue #9298) each exit 1,
@@ -4844,7 +4864,7 @@ hard macro placed from an abstract LEF view contributes no devices on this
 deck. With `--def-net-names`, a
 named route connected only to such macro pins keeps its wire parasitics
 when the device-free instances are purged. Ports keep their pins and
-macro-to-macro nets stay internal. Without the option the purge still
+macro-to-macro nets stay internal. With neither DEF naming nor explicit cell abstraction, the purge
 drops these nets (issue #10321, see “Hard macros are abstracted” in
 [`place-and-route.md`](place-and-route.md)). ASAP7 DRC is the separate
 DRC-DSL deck `src/klayout_tools/decks/asap7.drc` (issue #2760; see
