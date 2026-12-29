@@ -11,7 +11,7 @@ import os
 import tempfile
 import threading
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
@@ -35,6 +35,7 @@ from . import (
 )
 from .output_lock import hold_output_dir, owns_run
 from .sim_batch_job_identity import manifest_shard
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
@@ -178,7 +179,7 @@ def _prepare(
 ) -> list[_Slice]:
     """Stage, validate and assess every slice -- the blocking run's own
     preflight -- so a bad one refuses before the map is written."""
-    prepared = []
+    prepared: list[_Slice] = []
     for index, ids in enumerate(slices):
         sub = sim_decks_split._slice_request(request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
@@ -189,7 +190,8 @@ def _prepare(
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         prepared.append(_Slice(index, ids, config, spec, ceiling))
-    return prepared
+    configs = reconcile_engine_minimum(request, [item.config for item in prepared])
+    return [replace(item, config=c) for item, c in zip(prepared, configs, strict=True)]
 
 
 def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:

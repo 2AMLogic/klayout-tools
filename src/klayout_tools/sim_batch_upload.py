@@ -64,6 +64,7 @@ def submit_job(
     from . import sim_batch
 
     sim_batch_observer.admit_dispatch()
+    config.announce_held()  # before the first S3 write
     enable_error_report()  # a no-op in fleet shard threads
     run = runner if runner is not None else sim_batch._run_subprocess
     prefix = sim_batch.job_uri(config, job_id)

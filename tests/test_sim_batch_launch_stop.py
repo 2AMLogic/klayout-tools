@@ -1,5 +1,5 @@
 """Withdrawn launches, left-behind children and the end of a stop (issue
-#11158), on the fake fleet of ``test_sim_batch_launch_process``.
+#11158), on the fake fleet of ``helpers.batch_launch_harness``.
 """
 
 from __future__ import annotations
@@ -12,25 +12,25 @@ from pathlib import Path
 
 import pytest
 
-import test_sim_batch_launch_process as fake_fleet
-from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_launch_process as launch_process
-from klayout_tools import sim_batch_launch_supervisor as supervisor
-from klayout_tools.sim_set import run_sim_set
-from test_sim_batch_capacity_retry import _NO_CAPACITY
-from test_sim_batch_launch_process import (
+from helpers import batch_launch_harness as harness
+from helpers.batch_launch_harness import (
     GRACE_S,
     WAIT_S,
     _assert_launchers_end,
     _run,
 )
+from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_launch_process as launch_process
+from klayout_tools import sim_batch_launch_supervisor as supervisor
+from klayout_tools.sim_set import run_sim_set
+from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks_batch_split import _request, _staged_ids
 from test_sim_decks_batch_split import _run as _run_decks
 from test_sim_decks_split_capacity import _fleet
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
-fleet, lifeline = fake_fleet.fleet, fake_fleet.lifeline  # its fixtures
+fleet, lifeline = harness.fleet, harness.lifeline  # its fixtures
 
 
 @pytest.mark.parametrize("mode", ["orphan", "orphan-stubborn"])

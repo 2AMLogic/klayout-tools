@@ -26,6 +26,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_decks, sim_decks_shard_map
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
+from klayout_tools import sim_batch_launch_record as sblr
 from klayout_tools import sim_batch_submit_record as sbr
 from klayout_tools import sim_decks_split_submit as split_submit
 from klayout_tools.cli import main
@@ -199,7 +200,9 @@ def test_the_token_changes_only_the_job_json_metadata(
         def now(cls, tz=None):
             return cls(2026, 12, 23, tzinfo=tz)
 
+    # The payload's `launched_at` is `sba`'s; the receipt's is the record's.
     monkeypatch.setattr(sba, "datetime", _Clock)
+    monkeypatch.setattr(sblr, "datetime", _Clock)
     fix_job_id(monkeypatch, "klt-sim-fixed")
     path = case(tmp_path)
     seen = []
@@ -208,10 +211,9 @@ def test_the_token_changes_only_the_job_json_metadata(
         out = tmp_path / (token or "plain")
         payload = _submit(path, out, submit_token=token)
         receipt = (out / sb.BATCH_RECEIPT_FILENAME).read_text()
-        body = bucket.jobs["klt-sim-fixed"]["body"]
-        seen.append((payload, receipt, body))
-        stored = bucket.jobs["klt-sim-fixed"]["metadata"]
-        assert ("submit-token" in stored) is (token is not None)
+        job = bucket.jobs["klt-sim-fixed"]
+        seen.append((payload, receipt, job["body"]))
+        assert ("submit-token" in job["metadata"]) is (token is not None)
 
     assert seen[0] == seen[1]
     assert TOKEN not in json.dumps(seen[1])
@@ -452,7 +454,6 @@ _DIRECT_IDS = ["corners", "decks", "prepared"]
 @pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)
 def test_a_direct_submit_stores_a_valid_token(tmp_path, bucket, entry):
     result = entry(tmp_path, TOKEN)
-
     stored = bucket.jobs[result["job_id"]]["metadata"]
     assert stored["submit-token"] == TOKEN
     assert stored["request-sha256"] == result["request_sha256"]

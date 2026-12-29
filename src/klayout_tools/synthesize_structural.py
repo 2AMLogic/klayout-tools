@@ -3,8 +3,15 @@
 Split out of ``synthesize.py`` (issue #10775, following the #4743/#7010
 precedent) once the latch count moved off the final ``stat``: from Yosys
 0.69 ``dfflibmap`` maps latches itself, so the count is read from the
-``stat -json`` taken before that pass, where every inferred latch is still a
-Yosys primitive unless ``request.latch_map`` already mapped it.
+``stat -json`` taken before that pass, where every inferred latch is still
+a Yosys primitive unless ``request.latch_map`` already mapped it.
+
+Since issue #11674 the verdict also carries the open-input findings of the
+written netlist (:mod:`klayout_tools.netlist_connectivity_scan`, over the
+scan ``synthesize_x_scan.open_input_scan`` performs): an instance input
+port nothing connects, or a net cells read and nothing drives, is a design
+error in every flow, so it sets ``has_critical`` exactly like a latch or a
+loop.
 """
 
 from __future__ import annotations
@@ -33,14 +40,44 @@ _LATCH_CELL_TYPE_RE = re.compile(r"^\$.*dlatch", re.IGNORECASE)
 _COMB_LOOP_WARNING_RE = re.compile(r"^Warning: found logic loop in module\b")
 _MULTI_DRIVEN_WARNING_RE = re.compile(r"^Warning: multiple conflicting drivers for\b")
 
+#: The four ``structural`` keys the open-input scan fills (issue #11674), as
+#: the dotted paths ``klt synthesize --check --rerun`` drops from a fresh
+#: report when the committed one predates them.
+OPEN_INPUT_FIELDS: tuple[tuple[str, str], ...] = (
+    ("structural", "open_input_pins"),
+    ("structural", "undriven_nets"),
+    ("structural", "unchecked_cells"),
+    ("structural", "open_inputs"),
+)
+
+
+def open_input_fields(scan: dict[str, list[Any]]) -> dict[str, Any]:
+    """The ``structural`` members issue #11674 adds, from an
+    :func:`klayout_tools.netlist_connectivity_scan.scan_open_inputs` result:
+    the two counts a caller gates on, the cell types the scan could not
+    check, and every finding (pins first, then nets) as the ``open_inputs``
+    list."""
+    pins = scan["open_input_pins"]
+    nets = scan["undriven_nets"]
+    return {
+        "open_input_pins": len(pins),
+        "undriven_nets": len(nets),
+        "unchecked_cells": list(scan["unchecked_cells"]),
+        "open_inputs": [*pins, *nets],
+    }
+
 
 def _compute_structural(
-    pre_map_stats: dict[str, Any], log_text: str, expected_latches: int
+    pre_map_stats: dict[str, Any],
+    log_text: str,
+    expected_latches: int,
+    *,
+    open_inputs: dict[str, Any],
 ) -> dict[str, Any]:
     """Build the response's ``structural`` field (issue #1588) -- an
-    always-present verdict over the three unambiguously-wrong synchronous-
-    design conditions Yosys's own ``synth``/``stat`` already surface, from
-    the same run ``synthesize`` already performs (no extra Yosys invocation):
+    always-present verdict over the unambiguously-wrong design conditions
+    the run can see, from the same ``synthesize`` run already performs (no
+    extra Yosys invocation):
 
     - **Inferred latches.** ``pre_map_stats`` is the ``stat -json`` block
       captured immediately **before** ``dfflibmap`` -- after ``synth`` and
@@ -73,10 +110,15 @@ def _compute_structural(
       one of ``synth``'s internal ``check`` calls -- verified live, a real
       multi-driver conflict prints twice for one problem -- so a naive line
       count would double-count.
+    - **Open inputs.** ``open_inputs`` is :func:`open_input_fields` over the
+      scan of the written netlist (issue #11674): ``open_input_pins``
+      instance input ports nothing connects, ``undriven_nets`` nets cells
+      read and nothing drives, each by name in ``open_inputs``.
 
-    ``has_critical`` is ``true`` iff ``comb_loops > 0 or multi_driven > 0 or
-    unexpected_latches > 0`` -- the response-level, exit-code-3 verdict (see
-    ``docs/cli/synthesize.md``'s "Exit codes" section).
+    ``has_critical`` is ``true`` iff any of ``comb_loops``,
+    ``multi_driven``, ``unexpected_latches``, ``open_input_pins`` or
+    ``undriven_nets`` is above zero -- the response-level, exit-code-3
+    verdict (see ``docs/cli/synthesize.md``'s "Exit codes" section).
     """
     counts_by_type = pre_map_stats.get("num_cells_by_type") or {}
     latches = sum(
@@ -100,5 +142,37 @@ def _compute_structural(
         "unexpected_latches": unexpected_latches,
         "comb_loops": comb_loops,
         "multi_driven": multi_driven,
-        "has_critical": comb_loops > 0 or multi_driven > 0 or unexpected_latches > 0,
+        **open_inputs,
+        "has_critical": (
+            comb_loops > 0
+            or multi_driven > 0
+            or unexpected_latches > 0
+            or open_inputs["open_input_pins"] > 0
+            or open_inputs["undriven_nets"] > 0
+        ),
     }
+
+
+def compute_structural(
+    pre_map_stats: dict[str, Any],
+    log_text: str,
+    expected_latches: int,
+    open_inputs_scan: dict[str, list[Any]],
+) -> dict[str, Any]:
+    """``_compute_structural`` over the result of
+    :func:`synthesize_x_scan.open_input_scan` -- the one call
+    ``synthesize.run_synthesize`` makes (issue #11674)."""
+    return _compute_structural(
+        pre_map_stats,
+        log_text,
+        expected_latches,
+        open_inputs=open_input_fields(open_inputs_scan),
+    )
+
+
+__all__ = [
+    "compute_structural",
+    "OPEN_INPUT_FIELDS",
+    "_compute_structural",
+    "open_input_fields",
+]
