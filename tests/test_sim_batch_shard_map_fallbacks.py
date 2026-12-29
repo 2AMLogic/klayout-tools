@@ -29,10 +29,13 @@ def _rewrite_shard_row(path, index, **fields):
     return document
 
 
-def _attach_scope(tmp_path, job_id, points):
-    """The points a bare ``--attach <job_id>`` is scoped to."""
+def _attach_scope(tmp_path, job_id, points, request):
+    """The points a bare ``--attach <job_id>`` of ``request`` is scoped to."""
     resolved = types.SimpleNamespace(
-        backend="batch", artifacts_dir=str(tmp_path / "artifacts"), corner_points=points
+        backend="batch",
+        artifacts_dir=str(tmp_path / "artifacts"),
+        corner_points=points,
+        request=request,  # a map narrows only the request it fingerprints (#11633)
     )
     scoped, _ = sbs.shard_attach_scope(resolved, job_id)
     return scoped
@@ -45,12 +48,12 @@ def test_shard_attach_scope_recovers_a_row_without_units_by_digest(
     matching its `units_sha256` against the request's balanced slices."""
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
-    _, payload = _submit_shards(tmp_path)
+    request, payload = _submit_shards(tmp_path)
     points = _corner_points(10)
 
     second = payload["shards"][1]
     document = _rewrite_shard_row(payload["manifest_path"], 1, units=None)
-    scoped = _attach_scope(tmp_path, second["job_id"], points)
+    scoped = _attach_scope(tmp_path, second["job_id"], points, request)
 
     expected = sb._shard_corner_points(points, document["hosts"])[1]
     assert [p.corner_id for p in scoped] == [p.corner_id for p in expected]
@@ -85,13 +88,13 @@ def test_shard_attach_scope_refuses_a_row_whose_units_cannot_be_verified(
     grid or to a shard of a different make-up."""
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
-    _, payload = _submit_shards(tmp_path)
+    request, payload = _submit_shards(tmp_path)
 
     second = payload["shards"][1]
     _rewrite_shard_row(payload["manifest_path"], 1, **rewrite)
 
     with pytest.raises(sim.SimError) as err:
-        _attach_scope(tmp_path, second["job_id"], _corner_points(10))
+        _attach_scope(tmp_path, second["job_id"], _corner_points(10), request)
 
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
     assert "cannot recover the shard's units" in str(err.value)
