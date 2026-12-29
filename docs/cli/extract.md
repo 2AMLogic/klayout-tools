@@ -509,6 +509,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `critical_net_excludes` | array\<string\> \| string | repeatable `--critical-net-exclude` |
 | `parasitic_variants` | array\<string\> \| string | repeatable `--parasitic-variant` |
 | `parasitics_top_cell_only` | bool | `--parasitics-top-cell-only` |
+| `parasitics_exclude_mom_cap_metal` | bool | `--parasitics-exclude-mom-cap-metal` (issue #11794); requires `parasitics` |
 | `parasitics_delay` | array\<string\> \| string | repeatable `--parasitics-delay DEVICE.TERMINAL` (issue #9674); requires `parasitics` |
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
@@ -2976,7 +2977,9 @@ Both decks declare the family, because both upstream rule decks do: `sg13g2`
 is its native home, and `sg13cmos5l`'s own (non-symlinked) top-level
 `sg13cmos5l.lvs` `%include`s the same `cap_cmomi`/`cap_cmomf` derivation
 files directly — it is not an sg13g2-only artifact cmos5l merely symlinks in
-unused. The only per-deck difference is reach: cmos5l's `metal_pins` stops
+unused. For what `--parasitics` does with a recognised capacitor's own finger
+metal, see ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794).
+The only per-deck difference is reach: cmos5l's `metal_pins` stops
 at `Metal4.pin` (its `Metal5` is on the deck's own forbidden-layer list),
 so a cmos5l instance can only populate `m1p`..`m4p`. For `sg13cmos5l` this
 is the deck's *only* capacitor family — its forbidden-layer rule blocks the
@@ -8048,6 +8051,86 @@ numbers are code constants (`UNMODELLED_OVERLAP_MIN_UM2`,
 `UNMODELLED_OVERLAP_WARN_UM2` in `extract_parasitics_unmodelled_overlap.py`),
 not flags.
 
+### MoM capacitor metal under `--parasitics` (issue #11794)
+
+A recognised `cap_cmomi`/`cap_cmomf` (see
+["MoM capacitor devices"](#mom-capacitor-devices-issue-1466)) is one device
+card, but its finger stack is also ordinary metal on the two terminal nets.
+
+**By default it is included** in those nets' interconnect RC, so three terms
+can overlap with what the device model already represents:
+
+- **Ground area on upper levels.** Every level is charged to the substrate
+  node, including metal directly over the same net's own lower metal. There is
+  no inter-layer shielding, and each level also gets its full perimeter term.
+- **Series R.** The squares of every finger fragment on every level are summed
+  in series, although the fingers conduct in parallel. On a large capacitor
+  this can exceed the routing resistance of the same net many times over.
+- **Terminal coupling.** Where the two terminals overlap on adjacent levels
+  inside the marker, a parasitic capacitor is emitted beside the device card.
+
+So the reported shunt capacitance and series R of those nets are
+approximations. The report says so in one `warnings[]` entry and in
+`parasitics.mom_capacitor_metal`.
+
+**`--parasitics-exclude-mom-cap-metal`** removes the device's own metal before
+R, ground C and coupling are measured:
+
+```
+klt extract cap.gds --deck sg13cmos5l --parasitics \
+    --parasitics-exclude-mom-cap-metal --format json
+```
+
+"Own metal" means metal of a recognised device's **two terminal nets**, inside
+that device's **marker**, on the levels its card claims (`MMIN`..`MMAX`).
+Routing beyond the marker keeps its R and C and stays connected, as do other
+nets and terminal metal above or below the stack. A terminal tied to the
+substrate loses the same metal as a `gate_sidewalls` coupling target, though
+the substrate net itself is never listed. The netlist's devices, nets
+and connectivity are the same either way; only the R/C values change. A marker
+that yields no device (for example, no port polygons) excludes nothing.
+
+Whether to use it depends on the model the card binds to. In IHP's
+`ihp-sg13cmos5l` ngspice libraries (at the commit cited in
+["MoM capacitor devices"](#mom-capacitor-devices-issue-1466)), `cap_cmomi` is
+a full RF equivalent circuit with series R/L and a substrate shunt, while
+`cap_cmomf` has **no substrate node and no series R or L**: exclude a
+`cap_cmomf`'s metal and nothing models those two parasitics. The option applies
+to every recognised MoM capacitor in the run; it has no per-class form.
+
+Remaining approximations with the option on:
+
+- Routing is cut at the marker edge, so the cut edge counts toward the
+  perimeter (fringe) term of the piece outside.
+- Coupling between the excluded metal and **other** nets goes with it: a route
+  over the capacitor no longer couples to the fingers and charges that area to
+  the substrate node instead.
+- `cut_landings[]` is a count of physical cuts, never an R term, so it still
+  lists the vias inside the capacitor.
+- The levels come from the card's `MMIN`..`MMAX`. Terminal metal outside that
+  range, inside the marker or not, is kept.
+
+`--check --rerun` replays the option only for a `--parasitics-file` report, the
+one case where it replays `--parasitics` at all. It reads the recorded
+`treatment`, and compares a `null` `mom_capacitor_metal` equal to an absent one
+(a report written before the key existed).
+
+It requires `--parasitics`, and is refused with `--mom-net` (a field solve over
+the net's full drawn metal) and with `--resistance-graph` or any option that
+needs it (the graph's device terminals sit on the excluded metal). `klt pex`
+does not take the option.
+
+`parasitics.mom_capacitor_metal` is `null` when no recognised MoM capacitor has
+a terminal on a measured net and the option is not given. With the option it is
+always an object, with empty `device_counts` and `nets` in that case, so the
+request is on record. Its fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `treatment` | string | `"included"` (default) or `"excluded"`. |
+| `device_counts` | object | `{"cap_cmomi": n, "cap_cmomf": m}` — recognised devices with a terminal on a measured net; a class with none is absent. |
+| `nets` | array\<object\> | `{"net", "net_id"}` for each such terminal net, spelled and numbered as `parasitics.nets[]`, sorted by `(net, net_id)`. With exclusion, a net with no metal left outside the capacitor and no cuts has no `parasitics.nets[]` entry. |
+
 ### Scoping the ground R/C pass to named nets (`--parasitics-net`, issue #1700)
 
 Everything above is a **whole-layout** pass: `--parasitics` measures the
@@ -10439,6 +10522,7 @@ moves, and `model_revision` is unchanged.
   "overlap_pairs_without_coefficient": [],
   "unmodelled_overlaps": [],
   "unmodelled_overlap_by_layer_pair": {},
+  "mom_capacitor_metal": null,
   "critical_nets": [],
   "distributed_rc": false,
   "mom_rlc_override": null,
@@ -10494,6 +10578,7 @@ moves, and `model_revision` is unchanged.
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
 | `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged); `5` = issue #11781 onward (on `sg13g2`, a recognised MiM capacitor's TopMetal1 landing over its own Metal5 plate carries no ground area term — see "Recognised MiM capacitors are not double-counted" below). Present only with `--parasitics`; `schema_version` is unchanged. |
+| `mom_capacitor_metal`  | object \| null  | Additive field (issue #11794). Whether recognised MoM capacitors' own metal is included in or excluded from interconnect RC; `null` when none touches a measured net and `--parasitics-exclude-mom-cap-metal` is not given. See ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794). |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
 | `substrate_dc_tie`     | object          | Additive field (issue #1263, extended by issue #1503). The DC reference written for every synthesized substrate net — see "Substrate DC reference" above and the field list below. Always present (never `null`); `nets` is `[]` when this extraction synthesized no substrate identity at all. |
@@ -12712,7 +12797,7 @@ Every field in this report falls into exactly one of four classes:
 
 | Class | Meaning | Examples |
 | ----- | ------- | -------- |
-| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins), `parasitics.unmodelled_overlaps[]` and `parasitics.unmodelled_overlap_by_layer_pair` (issue #10570 — pure geometry of the input layout; each `net_id` and anonymous name spelling inside inherits the bookkeeping class below). |
+| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins), `parasitics.mom_capacitor_metal` (issue #11794; its `net_id` values inherit the bookkeeping class below), `parasitics.unmodelled_overlaps[]` and `parasitics.unmodelled_overlap_by_layer_pair` (issue #10570 — pure geometry of the input layout; each `net_id` and anonymous name spelling inside inherits the bookkeeping class below). |
 | **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and `parasitics.nets[].spice_name` (issue #9314 — a deck spelling, so it carries the same counter) and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
 | **tool metadata** | Legitimately varies with the build/toolchain, independent of the input's content. | `provenance.klt_version`, `provenance.klayout_version`, `provenance.pdk.version` (`_report_verify.VOLATILE_PROVENANCE_PATHS`, issue #1106). |
 | **run-specific** | Describes the run or the machine, not the layout (issue #5182). Excluded from `--check --rerun` drift. Rather than hand-rolling a comparer that drops it, pipe the report through `klt evidence canonicalize --kind extract` (issue #5541), which emits exactly the `--rerun` view; the full list is in `docs/json-contract.md` "Run-specific fields". | `timing`, `provenance.pdk.ambiguous_sources`, `provenance.pdk.linked_trees`, `provenance.pdk.commit`. |
