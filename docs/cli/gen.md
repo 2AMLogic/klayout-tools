@@ -3990,7 +3990,14 @@ klt gen --pdk ihp-sg13cmos5l --pdk-pcell SG13_dev/cap_cmomi \
 IHP binds these libraries to the KLayout *technology* (`sg13cmos5l`, `sg13g2`)
 rather than the install's variant name (`ihp-sg13cmos5l`, `ihp-sg13g2`). klt
 selects a library bound to either, and skips one bound to any other technology.
-No `PYTHONPATH` or layout technology needs to be set.
+Under one library name, a library bound to the variant wins over one bound to
+the family, and either wins over an unbound one. No `PYTHONPATH` or layout
+technology needs to be set.
+
+`cni` must come from the selected install (a symlink to the same directory
+counts). One found elsewhere, such as on `PYTHONPATH` or already imported from
+another root, is reported `unavailable`; start a fresh Python process with the
+PDK you want.
 
 Anything a vendor PCell package prints while loading or drawing (for example
 IHP's `Python package 'psutil' not found!` warning) goes to **stderr**, so
