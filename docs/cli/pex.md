@@ -1439,28 +1439,26 @@ these edits:
   file as a comment saying so, so the artifact is self-describing. (ngspice
   47 does in fact accept the repeated card; the de-duplication is kept as
   engine-independent hygiene, and is covered by its own test.)
-- A substrate name that is **global in one top and a port of another** is
-  renamed in the tops that declare it (issue #11838). `.GLOBAL` covers the
-  whole deck and ngspice resolves it ahead of a formal port, so the card would
-  otherwise override the port top's connection. The port-less top uses the
-  global `vsubs__global`, and two cards after the last top keep it reachable
-  where a testbench expects it:
+- A substrate name that is **global in one top and a port of another** would
+  give the port top's port no effect: `.GLOBAL` covers the whole deck and
+  ngspice resolves it ahead of a formal port. The port is renamed in the
+  subcircuit that lists it (issue #11838), at node positions only:
 
   ```spice
-  * ---- klt pex: substrate global bridged to its node ----
-  Rvsubs__global_bridge vsubs vsubs__global 0.001
-  Rvsubs__global_dctie vsubs__global 0 1e+12
+  .SUBCKT INV A VGND VPB VPWR Y Y$1 vsubs__port
+  Rvsubs_dctie vsubs__port 0 1e+12
   ```
 
-  So a testbench drives or ties top-level `vsubs` for the port-less top exactly
-  as it would alone, and connects the port top's `vsubs` port to whatever node
-  it chooses. The second card only keeps the pair defined when no instance of
-  a port-less top is in the deck. It is also one more `1e+12` to ground on
-  `vsubs`, in parallel with the per-instance ties and independent of
-  `--substrate-tie-ohms`, so in this case alone the bench sees less than the
-  `R / N` above. `extraction.substrate_dc_tie` then reads
-  `node_scope: "mixed"`, and each `nets[].scope` says which is which. When the
-  tops agree (all ports, or all global) nothing is renamed or added.
+  Instance lines bind positionally, and no card is added, so every top behaves
+  as it does when extracted alone, whatever `--substrate-tie-ohms` says. A
+  testbench drives or ties top-level `vsubs` for the port-less top, and
+  connects the port top's last pin to whatever node it chooses. Cell names are
+  never renamed. `--bind-pins-by-name` does not apply to a multi-`--top` run,
+  and `pin_order_mismatch` compares a renamed port under its original name.
+  `extraction.substrate_dc_tie` then reads `node_scope: "mixed"`, each
+  `nets[].scope` says which is which, and a renamed port's entry adds
+  `deck_node` (`"vsubs__port"`). When the tops agree (all ports, or all
+  global) nothing is renamed.
 
 ### Pre-flight diagnostics run once per top
 

@@ -470,7 +470,11 @@ from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
 )
-from .extract_substrate_global import global_substrate_nets
+from .extract_substrate_global import (
+    global_substrate_nets,
+    resolve_substrate_scopes,
+    unshadow_global_ports_in_file,
+)
 from .extract_substrate_nets import (
     _read_substrate_taps,
     annotate_substrate_globals,
@@ -2481,9 +2485,9 @@ def run_extract(
     # ports of the circuit it writes (issues #1503, #11838).
     substrate_tied_nets: list[str] = []
     if parasitics_report is not None:
-        substrate_tied_nets = [
-            entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
-        ]
+        substrate_tied_nets = resolve_substrate_scopes(
+            parasitics_report["substrate_dc_tie"], circuit, pin_renames
+        )
     # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
     # after every flat-view field above (devices[], nets[], counts) was computed and
     # before the writer runs -- so the ordinary writer, model bindings and digest path
@@ -2840,6 +2844,7 @@ def _write_subcircuit_deck(
             subcircuit_path,
             str(exc),
         ) from exc
+    unshadow_global_ports_in_file(subcircuit_path)
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report

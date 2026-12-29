@@ -9962,7 +9962,12 @@ warning. The same precedence applies to cards this file does not contain:
   port-less extraction beside a port-bearing one gives the second one's port
   the same override. `klt pex` with several `--top` values handles this (see
   [`pex.md`](pex.md#the-combined-netlist)); a hand-assembled deck has to
-  rename the global net in one file.
+  rename that formal port in one file.
+- Within one written file, a child or `--abstract-cells` stub pin spelled like
+  a global net would be overridden too. Its formal name is written
+  `<name>__port` (with more `_` if that is taken). Instance lines bind
+  positionally, so the connection is unchanged. A replacement definition you
+  supply for the stub must not name a formal after the global net.
 
 Design notes, and what this does *not* change:
 
@@ -10471,7 +10476,7 @@ moves, and `model_revision` is unchanged.
 |---|---|---|
 | `resistance_ohm` | number | The resistance actually written on every tie card: `1e12` by default, or the `--substrate-tie-ohms` value (issue #3089). For `--substrate-tie-ohms 0` it is `0.001` (the hard-tie floor, see below). Not deck- or net-dependent. |
 | `mode` | string | Additive (issue #3089). `"shunt"` (a positive `--substrate-tie-ohms`, including the `1e12` default) or `"hard"` (`--substrate-tie-ohms 0`). |
-| `nets` | array\<object\> | One entry per tied net, sorted by net name: `{"net", "device", "scope"}` — `net` is the substrate net's node name exactly as the written netlist spells it (the deck's `substrate_net`, or a `<substrate_net>_iso<n>` variant), and `device` is the emitted card's full instance name (e.g. `"Rvsubs_dctie"`), so a consumer cross-checking written `R` cards against `r_count` can exclude them by name. `scope` (additive, issue #11838) is `"port"` when the net is a `.SUBCKT` port, `"global"` when it is declared `.GLOBAL`. |
+| `nets` | array\<object\> | One entry per tied net, sorted by net name: `{"net", "device", "scope"}` — `net` is the substrate net's node name exactly as the written netlist spells it (the deck's `substrate_net`, or a `<substrate_net>_iso<n>` variant), and `device` is the emitted card's full instance name (e.g. `"Rvsubs_dctie"`), so a consumer cross-checking written `R` cards against `r_count` can exclude them by name. `scope` (additive, issue #11838) is `"port"` when the net is a `.SUBCKT` port (including one `--tie-declared-pins` appends), `"global"` when it is declared `.GLOBAL`. A multi-`--top` `klt pex` report adds `deck_node` to an entry whose node the combined netlist spells differently from `net` (see [`pex.md`](pex.md#the-combined-netlist)). |
 | `node_scope` | string | Additive field (issue #1503). The scope every `nets[]` entry shares: `"port"` or `"global"`, or `"mixed"` when they differ (a combined multi-`--top` report, or an isolated-region `_iso<n>` net that is a port beside a `substrate_net` that is not). `"global"` when `nets` is `[]`. It was always `"global"` before issue #11838, when a port net was declared `.GLOBAL` too and its port connection had no effect. See "Substrate DC reference" above. |
 
 `substrate_spreading` (non-`null` only when `--substrate-spreading` was given):

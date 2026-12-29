@@ -26,7 +26,7 @@ from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
-from .extract_substrate_global import substrate_node_scope
+from .extract_substrate_global import substrate_node_scope, with_deck_nodes
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
@@ -146,6 +146,7 @@ def _combine_extract_reports(
     *,
     netlist_path: str,
     netlist_sha256: str | None,
+    port_renames: Sequence[Mapping[str, str]] = (),
 ) -> dict[str, Any]:
     """One synthetic ``run_extract`` report describing the *combined*
     extracted netlist a multi-top run simulated (issue #5494).
@@ -178,7 +179,8 @@ def _combine_extract_reports(
       clean first top and a flagged second top must not combine to a clean
       top-level field -- the combined netlist really is missing the second
       top's devices, and that limit disclosure is the field's whole job.
-    - ``parasitics`` is :func:`_combine_parasitics`.
+    - ``parasitics`` is :func:`_combine_parasitics`, after ``port_renames``
+      (per top) marks the ties whose deck node differs from their net name.
     - Everything else -- the flag echoes (``label_layers``,
       ``device_models``, ``rename_declared_pins``, ``pin_ties``, ``pdk``) and
       ``provenance`` -- is the first top's. Those are this run's own inputs,
@@ -206,9 +208,10 @@ def _combine_extract_reports(
         unsupported.extend(report.get("unsupported_devices") or [])
     if any("unsupported_devices" in report for report in reports):
         combined["unsupported_devices"] = unsupported
-    combined["parasitics"] = _combine_parasitics(
-        [report.get("parasitics") or {} for report in reports]
-    )
+    blocks = [report.get("parasitics") or {} for report in reports]
+    if port_renames:
+        blocks = list(map(with_deck_nodes, blocks, port_renames))
+    combined["parasitics"] = _combine_parasitics(blocks)
     if any(report.get("engine") == RUNSET_ENGINE for report in reports):
         combined[_COMBINED_BODY_BIAS] = _combine_body_bias(
             [_body_bias_report(report) for report in reports]

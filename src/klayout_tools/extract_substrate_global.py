@@ -9,21 +9,25 @@ therefore has exactly one scope in a deck:
 - ``"global"``: it is not a port, and the ``.GLOBAL`` card is how a testbench
   reaches it (issue #1503).
 
-The card covers the whole simulation deck, so concatenating decks that give one
-name both scopes needs :func:`join_global_scopes`. No ``klayout.db`` import.
+The card covers the whole simulation deck, so a port spelled like it anywhere
+else in the deck (another top, a child or stub pin) needs
+:func:`unshadow_global_ports`. No ``klayout.db`` import.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from typing import Any
 
-from .extract_base import (
-    SUBSTRATE_DC_TIE_RESISTANCE_OHM,
-    spice_safe_net_name,
-    substrate_tie_written_ohms,
-)
+from .extract_base import spice_safe_net_name
 
 
 def substrate_net_scope(net: Any) -> str:
@@ -39,6 +43,23 @@ def substrate_node_scope(entries: Iterable[Mapping[str, Any]]) -> str:
     if len(scopes) > 1:
         return "mixed"
     return next(iter(scopes), "global")
+
+
+def with_deck_nodes(
+    block: Mapping[str, Any], renames: Mapping[str, str]
+) -> Mapping[str, Any]:
+    """A ``parasitics`` block with ``deck_node`` on each substrate tie whose
+    node the combined netlist spells differently from its net name."""
+    tie = block.get("substrate_dc_tie")
+    if not tie or not renames:
+        return block
+    nets = [
+        {**entry, "deck_node": renames[entry["net"].casefold()]}
+        if entry["net"].casefold() in renames
+        else entry
+        for entry in tie["nets"]
+    ]
+    return {**block, "substrate_dc_tie": {**tie, "nets": nets}}
 
 
 def global_substrate_nets(
@@ -59,69 +80,186 @@ def global_substrate_nets(
     return [name for name in tied if name in present and name.casefold() not in ports]
 
 
-def join_global_scopes(texts: Sequence[str]) -> tuple[list[str], list[str]]:
-    """``(texts, file_cards)`` for decks about to be concatenated.
+def unshadow_global_ports(
+    texts: Sequence[str],
+) -> tuple[list[str], list[dict[str, str]]]:
+    """``(texts, renames)`` for decks a simulator reads together (or one deck).
 
-    A name one deck declares ``.GLOBAL`` and another's ``.SUBCKT`` lists as a
-    port would override that port. Every deck declaring it gets a fresh
-    ``<name>__global`` in its place, and ``file_cards`` bridge that back to
-    node ``<name>``, so a testbench still reaches it there. With no such name,
-    ``texts`` come back unchanged and ``file_cards`` is empty.
+    A ``.SUBCKT`` port spelled like a ``.GLOBAL`` name -- another top's
+    substrate, or a child or abstract-cell stub pin -- would be overridden by
+    the card. Such a formal gets a fresh ``<name>__port``, at the node
+    positions of its own subcircuit only. Instance lines bind positionally, so
+    no card is added and nothing changes electrically.
+
+    ``renames`` maps each deck's renamed ports, case-folded, to the new
+    spelling. A deck with no conflict comes back unchanged.
     """
-    declared: list[dict[str, str]] = []  # per deck: folded name -> spelling
-    ports: set[str] = set()
+    declared, used = _global_and_used_names(texts)
+    aliases: dict[str, str] = {}  # folded name -> spelling, shared by all decks
+    rewritten: list[str] = []
+    renames: list[dict[str, str]] = []
+    for text in texts:
+        edits, renamed = _deck_edits(text, declared, used, aliases)
+        rewritten.append(_replace_spans(text, edits))
+        renames.append(renamed)
+    return rewritten, renames
+
+
+def _global_and_used_names(texts: Sequence[str]) -> tuple[set[str], set[str]]:
+    """Case-folded ``.GLOBAL`` names, and every token, across ``texts``."""
+    declared: set[str] = set()
     used: set[str] = set()
     for text in texts:
-        names: dict[str, str] = {}
-        for tokens in _cards(text):
-            used.update(token.casefold() for token in tokens)
-            if tokens[0].upper() == ".GLOBAL":
-                names.update((token.casefold(), token) for token in tokens[1:])
-            elif tokens[0].upper() == ".SUBCKT":
-                ports.update(token.casefold() for token in tokens[2:])
-        declared.append(names)
+        for card in _cards(text):
+            used.update(token.casefold() for _, token in card)
+            if card[0][1].upper() == ".GLOBAL":
+                declared.update(token.casefold() for _, token in card[1:])
+    return declared, used
 
-    rewritten = list(texts)
-    file_cards: list[str] = []
-    for key in sorted(ports & {key for names in declared for key in names}):
-        name = next(names[key] for names in declared if key in names)
-        alias = f"{name}__global"
+
+def _deck_edits(
+    text: str, declared: set[str], used: set[str], aliases: dict[str, str]
+) -> tuple[list[tuple[tuple[int, int, int], str]], dict[str, str]]:
+    """``(token replacements, renamed ports)`` for one deck."""
+    renamed: dict[str, str] = {}
+    edits: list[tuple[tuple[int, int, int], str]] = []
+    local: dict[str, str] = {}  # the enclosing `.SUBCKT`'s renamed ports
+    for card in _cards(text):
+        head = card[0][1].upper()
+        if head == ".SUBCKT":
+            local = {
+                token.casefold(): _port_alias(token, used, aliases)
+                for _, token in _positional(card[2:])
+                if token.casefold() in declared
+            }
+            renamed.update(local)
+            nodes = card[2:]
+        elif head == ".ENDS":
+            local, nodes = {}, []
+        else:
+            nodes = _node_tokens(card)
+        edits += [
+            (span, local[token.casefold()])
+            for span, token in nodes
+            if token.casefold() in local
+        ]
+    return edits, renamed
+
+
+def _port_alias(port: str, used: set[str], aliases: dict[str, str]) -> str:
+    """``port``'s new spelling: one no deck already uses."""
+    key = port.casefold()
+    if key not in aliases:
+        alias = f"{port}__port"
         while alias.casefold() in used:
             alias += "_"
         used.add(alias.casefold())
-        for index, names in enumerate(declared):
-            if key in names:
-                rewritten[index] = _rename_token(rewritten[index], name, alias)
-        file_cards += [
-            f"R{alias}_bridge {name} {alias} {substrate_tie_written_ohms(0):g}",
-            # The deck's own ties are inside its `.SUBCKT`, so the bridged pair
-            # would float wherever a testbench instantiates none of them.
-            f"R{alias}_dctie {alias} 0 {SUBSTRATE_DC_TIE_RESISTANCE_OHM:g}",
-        ]
-    return rewritten, file_cards
+        aliases[key] = alias
+    return aliases[key]
 
 
-def _cards(text: str) -> Iterator[list[str]]:
+def unshadow_global_ports_in_file(path: str) -> None:
+    """:func:`unshadow_global_ports` on one written deck."""
+    with open(path, encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    if ".global" not in text.casefold():
+        return
+    (rewritten,), _ = unshadow_global_ports([text])
+    if rewritten != text:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(rewritten)
+
+
+def public_port_names(pins: Iterable[str], declared: Collection[str]) -> list[str]:
+    """``pins`` case-folded, each as it was before :func:`unshadow_global_ports`
+    renamed it where ``declared`` (another netlist's folded pins) has that name
+    and not the pin's own."""
+    names = []
+    for pin in (pin.lower() for pin in pins):
+        base = re.sub(r"__port_*$", "", pin)
+        names.append(base if pin not in declared and base in declared else pin)
+    return names
+
+
+#: One token of a card: ``((line, start, end), text)``.
+_Token = tuple[tuple[int, int, int], str]
+
+
+def _cards(text: str) -> Iterator[list[_Token]]:
     """Each card's tokens, ``+`` continuations joined and comments skipped."""
-    card: list[str] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("*"):
+    card: list[_Token] = []
+    for number, line in enumerate(text.split("\n")):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("*"):
             continue
-        if line.startswith("+"):
-            card += line[1:].split()
+        tokens = [
+            ((number, match.start(), match.end()), match[0])
+            for match in re.finditer(r"\S+", line)
+        ]
+        if stripped.startswith("+"):
+            span, first = tokens[0]
+            if first == "+":
+                tokens = tokens[1:]
+            else:
+                tokens[0] = ((number, span[1] + 1, span[2]), first[1:])
+            card += tokens
             continue
         if card:
             yield card
-        card = line.split()
+        card = tokens
     if card:
         yield card
 
 
-def _rename_token(text: str, name: str, alias: str) -> str:
-    """Replace the whole token ``name`` on every non-comment line."""
-    token = re.compile(rf"(?<!\S){re.escape(name)}(?!\S)", re.IGNORECASE)
-    return "\n".join(
-        line if line.lstrip().startswith("*") else token.sub(lambda _: alias, line)
-        for line in text.split("\n")
-    )
+def _positional(tokens: Sequence[_Token]) -> list[_Token]:
+    """``tokens`` up to the first ``name=value`` parameter."""
+    for index, (_, token) in enumerate(tokens):
+        if "=" in token or token.upper() == "PARAMS:":
+            return list(tokens[:index])
+    return list(tokens)
+
+
+_NUMBER_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?[a-z]*", re.IGNORECASE)
+
+
+def _node_tokens(card: Sequence[_Token]) -> list[_Token]:
+    """The node tokens of an element card as KLayout writes it: never the
+    element name, a value, a model or subcircuit name, or a parameter."""
+    letter = card[0][1][0].upper()
+    words = _positional(card[1:])
+    if letter in "XMQD":  # nodes..., model or subcircuit name
+        return words[:-1]
+    if letter in "RCL":  # nodes..., value[, class name]
+        if words and not _NUMBER_RE.fullmatch(words[-1][1]):
+            words = words[:-1]
+        return words[:-1]
+    if letter in "VI":
+        return words[:2]
+    return []
+
+
+def _replace_spans(text: str, edits: Iterable[tuple[tuple[int, int, int], str]]) -> str:
+    lines = text.split("\n")
+    for (number, start, end), alias in sorted(edits, reverse=True):
+        lines[number] = lines[number][:start] + alias + lines[number][end:]
+    return "\n".join(lines)
+
+
+def tied_pin_ports(pin_renames: Mapping[str, Any] | None) -> list[str]:
+    """The ports ``--tie-declared-pins`` appends to the header after writing."""
+    ties = (pin_renames or {}).get("ties") or []
+    return [pin for tie in ties for pin in tie["tied_pins"]]
+
+
+def resolve_substrate_scopes(
+    tie: MutableMapping[str, Any], circuit: Any, pin_renames: Mapping[str, Any] | None
+) -> list[str]:
+    """The tied net names, after setting the ``substrate_dc_tie`` block's
+    ``scope``/``node_scope`` from the same :func:`global_substrate_nets` answer
+    the deck writer uses, so the report cannot disagree with the deck."""
+    names = [entry["net"] for entry in tie["nets"]]
+    declared = global_substrate_nets(names, circuit, tied_pin_ports(pin_renames))
+    for entry in tie["nets"]:
+        entry["scope"] = "global" if entry["net"] in declared else "port"
+    tie["node_scope"] = substrate_node_scope(tie["nets"])
+    return names

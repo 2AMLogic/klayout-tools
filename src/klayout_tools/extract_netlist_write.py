@@ -30,7 +30,11 @@ from .extract_base import (
 )
 from .extract_detect_block import refuse_case_equivalent_nodes, refuse_case_fold_cards
 from .extract_netlist_target import OutputPathError, _finish_netlist_write
-from .extract_substrate_global import global_substrate_nets
+from .extract_substrate_global import (
+    global_substrate_nets,
+    tied_pin_ports,
+    unshadow_global_ports_in_file,
+)
 from .extract_top_cell_pins import spice_net_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
 from .spice_safe_names import (
@@ -213,9 +217,7 @@ def write_flat_netlist(
     pin_ties = (pin_renames or {}).get("ties") or []
     # Issue #11838: `.GLOBAL` only for a tied substrate net that is no port.
     global_nets = global_substrate_nets(
-        substrate_tied_nets,
-        circuit,
-        [pin for tie in pin_ties for pin in tie["tied_pins"]],
+        substrate_tied_nets, circuit, tied_pin_ports(pin_renames)
     )
     # The model-binding delegate records any narrow-width fallback
     # substitution it makes (issue #4575); keep a handle to surface it below.
@@ -305,6 +307,8 @@ def write_flat_netlist(
         if net_map is not None
         else None
     )
+    # Issue #11838: a child or stub port must not be spelled like a global.
+    unshadow_global_ports_in_file(netlist_path)
 
     if deck_names is not None:
         from .extract_deck_net_names import resolve_deck_net_names

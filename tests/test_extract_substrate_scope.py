@@ -22,15 +22,20 @@ from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_substrate_global import (
     global_substrate_nets,
-    join_global_scopes,
+    public_port_names,
     substrate_node_scope,
+    unshadow_global_ports,
 )
 from klayout_tools.pex_multi_top import _concatenate_extractions
-from klayout_tools.pex_multi_top_report import _combine_parasitics
+from klayout_tools.pex_multi_top_report import (
+    _combine_extract_reports,
+    _combine_parasitics,
+)
 from klayout_tools.pex_port_binding import bound_netlist_text
 from test_extract import (
     _make_floating_substrate_layout,
     _make_inverter_layout,
+    _make_multi_layer_pin_macro_layout,
     _write_gds,
 )
 
@@ -40,7 +45,9 @@ _MODELS = ".model nfet nmos level=1\n.model pfet pmos level=1\n"
 _SIGNALS = ("a", "vgnd", "vpb", "vpwr", "y", "y1")
 
 
-def _extract(tmp_path: Path, name: str, layout: kdb.Layout) -> tuple[Path, dict]:
+def _extract(
+    tmp_path: Path, name: str, layout: kdb.Layout, **options
+) -> tuple[Path, dict]:
     layout.top_cell().name = name
     netlist = tmp_path / f"{name}.spice"
     report = run_extract(
@@ -48,6 +55,7 @@ def _extract(tmp_path: Path, name: str, layout: kdb.Layout) -> tuple[Path, dict]
         "sky130",
         output=str(netlist),
         parasitics=True,
+        **options,
     )
     return netlist, report
 
@@ -81,8 +89,24 @@ def _ngspice(tmp_path: Path, netlist: Path, bench: str, control: str) -> str:
         check=False,
     )
     output = result.stdout + result.stderr
-    assert "singular matrix" not in output, output
+    assert result.returncode == 0, output
+    for failure in ("singular matrix", "interrupted", "no simulations run"):
+        assert failure not in output.lower(), output
     return output
+
+
+def _voltages(
+    tmp_path: Path, netlist: Path, bench: str, *nodes: str
+) -> dict[str, float]:
+    """Each node's DC operating-point voltage; fails if none was computed."""
+    probes = " ".join(f"v({node})" for node in nodes)
+    output = _ngspice(tmp_path, netlist, bench, f"op\nprint {probes}").lower()
+    values = {}
+    for node in nodes:
+        match = re.search(rf"v\({re.escape(node.lower())}\) = (\S+)", output)
+        assert match, output
+        values[node] = float(match[1])
+    return values
 
 
 def _currents(
@@ -141,8 +165,17 @@ def test_port_connection_drives_the_substrate(tmp_path):
 def test_port_left_floating_still_has_a_dc_path(tmp_path):
     netlist, _report = _extract(tmp_path, "INV", _make_inverter_layout())
 
-    # `_ngspice` fails on "singular matrix".
-    _ngspice(tmp_path, netlist, _inverter_bench("nowhere"), "op")
+    voltage = _voltages(tmp_path, netlist, _inverter_bench("nowhere"), "nowhere")
+
+    assert voltage["nowhere"] == pytest.approx(0, abs=1e-9)
+
+
+@SKIP_NO_NGSPICE
+def test_dc_helper_rejects_a_deck_that_never_runs(tmp_path):
+    netlist, _report = _extract(tmp_path, "INV", _make_inverter_layout())
+
+    with pytest.raises(AssertionError):
+        _voltages(tmp_path, netlist, "Va a 0 DC 1\nXz a MISSING\n", "a")
 
 
 @SKIP_NO_NGSPICE
@@ -177,24 +210,32 @@ def test_bind_pins_by_name_holds_or_drives_the_substrate(tmp_path):
     assert current["Vsub"] == pytest.approx(_OMEGA * sum(caps.values()), rel=1e-3)
 
 
-def _mixed_tops(tmp_path: Path) -> tuple[Path, Path, Path]:
+def _mixed_tops(
+    tmp_path: Path, portless_name: str = "WIRES", **options
+) -> tuple[Path, Path, Path]:
     """``(combined, port top, port-less top)`` netlists."""
-    port, _ = _extract(tmp_path, "INV", _make_inverter_layout())
-    portless, _ = _extract(tmp_path, "WIRES", _make_floating_substrate_layout())
+    port, _ = _extract(tmp_path, "INV", _make_inverter_layout(), **options)
+    portless, _ = _extract(
+        tmp_path, portless_name, _make_floating_substrate_layout(), **options
+    )
     combined = tmp_path / "combined.spice"
     _concatenate_extractions(
-        [str(port), str(portless)], ["INV", "WIRES"], str(combined)
+        [str(port), str(portless)], ["INV", portless_name], str(combined)
     )
     return combined, port, portless
 
 
+def _wires_bench(cell: str = "WIRES") -> str:
+    return f"Vagr agr 0 DC 0\nVvic vic 0 DC 0\nXw agr vic {cell}\n"
+
+
 @SKIP_NO_NGSPICE
-def test_concatenated_mixed_tops_each_keep_their_substrate(tmp_path):
-    combined, port, portless = _mixed_tops(tmp_path)
+@pytest.mark.parametrize("cell", ["WIRES", "VSUBS"])
+def test_concatenated_mixed_tops_each_keep_their_substrate(tmp_path, cell):
+    # `VSUBS`: a cell spelled like the global keeps its name.
+    combined, port, portless = _mixed_tops(tmp_path, cell)
     bench = (
-        _inverter_bench("0", a="1")
-        + "Vagr agr 0 DC 0\nVvic vic 0 DC 0\nXw agr vic WIRES\n"
-        + "Vsubs vsubs 0 DC 0 AC 1\n"
+        _inverter_bench("0", a="1") + _wires_bench(cell) + "Vsubs vsubs 0 DC 0 AC 1\n"
     )
 
     current = _currents(tmp_path, combined, bench, "Va", "Vsubs")
@@ -207,14 +248,30 @@ def test_concatenated_mixed_tops_each_keep_their_substrate(tmp_path):
 
 
 @SKIP_NO_NGSPICE
+@pytest.mark.parametrize("ohms", [0.0, 1e12, 1e15])
+def test_concatenated_mixed_tops_keep_the_configured_tie(tmp_path, ohms):
+    combined, _port, portless = _mixed_tops(tmp_path, substrate_tie_ohms=ohms)
+    # A source behind a resistor as large as the tie: the substrate sits at the
+    # middle of the divider only if the tie is exactly the configured one.
+    series = ohms or 1e-3
+    bench = _wires_bench() + f"Vs src 0 DC 1m\nRs src vsubs {series:g}\n"
+
+    alone = _voltages(tmp_path, portless, bench, "vsubs")
+    mixed = _voltages(tmp_path, combined, bench, "vsubs")
+
+    assert alone["vsubs"] == pytest.approx(0.5e-3, rel=1e-3)
+    assert mixed["vsubs"] == pytest.approx(alone["vsubs"], rel=1e-6)
+
+
+@SKIP_NO_NGSPICE
 def test_concatenated_mixed_tops_need_not_all_be_instantiated(tmp_path):
     combined, _port, _portless = _mixed_tops(tmp_path)
 
-    # Only the port top: nothing floats on the bridged `vsubs` pair.
-    _ngspice(tmp_path, combined, _inverter_bench("0"), "op")
-    # Only the port-less top, with no testbench source on `vsubs`.
-    bench = "Vagr agr 0 DC 0\nVvic vic 0 DC 0\nXw agr vic WIRES\n"
-    _ngspice(tmp_path, combined, bench, "op")
+    # Only the port top, then only the port-less one with `vsubs` left alone.
+    voltage = _voltages(tmp_path, combined, _inverter_bench("sub"), "sub")
+    assert voltage["sub"] == pytest.approx(0, abs=1e-9)
+    voltage = _voltages(tmp_path, combined, _wires_bench(), "vsubs")
+    assert voltage["vsubs"] == pytest.approx(0, abs=1e-9)
 
 
 def test_finfet_deck_declares_a_non_port_substrate_net(tmp_path):
@@ -240,36 +297,95 @@ def test_finfet_deck_declares_a_non_port_substrate_net(tmp_path):
     assert report["parasitics"]["substrate_dc_tie"]["node_scope"] == "global"
 
 
-def test_join_global_scopes_leaves_agreeing_decks_alone():
+def test_unshadow_leaves_agreeing_decks_alone():
     decks = [
         ".GLOBAL vsubs\n.SUBCKT A p\n.ENDS A\n",
         ".GLOBAL vsubs\n.SUBCKT B q\n.ENDS B\n",
     ]
 
-    assert join_global_scopes(decks) == (decks, [])
+    assert unshadow_global_ports(decks) == (decks, [{}, {}])
 
 
-def test_join_global_scopes_renames_only_the_conflicting_name():
-    port = "* vsubs\n.SUBCKT A p\n+ VSUBS\nC1 p VSUBS 1f\n.ENDS A\n"
+def test_unshadow_renames_only_node_positions_of_the_clashing_subckt():
+    port = (
+        "* vsubs\n.SUBCKT VSUBS p\n+ VSUBS\nC1 p VSUBS 1f\n"
+        "R2 p vsubs 5 vsubs\nR3 p vsubs vsubs 5 vsubs\n"
+        "M4 p p vsubs vsubs vsubs L=1U\nXi p\n+vsubs vsubs\n.ENDS vsubs\n"
+    )
     portless = (
-        "* stays: vsubs\n.GLOBAL vsubs\n+ vsubs_iso0\n.SUBCKT B q\n"
-        "C1 q vsubs 1f\nC2 q vsubs_iso0 1f\nRvsubs_dctie vsubs 0 1e12\n"
-        "C3 q vsubs__global 1f\n.ENDS B\n"
+        ".GLOBAL vsubs\n.SUBCKT B q\nC1 q vsubs 1f\n"
+        "C3 q vsubs__port 1f\nXb q vsubs VSUBS\n.ENDS B\n"
     )
 
-    texts, cards = join_global_scopes([port, portless])
+    texts, renames = unshadow_global_ports([port, portless])
 
-    assert texts[0] == port
-    # `vsubs__global` is taken by a net of this deck, so the alias moves on.
-    assert texts[1] == (
-        "* stays: vsubs\n.GLOBAL vsubs__global_\n+ vsubs_iso0\n.SUBCKT B q\n"
-        "C1 q vsubs__global_ 1f\nC2 q vsubs_iso0 1f\n"
-        "Rvsubs_dctie vsubs__global_ 0 1e12\nC3 q vsubs__global 1f\n.ENDS B\n"
-    )
-    assert cards == [
-        "Rvsubs__global__bridge vsubs vsubs__global_ 0.001",
-        "Rvsubs__global__dctie vsubs__global_ 0 1e+12",
+    # `vsubs__port` is taken by a net, so the alias moves on. Cell names, model
+    # names, comments and the global deck are untouched.
+    assert texts == [
+        "* vsubs\n.SUBCKT VSUBS p\n+ VSUBS__port_\nC1 p VSUBS__port_ 1f\n"
+        "R2 p VSUBS__port_ 5 vsubs\nR3 p VSUBS__port_ VSUBS__port_ 5 vsubs\n"
+        "M4 p p VSUBS__port_ VSUBS__port_ vsubs L=1U\n"
+        "Xi p\n+VSUBS__port_ vsubs\n.ENDS vsubs\n",
+        portless,
     ]
+    assert renames == [{"vsubs": "VSUBS__port_"}, {}]
+
+
+def test_unshadow_renames_a_stub_pin_in_a_single_deck():
+    deck = (
+        ".GLOBAL vsubs\n.SUBCKT TOP NA\nXM NA NB MACRO\nC1 NA vsubs 1f\n"
+        ".ENDS TOP\n.SUBCKT MACRO PB vsubs\n.ENDS MACRO\n"
+    )
+
+    (text,), _renames = unshadow_global_ports([deck])
+
+    assert text == deck.replace("MACRO PB vsubs", "MACRO PB vsubs__port")
+
+
+def test_abstract_cell_stub_pin_is_not_captured_by_the_global(tmp_path):
+    layout = _make_multi_layer_pin_macro_layout()
+    for cell in layout.each_cell():
+        for layer in layout.layer_indexes():
+            for shape in cell.shapes(layer).each():
+                if shape.is_text() and shape.text_string == "PA":
+                    text = shape.text
+                    text.string = "vsubs"
+                    shape.text = text
+    netlist = tmp_path / "macro.spice"
+    run_extract(
+        _write_gds(layout, tmp_path / "macro.gds"),
+        "sky130",
+        output=str(netlist),
+        parasitics=True,
+        abstract_cell_patterns=("MACRO",),
+    )
+
+    text = netlist.read_text()
+    assert ".GLOBAL vsubs" in text.splitlines()
+    assert re.search(r"^\.SUBCKT MACRO PB PC vsubs__port$", text, re.M), text
+
+
+def test_tied_declared_pin_port_is_reported_as_a_port(tmp_path):
+    layout = _make_floating_substrate_layout()
+    # A second name on the `AGR` conductor, spelled like the substrate net.
+    layout.top_cell().shapes(layout.layer(68, 5)).insert(
+        kdb.Text("vsubs", kdb.Trans(500, 500))
+    )
+
+    netlist, report = _extract(
+        tmp_path,
+        "TOP",
+        layout,
+        declared_pins=frozenset({"AGR", "vsubs", "VIC"}),
+        tie_declared_pins=True,
+    )
+
+    text = netlist.read_text()
+    assert re.search(r"^\.SUBCKT TOP .*\bvsubs\b", text, re.M), text
+    assert ".GLOBAL" not in text
+    tie = report["parasitics"]["substrate_dc_tie"]
+    assert [entry["scope"] for entry in tie["nets"]] == ["port"]
+    assert tie["node_scope"] == "port"
 
 
 def test_global_substrate_nets_skips_ports_and_absent_nets():
@@ -301,3 +417,35 @@ def test_combined_report_marks_disagreeing_tops_as_mixed():
 
     assert _combine_parasitics(blocks)["substrate_dc_tie"]["node_scope"] == "mixed"
     assert substrate_node_scope([]) == "global"
+
+
+def test_combined_report_names_the_deck_node_of_a_renamed_port():
+    reports = [
+        {
+            "device_count": 1,
+            "net_count": 1,
+            "parasitics": {
+                "substrate_dc_tie": {"nets": [{"net": "vsubs", "scope": scope}]}
+            },
+        }
+        for scope in ("port", "global")
+    ]
+
+    combined = _combine_extract_reports(
+        reports,
+        netlist_path="c.spice",
+        netlist_sha256=None,
+        port_renames=[{"vsubs": "vsubs__port"}, {}],
+    )
+
+    assert combined["parasitics"]["substrate_dc_tie"]["nets"] == [
+        {"net": "vsubs", "scope": "port", "deck_node": "vsubs__port"},
+        {"net": "vsubs", "scope": "global"},
+    ]
+
+
+def test_public_port_names_strip_only_a_rename_the_other_side_lacks():
+    pins = ["VSUBS__port", "data__port"]
+
+    assert public_port_names(pins, ["vsubs"]) == ["vsubs", "data__port"]
+    assert public_port_names(pins, ["vsubs__port"]) == ["vsubs__port", "data__port"]

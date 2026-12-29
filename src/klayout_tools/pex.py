@@ -43,6 +43,7 @@ from .coverage import (
 )
 from .extract import ExtractError, run_extract
 from .extract_resistance_graph_caps import ResistanceGraphCaps
+from .extract_substrate_global import public_port_names
 from .parasitics_file import one_snapshot
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
@@ -474,9 +475,8 @@ def _pin_order_mismatch(
 ) -> dict[str, Any] | None:
     """Report equal pin sets whose order differs between the two selected roots.
 
-    X cards connect nodes positionally. Extraction orders its real ports then
-    parasitic references alphabetically; the schematic uses symbol order.
-    The pin-count and flat-DUT checks handle their own failure cases.
+    X cards connect nodes positionally; extraction orders real ports, then
+    parasitic references, alphabetically and the schematic by symbol.
     """
     schematic_interface = _subckt_interfaces(
         _read_text(reference_netlist) or "", file_scope_only=True
@@ -487,7 +487,7 @@ def _pin_order_mismatch(
     if schematic_interface is None or extracted_interface is None:
         return None
     schematic_pins = [pin.lower() for pin in schematic_interface[1]]
-    extracted_pins = [pin.lower() for pin in extracted_interface[1]]
+    extracted_pins = public_port_names(extracted_interface[1], schematic_pins)
     if len(schematic_pins) != len(extracted_pins):
         return None
     if sorted(schematic_pins) != sorted(extracted_pins):
