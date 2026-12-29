@@ -3172,9 +3172,9 @@ def build_tier_report(
       several islands, two declared supplies resolved to one island, or a
       well/tub has no connected tap.
     - ``"lvs_supply_unproven"`` (issue #2025, item 11 only) -- the LVS half
-      of the item is unproven: ``power_connectivity.status`` is not
-      ``"match"`` (with a PDN citation), or the reference netlist did not
-      carry the supply nets (without one).
+      is unproven: ``power_connectivity.status`` is not ``"match"`` (with a PDN
+      citation), or the reference netlist did not carry the supply nets (without
+      one); ``"lvs_net_correspondence_omitted"`` (#11147) for a compacted report.
     - ``"lvs_did_not_pass"`` (issue #2495, item 11 only) -- the ERC half of
       the item *is* complete (every declared supply continuous, every
       declared tie computed and found, no supply-side finding) and the cited

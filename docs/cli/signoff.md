@@ -3403,12 +3403,36 @@ before git tracks it: once tracked, the file would be an input of its own
 attestation. `--resolve` and `--accept-member` apply only beside `--records`
 (the next section), and like every flag above only with `--attest`.
 `--skip-local-only` (with `--records` again) and a `takes_candidate` command
-work as for a classic envelope. A refresh that would write a classic envelope
-over a record-format one -- `--skip-local-only` without `--records`, or
-`--update-tool-pin --output` -- is refused with nothing written; the candidate such a command is handed is the envelope that gets
-committed, and `$KLT_ATTEST_CANDIDATE_RECORDS` names a scratch copy of the
-records file that goes with it. An audit of per-file pins reads that copy:
-the committed records file is written only after the audit passes.
+work as for a classic envelope.
+
+The pre-#5945 plain refresh command could orphan the records file and still
+exit `0`. Either envelope could grade `met`. If `--output` names a
+record-format envelope, the following refreshes preserve the pair (issue #11724).
+
+- For items 1, 8, 9 and 10, a plain `--attest ITEM --inventory FILE -o ENVELOPE`
+  or a refresh with `--skip-local-only` exits `1` unless you pass
+  `--records <path>` again.
+  The format is checked before inventory commands run and again at
+  publication. On POSIX the writer holds the same directory lock as a
+  records publisher for the final check and write. A pair published while
+  checks were running is therefore preserved.
+- Item 2 writes stream envelopes. Give `--attest 2` a different `-o`.
+  With `--skip-local-only`, name the committed stream envelope whose checks
+  you want to carry. Both modes exit `1` on a record-format destination.
+- `--attest 9 --update-tool-pin --output ENVELOPE` exits `2` and leaves
+  the inventory and envelope intact. Run the pin update without `--output`,
+  then re-attest with `--records <path> --output ENVELOPE`.
+
+A plain refresh can write to a new path or replace a classic envelope or
+malformed JSON. If the existing destination cannot be read, the refresh
+exits `1` and reports its path. To deliberately switch back to classic
+format, remove the old envelope and its records file before re-attesting.
+
+On a `--records` run, a `takes_candidate` command is handed the envelope
+that gets committed as its candidate, and `$KLT_ATTEST_CANDIDATE_RECORDS`
+names a scratch copy of the records file that goes with it. An audit of
+per-file pins reads that copy: the committed records file is written only
+after the audit passes.
 
 **Writing the pair.** Both files are staged before either is replaced; if a
 write fails, both stay as they were (exit `1`). Publishers that share a
@@ -4756,6 +4780,51 @@ row under the check's line (`warning: include_not_opened: <file> (...)`),
 `--attest --check` prints a passing check that carries one where it prints
 no other passing check, and a check served from the ledger reports the
 warnings its launch printed.
+
+**The fleet jobs behind a command: `batch_jobs` (issue #11686).** A declared
+command is often a wrapper whose last step is `klt sim --backend batch`, and
+a wrapper writes the child's `--report-out` and `batch-receipt.json` to a
+scratch directory it removes before it exits. The exit status then said the
+cold start passed but not *where* it ran: for a tool pin bump the reviewer's
+question is whether the fleet runner accepted the client version, and that
+fact -- the job id, the runner's own klt version -- went with the scratch
+directory. Every launch therefore hands its command one new, empty directory
+as `$KLT_BATCH_JOB_LEDGER`; each `klt` the command runs (the attesting `klt`
+through the shim above, or any other build) appends to it every batch job it
+publishes, and the runner identity a collection then reads from that job's
+outputs. The command's check then carries an additive `batch_jobs` list in
+the live `--format json` result, one entry per job:
+
+```json
+"batch_jobs": [
+  {"job_id": "klt-sim-1d2f4c6e9b3a", "unit_count": 12,
+   "runner_klt_version": "0.10.0", "runner_compatibility": "match",
+   "client_klt_version": "0.10.0"}
+]
+```
+
+`unit_count` is the number of units a `klt sim` job was submitted with --
+corners, deck lists and command lists alike -- and `null` for the job of
+another klt batch backend (`klt lvs --backend batch` and the like), which
+reports none. `runner_klt_version` is what the fleet image's own
+`klt --version` printed, never the client's, and `runner_compatibility` is
+`"match"` / `"mismatch"` exactly as `klt sim` reports them
+(docs/cli/sim.md); `client_klt_version` is the build that submitted, so a
+child klt other than the attesting one is visible. The three runner fields
+are `null` until a collection read the job's outputs: a `--submit-only` job,
+or one still running when the command hit its `timeout_s`. Each job belongs
+only to the check whose launch published it: an
+`--attach` or `--resume` collection of a job an earlier run launched records
+nothing, a skipped, carried or ledger-served check carries no `batch_jobs`,
+and no launch reads an earlier one's jobs. A failing or timed-out command
+still names a job it had already published. A child running a klt without
+this support, or one that does not inherit the variable, records nothing and
+the check has no `batch_jobs`. The ledger holds no bucket name, account id or
+path, and nothing in it can change an outcome: an entry that is malformed is
+skipped, and a ledger that cannot be made or read warns on stderr at most.
+A job id differs on every run, so the field is live-only like `duration_s`:
+never in an `--output` file or the `--check` diff, which stays `match`
+however many jobs a command launched, and `--format text` does not print it.
 A failing command that re-verifies a tier-verdict record -- its `argv`
 contains `signoff`, `--manifest` (or `--manifest=...`) and `--check` (or
 `--check=...`), whatever wrapper prefixes it carries -- additionally gets an
@@ -4772,10 +4841,11 @@ result only, it also carries `reused` -- which entry served it (`entry`,
 `head`, `recorded_at`) -- and no `duration_s`, and text output marks it
 `[reused earlier in this job]`. None of these fields is a `schema_version`
 change: `ledger_sourced` is an additive envelope boolean, and `output_tail`,
-`hint`, `duration_s`, `warnings` and `reused` are additive and live-only;
-`output_tail` and `hint` are absent unless the check failed in this run,
-`warnings` is absent unless a command this run launched or served printed
-one, while `duration_s` marks every command this run launched. `cwd`
+`hint`, `duration_s`, `warnings`, `batch_jobs` and `reused` are additive and
+live-only; `output_tail` and `hint` are absent unless the check failed in
+this run, `warnings` is absent unless a command this run launched or served
+printed one, `batch_jobs` unless a command this run launched published a
+batch job, while `duration_s` marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
 be launched or times out fails its check with `exit_status: null` and
 `error: "launch_failed"`/`"timeout"`; a `takes_candidate` command that passed
@@ -6172,7 +6242,7 @@ directory only your own runs write to. Reuse across hosts, checkouts or
 
 | Mode | `0` | `1` | `2` | `3` |
 | ---- | --- | --- | --- | --- |
-| `--attest` | `status: "pass"` (written to `-o` if given and changed) | malformed/unreadable inventory, inventory outside a repository, or a flag conflict; error envelope, nothing on stdout | usage error (e.g. `--attest 2`) from argparse | `status: "fail"`: a check failed; the envelope is printed, nothing is written |
+| `--attest` | `status: "pass"` (written to `-o` if given and changed) | malformed or unreadable inventory, inventory outside a repository, flag conflict, unreadable output, or refresh over a record-format envelope without `--records` (plain or `--skip-local-only`, issue #11724). The error envelope goes to stderr | usage error, including `--update-tool-pin --output` over a record-format envelope | `status: "fail"`: a check failed; the envelope is printed, nothing is written |
 | `--attest --check` | `status: "match"` and `fresh_status: "pass"` | as above, plus a missing/unparseable committed envelope or one without `"kind": "generic"` and an `attestation` block | as above | `status: "drifted"`, or a faithfully reproduced `fresh_status: "fail"` |
 | `--record-run` | the command exited `0`; its result is on record (`recorded: true`) | nothing ran: `$KLT_SIGNOFF_ATTEST_LEDGER` unset, or the checkout or its `HEAD` could not be identified (not inside a git repository) | a flag conflict, no command after `--`, or a `--cwd`/`--timeout-s` an inventory would refuse | the command failed, timed out or could not launch; recorded as that. A launch whose result then cannot be recorded keeps its own code (`0` or `3`) and reports `recorded: false` with a `record_error`, plus a warning on stderr |
 
@@ -9722,6 +9792,7 @@ item text:
 | ...and a `power.tapcell_master` named, or `power.tapless: true` (library documented tapless, issue #4199) | the `place-and-route` citation | `no_tapcell_master` |
 | **With a `place-and-route` citation**: `power_connectivity.status == "match"` — `"unchecked"` satisfies item 4 but **not** item 11 | the `lvs` citation | `lvs_supply_unproven` |
 | **Without one** (analog, or the doc's full-custom digital sub-case): every declared supply net paired to a reference-side net in `net_correspondence` — itself, or a name it is declared one net with by `nets[].same_net_as` (see below) — i.e. the reference netlist carried the supplies | the `lvs` citation | `lvs_supply_unproven` |
+| ...and the cited report was **not** compacted with `klt lvs --omit-net-correspondence` (issue #11147): a report whose `net_correspondence_omitted` is `true` dropped the very rows the row above reads, so its `net_correspondence: []` is "rows omitted", never "the supplies did not pair" — the PDN branch above is unaffected, it reads `power_connectivity`, which the compaction keeps | the `lvs` citation | `lvs_net_correspondence_omitted` |
 | The cited LVS report passes on its own terms (`status: "match"`, `power_connectivity` not `"mismatch"`) | the `lvs` citation | `lvs_did_not_pass` when the ERC rows above all hold, `check_failed` when they do not (issue #2495) |
 
 Which branch applies is decided by **whether a `place-and-route` citation is
@@ -9863,6 +9934,16 @@ LVS citation renders:
 - `check_failed` — the ERC half proves nothing about power delivery either
   (no declared supply, no computed tie, or a supply-side finding), so
   neither half is established.
+
+Separately, a *passing* LVS report produced with `klt lvs
+--omit-net-correspondence` (issue #11147) cannot answer the analog branch:
+its `net_correspondence` rows were dropped (`net_correspondence_omitted:
+true`, the count in `net_correspondence_count`), so the item is `unmet` with
+the reason `lvs_net_correspondence_omitted` and that count under
+`detail.net_correspondence_count` — not `lvs_supply_unproven`, whose remedy
+(fix the reference netlist) is not the fix. Cite an uncompacted report. The
+PDN branch reads `power_connectivity`, which the compaction keeps, so a
+digital block citing a compacted report is graded as before.
 
 A cited set that lacks the `erc` and/or the `lvs` part altogether renders
 `power_delivery_parts_missing` (issue #4193), not `wrong_kind`: what is cited
@@ -10595,6 +10676,7 @@ actually ran and failed):
 | `"supply_not_continuous"` | no  | **Item 11 only** (issue #2025). The ERC run *did* ask, and the answer is no: a declared supply resolved to zero or several islands (`erc.unconnected_net`), two declared supplies resolved to the same island (`erc.supply_short`), a declared supply's intentional tie to another name (`nets[].same_net_as`, issue #2463) is not drawn (`erc.expected_short_missing`), a declared supply's owned roles carry conductor reachable from no label (`erc.unlabelled_conductor`, issue #2524), or a well/tub has no connected tap (`erc.missing_tie`). The three name-graded rules — `erc.unconnected_net`, `erc.unlabelled_conductor` and `erc.expected_short_missing` — are graded when the finding names a declared supply **or any name in its `same_net_as` tie group**, whatever that name's `kind`: the same group the LVS half proves the supply through (issues #9576, #9582). A finding in a group holding no declared supply is still not graded, since those rules also name plain signal nets. |
 | `"substrate_isolation_undecidable"` | yes | **Item 11 only** (issue #5346). The cited `klt erc` run disclosed `erc.supply_short` as `inapplicable` with reason `substrate_isolation_undecidable` — it could not decide whether two supplies share a substrate body — and listed what was `missing`. An undecided question is not a clean answer, so the item is unmet; the list is in `detail.power_delivery.substrate_isolation_missing`. A substrate-path `erc.supply_short` finding (`via: "substrate"`) is a `supply_not_continuous` blocker like a metal one. When the run instead evaluated the substrate path (`erc.supply_short.substrate` in `erc_coverage.checked`) a met citation carries `power_delivery.substrate_continuity: {"checked": true, "by_assertion": <bool>}`. Declare the missing isolation (`ties[].isolation_boxes`) and re-run `klt erc`. |
 | `"lvs_supply_unproven"`   | no  | **Item 11 only** (issue #2025). The LVS half of the item is unproven: with a PDN citation, the same report's `power_connectivity.status` is not `"match"` (`"unchecked"` satisfies item 4, but not this item, which *is* the question); without one, its `net_correspondence` does not pair every declared supply net — itself, or a name in its declared `nets[].same_net_as` tie group (issue #9563) — to a reference-side net, so the supplies were not part of the compare. Rendered only for a cited LVS report that *passed* — one that did not renders `"lvs_did_not_pass"`/`"check_failed"` below instead. |
+| `"lvs_net_correspondence_omitted"` | no | **Item 11 only, without a PDN citation** (issue #11147). The cited LVS report was produced with `klt lvs --omit-net-correspondence`: its `net_correspondence` is `[]` because the rows were *dropped* (`net_correspondence_omitted: true`), not because the supplies never paired, so the analog branch's pairing proof cannot be read. Kept distinct from `"lvs_supply_unproven"` because the remedy differs: cite an LVS report produced without the flag, never touch the netlist. `detail` carries `net_correspondence_omitted: true` and the report's own `net_correspondence_count` (the rows it dropped). The PDN branch reads `power_connectivity`, which the compaction keeps, so a digital block citing a compacted report is graded as before. |
 | `"power_delivery_parts_missing"` | no | **Item 11 only** (issue #4193). The cited set resolved cleanly but lacks the `erc` and/or `lvs` part. `detail.power_delivery` lists `missing_parts`, `cited_parts`, and (ERC spec resolved) `supply_nets`. Previously rendered `"wrong_kind"`. |
 | `"def_gds_mismatch"` | no | **Item 11 only** (issue #11569). The `place-and-route` citation is a `klt place-and-route --from-def --gds` response whose PDN facts were measured from a routed DEF that does **not** describe the GDS the cited ERC and LVS reports hashed: either its own `--gds` comparison found the DEF's placed components or power grid are not that GDS's (`detail.routed_def.problem: "def_does_not_describe_gds"`, with `def_only`/`gds_only`/`pdn_missing_layers`), the cell compared is not the `top` the `erc`/`lvs` part checked (`"gds_cell_is_not_the_checked_top"`, with `gds_top_cell` and `cited_tops`), or the GDS it does describe hashes to something other than the layout the `erc` and/or `lvs` part pinned (`"gds_is_not_the_cited_layout"`, with `cited_layout_hashes`). Checked before any PDN fact is read. A `supply_bound_nets` record measured with another spec than the `erc` part ran (`"erc_spec_is_not_the_cited_one"`) gives the same reason. Fix: re-run `klt place-and-route --from-def <def> --gds <gds>` on the pair the ERC and LVS reports actually hashed, or re-run those reports on the GDS the DEF describes. See "Item 11 is compound" above. |
 | `"def_gds_unverified"` | no | **Item 11 only** (issue #11569). The `--from-def` PDN citation cannot be tied to any GDS: it names none (a run without `--gds`, `problem: "no_gds_compared"`), or a cited `erc`/`lvs` part pins no layout hash to compare against (`"no_layout_hash"`, `parts_without_layout_hash` naming them), no compared cell or checked `top` is recorded (`"no_layout_top"`), or a `stage_reached: "merge"` response carries no `from_def` block (`"no_from_def_block"`). Missing or malformed artifact paths, digests or measurements, including an older report without `verified_grid_nets`, `strap_gds_layers`, `supply_bound_nets` or `erc_spec_content_hash`, or a run without `--erc-spec`, also give this reason. Regenerate the evidence with `--from-def --gds --erc-spec`. Unmet rather than assumed: without the tie the facts describe a routing, not the layout that was checked. Fix: cite a `--gds` run, and ERC/LVS reports that record `provenance.input.content_hash`. |

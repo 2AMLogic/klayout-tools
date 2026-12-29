@@ -32,6 +32,7 @@ from .place_and_route_lef_warnings import (
     STATUS_OK_PARTIAL,
     lef_rule_id,
 )
+from .signoff_power_delivery_supply_pairing import _REASON_LVS_SUPPLY_UNPROVEN
 from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_LAYOUT_STREAM_MISMATCH,
@@ -329,7 +330,6 @@ def _pdn_branch_reason(
     :mod:`.signoff_power_delivery_routed_def`.
     """
     from .signoff_power_delivery import (
-        _REASON_LVS_SUPPLY_UNPROVEN,
         _REASON_NO_TAPCELL_MASTER,
         _REASON_SUPPLY_SPEC_INCOMPLETE,
     )

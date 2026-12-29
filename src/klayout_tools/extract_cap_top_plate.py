@@ -1,4 +1,5 @@
-"""Capacitor plate recognition and top-plate via exclusions for extraction."""
+"""Capacitor plate recognition, top-plate via exclusions and the parasitic
+pass's plate-pair rules for extraction."""
 
 from __future__ import annotations
 
@@ -8,6 +9,8 @@ from ._layout import region as _region
 from .decks import CapacitorDevice, ExtractionDeck
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import klayout.db as kdb
 
 
@@ -79,9 +82,11 @@ def capacitor_plate_regions(
 def _recognised_capacitor_top_regions(
     layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
 ) -> dict[str, kdb.Region]:
-    """Each drawn ``CapacitorDevice``'s top-plate marker region, keyed by
-    device name (issue #3021) -- what ``_compute_parasitics`` masks out of the
-    vertical-overlap pass for that capacitor's own plate nets. Capacitors with
+    """Each drawn ``CapacitorDevice``'s top-plate marker region, clipped to
+    its bottom plate and keyed by device name (issue #3021) -- what
+    ``_compute_parasitics`` masks out of the vertical-overlap pass for that
+    capacitor's own plate nets, and where the bottom plate shields the landing
+    (:func:`add_shielded_landing_deductions`, issue #11781). Capacitors with
     no marker drawn are omitted, so a capacitor-free layout yields ``{}``.
     """
     regions: dict[str, kdb.Region] = {}
@@ -89,8 +94,94 @@ def _recognised_capacitor_top_regions(
         top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
         if top_region.is_empty() or bottom_region.is_empty():
             continue
-        regions[capacitor.name] = top_region
+        # Marker overhanging the bottom plate shields nothing there (#11781).
+        regions[capacitor.name] = top_region & bottom_region
     return regions
+
+
+def capacitor_plate_masks(
+    circuit: kdb.Circuit,
+    capacitor_top_regions: dict[str, kdb.Region] | None,
+) -> dict[frozenset[int], kdb.Region]:
+    """``masks[frozenset({id_a, id_b})]`` (net cluster ids) is the union of the
+    top-plate marker regions of every recognised capacitor device in
+    ``circuit`` whose two plate terminals are exactly those two nets (issue
+    #3021). ``None``/empty ``capacitor_top_regions`` yields ``{}``.
+    """
+    import klayout.db as kdb
+
+    masks: dict[frozenset[int], kdb.Region] = {}
+    if not capacitor_top_regions:
+        return masks
+    for cap_device in circuit.each_device():
+        marker = capacitor_top_regions.get(cap_device.device_class().name)
+        if marker is None or marker.is_empty():
+            continue
+        # Keyed by `cluster_id`, not by `Net` wrapper: `net_for_terminal` is
+        # not guaranteed to hand back the same Python object
+        # `circuit.each_net()` did.
+        plate_ids = {
+            net.cluster_id
+            for net in (cap_device.net_for_terminal(t) for t in (0, 1))
+            if net is not None
+        }
+        if len(plate_ids) == 2:
+            masks.setdefault(frozenset(plate_ids), kdb.Region()).insert(marker)
+    return masks
+
+
+def add_shielded_landing_deductions(
+    deduction_regions: dict[tuple[kdb.Net, int], kdb.Region],
+    circuit: kdb.Circuit,
+    deck: ExtractionDeck | None,
+    capacitor_top_regions: dict[str, kdb.Region] | None,
+    metal_regions: list[dict[kdb.Net, kdb.Region]],
+    net_ids: Mapping[kdb.Net, int],
+) -> None:
+    """Remove each shielded capacitor's covered top-plate landing from the
+    ground area term (issue #11781).
+
+    For a capacitor whose deck entry sets ``bottom_plate_shields_landing``,
+    the area of its plate nets on the ``top_plate_via_metal`` level that lies
+    inside the top-plate marker sits over the capacitor's own bottom plate and
+    does not see the substrate. That area is added to ``deduction_regions``,
+    the per-``(net, level)`` geometry the vertical pass already subtracts from
+    the ground area term, so an area both claim is removed once. No coupling
+    is added: the device's own value is the capacitance there (issue #3021).
+    Perimeter terms are untouched.
+
+    Both plate nets are considered, so the result does not depend on terminal
+    order, and only the landing's own net has to be measured (a
+    ``--parasitics-net`` run naming the top net alone gives the same value).
+    """
+    import klayout.db as kdb
+
+    if deck is None or not capacitor_top_regions:
+        return
+    landing_levels = {
+        capacitor.name: deck.metals.index(capacitor.top_plate_via_metal)
+        for capacitor in deck.capacitors
+        if capacitor.bottom_plate_shields_landing
+        and capacitor.top_plate_via_metal in deck.metals
+    }
+    if not landing_levels:
+        return
+    nets_by_id = {net_ids[net]: net for level in metal_regions for net in level}
+    for cap_device in circuit.each_device():
+        name = cap_device.device_class().name
+        level = landing_levels.get(name)
+        marker = capacitor_top_regions.get(name)
+        # A coefficient table shorter than the stack measures no such level.
+        if level is None or marker is None or level >= len(metal_regions):
+            continue
+        for terminal in (0, 1):
+            plate = cap_device.net_for_terminal(terminal)
+            net = None if plate is None else nets_by_id.get(plate.cluster_id)
+            if net is None or net not in metal_regions[level]:
+                continue
+            deduction_regions.setdefault((net, level), kdb.Region()).insert(
+                metal_regions[level][net] & marker
+            )
 
 
 def _unselected_capacitor_variant_warnings(
