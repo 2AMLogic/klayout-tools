@@ -36,8 +36,11 @@ not `klt --version`, if you need to detect this kind of drift. See
   pointing at a `device.placeholder_value`/`device.parameter_excluded`
   entry that does not exist; the wording for a `subckt-call` resistor is
   unchanged. `options.compare_parameters: {"dantenna": ["A", "P"]}` still
-  compares them and raises no warning for them. Resistor, capacitor and MOS
-  coverage and warnings are unchanged. Verdicts never change.
+  compares them and raises no warning for them. Declared diode pairs report
+  the participating layout classes' scopes under both names. When those
+  scopes differ, `varies_by_layout_class` records each class's scope for
+  that parameter. Resistor, capacitor and MOS coverage and warnings are
+  unchanged. Verdicts never change.
 
 - **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
   `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
