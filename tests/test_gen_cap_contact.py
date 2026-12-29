@@ -164,7 +164,13 @@ def test_contact_array_boundaries_stay_legal(
 
     output = tmp_path / "boundary.gds"
     report = _generate(
-        capsys, sg13g2_pdk_root, output, num=2, plate_w_um=plate_w, plate_h_um=plate_h
+        capsys,
+        sg13g2_pdk_root,
+        output,
+        level=1,
+        num=2,
+        plate_w_um=plate_w,
+        plate_h_um=plate_h,
     )
     assert report["warnings"] == []
     assert report["drc_hints"]["min_spacing_um"] == pytest.approx(spacing)
@@ -172,6 +178,7 @@ def test_contact_array_boundaries_stay_legal(
     assert bool(widened) == (spacing > 0.5)
 
     _layout, region = _read(output)
+    assert region(_TOPMETAL1).isolated_check(1640).is_empty()
     for plate in _plates(region):
         cuts = _cuts_in(region, plate)
         assert len(cuts) == per_unit

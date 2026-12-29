@@ -421,7 +421,7 @@ def test_cap_bank_single_site_is_one_unit(tmp_path, both_pdk_root):
     assert report["device_count"] == 1
 
 
-def test_cap_bank_sites_require_the_separate_plate_bank(tmp_path, both_pdk_root):
+def test_cap_bank_sites_require_a_parallel_single_level_bank(tmp_path, both_pdk_root):
     with pytest.raises(GenError, match="only applies to connect='parallel'"):
         generate(
             {
@@ -433,15 +433,6 @@ def test_cap_bank_sites_require_the_separate_plate_bank(tmp_path, both_pdk_root)
         )
     with pytest.raises(GenError, match="requires stack=1"):
         _gen_bank(tmp_path, both_pdk_root, sites=_L_SITES, stack=2)
-    with pytest.raises(GenError, match="only supported on the gf180mcuD"):
-        generate(
-            {
-                "generator": "cap_array",
-                "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
-                "params": {"connect": "parallel", "num": 3, "sites": _L_SITES},
-                "options": {"output": str(tmp_path / "sky.gds")},
-            }
-        )
     with pytest.raises(GenError, match="params.sites must be an array"):
         _gen_bank(tmp_path, both_pdk_root, sites="0,0")
 

@@ -27,6 +27,12 @@ from .gen_cap_bank import (
     cap_bank_geometry,
     cap_bank_pcell_params,
 )
+from .gen_cap_level import (
+    _check_cap_stack_supported,
+    cap_level_floors,
+    cap_level_layers,
+    check_cap_level_supported,
+)
 from .gen_cap_unit import cap_top_contact_array
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_layer_params` moved to `gen_diff_pair_describe.py`
@@ -2067,23 +2073,6 @@ def _cap_family_layers(family: str) -> dict[str, tuple[int, int] | None]:
     }
 
 
-def _check_cap_stack_supported(family: str, params: dict[str, Any]) -> None:
-    """Reject ``stack=2`` on a family it is not verified on, or without
-    ``connect="parallel"`` (issue #3332). A no-op for ``stack=1``."""
-    if params.get("stack", 1) != 2:
-        return
-    if family not in _PDK_CAP_STACK_GEOMETRY_UM:
-        raise GenError(
-            "generator 'cap_array': params.stack=2 is only supported on "
-            f"{', '.join(sorted(_PDK_CAP_STACK_GEOMETRY_UM))}, not on PDK "
-            f"family '{family}'"
-        )
-    if params.get("connect", "independent") != "parallel":
-        raise GenError(
-            "generator 'cap_array': params.stack=2 requires connect='parallel'"
-        )
-
-
 def _cap_array_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2118,7 +2107,9 @@ def _cap_array_layer_params(
     variant = pdk_info["variant"]
     _check_cap_stack_supported(family, params)
     _check_cap_parallel_supported(variant, family, params)
-    layers = _cap_family_layers(family)
+    base_layers = _cap_family_layers(family)
+    check_cap_level_supported(family, params)
+    layers = cap_level_layers(family, params, base_layers)
     top_via = layers["cap_top_via"]
     top_via_metal = layers["cap_top_via_metal"]
     top_requires = _cap_top_plate_requires(family)
@@ -2136,7 +2127,7 @@ def _cap_array_layer_params(
             else kdb.LayerInfo(0, 0)
         ),
         "cap_top_via_metal_present": top_via_metal is not None,
-        **_cap_geometry_min_um(family),
+        **cap_level_floors(family, params, _cap_geometry_min_um(family)),
         "cap_top_contact_array": cap_top_contact_array(family),
     }
     stack_geometry = _PDK_CAP_STACK_GEOMETRY_UM.get(family)
