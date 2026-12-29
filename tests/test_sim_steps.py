@@ -712,7 +712,7 @@ def test_ac_alter_emits_ac_magnitude_cards_in_declaration_order():
 @pytest.mark.parametrize(
     ("alter", "match"),
     [
-        ({"R1.ac": 1}, "V or I source"),
+        ({"C1.ac": 1}, "V or I source"),
         ({"V1.foo": 1}, r"only supported key suffix is '\.ac'"),
         ({"V1.ac": float("inf")}, "finite number"),
         ({"V1.ac": {"pwl": [0, 0, 1, 1]}}, "not a pwl object"),

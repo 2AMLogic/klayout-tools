@@ -96,7 +96,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -1886,7 +1886,7 @@ def _prepare_batch_job_spec(
 def _utc_now() -> str:
     """The current wall clock as an RFC3339 UTC string (the default ``now``
     seam of :func:`_run_batch_job`)."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2466,7 +2466,7 @@ def _poll_and_collect(
         receipt_path,
         receipt,
         state=status.get("state"),
-        completed_at=datetime.now(timezone.utc).isoformat(),
+        completed_at=datetime.now(UTC).isoformat(),
     )
     environment = {**batch_environment(config, job_id, status), **timestamps}
     environment.update(capacity_wait_field(config, capacity_wait))

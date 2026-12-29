@@ -341,7 +341,7 @@ the reviewer-side check.
   `uvx --from "klayout-tools[functional-verification] @ <url-or-version>"
   klt functional-verification ...`. It is never a traceback — the same posture `klt synthesize`
   takes toward a missing `yosys` binary. The extra installs on every Python
-  this project supports, 3.10 through 3.14; its old `python_version <
+  this project supports, 3.11 through 3.14; its old `python_version <
   "3.14"` marker was dropped in issue #2593 once cocotb 2.1.0 added 3.14
   support.
 - **`iverilog`** or **`verilator`** (plus `verilator_coverage` for coverage
