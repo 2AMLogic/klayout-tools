@@ -18,8 +18,9 @@ timing() group with its tables. Findings cover malformed Liberty (an unclosed
 group, a missing ';', a repeated singleton attribute), timing tables whose
 entries are not finite numbers or whose values do not match index_1 x index_2,
 and -- with --lef -- the pin names a LEF MACRO and the cell of the same name
-do not share. Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the
-report contains a finding. See docs/cli/liberty.md.
+do not share; with --check-area, a cell area that differs from its MACRO's
+SIZE. Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the report
+contains a finding. See docs/cli/liberty.md.
 
 positional arguments:
   FILE path to a Liberty (.lib) file; the files are checked in argument order
@@ -27,4 +28,6 @@ positional arguments:
 options:
   -h, --help show this help message and exit
   --lef MACRO.lef path to a LEF file; each MACRO in it is compared with the Liberty cell of the same name in every file, pin by pin
+  --check-area with --lef: also compare each cell's area (um^2) with its MACRO's SIZE (width x height), within --area- tolerance
+  --area-tolerance REL relative tolerance for --check-area, as a fraction of the LEF area (default 1%); requires --check-area
   --format {text,json} output format (default: text)

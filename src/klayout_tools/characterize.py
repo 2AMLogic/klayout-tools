@@ -64,7 +64,7 @@ import re
 from functools import partial
 from typing import Any
 
-from . import characterize_leg, liberty_writer
+from . import characterize_attributes, characterize_leg, liberty_writer
 from ._jsonnum import is_finite_number
 from ._paths import load_request_json, resolve_relative
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, sha256_file
@@ -564,16 +564,13 @@ def _resolve_cell_spec(
         clock_pin, clock_edge, static_inputs, latch = resolve_sequential(
             spec, pins, where
         )
-    except SequentialSpecError as exc:
-        raise CharacterizeError(str(exc)) from exc
-
-    try:
         constrained_pins = resolve_constrained_pins(spec, pins, clock_pin, where)
         async_pins = resolve_async_pins(
             spec, pins, clock_pin, static_inputs, constrained_pins, where
         )
     except (ConstraintError, SequentialSpecError) as exc:
         raise CharacterizeError(str(exc)) from exc
+    area, footprint = characterize_attributes.resolve(spec, where, CharacterizeError)
 
     declared = {pin["name"] for pin in pins} | set(power.values())
     missing = [terminal for terminal in terminals if terminal not in declared]
@@ -603,7 +600,8 @@ def _resolve_cell_spec(
         "output_pins": tuple(
             pin["name"] for pin in pins if pin["direction"] == "output"
         ),
-        "area": spec.get("area"),
+        "area": area,
+        "footprint": footprint,
         "where": where,
         "clock_pin": clock_pin,
         "clock_edge": clock_edge,
@@ -1916,6 +1914,7 @@ def _build_liberty_cell(
         pins=tuple(pins),
         state=state.group,
         area=cell["area"],
+        footprint=cell["footprint"],
         cell_leakage_power=leakage["cell_leakage_power_pw"],
         leakage_power=tuple(
             liberty_writer.LeakagePower(when=state["when"], value=state["value_pw"])
