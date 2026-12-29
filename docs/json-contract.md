@@ -943,6 +943,13 @@ on the terminal-cap diagnostic when an extracted card terminal claims at least
 one contact or face. `fallback_reason` and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
+Issue #11991 adds to that terminal-cap diagnostic's `detail`, in `klt extract`
+and in the `klt pex` copy, `adjusted_terminals_reason` (string:
+`conflicting_owners`, `build_limit` or `unsupported_geometry`; present exactly
+when `adjusted_terminals` is `null`) and `adjusted_terminals_limits` (array of
+`max_cells`, `max_nodes`, `max_edges`; present only with `build_limit`). A
+grouped count over the cap is now reported however far over it is, where it was
+often `null` before. Additive; no `schema_version` bump.
 Issue #10682 adds the diagnostic code `spreading_mesh_reduced` to
 `resistance_graph.diagnostics` and to its `klt pex` copy. It appears on a net
 whose `status` is `ok` when the mesh around small contacts was coarsened or not
@@ -5709,7 +5716,8 @@ Each entry also carries `diagnostics` (issue #10135), the extract report's
 per-net `resistance_graph.diagnostics` verbatim with their structured
 `detail`: a `graph_too_large` net names there the cap it hit and, for the
 terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when
-ownership or connectivity cannot be verified), and
+ownership or connectivity cannot be verified; `adjusted_terminals_reason` then
+says which), and
 `terminals_disconnected` surfaces the same way.
 `pair_resistance_ohm` is the symmetric effective-resistance matrix. A
 solved matrix uses `null` for a disconnected pair. A `skipped` or

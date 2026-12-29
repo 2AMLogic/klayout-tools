@@ -11385,20 +11385,78 @@ star, including when grouping leaves only two graph terminals.
 - Conflicting owners (for example, two cards sharing a diffusion region)
   keep the raw count. A card whose contacts reach separate conductors keeps
   those contacts separate, preserving the disconnected pairs.
-- If the candidate count already exceeds the cap, extraction checks the
-  proposed ties against conductor connectivity without solving a pair
-  matrix. If a build limit prevents verification, the cap applies to the raw
-  count and the adjusted count is `null`.
+- If the candidate count already exceeds the cap, extraction still checks the
+  proposed ties against conductor connectivity, so that the refusal names the
+  count a raised cap must meet, however far over it is (issue #11991). The
+  check solves no pair matrix, so the terminal cap does not apply to it. It
+  cuts each polygon on its own vertex grid only, without the contact and
+  grading lines of the real mesh, so a net whose graph is over the cell cap
+  can still be counted. The cell, node, edge and per-net time limits do apply.
 
 In every examined case the terminal-cap diagnostic's `detail` adds
 `raw_terminals` and `adjusted_terminals` beside `terminals` (the count the
 cap compared) and `max_terminals`: `{"terminals": 4, "max_terminals": 3,
 "raw_terminals": 6, "adjusted_terminals": 4}` for a net still refused, and
 `{"terminals": 5, "max_terminals": 3, "raw_terminals": 5,
-"adjusted_terminals": null}` when conflicting owners made the adjusted count
+"adjusted_terminals": null, "adjusted_terminals_reason":
+"conflicting_owners"}` when conflicting owners made the adjusted count
 unavailable. A net with no owned contacts or faces (for example, a rail of
 unowned landings) keeps the two-key `detail`, `terminals` being both counts. Under
 the cap nothing is grouped and the report is unchanged.
+
+`adjusted_terminals_reason` is present exactly when `adjusted_terminals` is
+`null`:
+
+| `adjusted_terminals_reason` | Meaning | What to do |
+|---|---|---|
+| `conflicting_owners` | A contact or face is claimed by several card terminals. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
+| `build_limit` | The connectivity check was over a build cap, named in `adjusted_terminals_limits` (`max_cells`, `max_nodes`, `max_edges`). | Raise the named cap and run again. |
+| `unsupported_geometry` | A conductor polygon has no exact decomposition into rectangles. | The net has no graph at any cap. |
+
+**Choosing caps for a net with hundreds of card terminals.** No default cap
+grows with the net. To have such a net reduced:
+
+1. Run once at the defaults with `--resistance-graph`. Take the largest
+   `adjusted_terminals` of the nets you want.
+2. Set `--resistance-graph-max-terminals` to that number, not to
+   `raw_terminals`.
+3. Raise the other three caps in the same run. The terminal cap is checked
+   first, so its refusal does not say whether the mesh will also be over
+   another cap. `--resistance-graph-max-cells 65536
+   --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144`
+   admits every row of the table below. All caps apply to every net of the run,
+   and a larger cell cap can let another net take a finer mesh around its
+   contacts.
+4. Add `--resistance-graph-max-net-seconds` to bound what one net may cost. A
+   net that runs out keeps the legacy star
+   (`graph_time_budget_exceeded`); see "Bounding run time per net" above.
+
+```bash
+klt pex block.gds --deck sky130 --top BLOCK --extract-only \
+  --resistance-graph --resistance-network \
+  --resistance-graph-max-terminals 201 --resistance-graph-max-cells 65536 \
+  --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144 \
+  --resistance-graph-max-net-seconds 600
+```
+
+A net with `T` terminals emits at most `T(T-1)/2` resistors. Measured with
+those options on the parallel-finger fixture `_wide_parallel_fingers(N)` of
+`tests/test_extract_resistance_graph_admission.py` (sky130, `N` fingers with
+four contacts per source and drain face, so nets `D` and `S` have `4N + 1` raw
+ports and `N + 1` card and pin terminals; the whole run, both nets):
+
+| `N` | `T` (`D`, `S`) | `T(T-1)/2` | Resistors written (`D` / `S`) | Wall time | CPU time |
+|---:|---:|---:|---:|---:|---:|
+| 105 | 106 | 5565 | 1891 / 1545 | 5.6 s | 4.5 s |
+| 200 | 201 | 20100 | 3791 / 3065 | 18 s | 14 s |
+| 300 | 301 | 45150 | 5791 / 4665 | 59 s | 38 s |
+
+Times are from one run each on a shared 16-thread host at a load average of 37
+to 53, so read them as upper figures for these layouts. `--extract-only`
+compares nothing, so the command above exits `4` (`nothing_checked`) after
+writing the netlist. These are small, regular cells. A real block with wide
+rails has many more mesh pieces per terminal, so use the table for the order of
+growth, not as a prediction.
 
 **Cost of raising them.** The defaults are resource bounds, not accuracy
 limits: raising them costs time and output size, never a different model.
