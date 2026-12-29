@@ -84,6 +84,7 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         strap_splits=pcell.strap_splits,
         strap_grid_um=pcell.mfg_grid_um,
         dummy=pcell.dummy,
+        min_reach_below_um=pcell.min_reach_below_um,
     )
 
 

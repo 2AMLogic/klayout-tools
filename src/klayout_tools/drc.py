@@ -108,7 +108,7 @@ from .drc_implant_extension import run_implant_extension, validate_implant_exten
 from .drc_layer_selection import (
     CONTEXT_SELECTORS,
     _cell_region_or_empty,
-    carve,
+    carve_derived,
     cell_other_region,
     cell_primary_region,
     derived_layer_dependencies,
@@ -1505,7 +1505,7 @@ def _cell_check_regions(
     else:
         region = cell_primary_region(rule, cell, layer_index)
     if rule.derived_layer is not None:
-        region = carve(region, cell, layout, rule.derived_layer.subtract)
+        region = carve_derived(region, cell, layout, rule.derived_layer)
     if rule.other_derived_layer is not None:
         other_region = derived_other_region(rule, cell, layout)
     else:

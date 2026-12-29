@@ -7,6 +7,9 @@ Split out of :mod:`klayout_tools.gen` and :mod:`klayout_tools.gen_describe`
 ``gen._tap_pad_layout`` and the describe paths' imports keep working -- the
 :mod:`klayout_tools.gen_snap` pattern. This module imports nothing from
 ``gen``.
+
+It also holds gf180mcu's family-resolved ``PL.5a`` clearances (issue #12046),
+here as a leaf both the layer-params and describe paths can import.
 """
 
 from __future__ import annotations
@@ -37,6 +40,29 @@ def _tap_pad_um(family: str) -> float:
     """Return ``family``'s tap-pad side (see :data:`_PDK_TAP_PAD_UM`), or
     :data:`GUARD_RING_DEFAULT_WIDTH_UM` for a family that declares none."""
     return _PDK_TAP_PAD_UM.get(family, GUARD_RING_DEFAULT_WIDTH_UM)
+
+
+#: Least distance (um) from a ``diff_pair``/``esd_device`` core down to its
+#: ring or tap pads, per family: gate end caps overhang that edge, and
+#: gf180mcu's 0.25um one plus ``PL.5a_MV``'s 0.3um field-Poly2 space exceeds
+#: the default padding (issue #12046; applied with or without ``Dualgate``).
+_PDK_MIN_REACH_BELOW_UM: dict[str, float] = {"gf180mcu": 0.55}
+#: ``esd_device``'s gate pad stand-off from its diffusion, so the pad is not
+#: field Poly2 abutting ``Comp`` (``PL.5a``, issue #12046).
+_PDK_ESD_GATE_PAD_CLEARANCE_UM: dict[str, float] = {"gf180mcu": 0.35}
+
+
+def _ring_clearance_params(family: str) -> dict[str, float]:
+    """``diff_pair``'s family-resolved ``PL.5a`` clearance; 0.0 is none."""
+    return {"min_reach_below_um": _PDK_MIN_REACH_BELOW_UM.get(family, 0.0)}
+
+
+def _esd_clearance_params(family: str) -> dict[str, float]:
+    """``esd_device``'s: the ring clearance plus its gate pad stand-off."""
+    return {
+        **_ring_clearance_params(family),
+        "gate_pad_clearance_um": _PDK_ESD_GATE_PAD_CLEARANCE_UM.get(family, 0.0),
+    }
 
 
 def _tap_pad_layout(
@@ -106,15 +132,22 @@ def _optional_tap_pads(
     inner_box_um: tuple[float, float, float, float],
     padding_um: float,
     pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
+    min_below_um: float = 0.0,
 ) -> dict[str, Any] | None:
     """:func:`_tap_pad_layout` of ``pad_um``-square pads around ``inner_box_um``
     grown by ``padding_um`` (the box a ring would enclose), or ``None`` when a
-    ring is drawn or ``tap_reach_um`` is ``0.0`` -- see ``_mos_array_layout``."""
+    ring is drawn or ``tap_reach_um`` is ``0.0`` -- see ``_mos_array_layout``.
+    The bottom side grows by at least ``min_below_um``, as the ring's does."""
     if add_guard_ring or tap_reach_um <= 0.0:
         return None
     x0, y0, x1, y1 = inner_box_um
     return _tap_pad_layout(
-        (x0 - padding_um, y0 - padding_um, x1 + padding_um, y1 + padding_um),
+        (
+            x0 - padding_um,
+            y0 - max(padding_um, min_below_um),
+            x1 + padding_um,
+            y1 + padding_um,
+        ),
         pad_um,
         tap_reach_um,
     )

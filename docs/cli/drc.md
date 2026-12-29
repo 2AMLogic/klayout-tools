@@ -4295,16 +4295,18 @@ reproduction and the generator geometry fix (issue #1577).
 A gate stripe ending flush with the COMP edge is reported by both the end-cap
 and the overhang rule, and field Poly2 abutting COMP by the separation rule
 (and, as in the foundry deck, by the end-cap rule). `DF.6` reads only COMP
-that a Poly2 shape overlaps. `otp_mk` (173/5) and `ymtp_mk` (86/17) are
-subtracted as the runset does, `DF.6` also subtracts `SramCore` (108/5), and
-the 5 V-6 V `PL.5` rule skips Poly2 touching `SramCore`. Known differences
-from the runset:
+that a Poly2 shape overlaps. `otp_mk` (173/5), `ymtp_mk` (86/17) and the
+10 V LDMOS drain markers `MVSD` (210/0) and `MVPSD` (11/39) are subtracted
+from Poly2 as the runset does, so an end cap reaching into a marker counts only
+up to its edge. `DF.6` also subtracts `SramCore` (108/5). The 5 V-6 V `PL.5`
+rule then keeps the remaining Poly2 polygons `outside` `SramCore`, which
+includes ones only touching it. Known differences from the runset:
 
-- A COMP polygon touching `MVSD` (210/0) or `MVPSD` (11/39), the 10 V LDMOS
-  drain markers, is **not checked** by any of these rules, including its part
-  outside the marker. The pinned runset (open_pdks `f6eeac7d`) clips at the
-  marker instead, which reports `PL.4_MV` and `DF.6_MV` on the PDK's own
-  10 V PCells; later upstream revisions drop those findings.
+- A COMP polygon touching `MVSD` or `MVPSD` is **not checked** by any of these
+  rules, including its part outside the marker. The pinned runset (open_pdks
+  `f6eeac7d`) clips COMP at the marker instead, which reports `PL.4_MV` and
+  `DF.6_MV` on the PDK's own 10 V PCells; later upstream revisions drop those
+  findings.
 - `V5_XTOR` is not read: geometry touching it outside `Dualgate` is checked
   at 3.3 V, where the runset checks neither column.
 - `DF.6`'s gate selection does not subtract `res_mk`.

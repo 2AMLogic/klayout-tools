@@ -21,14 +21,12 @@ the helpers used exclusively by them (``_voltage_flavor_hints``, the
 ``_ring_ports`` lives next door in :mod:`klayout_tools.gen_ring_ports`,
 which also holds the strap-window spacing lookup it insets by and the
 optional guard ring's shared report, ``_optional_guard_ring_report``).
-``_well_island_layer_params`` comes along too: it is the one ``layer_params``
-resolver #1875 had to leave behind, because it calls
-:func:`_well_island_isolation` to reject an unsatisfiable isolation request
+``_well_island_layer_params`` is here too: #1875 had to leave it behind, since
+it calls :func:`_well_island_isolation` to reject an unsatisfiable request
 before any geometry exists.
 
-Shared constants, validation errors, layer parameters and grid helpers come
-from their defining modules. Functions that need the runner's device layout
-calculations import those helpers at call time.
+Shared constants, errors, layer parameters and grid helpers come from their
+defining modules; device layout helpers are imported at call time.
 """
 
 from __future__ import annotations
@@ -123,7 +121,7 @@ from .gen_res_width import _res_narrow_width_warnings
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
-from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
+from .gen_tap_pads import _esd_clearance_params, _tap_pad_ports, _tap_pad_um
 from .gen_voltage_flavor import _voltage_flavor_hints
 
 
@@ -2204,6 +2202,7 @@ def _esd_device_describe(
         _contact_gate_extra_offset_um(family),
         _gate_bottom_endcap_um(family),
         top_endcap_um=_gate_top_endcap_um(family),
+        **_esd_clearance_params(family),
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]

@@ -264,10 +264,8 @@ from .gen_pitch import _clamp_pitch_override
 from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
-    _esd_gate_pad_clearance_um,
     _guard_ring_layer_params,
     _ring_layout,
-    _ring_reach_below_um,
     _validate_device_ring_implant_gap,
     _validate_standalone_ring_implant_gap,
 )
@@ -2274,6 +2272,8 @@ def _esd_device_layout(
     sd_implant_margin_um: float = 0.0,
     top_endcap_um: float = 0.0,
     voltage_flavor_mark_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
+    gate_pad_clearance_um: float = 0.0,
+    min_reach_below_um: float = 0.0,
 ) -> dict[str, Any]:
     """Grounded-gate multi-finger ESD MOS clamp (issue #569): one
     :func:`_mos_unit_layout` unit with ``fingers`` gate stripes across a shared
@@ -2299,7 +2299,7 @@ def _esd_device_layout(
         l_um,
         fingers,
         gate_contact,
-        gate_pad_clearance_um=_esd_gate_pad_clearance_um(bottom_endcap_um),
+        gate_pad_clearance_um=gate_pad_clearance_um,
         contact_gate_offset_um=contact_gate_offset_um,
         bottom_endcap_um=bottom_endcap_um,
         sd_implant_margin_um=sd_implant_margin_um,
@@ -2318,7 +2318,7 @@ def _esd_device_layout(
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
         padding, ring_w = ring_padding_um, GUARD_RING_DEFAULT_WIDTH_UM
-        below = _ring_reach_below_um(padding, bottom_endcap_um)
+        below = max(padding, min_reach_below_um)
         ring = _ring_layout(
             unit["total_len_um"] + 2 * padding,
             unit["bbox_height_um"] + padding + below,

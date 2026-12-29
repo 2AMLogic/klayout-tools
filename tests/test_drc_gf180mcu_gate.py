@@ -14,8 +14,12 @@ from __future__ import annotations
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.decks import get_deck, get_unmodeled_rules
 from klayout_tools.drc import run_drc
+from klayout_tools.gen import _diff_pair_layout, generate
+from klayout_tools.gen_tap_pads import _esd_clearance_params, _ring_clearance_params
 from test_drc_gf180mcu_cut_containment import COMP, POLY2, SRAMCORE, _layout
 
 ENDCAP, ENDCAP_MV = "poly2.endcap.comp.1", "poly2.endcap.comp.mv.1"
@@ -179,3 +183,83 @@ def test_native_ids_are_cited_and_no_longer_listed_unmodeled():
         f"{r}_{c}" for r in ("PL.4", "PL.5a", "PL.5b", "DF.6") for c in ("LV", "MV")
     }
     assert native.isdisjoint(get_unmodeled_rules("gf180mcu"))
+
+
+@pytest.mark.parametrize("marker", [MVSD, MVPSD])
+def test_ldmos_marker_on_poly_alone_clips_the_end_cap(tmp_path, marker):
+    """The marker stops 50 nm short of the COMP, so only Poly2 is clipped, to a
+    50 nm cap, as ``poly2.not(mvsd).not(mvpsd)`` does."""
+    over_cap = (marker, (-200, 2050, 2200, 5050))
+    assert _gate_hits(tmp_path, _gate(top=300)) == {}
+    assert _gate_hits(tmp_path, _gate(top=300), over_cap) == {ENDCAP: 1}
+
+
+@pytest.mark.parametrize("marker", [MVSD, MVPSD])
+def test_field_poly_inside_an_ldmos_marker_is_not_spaced(tmp_path, marker):
+    cover = (marker, (-100, 2010, 2100, 2600))
+    assert _gate_hits(tmp_path, _field(50)) == {SPACE: 1}
+    assert _gate_hits(tmp_path, _field(50), cover) == {}
+
+
+def test_sramcore_is_selected_on_what_the_otp_clip_leaves(tmp_path):
+    """``poly_pl_mv.outside(sramcore)``: OTP cuts the stripe in two, and only
+    the half reaching ``SramCore`` is dropped."""
+    shapes = [
+        (DUALGATE, (-1000, -1000, 7000, 3000)),
+        (POLY2, (0, 0, 6000, 400)),
+        (COMP, (4000, 600, 5800, 1800)),
+        (OTP_MK, (1000, -200, 3000, 600)),
+        (SRAMCORE, (-100, -100, 1400, 500)),
+    ]
+    path = _layout(tmp_path, "split.gds", shapes)
+    assert run_drc(path, "gf180mcu")["rule_counts"].get(SPACE_MV) == 1
+
+
+def test_poly_merely_touching_sramcore_is_still_outside_it(tmp_path):
+    touching = (SRAMCORE, (-500, 2700, 2500, 3000))
+    shapes = [_field(200), UNDER_DUALGATE, touching]
+    assert _gate_hits(tmp_path, *shapes) == {SPACE_MV: 1}
+
+
+@pytest.mark.parametrize("splits", [2, 13])
+def test_ringless_diff_pair_tap_pads_clear_the_end_caps(tmp_path, splits):
+    """At 13 splits the row is wide enough for a bottom tap pad under the
+    gates, not only at the corners."""
+    root = tmp_path / "pdk"
+    make_install(root, "gf180mcuD", assets=())
+    gds = tmp_path / "diff_pair.gds"
+    report = generate(
+        {
+            "generator": "diff_pair",
+            "pdk": {"variant": "gf180mcuD", "root": str(root)},
+            "params": {
+                "splits": splits,
+                "l_um": 0.7,
+                "voltage_flavor": "medium_voltage",
+                "add_guard_ring": False,
+            },
+            "options": {"output": str(gds)},
+        }
+    )
+    bottom = [
+        port["y_um"] + port["width_um"] / 2
+        for port in report["ports"]
+        if port["name"].startswith("TAP_PAD") and port["direction_deg"] == 270
+    ]
+    assert len(bottom) == (2 if splits == 2 else 3)
+    assert bottom == pytest.approx([-0.55] * len(bottom))
+    counts = run_drc(str(gds), "gf180mcu")["rule_counts"]
+    assert {rule: n for rule, n in counts.items() if rule in GATE_RULES} == {}
+
+
+def test_bottom_clearance_follows_the_family_not_the_end_cap_length():
+    """A family sharing gf180mcu's end-cap length inherits none of its
+    spacing."""
+    assert _ring_clearance_params("gf180mcu") == {"min_reach_below_um": 0.55}
+    assert _ring_clearance_params("sky130") == {"min_reach_below_um": 0.0}
+    assert _esd_clearance_params("sky130") == {
+        "min_reach_below_um": 0.0,
+        "gate_pad_clearance_um": 0.0,
+    }
+    shared_cap = _diff_pair_layout(2.0, 0.7, 2, True, bottom_endcap_um=0.25)
+    assert shared_cap["ring_offset_um"][0] == shared_cap["ring_offset_um"][1]

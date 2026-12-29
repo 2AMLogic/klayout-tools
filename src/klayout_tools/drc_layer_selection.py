@@ -213,6 +213,26 @@ def carve(
     return region
 
 
+def carve_derived(region: Any, cell: Any, layout: Any, derived: DerivedLayer) -> Any:
+    """``derived.subtract`` carved from ``region``, then whole polygons of
+    the *remainder* not ``outside`` ``derived.outside_layers`` dropped.
+
+    The order is gf180mcu's ``poly_pl_mv.outside(sramcore)`` (#12046):
+    selecting before the carve would drop a fragment lying clear of the
+    marker along with the polygon it was cut from."""
+    import klayout.db as kdb
+
+    region = carve(region, cell, layout, derived.subtract)
+    if not derived.outside_layers:
+        return region
+    marker = kdb.Region()
+    for layer in derived.outside_layers:
+        index = layout.find_layer(*layer)
+        if index is not None:
+            marker += kdb.Region(cell.begin_shapes_rec(index))
+    return region.outside(marker)
+
+
 def required_derived_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
     """Drawn layers whose absence empties a :data:`_OTHER_DERIVED_MODES`
     derivation: ``base`` always, ``intersect_with`` unless the mode selects
@@ -230,6 +250,7 @@ def derived_layer_dependencies(derived: DerivedLayer) -> set[tuple[int, int]]:
     if derived.intersect_with is not None:
         layers.add(derived.intersect_with)
     layers.update(derived.subtract)
+    layers.update(derived.outside_layers)
     return layers
 
 
@@ -281,7 +302,7 @@ def derived_other_region(rule: DrcRule, cell: Any, layout: Any) -> Any:
         _context_region(cell, layout, scoped),
         _context_region(cell, layout, scoped, stage=2),
     )
-    return carve(region, cell, layout, derived.subtract)
+    return carve_derived(region, cell, layout, derived)
 
 
 def select_primary_region(rule: DrcRule, region: Any) -> Any:

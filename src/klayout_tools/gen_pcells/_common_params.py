@@ -256,6 +256,14 @@ def declare_mos_stack_params(pcell: Any, kdb: Any) -> None:
         hidden=True,
     )
     pcell.param(
+        "min_reach_below_um",
+        pcell.TypeDouble,
+        "Harness-resolved least core-to-ring/tap-pad distance below "
+        "(see _PDK_MIN_REACH_BELOW_UM)",
+        default=0.0,
+        hidden=True,
+    )
+    pcell.param(
         "top_endcap_um",
         pcell.TypeDouble,
         "Harness-resolved gate-stripe top-edge endcap neck "

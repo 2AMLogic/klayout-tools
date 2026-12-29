@@ -216,7 +216,7 @@ def _diff_pair_describe(
         pdk_family,
     )
     from .gen_ring_ports import _optional_guard_ring_report
-    from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
+    from .gen_tap_pads import _ring_clearance_params, _tap_pad_ports, _tap_pad_um
 
     family = pdk_family(pdk_info["variant"])
     # The strap geometry is drawn on the grid `_device_layer_params` threads
@@ -248,6 +248,7 @@ def _diff_pair_describe(
         strap_grid_um=strap_grid_um,
         pitch_x_um=params["pitch_x_um"],
         dummy=params["dummy"],
+        **_ring_clearance_params(family),
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]

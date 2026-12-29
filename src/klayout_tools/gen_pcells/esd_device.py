@@ -191,8 +191,10 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         finger_width_um: float
         fingers: int
         gate_contact: bool
+        gate_pad_clearance_um: float
         l_um: float
         metal_layer: kdb.LayerInfo
+        min_reach_below_um: float
         npc_layer: kdb.LayerInfo
         npc_margin_um: float
         npc_min_space_um: float
@@ -260,6 +262,14 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             _declare_flavor_and_width_params(self)
             declare_mos_stack_params(self, kdb)
+            self.param(
+                "gate_pad_clearance_um",
+                self.TypeDouble,
+                "Harness-resolved gate-pad stand-off from the diffusion "
+                "(see _PDK_ESD_GATE_PAD_CLEARANCE_UM)",
+                default=0.0,
+                hidden=True,
+            )
             declare_cut_and_metal_params(self, kdb)
             self.param(
                 "tap_layer",
@@ -348,6 +358,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.sd_implant_margin_um if self.sd_implant_present else 0.0,
                 top_endcap_um=self.top_endcap_um,
                 voltage_flavor_mark_margin_um=_voltage_flavor_margin(self),
+                gate_pad_clearance_um=self.gate_pad_clearance_um,
+                min_reach_below_um=self.min_reach_below_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             for role, li in (

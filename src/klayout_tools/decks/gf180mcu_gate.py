@@ -18,23 +18,22 @@ runset splits: Poly2 for ``PL.4``/``PL.5``, COMP for ``DF.6``. ``PL.5a``
 same values, so one rule pair covers both; the ``PL.5b`` ids are credited in
 ``tests/helpers/gf180mcu_native_aliases.py``.
 
-Marker exclusions. ``otp_mk`` and ``ymtp_mk`` are subtracted from both
-operands of every rule, and ``DF.6`` also subtracts ``sramcore``, as the
-runset does. The rules that apply *inside* those markers (``O.*``, ``Y.*``,
-``S.*``) are separate ids.
+Marker exclusions. ``otp_mk``, ``ymtp_mk``, ``mvsd`` and ``mvpsd`` are
+subtracted from both operands of every rule, and ``DF.6`` also subtracts
+``sramcore``, as the runset does. 5V/6V ``PL.5`` then keeps the remaining
+Poly2 polygons ``outside`` ``sramcore``. The rules that apply *inside* those
+markers (``O.*``, ``Y.*``, ``S.*``, ``MDN.*``/``MDP.*``) are separate ids.
 
 Known differences from the runset:
 
-- ``mvsd``/``mvpsd`` (10V LDMOS): a whole COMP polygon touching either marker
-  is skipped, as ``comp.width.mv.1`` does, so the part of it outside the
-  marker is not checked. The runset (f6eeac7d) instead clips both operands at
-  the marker, which leaves coincident edges along it and reports ``PL.4_MV``
-  and ``DF.6_MV`` on the PDK's own ``{n,p}fet_10v0_asym`` PCells; the later
-  upstream runset drops those findings.
+- ``mvsd``/``mvpsd`` (10V LDMOS), COMP only: a whole COMP polygon touching
+  either marker is skipped, as ``comp.width.mv.1`` does, so the part of it
+  outside the marker is not checked. The runset (f6eeac7d) instead clips COMP
+  at the marker too, which leaves coincident edges along it and reports
+  ``PL.4_MV`` and ``DF.6_MV`` on the PDK's own ``{n,p}fet_10v0_asym`` PCells;
+  the later upstream runset drops those findings. Poly2 is clipped, as there.
 - ``V5_XTOR`` is not read: geometry touching it outside ``Dualgate`` is
   checked at 3.3V, where the runset checks neither column.
-- ``PL.5`` 5V/6V skips a Poly2 polygon that merely touches ``SramCore``; the
-  runset's ``outside(sramcore)`` still checks it.
 - ``DF.6`` selects gate COMP by overlap with drawn Poly2; the runset's
   ``tgate`` also subtracts ``res_mk``.
 
@@ -55,12 +54,13 @@ from . import DerivedLayer, DrcRule, RuleProvenance
 _COMP, _POLY2, _DUALGATE, _SRAMCORE = (22, 0), (30, 0), (55, 0), (108, 5)
 _OTP_MK, _YMTP_MK, _MVSD, _MVPSD = (173, 5), (86, 17), (210, 0), (11, 39)
 
-#: The runset's boolean ``.not(otp_mk).not(ymtp_mk)`` (``PL.4``/``PL.5``).
-_PL_EXCLUDED = (_OTP_MK, _YMTP_MK)
-#: ``DF.6``'s ``df6_exclude``, which adds ``sramcore``.
-_DF6_EXCLUDED = (*_PL_EXCLUDED, _SRAMCORE)
 #: 10V LDMOS drain markers: COMP touching one is skipped whole.
 _LDMOS_MARKERS = (_MVSD, _MVPSD)
+#: The runset's ``.not(otp_mk).not(ymtp_mk).not(mvsd).not(mvpsd)`` on both
+#: ``PL.4``/``PL.5`` operands.
+_PL_EXCLUDED = (_OTP_MK, _YMTP_MK, *_LDMOS_MARKERS)
+#: ``DF.6``'s ``df6_exclude``, which adds ``sramcore``.
+_DF6_EXCLUDED = (*_PL_EXCLUDED, _SRAMCORE)
 
 #: ``PL.4``/``PL.5``'s COMP operand (``comp_pl``): unsplit by voltage.
 _COMP_PL = DerivedLayer(
@@ -81,10 +81,12 @@ def _by_dualgate(
     context: str | None = None,
     context2_layers: tuple[tuple[int, int], ...] = (),
     context2: str | None = None,
+    outside_layers: tuple[tuple[int, int], ...] = (),
 ) -> DerivedLayer:
     """``base`` polygons of one voltage column (``overlapping`` ``Dualgate``
     for 5V/6V, not touching it for 3.3V), minus ``subtract``, then split by
-    the optional ``DerivedLayer`` context stages."""
+    the optional ``DerivedLayer`` context stages; ``outside_layers`` selects
+    among what the subtraction leaves."""
     return DerivedLayer(
         base=base,
         sized_by_um=0.0,  # unsized marker, as in the PDK's own deck
@@ -95,6 +97,7 @@ def _by_dualgate(
         context2_layers=context2_layers,
         context2=context2,
         subtract=subtract,
+        outside_layers=outside_layers,
     )
 
 
@@ -133,8 +136,7 @@ def gate_rules(
                     mv,
                     _PL_EXCLUDED,
                     # `poly_pl_mv.outside(sramcore)`, 5V/6V only.
-                    context_layers=(_SRAMCORE,) if mv else (),
-                    context="far" if mv else None,
+                    outside_layers=(_SRAMCORE,) if mv else (),
                 ),
                 other_derived_layer=_COMP_PL,
                 scope="7.7 Poly2",

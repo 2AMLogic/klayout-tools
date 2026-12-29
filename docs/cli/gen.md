@@ -3047,7 +3047,8 @@ Two additional marker layers, neither DRC-checked by either curated deck:
 **gf180mcu clearances (issue #12046).** The gate landing pad stands `0.35` µm
 off the diffusion, as `mos_array`'s and `diff_pair`'s does, and the tap ring's
 bottom side sits at least `0.55` µm below the finger array, `0.3` µm beyond the
-`0.25` µm gate end cap (`diff_pair`'s ring likewise). Before, the pad abutted
+`0.25` µm gate end cap (`diff_pair`'s ring, and its bottom tap pads when it
+draws no ring, likewise). Before, the pad abutted
 `Comp` and, inside `Dualgate`, the end cap sat `0.25` µm from the ring — both
 `PL.5a` violations. The default `l_um` is still below the foundry's 5V/6V gate
 length minimum (`PL.2_MV`, not in the curated deck).

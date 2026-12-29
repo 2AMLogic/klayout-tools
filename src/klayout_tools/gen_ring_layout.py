@@ -27,30 +27,6 @@ def _guard_ring_gap_contact_enclosure_um(family: str) -> float:
     return 0.07 if family == "gf180mcu" else 0.0
 
 
-def _ring_reach_below_um(padding_um: float, bottom_endcap_um: float) -> float:
-    """Distance from a ``diff_pair``/``esd_device`` core down to its ring.
-
-    Gate end caps overhang the core's bottom edge by ``bottom_endcap_um``, so
-    on gf180mcu ``padding_um`` alone can leave field Poly2 closer to the tap
-    than ``PL.5a_MV``'s 0.3um (issue #12046). As for the gate pad clearance,
-    the 5V/6V value applies whether or not ``Dualgate`` is drawn. Every other
-    family keeps ``padding_um``.
-    """
-    if bottom_endcap_um != gen_layer_params._gate_bottom_endcap_um("gf180mcu"):
-        return padding_um
-    return max(padding_um, bottom_endcap_um + 0.3)
-
-
-def _esd_gate_pad_clearance_um(bottom_endcap_um: float) -> float:
-    """``esd_device``'s gate pad stand-off from its diffusion: on gf180mcu the
-    ``mos_array``/``diff_pair`` one, so the pad is not field Poly2 abutting
-    ``Comp`` (``PL.5a``, issue #12046); 0.0 elsewhere, as before.
-    """
-    if bottom_endcap_um != gen_layer_params._gate_bottom_endcap_um("gf180mcu"):
-        return 0.0
-    return gen_layer_params._gate_pad_clearance_um("gf180mcu")
-
-
 def standalone_ring_cut_params(family: str) -> dict[str, float]:
     """Cut geometry used by the standalone ring PCells and their reports."""
     layer = PDK_ROLE_LAYERS[family]["contact"]

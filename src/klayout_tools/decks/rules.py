@@ -197,14 +197,11 @@ class DerivedLayer:
     polygon that is only partly within reach of the context is ``"near"``.
 
     **Second context stage (issue #3682).** ``context2_layers`` /
-    ``context2_sized_by_um`` / ``context2`` repeat the same partition as a
-    *sequential* stage applied to the stage-1 result, so the two stages AND
-    together and every combination is expressible: ``near`` then ``far`` is
-    "inside ThickGateOx but outside DigiBnd", and ``near`` then ``near`` its
-    exact complement within ``near``. Stage 2 requires stage 1, and is validated
-    like it (``context2`` and ``context2_layers`` set together). Absent layers
-    contribute an empty region (``near`` yields nothing, ``far`` keeps
-    everything) and never cause the rule to be skipped.
+    ``context2_sized_by_um`` / ``context2`` repeat the partition on the stage-1
+    result, so the stages AND together: ``near`` then ``far`` is "inside
+    ThickGateOx but outside DigiBnd", ``near`` then ``near`` its complement.
+    Stage 2 requires stage 1 and is validated like it. Absent layers are an
+    empty region and never cause the rule to be skipped.
     """
 
     base: tuple[int, int]
@@ -218,6 +215,9 @@ class DerivedLayer:
     context2_sized_by_um: float = 0.0
     context2: str | None = None
     subtract: tuple[tuple[int, int], ...] = ()
+    # Applied after `subtract`: keep the whole remaining polygons lying
+    # `Region.outside` these layers (touching counts as outside, #12046).
+    outside_layers: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
