@@ -14,7 +14,8 @@ The rules, matching flatten's:
 
 - a net reaching a circuit pin is replaced by the instantiating circuit's net,
   and takes that net's name;
-- one net carrying several pins joins the parent nets wired to them;
+- one net carrying several pins joins the parent nets wired to them (KLayout
+  0.30.14's flatten can also disconnect the body in that case; this does not);
 - a pin-connected body whose pins the instance leaves open reaches no net.
 
 The one deliberate difference is naming: flatten prefixes a subcircuit's

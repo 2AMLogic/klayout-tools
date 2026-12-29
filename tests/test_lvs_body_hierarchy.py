@@ -4,7 +4,7 @@ The body check used to read only the selected top circuit's own devices, so a
 hierarchical compare whose MOS devices all sit in leaf cells reported
 `unchecked`, and a top with its own devices could report `verified` while a
 body lower down was untied. It now tallies every device placement under the
-top. The in-memory cases here use `Netlist.flatten()` as the oracle: the
+top. The nested in-memory case uses `Netlist.flatten()` as its oracle: the
 hierarchical tally must equal the tally of the flattened netlist.
 """
 
@@ -132,7 +132,7 @@ def test_leaf_pmos_bodies_on_a_labelled_well_are_verified(tmp_path, flatten):
 
 
 # --------------------------------------------------------------------------- #
-# Connectivity rules, against `Netlist.flatten()` as the oracle
+# Connectivity rules on in-memory netlists
 
 _DECK = SimpleNamespace(nfet_class="nfet", pfet_class="pfet", substrate_net="vsubs")
 
@@ -236,7 +236,9 @@ def test_every_reachable_placement_is_tallied_as_flattening_would():
 @pytest.mark.parametrize("body_in_leaf", [True, False], ids=["bodies", "feedthrough"])
 def test_one_leaf_net_on_two_pins_joins_the_parent_nets(body_in_leaf):
     """A leaf net carrying two pins ties the parent nets wired to them, so a
-    body on the parent's substrate net is then on a named net too."""
+    body on the parent's substrate net is then on a named net too. No flatten
+    oracle here: KLayout 0.30.14's flatten disconnects the leaf's body in this
+    shape."""
     build = _Builder()
     leaf = build.circuit("LEAF")
     tie = leaf.create_net()
@@ -253,7 +255,6 @@ def test_one_leaf_net_on_two_pins_joins_the_parent_nets(body_in_leaf):
 
     assert inspected == {"nfet": 2 if body_in_leaf else 1}
     assert unverified == {}
-    assert (inspected, unverified) == _flattened_tally(build.netlist)
 
 
 def test_hierarchy_with_no_eligible_device_is_unchecked():
