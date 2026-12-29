@@ -465,6 +465,7 @@ from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
 from .extract_spef_block import write_spef_block
+from .extract_sub_metals import connect_sub_metals, read_sub_metals, register_sub_metals
 from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
@@ -4415,6 +4416,7 @@ def _resolve_black_box_regions(
     well_label: kdb.Texts,
     poly_label: kdb.Texts,
     metal_labels: list[kdb.Texts],
+    sub_metals: dict[str, kdb.Region],
 ) -> tuple[
     list[dict[str, Any]],
     kdb.Region,
@@ -4447,7 +4449,8 @@ def _resolve_black_box_regions(
     is the JSON response's new field (one entry per geometrically separate
     marker shape -- non-touching marker shapes are reported individually,
     never merged into one bbox) and the remaining values are the caller's
-    originals with every black-box region **subtracted**. A layout with no
+    originals with every black-box region **subtracted** (``sub_metals``, the
+    declared levels and cuts, is masked in place). A layout with no
     reserved-layer geometry returns the inputs unchanged and an empty list,
     so extraction of a layout that never uses this feature is bit-for-bit
     what it was before this feature existed.
@@ -4489,6 +4492,7 @@ def _resolve_black_box_regions(
 
     dbu = layout.dbu
     conductor_regions = [active, poly, nwell, tap, contact, *metals, *vias]
+    conductor_regions.extend(sub_metals.values())
     label_collections = [well_label, poly_label, *metal_labels]
 
     black_box_regions: list[dict[str, Any]] = []
@@ -4510,6 +4514,7 @@ def _resolve_black_box_regions(
     black_box_regions.sort(
         key=lambda entry: (entry["bbox_um"]["left"], entry["bbox_um"]["bottom"])
     )
+    sub_metals.update({key: region - marker for key, region in sub_metals.items()})
 
     return (
         black_box_regions,
@@ -5098,6 +5103,7 @@ def _extract_netlist(
     metals = [_region(layout, top_cell, layer) for layer in deck.metals]
     metal_labels = [_label_texts(layer) for layer in deck.metal_labels]
     vias = [_region(layout, top_cell, layer) for layer in deck.vias]
+    sub_metal_regions = read_sub_metals(layout, top_cell, deck)
 
     # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
@@ -5139,6 +5145,7 @@ def _extract_netlist(
         well_label,
         poly_label,
         metal_labels,
+        sub_metal_regions,
     )
 
     # A well crosses cell boundaries physically. Capture from the original
@@ -5526,8 +5533,7 @@ def _extract_netlist(
 
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     # `register` returns the layer index `polygons_of_net(net, index)` needs
-    # for the per-net geometry the parasitics pass reads back (see
-    # `_compute_parasitics`); capture the ones the RC roles map to.
+    # for the per-net geometry the RC pass reads back; capture the RC roles'.
     layer_index: dict[str, int] = {}
     for name, region in [
         ("nfet_sd", nfet_sd),
@@ -5541,13 +5547,10 @@ def _extract_netlist(
     ]:
         layer_index[name] = l2n.register(region, name)
     # Per-flavour MOS SD/gate regions (issue #1111), registered under their
-    # own `nfet_sd_<flavour>`/`pfet_gate_<flavour>`-style names into the same
-    # `layer_index` map -- kept distinct from the default `nfet_sd`/
-    # `nfet_gate` entries above (rather than folded into a union under the
-    # same name) so each flavour's own `extract_devices` call below feeds it
-    # *only* that flavour's geometry, never double-counting the default
-    # split. `_compute_parasitics` folds these back into its diffusion/poly
-    # roles alongside the default pair (see its own docstring).
+    # own `nfet_sd_<flavour>`/`pfet_gate_<flavour>`-style names, kept distinct
+    # from the default `nfet_sd`/`nfet_gate` entries above so each flavour's
+    # `extract_devices` call feeds it *only* its own geometry; the RC pass
+    # folds these back into its diffusion/poly roles alongside the default.
     drain_bridges: dict[str, kdb.Region] = {}
     for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
         deck.mos_flavours,
@@ -5596,12 +5599,9 @@ def _extract_netlist(
     via_index: list[int] = []
     for index, region in enumerate(vias):
         via_index.append(l2n.register(region, f"via{index}"))
-    # `register` return values are captured here (unlike the geometry-role
-    # layers above where every caller reads back through `layer_index`/
-    # `metal_index`) so `net_label_positions` below (issue #1540) can read
-    # each net's own drawn-label shapes back via `l2n.texts_of_net()` while
-    # `l2n` is still alive, the same "read back before `l2n` dies" pattern
-    # `layer_index`/`metal_index` already follow for `polygons_of_net`.
+    register_sub_metals(l2n, deck, layer_index, sub_metal_regions)
+    # Label `register` handles, captured so `net_label_positions` (issue
+    # #1540) can read each net's own labels back via `l2n.texts_of_net()`.
     label_layer_index: list[int] = [
         l2n.register(well_label, "well_label"),
         l2n.register(poly_label, "poly_label"),
@@ -6204,6 +6204,7 @@ def _extract_netlist(
     l2n.connect(poly)
     l2n.connect(nfet_gate, poly)
     l2n.connect(pfet_gate, poly)
+    diffusion = [nfet_sd, pfet_sd, *flavour_nfet_sd, *flavour_pfet_sd]
     # Same connectivity, per declared MOS flavour (issue #1111) -- mirrors
     # the default pair above exactly, just against each flavour's own SD/gate
     # regions.
@@ -6217,6 +6218,7 @@ def _extract_netlist(
         strict=True,
     ):
         if terminals is not None:
+            diffusion.extend(terminals)
             for terminal in terminals:
                 l2n.connect(terminal)
                 l2n.connect(terminal, contact)
@@ -6238,16 +6240,9 @@ def _extract_netlist(
     connect_flavour_gates(l2n, flavour_isolated_gates, poly)
     # Same connectivity again, this time against the isolation-split "SD"/
     # "G" regions actually passed to `extract_devices` above (issue #1128):
-    # KLayout ties a device terminal's connectivity to the *exact*
-    # registered layer object passed as that terminal, not merely to its
-    # underlying geometry, so `nfet_sd_outside`/`nfet_sd_isolated[i]` (and
-    # the matching gate regions) need their own `connect()` calls here even
-    # though they physically overlap `nfet_sd`/`nfet_gate` above -- both
-    # ends geometrically meet at `contact`/`poly`, so this still resolves
-    # into the exact same merged nets, just reached through two registered
-    # layers instead of one. A no-op block (`isolation_islands` empty) for
-    # every deck that leaves `substrate_isolation` unset.
+    # KLayout connects terminals through the exact registered layer objects.
     if isolation_islands:
+        diffusion.extend((nfet_sd_outside, *nfet_sd_isolated))
         l2n.connect(nfet_sd_outside)
         l2n.connect(nfet_gate_outside)
         l2n.connect(nfet_gate_outside, poly)
@@ -6273,8 +6268,6 @@ def _extract_netlist(
             contact,
             (tap_substrate_outside, *tap_substrate_isolated),
         )
-    # Connect terminal poly and retain its probe layers for abstract-pin wiring (#7663).
-    poly_probes = connect_terminal_poly(l2n, terminal_poly_cover, poly, contact)
     # Re-join an abstracted macro's own well to the contact/metal stack its
     # tie was contacted up through (issue #2398) -- the `tap`/`nwell`/
     # `contact` triangle above, restricted to the well-tie geometry erasure
@@ -6301,6 +6294,12 @@ def _extract_netlist(
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)
     l2n.connect(poly, contact)
+    poly_cuts = connect_sub_metals(
+        l2n, deck, sub_metal_regions, poly, diffusion, metals
+    )
+    poly_probes = connect_terminal_poly(
+        l2n, terminal_poly_cover, poly, contact, *poly_cuts
+    )
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
     connect_metal_stack(l2n, contact, metals, vias, metal_labels)

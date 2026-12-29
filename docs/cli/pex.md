@@ -2642,9 +2642,10 @@ Renames and parasitic cards apply only inside the selected subcircuit.
 When a runset label needs a different SPICE spelling or collides with another
 node, `runset_node_renames[]` records its `original` label, `runset_cluster_id`
 and resulting `node`. Geometry matching uses the cluster ID for every spelling.
-Each same-labelled island retains its own R/C values. Curated coupling rows
-identify endpoints by label. The writer records each skipped pair in
-`omitted_couplings[]` with its two `curated_nets` and a reason of
+Each same-labelled island retains its own R/C values. Gate-sidewall pairs
+identify endpoints by cluster ID, including coupled substrate references.
+Other curated coupling rows identify endpoints by label. The writer records
+each skipped pair in `omitted_couplings[]` with its two `curated_nets` and a reason of
 `ambiguous_label` or `unmatched_endpoint`.
 
 When ground capacitors are written, `substrate_return` records their actual

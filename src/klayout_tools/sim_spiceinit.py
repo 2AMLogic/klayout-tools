@@ -18,17 +18,27 @@ on a channel consumers commit beside the report.
 The batch runner that applies deck-list ``options.ngspice_init`` without
 recording this block is :mod:`klayout_tools.sim_deck_init_provenance`'s
 concern (issue #11353).
+
+A collected corner-mode ``batch`` run knows more than ``runner``: each job's
+worker reports the init file it resolved (``environment.remote``'s
+``worker_environment.ngspice_init``). :func:`observe_batch_init` surfaces that
+observation as ``environment.ngspice_init.observed`` -- only when every job
+behind the report, including the earlier jobs of corners ``--resume`` reused,
+reported the same one -- and warns when a job read no init file at all (issue
+#11663).
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_batch_reuse
 from ._home_path import home_relative
+from .sim_batch_contract_worker import bounded_ngspice_init
+from .sim_batch_fleet_rollups import job_records
 from .sim_batch_hints import is_model_selection_abort
 from .sim_errors import SimError
 
@@ -326,3 +336,90 @@ def add_deck_init_hints(report: dict, declared: tuple[str, ...]) -> dict:
         if hint := _model_selection_hint(diagnostics):
             diagnostics.append(hint)
     return report
+
+
+def observed_members(
+    remote: dict[str, Any] | None, reused: Sequence[dict[str, Any] | None] = ()
+) -> list[dict[str, Any] | None]:
+    """The bounded init blocks behind a corner-mode batch report (issue
+    #11663): one per job record of ``remote``
+    (:func:`~klayout_tools.sim_batch_fleet_rollups.job_records`), each read
+    from that job's own ``worker_environment`` and bounded again on the way, so
+    ``source`` is a path-free label; then ``reused``, one per corner an
+    earlier job produced (:func:`~klayout_tools.sim_batch_reuse.reused_ngspice_init`).
+    ``None`` marks a job without a usable observation -- lost, missing, legacy,
+    Xyce or malformed -- including each ``unfinished_shards[]`` entry, a job
+    ``--collect-partial`` left uncollected."""
+    blocks = [
+        bounded_ngspice_init(record.get("worker_environment")) if record else None
+        for record in job_records(remote)
+    ]
+    unfinished = (remote or {}).get("unfinished_shards")
+    if isinstance(unfinished, list):
+        blocks.extend([None] * len(unfinished))
+    return [*blocks, *reused]
+
+
+def observed_init(
+    remote: dict[str, Any] | None, reused: Sequence[dict[str, Any] | None] = ()
+) -> dict[str, Any] | None:
+    """``environment.ngspice_init.observed`` of a corner-mode batch report: the
+    worker's ``{source, lines, sha256}`` when every job behind it reported the
+    same one. ``None`` when a job is unobserved, the jobs differ or there is no
+    job record at all, so no one member's value stands for the whole run -- the
+    per-job blocks stay on ``environment.remote``
+    (``worker_environment.ngspice_init`` of the single job or of each
+    ``fleet[]`` member). No client value is ever substituted."""
+    blocks = observed_members(remote, reused)
+    if not blocks or blocks[0] is None or any(block != blocks[0] for block in blocks):
+        return None
+    return blocks[0]
+
+
+def batch_none_warning(
+    backend: str,
+    engine: str,
+    declared: tuple[str, ...],
+    remote: dict[str, Any] | None,
+    reused: Sequence[dict[str, Any] | None] = (),
+) -> str | None:
+    """The stderr warning for an ngspice batch report one of whose workers read
+    no init file (issue #11663): ``None`` when the request declares
+    ``options.ngspice_init`` lines, the engine is Xyce, the backend is not
+    ``batch``, or no job reported ``none`` -- an unobserved job never warns.
+    Names the option, never a home directory."""
+    if backend != "batch" or engine != "ngspice" or declared:
+        return None
+    members = observed_members(remote, reused)
+    if not any(block and block["source"] == "none" for block in members):
+        return None
+    return (
+        "klt: warning: a worker on this batch run read no init file from the "
+        "request or its home directory. Declare the needed lines in "
+        "options.ngspice_init to make the request self-contained."
+    )
+
+
+def observe_batch_init(
+    block: dict[str, Any] | None,
+    run: Any,
+    backend: str,
+    remote: dict[str, Any] | None,
+    reused: dict[str, dict[str, Any]],
+    checkpoint: Any,
+) -> dict[str, Any] | None:
+    """``block`` -- the client's ``environment.ngspice_init`` -- as a
+    corner-mode ``batch`` run reports it (issue #11663): the ``runner`` block
+    plus ``observed`` (:func:`observed_init`), and the no-init warning
+    (:func:`batch_none_warning`) emitted once for the run. ``run`` is the
+    resolved request, ``reused`` the corners an earlier run produced, by id,
+    and ``checkpoint`` the run's, for what their workers reported."""
+    if backend != "batch":
+        return block
+    earlier = sim_batch_reuse.reused_ngspice_init(reused, checkpoint)
+    declared = run.ngspice_init_lines
+    if warning := batch_none_warning(backend, run.engine, declared, remote, earlier):
+        _warn.warn(warning, once=True)
+    if not block:
+        return block
+    return {**block, "observed": observed_init(remote, earlier)}

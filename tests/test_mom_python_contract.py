@@ -6,6 +6,55 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.mom import MomError, _stackup_boxes, run_mom, write_touchstone_s2p
+from klayout_tools.mom_winding import winding_touchstone_comments
+
+
+@pytest.mark.parametrize(
+    ("qualities", "peak", "srf", "expected_peak", "expected_srf"),
+    [
+        (
+            [1, 4, 2],
+            4,
+            None,
+            "4 dimensionless, bracketed by sweep samples at 1e+09 and 3e+09 Hz",
+            "self-resonant frequency: not bracketed by the sweep "
+            "(1e+09 to 3e+09 Hz, 3 points); not extrapolated",
+        ),
+        (
+            [2, 1, -1],
+            None,
+            2.5e9,
+            "not bracketed by the sweep (1e+09 to 3e+09 Hz, 3 points); "
+            "not extrapolated",
+            "self-resonant frequency (first Im Z crossing, inductive to capacitive): "
+            "2.5e+09 Hz, bracketed by sweep samples at 2e+09 and 3e+09 Hz",
+        ),
+    ],
+)
+def test_winding_comments_report_q_peak_and_resonance_independently(
+    qualities, peak, srf, expected_peak, expected_srf
+):
+    frequencies = [1e9, 2e9, 3e9]
+    report = {
+        "full_wave_sweep": [
+            {"frequency_hz": f, "winding_two_port": {"port_q": q}}
+            for f, q in zip(frequencies, qualities, strict=True)
+        ],
+        "winding_two_port_summary": {
+            "sweep_min_hz": 1e9,
+            "sweep_max_hz": 3e9,
+            "port_q_peak": peak,
+            "port_q_peak_frequency_hz": 2e9 if peak is not None else None,
+            "port_q_peak_bracket_hz": [1e9, 3e9] if peak is not None else None,
+            "self_resonant_frequency_hz": srf,
+            "self_resonant_bracket_hz": [2e9, 3e9] if srf is not None else None,
+        },
+    }
+    lines = winding_touchstone_comments(report)
+    assert f"port Q at 2e+09 Hz: {qualities[1]}" in lines
+    assert f"port Q peak: {expected_peak}" in lines
+    assert ("port Q peak frequency: 2e+09 Hz" in lines) == (peak is not None)
+    assert expected_srf in lines
 
 
 def test_write_touchstone_s2p_known_good_output():
