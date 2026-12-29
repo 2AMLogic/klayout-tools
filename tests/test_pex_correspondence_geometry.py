@@ -100,6 +100,8 @@ def test_stacked_metals_without_a_via_keep_their_own_roles(tmp_path):
         e["candidate_roles"] == ["metal0", "metal1"]
         for e in corr["incomplete_geometry"]
     )
+    # One pad merely inside another is not a coincidence.
+    assert not any("coincident_layers" in e for e in corr["incomplete_geometry"])
 
 
 def test_anonymous_identical_metal_masks_are_disclosed_as_ambiguous(tmp_path):
@@ -116,6 +118,7 @@ def test_anonymous_identical_metal_masks_are_disclosed_as_ambiguous(tmp_path):
     ]
     assert {e["runset_net"] for e in ambiguous} == set(corr["unmatched_runset_nets"])
     assert all(e["candidate_roles"] == ["metal0", "metal1"] for e in ambiguous)
+    assert all(e["coincident_layers"] == ["8/0", "10/0"] for e in ambiguous)
 
 
 def test_interior_probe_avoids_hull_and_hole_edges():

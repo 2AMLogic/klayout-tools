@@ -124,7 +124,7 @@ def test_integration_run_pex_multi_top_extracts_both_tops_and_grades(
     assert len(re.findall(r"^\.GLOBAL vsubs$", combined_text, re.M)) == 1
     assert (
         report["extraction"]["substrate_dc_tie"]["nets"]
-        == [{"net": "vsubs", "device": "Rvsubs_dctie"}] * 2
+        == [{"net": "vsubs", "device": "Rvsubs_dctie", "scope": "global"}] * 2
     )
 
     assert report["status"] == "pass"

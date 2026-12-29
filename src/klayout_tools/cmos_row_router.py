@@ -9,17 +9,21 @@ net's terminals inside the cell, on sky130 or gf180mcu.
 verb and no DRC run. The handoffs are specified in
 docs/design/cmos-row-contract.md; the grid and the rules are
 :mod:`klayout_tools.cmos_row_grid` and :mod:`klayout_tools.cmos_row_rules`,
-each net's graph is :mod:`klayout_tools.cmos_row_route_graph` and the
+each net's graph is :mod:`klayout_tools.cmos_row_route_graph`, the sharing
+of the row between nets is :mod:`klayout_tools.cmos_row_negotiate` and the
 document and its drawing are :mod:`klayout_tools.cmos_row_routing`.
 
 Model
 -----
-* **Grid.** Nets route one at a time, each on the grid its own handoff
-  gives: the legal M1/M2 nodes, wire edges and via edges for that net, with
-  every wire, pad and cut already drawn for another net fed back as an
-  obstacle. The first order is lexical; a net that order cannot route goes
-  to the front and the row routes again, until an order routes every net or
-  the orders repeat.
+* **Grid.** Each net has the grid its own handoff gives: the legal M1/M2
+  nodes, wire edges and via edges for that net, clear of the row's static
+  conductors.
+* **Negotiation.** Each net first routes alone. While any two nets' metal
+  or cuts break a clearance, every net is rerouted in lexical order with
+  the others' latest routes priced into its grid: nets may share while they
+  search, and the price of a shared place rises until no conflict remains,
+  for at most 50 rounds
+  (:mod:`~klayout_tools.cmos_row_negotiate`).
 * **Terminals.** A net's terminals are its distinct access boxes. One that
   no track node lies in is reached by a **stub**: one or two wires on the
   pad's own layer from a track node beside the pad to the pad's centre,
@@ -30,23 +34,27 @@ Model
   that layer or keep the spacing rule from it: DRC does not know nets, so
   two shapes of one net closer than the rule without touching are a notch
   or an isolation violation. The same test applies to the net's terminals
-  and to the shapes the router itself draws.
+  and to the shapes the router itself draws, and two cuts of one net keep
+  the cut spacing from each other.
 * **Search.** The terminals of a net are joined by a tree over the grid:
   from the first terminal, repeated shortest paths reach the nearest
-  terminal not yet joined. A wire costs its length and a via one pitch, so
+  terminal not yet joined; a tree that runs into a dead end is grown again
+  from each other terminal. A wire costs its length and a via one pitch, so
   a detour shorter than a pitch is preferred to a via. Ties break by node
   index, so identical input gives the identical route.
 * **Failure.** A net is ``unroutable`` when a terminal has no node and no
   legal stub, when the search over the whole grid joins no path to a
-  terminal, or when a shape it drew breaks the spacing or minimum-area
-  rule against its own net. The message names the net and the terminal.
-  ``max_nodes`` bounds the node expansions of the whole route; a search
-  that runs past it is ``search_limit``. No partial route is returned.
+  terminal, or when a shape or cut it drew breaks the spacing or
+  minimum-area rule against its own net; the message names the net and, for
+  the first two, the terminal. It is also ``unroutable`` when its route
+  still conflicts with another net's after the last round; the message
+  names both nets and the place. ``max_nodes`` bounds the node expansions
+  of the whole route, over every round; a search that runs past it is
+  ``search_limit``. No partial route is returned.
 * **Checked.** Every merged same-net shape on each metal, routed metal
   together with the metal the geometry drew for that net, meets the rule's
-  minimum area. Spacing to other nets and via legality hold by
-  construction: each wire and via was checked against the union of the
-  other nets' metal, and adjacent tracks clear each other by the pitch.
+  minimum area. No route is returned while a wire, pad or cut of one net
+  is within the spacing rule of another net's.
 * **Not done here.** Boundary ports and off-grid port jogs (#11301), via
   arrays, and any routing outside the cell box.
 """
@@ -54,23 +62,23 @@ Model
 from __future__ import annotations
 
 import heapq
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
+from itertools import combinations
 from typing import Any
 
 from .cmos_row import RowError
 from .cmos_row_clearance import Box, facing_gaps, union_area
 from .cmos_row_geometry import GEOMETRY
 from .cmos_row_grid import RowGridModel, build_row_grid, row_grid_model
+from .cmos_row_negotiate import NetFailure, NetProblem, NetRoute, negotiate
 from .cmos_row_route_graph import (
-    EdgeKey,
     Graph,
-    History,
     Terminal,
+    apart,
     build_graph,
     components,
     draw,
     edge_boxes,
-    edge_key,
 )
 from .cmos_row_routing import (
     SCHEMA_VERSION,
@@ -101,19 +109,6 @@ __all__ = [
 
 DEFAULT_MAX_NODES = 100_000
 _METALS = ("m1", "m2")
-
-
-class _Failure(Exception):
-    """A net the current net order could not route, with the evidence and
-    the edges the nets before it drew."""
-
-    def __init__(
-        self, net: str, message: str, used: dict[str, list[EdgeKey]] | None = None
-    ):
-        super().__init__(message)
-        self.net = net
-        self.message = message
-        self.used = used or {}
 
 
 class _Budget:
@@ -207,12 +202,24 @@ def _search(
     return None, previous, len(done)
 
 
-def _path(previous: Mapping[int, int], hit: int, tree: set[int]) -> list[int]:
-    """The nodes of a found path from ``hit`` back to the tree."""
+def _path(previous: Mapping[int, int], hit: int, sources: Set[int]) -> list[int]:
+    """The nodes of a found path from ``hit`` back to a source."""
     nodes = [hit]
-    while nodes[-1] not in tree:
+    while nodes[-1] not in sources:
         nodes.append(previous[nodes[-1]])
     return nodes
+
+
+def _crowded(model: RowGridModel, drawn: Iterable[tuple[str, Box]]) -> set[Box]:
+    """The net's cuts that are closer than the cut spacing to another of its
+    cuts. The grid keeps routed cuts off the geometry's, not off each other."""
+    cuts = sorted({box for role, box in drawn if role == "via"})
+    return {
+        box
+        for pair in combinations(cuts, 2)
+        if not apart(*pair, model.rules.via_space)
+        for box in pair
+    }
 
 
 def _culprits(
@@ -220,12 +227,19 @@ def _culprits(
     graph: Graph,
     path: Mapping[tuple[int, int], list[tuple[str, Box]]],
     metal: Mapping[str, list[Box]],
+    crowded: Set[Box],
 ) -> list[tuple[int, int]]:
     """The path's edges behind a spacing gap in ``metal``: a landing pad or
     a wire running along the side of the net's metal, which no joining wire
-    can repair. A grid edge or via goes before a stub, since a stub is a
-    terminal's own reach; a thin wire in the gap goes last."""
-    found: list[tuple[int, int]] = []
+    can repair; and those that draw a ``crowded`` cut. A grid edge or via
+    goes before a stub, since a stub is a terminal's own reach; a thin wire
+    in the gap goes last."""
+    close = {
+        edge
+        for edge, boxes in path.items()
+        if any(role == "via" and box in crowded for role, box in boxes)
+    }
+    found = list({e for e in close if e not in graph.stubs} or close)
     for role in _METALS:
         width = model.rules.layers[role].width
         for first, second in facing_gaps(metal[role], model.rules.layers[role].space):
@@ -266,37 +280,39 @@ def _join(
     """The edges of a tree over the graph that joins every terminal, with
     the rectangles each draws.
 
-    One access point of the first terminal seeds the tree. A terminal's
-    nodes are alternatives, not a connected set: each is reached through a
-    drawn path or not at all. A path that leaves a spacing gap in the net's
-    metal loses the edges behind it and is searched again, so the tree
-    never holds two shapes of the net closer than the rule without
-    joining.
+    The first path starts from whichever access point of the first terminal
+    serves it best: they all lie on one pad, but one may be a dead end. A
+    terminal's nodes are alternatives, not a connected set: every other one
+    is reached through a drawn path or not at all. A path that leaves a
+    spacing gap in the net's metal loses the edges behind it and is searched
+    again, so the tree never holds two shapes of the net closer than the
+    rule without joining.
     """
     for terminal in terminals:
         if not terminal.nodes:
-            raise _Failure(
+            raise NetFailure(
                 net,
                 f"no legal track node or stub reaches {terminal.label} on "
                 f"{model.names[terminal.role]}",
             )
-    tree = {min(terminals[0].nodes)}
+    tree: set[int] = set()
     reached = {0}
     used: dict[tuple[int, int], list[tuple[str, Box]]] = {}
     while len(reached) < len(terminals):
         targets = frozenset().union(
             *(t.nodes for i, t in enumerate(terminals) if i not in reached)
         )
+        sources = tree or terminals[0].nodes
         while True:
-            hit, previous, searched = _search(graph, tree, targets, budget, net)
+            hit, previous, searched = _search(graph, sources, targets, budget, net)
             if hit is None:
                 missing = next(t for i, t in enumerate(terminals) if i not in reached)
-                raise _Failure(
+                raise NetFailure(
                     net,
                     f"no legal path on the grid joins {missing.label} to the rest of "
                     f"the net; the search expanded {searched} nodes",
                 )
-            nodes = _path(previous, hit, tree)
+            nodes = _path(previous, hit, sources)
             path = {
                 edge: edge_boxes(model, graph.points, *edge)
                 for edge in zip(nodes, nodes[1:], strict=False)
@@ -308,7 +324,7 @@ def _join(
                 + [b for r, b in drawn if r == role]
                 for role in _METALS
             }
-            culprits = _culprits(model, graph, path, metal)
+            culprits = _culprits(model, graph, path, metal, _crowded(model, drawn))
             if not culprits:
                 break
             for a, b in culprits:
@@ -319,6 +335,30 @@ def _join(
     return used
 
 
+def _grow(
+    graph: Graph,
+    terminals: Sequence[Terminal],
+    budget: _Budget,
+    net: str,
+    model: RowGridModel,
+    own: Mapping[str, list[list[Box]]],
+) -> dict[tuple[int, int], list[tuple[str, Box]]]:
+    """The tree of :func:`_join`, grown again from each other terminal in
+    turn while it runs into a dead end; the first failure is the error."""
+    first = None
+    for start in range(len(terminals)):
+        # _join drops edges as it goes, so each try has its own copy.
+        edges = {node: list(near) for node, near in graph.edges.items()}
+        turned = [*terminals[start:], *terminals[:start]]
+        trial = Graph(graph.points, edges, graph.stubs)
+        try:
+            return _join(trial, turned, budget, net, model, own)
+        except NetFailure as failure:
+            first = first or failure
+    assert first is not None  # a routed net has two terminals or more
+    raise first
+
+
 def _check(
     model: RowGridModel,
     net: str,
@@ -326,8 +366,14 @@ def _check(
     own: Mapping[str, list[list[Box]]],
 ) -> None:
     """The net's metal on each layer, drawn and from the geometry, keeps the
-    spacing rule wherever it does not merge, and every merged shape meets
-    the minimum area."""
+    spacing rule wherever it does not merge, every merged shape meets the
+    minimum area, and its cuts keep their spacing."""
+    for box in sorted(_crowded(model, drawn)):
+        raise NetFailure(
+            net,
+            f"the routed {model.names['via']} cut at {list(box)} is closer than "
+            f"the {model.rules.via_space} DBU cut spacing to another of the net's",
+        )
     for role in _METALS:
         layer = model.rules.layers[role]
         name = model.names[role]
@@ -335,7 +381,7 @@ def _check(
             b for r, b in drawn if r == role
         ]
         for a, b in facing_gaps(metal, layer.space):
-            raise _Failure(
+            raise NetFailure(
                 net,
                 f"two routed {name} shapes at {list(a)} and {list(b)} are "
                 f"closer than the {layer.space} DBU spacing without joining",
@@ -343,52 +389,30 @@ def _check(
         for part in components(metal):
             area = union_area(part)
             if area < layer.area:
-                raise _Failure(
+                raise NetFailure(
                     net,
                     f"a routed {name} shape of {area} square DBU at "
                     f"{list(part[0])} is under the {layer.area} minimum area",
                 )
 
 
-def _route(
+def _problems(
     base: Mapping[str, Any],
-    obstacles: Sequence[Mapping],
     access: Sequence[Mapping],
-    order: Sequence[str],
-    budget: _Budget,
-    history: History,
-) -> tuple[list[Wire], list[Via]]:
-    """Route every net in ``order``, each on a grid that blocks the metal the
-    nets before it drew and prices its own edges by ``history``."""
-    wires: list[Wire] = []
-    vias: list[Via] = []
-    drawn: list[dict] = []
-    used: dict[str, list[EdgeKey]] = {}
-    for net in order:
-        claimed = [*obstacles, *drawn]
-        model = row_grid_model(**base, obstacles=claimed, net=net)
-        grid = build_row_grid(**base, obstacles=claimed, net=net)
-        graph, terminals = build_graph(model, grid, access, history)
-        if len(terminals) < 2:
-            continue
-        own = _own_metal(model, access, obstacles, net)
-        try:
-            edges = _join(graph, terminals, budget, net, model, own)
-        except _Failure as failure:
-            failure.used = used
-            raise
-        used[net] = sorted(edge_key(graph.points, a, b) for a, b in edges)
-        net_wires, net_vias, boxes = draw(model, graph, edges, net)
-        _check(model, net, boxes, own)
-        wires += net_wires
-        vias += net_vias
-        drawn += [
-            {"layer": model.names[role], "box_dbu": list(box), "net": net}
-            for role, box in boxes
-        ]
-    wires.sort(key=lambda w: (w["net"], w["layer"], w["start_dbu"], w["end_dbu"]))
-    vias.sort(key=lambda v: (v["net"], v["cut_box_dbu"]))
-    return wires, vias
+    obstacles: Sequence[Mapping],
+) -> dict[str, NetProblem]:
+    """The graph of every net with two or more distinct terminals, in
+    lexical order."""
+    entries = row_grid_model(**base, obstacles=obstacles, net=None).entries
+    problems = {}
+    for net in sorted({entry.net for entry in entries}):
+        model = row_grid_model(**base, obstacles=obstacles, net=net)
+        grid = build_row_grid(**base, obstacles=obstacles, net=net)
+        graph, terminals = build_graph(model, grid, access)
+        if len(terminals) > 1:
+            own = _own_metal(model, access, obstacles, net)
+            problems[net] = NetProblem(model, graph, terminals, own)
+    return problems
 
 
 def route_row(
@@ -399,12 +423,10 @@ def route_row(
 ) -> RowRouting:
     """Route every net of the completed row ``geometry`` inside its cell box.
 
-    Nets route in lexical order. A net that order cannot route goes to the
-    front and the row routes again, until an order routes every net or the
-    orders repeat; the last failure is the error. ``variant`` is the PDK
-    variant the rule citations name; it defaults to the family's first
-    (``sky130A``; ``gf180mcuA``). ``max_nodes`` bounds the node expansions
-    of the whole route. Raise :class:`RowError` with ``invalid_geometry``,
+    Nets negotiate for the row, rerouting until no two conflict. ``variant``
+    is the PDK variant the rule citations name; it defaults to the family's
+    first (``sky130A``; ``gf180mcuA``). ``max_nodes`` bounds the node
+    expansions of the whole route. Raise :class:`RowError` with ``invalid_geometry``,
     ``unsupported_pdk``, ``unsupported_variant``, ``invalid_limit``,
     ``unroutable``, ``search_limit`` or a grid code; no partial route is
     returned.
@@ -422,36 +444,25 @@ def route_row(
         bounds_dbu=bounds,
         access=access,
     )
-    nets = sorted(
-        {
-            entry.net
-            for entry in row_grid_model(**base, obstacles=obstacles, net=None).entries
-        }
-    )
+    problems = _problems(base, access, obstacles)
     budget = _Budget(max_nodes)
-    history: History = {}
-    order = nets
-    attempts = 0
-    for _ in range(3 * len(nets) + 1):
-        attempts += 1
-        try:
-            wires, vias = _route(base, obstacles, access, order, budget, history)
-        except _Failure as failure:
-            last = f"net {failure.net!r}: {failure.message}"
-            if failure.net == order[0]:
-                raise RowError(
-                    "unroutable", f"Net {failure.net!r}: {failure.message}"
-                ) from None
-            for net, keys in failure.used.items():
-                for key in keys:
-                    history[(net, key)] = history.get((net, key), 0) + 1
-            order = [failure.net, *(n for n in order if n != failure.net)]
-            continue
-        return RowRouting(
-            schema_version=SCHEMA_VERSION, wires=wires, vias=vias, ports=[]
-        )
-    raise RowError(
-        "unroutable",
-        f"No net order routed every net within {attempts} attempts; the last "
-        f"failure was {last}",
-    )
+
+    def draw_net(net: str, graph: Graph) -> NetRoute:
+        problem = problems[net]
+        model, own = problem.model, problem.own
+        edges = _grow(graph, problem.terminals, budget, net, model, own)
+        wires, vias, boxes = draw(model, graph, edges, net)
+        _check(model, net, boxes, own)
+        return NetRoute(list(edges), wires, vias, boxes)
+
+    try:
+        routes = negotiate(problems, draw_net)
+    except NetFailure as failure:
+        raise RowError(
+            "unroutable", f"Net {failure.net!r}: {failure.message}"
+        ) from None
+    wires = [wire for route in routes.values() for wire in route.wires]
+    vias = [via for route in routes.values() for via in route.vias]
+    wires.sort(key=lambda w: (w["net"], w["layer"], w["start_dbu"], w["end_dbu"]))
+    vias.sort(key=lambda v: (v["net"], v["cut_box_dbu"]))
+    return RowRouting(schema_version=SCHEMA_VERSION, wires=wires, vias=vias, ports=[])

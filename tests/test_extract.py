@@ -12920,15 +12920,15 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["substrate_spreading"] is None
     # `substrate_dc_tie` (issue #1263): every synthesized substrate identity
     # this extraction produced, plus the shunt resistance used to give it a
-    # DC path to SPICE's global ground node `0`. `node_scope` (issue #1503):
-    # a constant `"global"`, since that tied identity is also declared
-    # SPICE-global (a top-of-file `.GLOBAL` card) -- see "Substrate DC
+    # DC path to SPICE's global ground node `0`. `node_scope` (issues #1503,
+    # #11838): `"port"` here, since `vsubs` is a `.SUBCKT` pin of this cell
+    # and so is not declared SPICE-global as well -- see "Substrate DC
     # reference" in `docs/cli/extract.md`.
     assert para["substrate_dc_tie"] == {
         "resistance_ohm": 1e12,
         "mode": "shunt",
-        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie"}],
-        "node_scope": "global",
+        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie", "scope": "port"}],
+        "node_scope": "port",
     }
     # `mom_crosscheck` (issue #798) is `None` here: no `--mom-net` was given.
     assert para["mom_crosscheck"] is None
@@ -17107,7 +17107,7 @@ def test_parasitics_writes_substrate_dc_tie_inside_subckt_body(tmp_path):
     assert para["parasitics"]["substrate_dc_tie"] == {
         "resistance_ohm": 1e12,
         "mode": "shunt",
-        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie"}],
+        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie", "scope": "global"}],
         "node_scope": "global",
     }
 
@@ -17173,19 +17173,19 @@ def test_parasitics_substrate_dc_tie_covers_isolated_region_variants(tmp_path):
     # parasitic ground capacitors themselves hang off.
     assert {"vsubs_iso0", "vsubs_iso1"}.issubset(tied)
     assert "vsubs" in tied
-    assert tie["node_scope"] == "global"
+    assert tie["node_scope"] == "mixed"
 
     body = Path(report["netlist_path"]).read_text()
     for entry in tie["nets"]:
         assert f"{entry['device']} {entry['net']} 0 1e+12" in body
 
-    # Issue #1503: every one of those identities -- not just the deck-wide
-    # default -- is also declared SPICE-global, once, before the first
-    # `.SUBCKT` -- so each isolated region's own substrate reference is
-    # equally reachable from an instantiating testbench, not just `vsubs`.
+    # Issues #1503/#11838: an identity with no pin is declared SPICE-global;
+    # the isolated NMOS bodies are pins, so the instance line binds them and
+    # no card may override that.
+    scopes = {entry["net"]: entry["scope"] for entry in tie["nets"]}
+    assert scopes == {"vsubs": "global", "vsubs_iso0": "port", "vsubs_iso1": "port"}
     global_line = next(ln for ln in body.splitlines() if ln.startswith(".GLOBAL"))
-    global_names = set(global_line.split()[1:])
-    assert global_names == tied
+    assert global_line.split()[1:] == ["vsubs"]
     assert body.index(global_line) < body.index(".SUBCKT")
 
 
@@ -22534,7 +22534,7 @@ def test_subcircuit_keeps_the_substrate_dc_tie(tmp_path):
             card.startswith(f"{device} ")
             for card in _subcircuit_cards(slice_report["path"])
         ), spice
-    assert ".GLOBAL vsubs" in spice
+    assert ".GLOBAL" not in spice  # a pin here, so never global (#11838)
     assert "0" not in [entry["name"] for entry in slice_report["pins"]]
     # The substrate reference is reachable from a testbench as a pin, so the
     # parasitic ground capacitance it anchors is measurable rather than

@@ -29,6 +29,10 @@ first; where this document and the code disagree with either, this document
   section 4 (#399) — the request/response JSON contract and exit-code table
   this command implements.
 
+Where no standard-cell library exists yet, `pdk.cell_library: "generic"`
+synthesizes to Yosys's own gates instead — see
+["Generic target"](#generic-target-synthesis-without-a-standard-cell-library).
+
 Like `klt lvs`/`klt sim`, `klt synthesize` takes a **request document** — RTL
 sources plus PDK/liberty selection plus optional constraints is richer than a
 flag line carries cleanly — not positional RTL file args.
@@ -1315,6 +1319,101 @@ clock-gate, scan and sign-hold cells the PDK's own flow keeps out of mapping.
 The `sg13cmos5l` file is identical at v.0.4.0, and each of its five names is
 defined in the typ liberty above.
 
+## Generic target: synthesis without a standard-cell library
+
+`"pdk": {"cell_library": "generic"}` (issue #12001) stops Yosys at its own
+gates. No PDK needs to be installed: nothing is resolved and no liberty is
+read.
+
+```json
+{
+  "engine": "yosys",
+  "sources": ["seq.v"],
+  "hdl_toplevel": "seq",
+  "pdk": { "cell_library": "generic" }
+}
+```
+
+The script runs `synth`, then `abc -g simple`, `stat -json` and
+`write_verilog -noattr`. It has no `read_liberty`, `dfflibmap`, `-liberty` or
+`hilomap`. Hierarchy is kept, as for a library target.
+
+### Gate set and netlist form
+
+- Combinational logic is mapped onto `$_AND_`, `$_MUX_`, `$_NOT_`, `$_OR_`
+  and `$_XOR_`. Flip-flops and latches are whatever `synth` inferred
+  (`$_DFF_*`, `$_DFFE_*`, `$_SDFF*`, `$_DLATCH_*`, …). `instance_count`,
+  `instance_counts_by_type` and `modules[].instance_count` count these cells
+  from Yosys `stat`.
+- The netlist is **self-contained Verilog**, not cell instances: a gate is an
+  `assign` and a register is an `always` block. It reads in any Verilog tool
+  with no cell models. The per-cell counts are in the response, not in the
+  netlist text.
+- Primitives `abc` does not map, such as `$_TBUF_` from a tri-state drive,
+  are listed in `target.cells_outside_gate_set`.
+
+The response adds `target`, present only for this target:
+
+```json
+"target": {
+  "cell_library": "generic",
+  "gate_set": ["$_AND_", "$_MUX_", "$_NOT_", "$_OR_", "$_XOR_"],
+  "cells_outside_gate_set": []
+}
+```
+
+In the exit-4 ABC-timeout response `cells_outside_gate_set` is `null`, because
+nothing was mapped.
+
+### Fields with no value without a library
+
+These are `null`, never `0`: `area_um2`, `sequential_area_um2`,
+`modules[].area_um2`, `modules[].sequential_area_um2`, `leakage_power_nw`,
+`leakage_by_type_nw`, `cells_without_area`, `timing`, `sta`,
+`provenance.pdk`, `provenance.deck`, and the `abc_constr` members.
+`sta_unavailable_reason` says why `sta` is `null`. `clock_targets` reports no
+clocks, `cell_exclusions` excludes nothing, and no `unsupported_cell_library`
+warning or place-and-route netlist warning is emitted. Under
+`--order-sensitivity` the `area_um2` band is `null`, and a
+`baseline.response_path` comparison has no `area_um2`.
+
+`structural` is computed as usual. Its `undriven_nets` scan does not read a
+module that contains an `always` block, so a `0` there says nothing about such
+a module. Yosys still reports an undriven RTL wire under `warnings`
+(`undriven_wire`).
+
+A generic netlist is not mapped to any process. It is not an input for
+`klt place-and-route`, and `klt signoff` does not grade a generic report as
+netlist evidence.
+
+### Equivalence, `--check` and `--rerun`
+
+`--verify-equivalence` proves the netlist against the RTL with no liberty on
+either side. A design with registers needs `--equiv-engine yosys-sequential`,
+as for a library target.
+
+`--check` compares a `target` row (the target and its gate set) instead of the
+liberty deck row, and resolves no liberty. A report and a request that
+disagree on the target report `drifted`. `--rerun` is unchanged.
+
+### Options that are rejected
+
+Each of these needs a library. Giving one is an error (exit 1) that names it:
+
+- `pdk.corner`, `--pdk`, `--pdk-root`
+- any `constraints.*` value other than `null` or `[]`
+- `latch_map`, `arithmetic`, `preplacement_repair.enabled: true`
+- `synthesis.abc_genlib: true`, `synthesis.abc_script`
+- `macros[].lib` (declare the macro with `verilog_blackbox` or `lef`)
+- `baseline.netlist_path`
+- `--restructure-timing`
+
+Everything else applies, including `parameters`, `defines`, `sv_frontend`,
+`structural.expected_latches`, `synthesis.abc_fast` (whose
+`reduced_passes` then reads `generic_gates` where a library run reads
+`liberty`), `synthesis.abc_timeout_s`, `synthesis.memory_nordff` and
+`outputs.elaborated_design`.
+
 ## Multicycle timing on the mapped netlist
 
 When `constraints.multicycle_paths` contains entries, synthesis runs standalone
@@ -2288,7 +2387,7 @@ separately if it turns out to matter for evidence-record committing.
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
 | `outputs.dir` | string \| omitted | Names the run directory; see "Artifacts" above. |
 | `outputs.elaborated_design` | boolean \| omitted | Asks the run to also write the design as elaborated, before any mapping (issue #11250): `true` writes `<top>_elaborated.json` next to the netlist and adds `elaborated_design_path`, `elaborated_design_sha256` and `elaborated_design_script_path` to the response. Omitted or `false` adds no file, no field and no extra Yosys invocation. Any other value (`"yes"`, `1`, `null`) is an error naming the field, raised before any engine runs. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
-| `pdk.cell_library` | string | Standard-cell library name. Required. |
+| `pdk.cell_library` | string | Standard-cell library name, or `"generic"` for [no library at all](#generic-target-synthesis-without-a-standard-cell-library). Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — pre-characterized blocks this design instantiates but carries no RTL for. See "Hard macros" below for the shared shape and per-verb behaviour. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 | `constraints.clock_period_ns` | number \| null | The target clock period in nanoseconds, consumed as ABC's own delay target: passed as `abc -D <clock_period_ns × 1000>` picoseconds, and echoed in the response as `timing.delay_target_ps`. Must be a finite positive number when given: a non-numeric or non-positive value, a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts), an integer too large for a float, or a period too large to express in picoseconds is an error naming the field, raised before any engine runs (issue #10249), never silently ignored. The rounded target must then land in **1 to 2147483647 ps**, the inclusive range ABC parses `-D` into as a C `int` (issue #10291): a period whose rounded target is 0 ps (`0.0005` is) or past the maximum (`2147483.648` is) is the same field-naming error, raised before any engine runs -- a large period is never silently wrapped to a different target while the response echoes the requested one. The bound is applied after rounding: `0.001` is the minimum target and `2147483.6474` still rounds down to the maximum. Yosys still has no SDC-reading step — this is the request field translated into the one delay knob the engine does expose. Also the target `--restructure-timing` restructures the `sta` stage's `worst_path` against — required (not `null`) whenever that flag is given. |
@@ -4055,6 +4154,9 @@ Full mode (`--rerun`) also accepts the earlier digest when the same bytes in
 the same relative path sort order reproduce it. The embedded `fresh` report
 carries the current digest. An edited, added or removed source still reports
 drift, as does a change in any other verdict-bearing field.
+
+For a [generic target](#generic-target-synthesis-without-a-standard-cell-library)
+there is no liberty: the deck row is replaced by a `target` row.
 
 A seventh row, for several sources, `provenance.input.ordered_content_hash`
 (issue #10945), compares the request-order pin a multi-source report records
