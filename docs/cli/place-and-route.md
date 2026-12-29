@@ -5964,6 +5964,9 @@ OpenDB keeps some of these names escaped (`reg\[3\]`), and either spelling is
 accepted. When two objects share an unescaped spelling (a real hierarchical
 path and an escaped identifier containing `/`, say), the database's own
 spelling wins; if the name is not one and still matches both, the run fails.
+A net fed by an input or `inout` port is looked up by the name the link gave it
+(`bus[0]`, say), even though the DEF and `verilog_path` call it by the port's
+name; see [input-port net names](#as-built-netlist-verilog_path-issue-996).
 
 **A name that does not exist fails the run**, during `floorplan`, with one
 error naming every unresolved entry. `instances` and `nets` are looked up
@@ -7188,6 +7191,20 @@ disagreement for that pin.
 The `"route"` stage writes an OpenROAD `write_verilog` netlist to
 `<output_dir>/<hdl_toplevel>.v`, immediately after its `write_def`, from the
 same linked design. `verilog_path` names it.
+
+**Input-port net names.** `write_verilog` writes an `assign` for an output
+port whose net has a different name, but not for an input port, so the loads
+on such a net come out undriven. Linking a hierarchical netlist (or one with
+`assign` aliases) can produce exactly that: a submodule that passes input
+`in_i` through to the wire `bus` leaves the merged net named `bus`. The
+`"floorplan"` stage therefore renames the net of each input or `inout` port to
+the port's name, right after `link_design`. DEF, `verilog_path`, SPEF and
+every later report then call that net `in_i[0]` rather than `bus[0]`, and an
+output fed by it is written as `assign z_o[0] = in_i[0];` (issue #11804). The
+request netlist is linked unchanged and instance names are untouched, so
+`request.macros[]` and `instance_groups` references resolve as before. When
+two input ports share one net only one can name it, and the audit below
+refuses the other.
 
 Before returning `verilog_path`, the command checks routed DEF pins whose
 `+ NET` name differs from the pin name. For example, if the DEF connects
