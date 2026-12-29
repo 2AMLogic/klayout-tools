@@ -296,7 +296,9 @@ def check_elaboration(
     """Re-elaborate to resolve includes and library inputs the way Yosys does.
 
     A proof that used the elaborated pair must have a reproducible pin.
-    The proof's artifact directory is untouched by verification.
+    The proof's artifact directory is untouched by verification. A pin that
+    could not be recomputed is ``unverifiable`` with a ``reason``, not drift
+    (#12009): nothing was compared.
     """
     inputs = get_path(committed, ("provenance", "input"))
     pins = inputs if isinstance(inputs, dict) else {}
@@ -315,7 +317,8 @@ def check_elaboration(
     ):
         return []
     recorded = pins.get(ELABORATION_HASH)
-    actual = None
+    actual, inputs = None, None
+    reason = "the report records no positive timeout_s to re-elaborate under"
     timeout_s = committed.get("timeout_s")
     if recorded is not None and is_finite_number(timeout_s) and timeout_s > 0:
         port_map = _validate_port_map(request_doc) or {}
@@ -328,7 +331,7 @@ def check_elaboration(
                 )
                 inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
                 run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
-                check = partial(
+                instance_check = partial(
                     opaque_check,
                     inputs.gold,
                     inputs.gate,
@@ -339,7 +342,7 @@ def check_elaboration(
                     private_root=inputs.snapshot.root,
                     run_yosys=run_yosys,
                 )
-                stop = check()
+                stop = instance_check()
                 if not stop.diagnostics:
                     result, digest = elaborate_pair(
                         *stop.proof_sides(inputs.gold, inputs.gate),
@@ -350,14 +353,28 @@ def check_elaboration(
                         run_yosys,
                         keep_stored=request_doc.get(FSM_ENCODING_FIELD) is None,
                     )
-                    stop = guard_stop(result, check, 0.0) or stop
+                    reason = _failure_reason(result, timeout_s)
+                    stop = guard_stop(result, instance_check, 0.0) or stop
                 if stop.diagnostics:
                     digest = stop.design_hash()
+                    reason = "; ".join(d["message"] for d in stop.diagnostics)
                 inputs.verified_hashes()
                 actual = digest
-        except (EquivError, OSError):
-            pass
-    return [hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)]
+        except (EquivError, OSError) as exc:
+            reason = str(exc)
+    check = hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)
+    if recorded is not None and actual is None:
+        if inputs is not None:
+            reason = inputs.snapshot.restore(reason)
+        check.update(status="unverifiable", reason=reason)
+    return [check]
+
+
+def _failure_reason(result: _YosysRunResult, timeout_s: float) -> str:
+    """Why an elaboration that produced no digest did not."""
+    if result.timed_out:
+        return f"yosys (elaboration) did not complete within {timeout_s}s"
+    return yosys_error_message(result.stdout, result.stderr, result.returncode)
 
 
 def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:

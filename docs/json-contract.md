@@ -943,6 +943,13 @@ on the terminal-cap diagnostic when an extracted card terminal claims at least
 one contact or face. `fallback_reason` and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
+Issue #11991 adds to that terminal-cap diagnostic's `detail`, in `klt extract`
+and in the `klt pex` copy, `adjusted_terminals_reason` (string:
+`conflicting_owners`, `build_limit` or `unsupported_geometry`; present exactly
+when `adjusted_terminals` is `null`) and `adjusted_terminals_limits` (array of
+`max_cells`, `max_nodes`, `max_edges`; present only with `build_limit`). A
+grouped count over the cap is now reported however far over it is, where it was
+often `null` before. Additive; no `schema_version` bump.
 Issue #10682 adds the diagnostic code `spreading_mesh_reduced` to
 `resistance_graph.diagnostics` and to its `klt pex` copy. It appears on a net
 whose `status` is `ok` when the mesh around small contacts was coarsened or not
@@ -1464,6 +1471,17 @@ pattern from `effective` to `not_applied` (issue #11930; see
 `engine_supports_dfflibmap_dont_use` in the synthesize page).
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).
+
+## Library-derived fields without a library (`klt synthesize`)
+
+`klt synthesize` with `pdk.cell_library: "generic"` (issue #12001) maps to
+Yosys's own gates and reads no standard-cell library. Every field that a
+library would supply — areas, leakage, `timing`, `sta`, `cells_without_area`,
+`provenance.pdk` and `provenance.deck` — is `null`, not `0`. The response adds
+a `target` object (`cell_library`, `gate_set`, `cells_outside_gate_set`) that
+is absent for every other request. No `schema_version` bump: library requests
+are unchanged. The field list is in
+[`cli/synthesize.md`](cli/synthesize.md#generic-target-synthesis-without-a-standard-cell-library).
 
 ## Requested-but-unperformed analysis
 
@@ -4045,6 +4063,10 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+  `klt equiv` uses it for one digest, the elaboration one it asks Yosys to
+  recompute: if that fails or times out, the entry carries `status:
+  "unverifiable"` and a `reason` (issue #12009). Its other checks read a
+  missing file as `"drifted"`.
 - **`klt lvs --check` echoes the committed report's own verdict (issue
   #11112).** `klt lvs` is the one verb whose fresh report reuses the check's
   own `status` token for a different question: a committed `mismatch`
@@ -5056,6 +5078,7 @@ attest`'s stream checks.
   | `lvs` | `lvs_async_unsupported` | `--backend batch` with `--submit-only` or `--attach` (issue #11486): a flag combination the submit-and-collect-later forms cannot represent -- the two together; `-o`, `--markers` or `--expect-deck-hash` with `--submit-only` (no report exists yet); `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include`, `--batch-exclude`, `--progress` or `--no-progress` with `--attach` (it launches and uploads nothing). Refused before the request is read; exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |
   | `lvs` | `attach_request_mismatch` | `--backend batch --attach JOB_ID` (issue #11486): the job is not the one this request was submitted from -- another request (`error.message` names the fields that differ), another verb's job (its `job.json` `tool`, no uploaded `tree.tar.gz`, or a `request.json` that is not a `layout.file` request), or a request naming an input the job did not upload. Refused, naming `error.job_id`, before anything is polled; nothing ran locally and nothing was submitted. Exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |
   | `lvs` | `batch_unknown_job`, `batch_job_id_invalid` | `--backend batch --attach JOB_ID`: the configured bucket holds no `job.json` for the id (never submitted, wrong bucket/profile/region, or expired), or the id is malformed. Exit `1`, naming the id; nothing ran locally. |
+  | `sim-replay` | `init_settings_differ` | The two reports drew under different ngspice init settings (issue #11959): the effective lines of `environment.ngspice_init` (its `observed` block on a batch report) differ, setting aside a leading `set num_threads=N` pin that nothing after it could read, or two recorded home init files have different `sha256`. The same seed draws different samples under a different compatibility mode such as `set ngbehavior=hsa`, so equal seeds do not pair the samples. `error.message` names the difference and says whether the draws differ (`ngbehavior`) or are not known to agree. Exit `1`; nothing is compared. Settings a report does not record are not this error: the payload reports them as `init_settings.status: "unknown"`. See [docs/cli/sim-replay.md](cli/sim-replay.md#ngspice-init-settings). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta`, `equiv` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. `equiv` alone waits up to 10 minutes for the owner first (issue #11349). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta`, `equiv` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
   | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |
@@ -5226,8 +5249,18 @@ reports" and `docs/schemas/sim-merge-report.schema.json`.
 reports and grades whether they agree sample by sample. It exits `0`
 (`status: "pass"`), `3` (`"fail"`: a difference above tolerance), `4`
 (`"inconclusive"`: not every selected value could be compared), `1` (could
-not compare, including a different or incomplete seed list; error envelope on
-stderr) or `2` (usage). See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
+not compare, including a different or incomplete seed list or ngspice init
+settings known to differ, `error.code: "init_settings_differ"`; error
+envelope on stderr) or `2` (usage). Its payload carries the additive
+`init_settings` block `{status, a, b}` (issue #11959): whether both reports
+drew under the same ngspice init settings, which decides whether equal seeds
+are equal draws. `status` is `match` (both record lines or no init file, they
+agree, an unread leading `set num_threads=N` pin aside, and nothing they read
+is left out) or `unknown` (a report records nothing usable or only a digest,
+or the lines read a file, the shell or the environment); `a` and `b` say what
+each records (`lines`, `none`, `digest` or
+`unrecorded`). Settings known to differ are the error above. Additive; no
+`schema_version` bump. See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
 
 `klt sim-reassess` (issue #11395) reads a saved `klt sim` report and the
 request that produced it, and re-grades its archived corners offline under
@@ -5270,6 +5303,10 @@ The `partial` block identifies the retained generic netlist and statistics.
 Under cheap `--check` it exits `4` with `status: "unverifiable"` when the
 report records a `netlist_sha256` whose netlist cannot be read and no check
 drifted (issue #10946).
+
+Under cheap `--check`, `klt equiv` exits `4` with `status: "unverifiable"`
+when it cannot recompute a recorded `elaboration_hash` (issue #12009). That
+case used to exit `3` with `status: "drifted"`.
 
 **The exit-code contract is additive, and a consumer must treat it that way.**
 A command may ship a new code above `2` in a later release for an outcome
@@ -5709,7 +5746,8 @@ Each entry also carries `diagnostics` (issue #10135), the extract report's
 per-net `resistance_graph.diagnostics` verbatim with their structured
 `detail`: a `graph_too_large` net names there the cap it hit and, for the
 terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when
-ownership or connectivity cannot be verified), and
+ownership or connectivity cannot be verified; `adjusted_terminals_reason` then
+says which), and
 `terminals_disconnected` surfaces the same way.
 `pair_resistance_ohm` is the symmetric effective-resistance matrix. A
 solved matrix uses `null` for a disconnected pair. A `skipped` or
