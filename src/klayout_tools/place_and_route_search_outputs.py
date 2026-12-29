@@ -12,6 +12,7 @@ import shutil
 from collections.abc import Sequence
 from typing import Any
 
+from ._openroad_io import stage_script_path
 from .place_and_route_base import STAGE_ORDER, PdnCoreFitError, PlaceAndRouteError
 from .place_and_route_macro_files import (
     corner_lib_dir,
@@ -53,8 +54,7 @@ def is_trial_failure(
         return True
     if isinstance(exc.__cause__, OSError):
         return False
-    script = f"pnr_{hdl_toplevel}_{STAGE_ORDER[0]}.tcl"
-    return os.path.isfile(os.path.join(output_dir, script))
+    return os.path.isfile(stage_script_path(output_dir, hdl_toplevel, STAGE_ORDER[0]))
 
 
 def clear_previous_run(

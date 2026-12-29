@@ -333,3 +333,12 @@ def test_text_rendering_names_the_resolved_skips(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "route ok_partial, skipped LEF rules: Via1" in out
     assert "checked by V4.3c, V4.4b" in out
+
+
+def test_a_resolved_route_still_passes_the_routed_def_gate(tmp_path):
+    # Issue #11569's gate runs after the skip verdict; both details are kept.
+    item = _grade(tmp_path, route=_route(stage_reached="merge"), drc=_drc())
+
+    assert (item["status"], item["reason"]) == ("unmet", "def_gds_unverified")
+    assert item["detail"]["routed_def"] == {"problem": "no_from_def_block"}
+    assert set(_resolutions(item).values()) == {"foundry_rules_checked"}

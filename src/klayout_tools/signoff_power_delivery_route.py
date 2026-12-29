@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, cast
 
+from . import signoff_power_delivery_routed_def as _routed_def
 from .place_and_route_lef_warnings import (
     KIND_UNSUPPORTED,
     LEF_RULE_COVERAGE_SCOPE,
@@ -34,6 +35,7 @@ from .place_and_route_lef_warnings import (
 from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_LAYOUT_STREAM_MISMATCH,
+    _REASON_NO_PDN,
     _REASON_UNVERIFIABLE_PROVENANCE,
     _REASON_WRONG_KIND,
 )
@@ -298,61 +300,58 @@ def _strap_layers(envelope: dict[str, Any]) -> list[str]:
 
 
 def _pdn_branch_reason(
-    by_kind: Mapping[str, dict[str, Any]], supply_spec: Mapping[str, Any]
+    by_kind: Mapping[str, dict[str, Any]], supply_spec: dict[str, Any]
 ) -> tuple[str | None, dict[str, Any]]:
     """T1 item 11's **PDN branch** (issue #2025) -- the extra conditions a
-    cited `klt place-and-route` response brings with it. ``(reason, extra)``:
+    cited `klt place-and-route` response brings with it. ``(reason, detail)``:
     ``reason`` is ``None`` when they all hold, else the one that does not;
-    ``extra`` is :func:`route_verdict`'s skipped-rule report.
+    ``detail`` is :func:`route_verdict`'s skipped-rule report plus whatever
+    names the failed condition.
 
-    Three conditions, in the order a reader would debug them: the response
+    Four conditions, in the order a reader would debug them: the response
     itself must pass (a P&R run that errored proves nothing), per
     :func:`route_verdict`, so an ``ok_partial`` route passes only with every
     skipped rule resolved (issue #11758); it must report
     ``power.pdn: true`` (:data:`_REASON_NO_PDN`) with a
     ``power.tapcell_master`` named, or ``power.tapless: true`` for a library
-    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); and every
+    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); every
     ``power.straps[].layer`` it reports must be covered by the ERC spec's own
-    stackup (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
+    stackup, a ``--from-def`` part's by drawn GDS layer too
+    (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
     looked at the layers the supply is routed on says nothing about the grid
-    this response built). Finally the LVS half tightens: with a PDN in play
-    the same report's ``power_connectivity.status`` must be ``"match"``, and
+    this response built); and the LVS half tightens: with a PDN in play the
+    same report's ``power_connectivity.status`` must be ``"match"``, and
     ``"unchecked"`` does **not** satisfy item 11 even though it satisfies
     item 4.
+
+    A ``--from-def`` response (issue #11569) is first tied to the layout the
+    cited ``erc``/``lvs`` parts hashed, and last re-hashed, by
+    :mod:`.signoff_power_delivery_routed_def`.
     """
     from .signoff_power_delivery import (
         _REASON_LVS_SUPPLY_UNPROVEN,
-        _REASON_NO_PDN,
         _REASON_NO_TAPCELL_MASTER,
         _REASON_SUPPLY_SPEC_INCOMPLETE,
     )
 
-    par = by_kind["place-and-route"]
-    reason, extra = route_verdict(par, by_kind["erc"], by_kind.get("drc"))
+    par, erc, lvs = (by_kind[kind] for kind in ("place-and-route", "erc", "lvs"))
+    reason, extra = route_verdict(par, erc, by_kind.get("drc"))
     if reason is not None:
         return reason, extra
+    refusal = _routed_def.routed_def_correspondence_refusal(par, erc, lvs, supply_spec)
+    if refusal is not None:
+        return refusal[0], {**extra, **refusal[1]}
     power = par["envelope"].get("power") or {}
     if power.get("pdn") is not True:
         return _REASON_NO_PDN, extra
     if not power.get("tapcell_master") and power.get("tapless") is not True:
         return _REASON_NO_TAPCELL_MASTER, extra
-    strap_layers = _strap_layers(par["envelope"])
-    if not strap_layers or any(
-        layer not in supply_spec["stackup"] for layer in strap_layers
-    ):
-        return _REASON_SUPPLY_SPEC_INCOMPLETE, extra
-    power_connectivity = by_kind["lvs"]["envelope"].get("power_connectivity") or {}
+    layers, stackup = _strap_layers(par["envelope"]), supply_spec["stackup"]
+    outside = _routed_def.stackup_refusal(par, layers, stackup)
+    if outside is not None:
+        return _REASON_SUPPLY_SPEC_INCOMPLETE, {**extra, **outside}
+    power_connectivity = lvs["envelope"].get("power_connectivity") or {}
     if power_connectivity.get("status") != "match":
         return _REASON_LVS_SUPPLY_UNPROVEN, extra
-    return None, extra
-
-
-def _par_tapless_field(par: dict[str, Any] | None) -> dict[str, Any]:
-    """``{"tapless": True}`` when the cited ``place-and-route`` part states
-    ``power.tapless`` is ``true`` (issue #4199), else ``{}``; split out of
-    :func:`_grade_power_delivery` to keep its own complexity under the repo's
-    ratchet (issue #2094)."""
-    if par is None:
-        return {}
-    tapless = (par["envelope"].get("power") or {}).get("tapless") is True
-    return {"tapless": True} if tapless else {}
+    reason, detail = _routed_def.late_refusal(par, erc, supply_spec)
+    return reason, {**extra, **detail}

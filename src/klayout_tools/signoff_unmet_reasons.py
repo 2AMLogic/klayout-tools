@@ -34,6 +34,8 @@ from typing import Any
 #: (human or agent) parsing the report must be able to tell "nobody ever
 #: checked this" apart from "somebody checked this and it failed" without
 #: cross-referencing anything outside the item itself.
+#: Item 11 (see ``signoff_power_delivery``): no power grid is shown.
+_REASON_NO_PDN = "no_pdn"
 _REASON_NO_EVIDENCE = "no_evidence"
 #: Issue #6953: no ``evidence`` entry, but the manifest's ``disclosed_evidence``
 #: map named a readable local artifact produced outside ``klt`` -- still

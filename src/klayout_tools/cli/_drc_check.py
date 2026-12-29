@@ -33,83 +33,79 @@ EXIT_MATCH = 0
 EXIT_DRIFTED = 3
 
 
+# (argparse destination, boolean switch, error message), in diagnostic order.
+_CHECK_CONFLICTS = (
+    (
+        "keep_deck_artifacts",
+        False,
+        "--keep-deck-artifacts cannot be combined with --check",
+    ),
+    (
+        "omit_deck_output",
+        True,
+        "--omit-deck-output cannot be combined with --check: --check emits "
+        "no run report, and verifies a committed report with or without "
+        "deck_output",
+    ),
+    (
+        "max_violations",
+        False,
+        "--max-violations cannot be combined with --check: --check --rerun "
+        "replays the committed report's own recorded violation cap",
+    ),
+    (
+        "output",
+        False,
+        "-o/--output cannot be combined with --check: --check emits no "
+        "run report to write",
+    ),
+    (
+        "portable_paths",
+        True,
+        "--portable-paths cannot be combined with --check: --check emits "
+        "no run report to rewrite, and verifies a committed report as "
+        "recorded",
+    ),
+    (
+        "waivers",
+        False,
+        "--waivers cannot be combined with --check: --check --rerun "
+        "replays the committed report's own recorded waivers file",
+    ),
+    (
+        "tile",
+        False,
+        "--tile cannot be combined with --check: --check --rerun replays "
+        "the committed report's own recorded tile",
+    ),
+    (
+        "expect_deck_hash",
+        False,
+        "--expect-deck-hash cannot be combined with --check: --check "
+        "verifies the committed report's own recorded deck hash",
+    ),
+    (
+        "rules",
+        False,
+        "--rules cannot be combined with --check: --check --rerun replays "
+        "the committed report's own recorded rule selection",
+    ),
+    (
+        "deck_define",
+        False,
+        "--deck-define cannot be combined with --check: --check --rerun "
+        "replays the committed report's own recorded overrides "
+        "(provenance.deck.defines)",
+    ),
+)
+
+
 def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
     """Reject fresh-run options that conflict with verifying a saved report."""
-    if args.keep_deck_artifacts is not None:
-        return emit_error(
-            "drc", "--keep-deck-artifacts cannot be combined with --check", args.format
-        )
-    if args.omit_deck_output:
-        return emit_error(
-            "drc",
-            "--omit-deck-output cannot be combined with --check: --check emits "
-            "no run report, and verifies a committed report with or without "
-            "deck_output",
-            args.format,
-        )
-    if args.max_violations is not None:
-        return emit_error(
-            "drc",
-            "--max-violations cannot be combined with --check: --check --rerun "
-            "replays the committed report's own recorded violation cap",
-            args.format,
-        )
-    if args.output is not None:
-        # Issue #4393: --check emits a verification result, not a run report.
-        return emit_error(
-            "drc",
-            "-o/--output cannot be combined with --check: --check emits no "
-            "run report to write",
-            args.format,
-        )
-    if args.portable_paths:
-        # Issue #8986: the same reasoning as -o/--output -- there is no run
-        # report whose paths to rewrite. --check verifies a committed report
-        # as recorded, portable or not, without the flag.
-        return emit_error(
-            "drc",
-            "--portable-paths cannot be combined with --check: --check emits "
-            "no run report to rewrite, and verifies a committed report as "
-            "recorded",
-            args.format,
-        )
-    if args.waivers is not None:
-        # Issue #3483: like --rules, the waivers a report was run with are
-        # recorded in its provenance and replayed by `--check --rerun`.
-        return emit_error(
-            "drc",
-            "--waivers cannot be combined with --check: --check --rerun "
-            "replays the committed report's own recorded waivers file",
-            args.format,
-        )
-    if args.tile is not None:
-        # Issue #4226: the abutment context a report was run with is
-        # recorded in its `tile` echo and replayed by `--check --rerun`.
-        return emit_error(
-            "drc",
-            "--tile cannot be combined with --check: --check --rerun replays "
-            "the committed report's own recorded tile",
-            args.format,
-        )
-    if args.expect_deck_hash is not None:
-        # Issue #5806: a fresh-run assertion; --check re-verifies the
-        # committed report's own recorded deck hash instead.
-        return emit_error(
-            "drc",
-            "--expect-deck-hash cannot be combined with --check: --check "
-            "verifies the committed report's own recorded deck hash",
-            args.format,
-        )
-    if args.rules is not None:
-        # Issue #2768: `--check` verifies a committed report as it was run;
-        # `--rerun` replays that report's own recorded `rule_selection`, so a
-        # second, argv-supplied selection would be ambiguous.
-        return emit_error(
-            "drc",
-            "--rules cannot be combined with --check: --check --rerun replays "
-            "the committed report's own recorded rule selection",
-            args.format,
-        )
+    for dest, is_switch, message in _CHECK_CONFLICTS:
+        value = getattr(args, dest, None)
+        if value is not None and (not is_switch or value):
+            return emit_error("drc", message, args.format)
     return None
 
 

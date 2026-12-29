@@ -36,7 +36,7 @@ import json
 import os
 from typing import Any
 
-from . import sim_report_rollup
+from . import sim_artifact_paths, sim_report_rollup
 from ._provenance import sha256_file
 
 MERGE_SCHEMA_VERSION = 1
@@ -384,6 +384,7 @@ def merge_reports(manifest_path: str, report_paths: list[str]) -> dict[str, Any]
 
 
 def _merge(manifest: dict[str, Any], reports: list[dict[str, Any]]) -> dict[str, Any]:
+    sim_artifact_paths.align_shard_outdirs(reports)
     corners = [copy.deepcopy(c) for r in reports for c in r["corners"]]
     specs = _measurement_specs(reports[0])
 

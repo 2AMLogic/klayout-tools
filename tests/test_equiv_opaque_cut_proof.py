@@ -48,7 +48,9 @@ def test_named_cut_turns_an_inconclusive_macro_proof_into_a_verdict(
     assert report["counterexample"] is None
     if cut is None:
         assert "opaque_cut" not in report["gold"]
-        assert [d["code"] for d in report["diagnostics"]] == ["opaque_cell_unprovable"]
+        assert [d["code"] for d in report["diagnostics"]] == [
+            "opaque_cell_unprovable"
+        ] * 2
         return
     assert report["diagnostics"] == []
     assert report["gold"]["opaque_cut"] == _CUT_ECHO
@@ -131,11 +133,110 @@ endmodule
 
     assert report["status"] == "inconclusive"
     assert report["gate"]["opaque_cut"] == _CUT_ECHO
-    [diagnostic] = [
-        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
-    ]
-    assert "'u_rom_gate'" in diagnostic["message"]
-    assert "'rom_256x8'" in diagnostic["message"]
+    gold, gate = report["diagnostics"]
+    for label, diagnostic in (("gold", gold), ("gate", gate)):
+        assert diagnostic["code"] == "opaque_cell_unprovable"
+        assert f"cell '{label}.u_rom' instantiates 'rom_256x8'" in diagnostic["message"]
+
+
+@needs_yosys
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("other", ["different", "missing", "identical"])
+def test_cut_excludes_only_one_copy_of_a_shared_submodule(tmp_path, separator, other):
+    rtl = """\
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 u_m(.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  wire [3:0] unused;
+  sub u_a(.clk(clk), .d(d), .q(y));
+  sub u_b(.clk(clk), .d(d), .q(unused));
+endmodule
+"""
+    gate = rtl
+    if other == "different":
+        gate = rtl.replace("u_b(.clk(clk), .d(d)", "u_b(.clk(clk), .d(~d)")
+    elif other == "missing":
+        gate = rtl.replace("  sub u_b(.clk(clk), .d(d), .q(unused));", "")
+    request = _request(
+        tmp_path, rtl=rtl, gate_rtl=gate, opaque_cut=f"u_a{separator}u_m"
+    )
+    if separator == "/":
+        doc = json.loads(Path(request).read_text())
+        for label in ("gold", "gate"):
+            doc[label]["flatten_separator"] = separator
+        _write_request(Path(request), doc)
+
+    report = equiv.run_equiv(request, resume=True)
+
+    assert report["status"] == "inconclusive"
+    assert report["resume"]["resumed_stage"] == 0
+    artifacts = report["artifacts"]
+    assert artifacts["netlist_path"] is None
+    assert "flatten" in Path(artifacts["script_path"]).read_text()
+    assert Path(artifacts["log_path"]).is_file()
+    messages = [d["message"] for d in report["diagnostics"]]
+    assert f"cell 'gold.u_b{separator}u_m' instantiates 'sram_256x32'" in messages[0]
+    if other == "missing":
+        assert len(messages) == 1
+        assert "gate instantiates no other declared blackbox" in messages[0]
+    else:
+        assert (
+            f"cell 'gate.u_b{separator}u_m' instantiates 'sram_256x32'" in messages[1]
+        )
+
+
+@needs_yosys
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_cut_is_not_hidden_by_an_escaped_sibling_name(tmp_path, separator):
+    sep = separator
+    rtl = f"""\
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 \\b{sep}c (.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  wire [3:0] unused;
+  sub a(.clk(clk), .d(d), .q(y));
+  sub \\a{sep}b (.clk(clk), .d(d), .q(unused));
+endmodule
+"""
+    gate = "\n".join(x for x in rtl.split("\n") if ".q(unused)" not in x)
+    request = _request(tmp_path, rtl=rtl, gate_rtl=gate, opaque_cut=f"a{sep}b{sep}c")
+    doc = json.loads(Path(request).read_text())
+    for label in ("gold", "gate"):
+        doc[label]["flatten_separator"] = sep
+    _write_request(Path(request), doc)
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    [diagnostic] = report["diagnostics"]
+    assert f"cell 'gold.a{sep}b{sep}b{sep}c' instantiates" in diagnostic["message"]
+
+
+@needs_yosys
+def test_cut_cannot_hide_a_zero_attribute_stub_flatten_would_remove(tmp_path):
+    rtl = """\
+module seq(input clk, input [3:0] d, output [3:0] y);
+  sram_256x32 u_sram(.A(d), .clk(clk), .Q(y));
+  spare u_spare(.A(d));
+endmodule
+"""
+    project = tmp_path / "cut dir"
+    project.mkdir()
+    request = _request(
+        project,
+        rtl=rtl,
+        gate_rtl=rtl.replace("  spare u_spare(.A(d));", ""),
+        extra_blackboxes="(* blackbox=0 *) module spare(input [3:0] A); endmodule\n",
+        opaque_cut="u_sram",
+    )
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    [diagnostic] = report["diagnostics"]
+    assert "cell 'gold.u_spare' instantiates 'spare'" in diagnostic["message"]
 
 
 @needs_yosys
@@ -198,7 +299,9 @@ def test_resume_does_not_adopt_a_record_made_with_another_selection(tmp_path):
 
     assert uncut["resume"]["resumed_stage"] == 0
     assert uncut["status"] == "inconclusive"
-    assert "resume_stage_record_discarded" in [d["code"] for d in uncut["diagnostics"]]
+    assert [d["code"] for d in uncut["diagnostics"]] == ["opaque_cell_unprovable"] * 2
+    assert Path(uncut["resume"]["record_path"]).is_file()
+    assert uncut["artifacts"]["netlist_path"] is None
 
 
 @needs_yosys

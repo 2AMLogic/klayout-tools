@@ -13,8 +13,9 @@ count of squares. ``0.0`` ohm edges (a port overlapping its pieces, a card
 tie) dissipate nothing and belong to neither part.
 
 One injection per non-reference terminal is solved on a factorisation that
-keeps terminal taps and cut endpoints on mixed components; pair currents are
-the difference of two injections, exactly as its resistance is
+keeps the terminal taps and reads the cut endpoints of mixed components
+(:class:`klayout_tools.ir_factor.FactoredNetwork`); pair currents are the
+difference of two injections, exactly as its resistance is
 (:func:`klayout_tools.extract_resistance_graph.terminal_resistance_matrix`).
 """
 

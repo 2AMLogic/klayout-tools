@@ -38,6 +38,8 @@ GATE_FILL = (20, 4)
 VIA = (30, 0)
 VIA_FILL = (30, 4)
 NO_FILL = (90, 5)
+MARK = (91, 0)
+WIRE = (30, 0)
 PRB = (235, 4)
 REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "cli" / "fill.md"
 
@@ -59,6 +61,18 @@ def window(x0, y0, x1, y1):
         "top": y1,
         "width": x1 - x0,
         "height": y1 - y0,
+    }
+
+
+def miss(corners, missed, density_after, size, step=None):
+    """A ``misses`` entry: the window's ``corners`` and the ``size`` / ``step``
+    checked (the step defaults to the size), all in micrometres."""
+    return {
+        "window_um": window(*corners),
+        "applied_window_um": size,
+        "applied_step_um": step or size,
+        "missed": missed,
+        "density_after": density_after,
     }
 
 
@@ -236,3 +250,17 @@ def run(src, rules_path, out, **kw):
     kw.setdefault("extent_um", (0, 0, 40, 40))
     kw.setdefault("window_um", 20.0)
     return run_fill_rules(str(src), rules_path, str(out), **kw)
+
+
+def stepped(x0, y0, x1, y1, size, step):
+    """Every ``size`` um window stepped by ``step`` from the lower-left
+    corner of ``x0, y0, x1, y1``, clipped to it."""
+    out = []
+    y = y0
+    while y < y1:
+        x = x0
+        while x < x1:
+            out.append((x, y, min(x + size, x1), min(y + size, y1)))
+            x += step
+        y += step
+    return out

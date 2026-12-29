@@ -13,7 +13,8 @@ rendering the item's final report entry (:func:`_build_power_delivery_item`,
 via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
 :mod:`.signoff_power_delivery_supply_pairing` (issue #9563), the LEF-port
 location test in :mod:`.signoff_power_delivery_port_location` (issue
-#10897), as the substrate and tie-coverage readers live in theirs.
+#10897), as the substrate, tie-coverage and routed-DEF readers live in theirs
+(issues #5346, #6987, #11569).
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -43,6 +44,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+from . import signoff_power_delivery_routed_def as _routed_def
 from ._jsonnum import is_finite_number, is_int
 from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
@@ -50,7 +52,6 @@ from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
 from .signoff_power_delivery_route import (
-    _par_tapless_field,
     _pdn_branch_reason,
     _require_route_for_drc,
     _strap_layers,
@@ -195,7 +196,6 @@ from .signoff_unmet_reasons import (
 #:   :func:`_failed_lvs_verdict` for the full distinction). Fix: the LVS
 #:   defect (item 4 is blocked on it too) -- never the ERC spec, which
 #:   already asked and answered.
-_REASON_NO_PDN = "no_pdn"
 _REASON_NO_TAPCELL_MASTER = "no_tapcell_master"
 _REASON_SUPPLY_SPEC_INCOMPLETE = "supply_spec_incomplete"
 _REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE = "supply_spec_disclosed_unexpressible"
@@ -1626,9 +1626,9 @@ def _grade_power_delivery(
         return "unmet", reason, parts_citation, detail
 
     par = by_kind.get("place-and-route")
-    lef_skips: dict[str, Any] = {}
+    pdn_detail: dict[str, Any] = {}
     if par is not None:
-        reason, lef_skips = _pdn_branch_reason(by_kind, supply_spec)
+        reason, pdn_detail = _pdn_branch_reason(by_kind, supply_spec)
     elif _lvs_reference_carries_supplies(
         lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
     ):
@@ -1636,7 +1636,7 @@ def _grade_power_delivery(
     else:
         reason = _REASON_LVS_SUPPLY_UNPROVEN
     if reason is not None:
-        return "unmet", reason, parts_citation, lef_skips
+        return "unmet", reason, parts_citation, pdn_detail
 
     # Issue #2839: the port-accessibility half, graded only once everything
     # above is proven and only when the requirement is in force for this
@@ -1717,12 +1717,11 @@ def _grade_power_delivery(
         if disclosed_undeclared_tie_classes
         else {}
     )
-    # Issue #4199: present only when the cited P&R response states the
-    # library is tapless, so a `null` tapcell_master reads as by-design.
-    citation["power_delivery"].update(_par_tapless_field(par))
+    # Issues #4199/#11569: `tapless` and, for a `--from-def` part, its DEF/GDS.
+    citation["power_delivery"].update(_routed_def.pdn_part_citation_fields(par))
     # Issue #11758: present only for an `ok_partial` route, naming each skipped
     # rule and how it was resolved, so it never reads as a plain `ok` route.
-    citation["power_delivery"].update(lef_skips)
+    citation["power_delivery"].update(pdn_detail)
     # Issue #2839: present only when the port-accessibility half was graded,
     # so a block that does not opt in renders this citation exactly as before.
     citation["power_delivery"].update(
