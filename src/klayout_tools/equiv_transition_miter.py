@@ -36,10 +36,15 @@ MODULE = "equiv_transition"
 DUPLICATE_MODULE = "equiv_transition_duplicates"
 _CMP_PREFIX = "klt_cmp."
 
-#: One-bit edge-triggered flip-flops ``simplemap`` emits (``$dff``/``$dffe``/
-#: ``$dffsr``/``$dffsre``/``$adff``/``$adffe``/``$aldff``/``$aldffe``/``$sdff``/
-#: ``$sdffe``/``$sdffce``): the only state this proof models.
-FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF)")
+#: A level-sensitive latch as :mod:`klayout_tools.equiv_transition_latch`
+#: leaves it (issue #12095): its stored value, with its data and enable.
+LATCH_TYPE = "$_DLATCH_"
+
+#: The only state this proof models: the one-bit edge-triggered flip-flops
+#: ``simplemap`` emits (``$dff``/``$dffe``/``$dffsr``/``$dffsre``/``$adff``/
+#: ``$adffe``/``$aldff``/``$aldffe``/``$sdff``/``$sdffe``/``$sdffce``), and
+#: latches in the form above -- "flip-flop" below covers both.
+FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF|DLATCH_$)")
 
 _EQX_PARAMETERS = {
     "A_SIGNED": "0" * 32,

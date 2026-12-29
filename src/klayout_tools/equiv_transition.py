@@ -35,9 +35,9 @@ a pair that is equivalent. This stage proves such a pair from the
    taken to be 0 or 1. What is not
    established, and anything else the map cannot handle, is unsupported and the
    existing fallback (stage 2) runs unchanged.
-3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
-   and assert case-equality of every primary output bit and every flip-flop
-   input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
+3. **Prove.** Remove every flip-flop or latch (:mod:`.equiv_transition_latch`),
+   make each pair's Q one shared input and assert case-equality of every output
+   bit and input bit (D, C, R, E) of each. ``sat -set-def-inputs`` then proves
    them equal for *every* state and input. With matching types, equal inputs
    preserve the correspondence at the next clock edge, so by induction the
    designs are equivalent from every corresponding initial state -- the claim
@@ -52,8 +52,8 @@ hint: it rests on its own duplicate proof, which quantifies over the
 members' states independently. A found model (a state and input where some
 compared bit differs) is **not** a mismatch verdict -- it is
 reported as ``not_proven`` and the bounded stage-2 search decides as before.
-Unsupported state (latches, memories, formal cells), a timeout or a Yosys
-error all fall back the same way. The proof is two-valued like the rest of
+Unsupported state (set/reset latches, memories, formal cells), a timeout or a
+Yosys error all fall back the same way. The proof is two-valued like the rest of
 ``klt equiv``, except that ``x`` constants are modelled (``-set-def-inputs``
 implies undef modelling), so two sides that resolve an ``x`` differently do
 not prove.
@@ -74,6 +74,7 @@ from .equiv_elaboration import paired_design_lines
 from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
+from .equiv_transition_latch import input_kind, model_latches
 from .equiv_transition_map import duplicate_groups, plan
 from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
 from .equiv_transition_outcome import (
@@ -250,8 +251,8 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    if reset:
-        return "unsupported", reset, budget.elapsed
+    if refusal := reset or model_latches(document):
+        return "unsupported", refusal, budget.elapsed
     return "planned", document, budget.elapsed
 
 
@@ -418,8 +419,8 @@ def _prove(
         message = (
             f"register-transition correspondence proof succeeded: {len(pairs)} "
             f"register pair(s) {how}; all {compared['output_bits']} primary output "
-            f"bit(s) and {compared['register_input_bits']} flip-flop input bit(s) "
-            "proven equal for every state and input"
+            f"bit(s) and {compared['register_input_bits']} {input_kind(pairs)} input "
+            "bit(s) proven equal for every state and input"
         )
         return _outcome(
             "proven",
