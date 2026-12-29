@@ -3,8 +3,9 @@
 
 ``run_extract`` returns the report with the *real* path of the netlist it wrote
 (``netlist_path``), of each LEF an abstracted cell's pins came from
-(``abstracted_cells[].lef_path``) and of the deck ``--subcircuit`` sliced out
-(``subcircuit.path``): ``klt pex`` and the other in-process callers open that
+(``abstracted_cells[].lef_path``), of the deck ``--subcircuit`` sliced out
+(``subcircuit.path``) and of the ``--resistance-subcircuit`` deck (issue
+#10677): ``klt pex`` and the other in-process callers open that
 file, and ``--check --rerun`` compares against it. An emitted ``--format json``
 report is committed as evidence, where an absolute host path is the leak
 ``{path, scope}`` exists to avoid (``docs/json-contract.md``, "Path fields:
@@ -31,9 +32,9 @@ from . import env_provenance, env_provenance_repo
 
 
 def scope_output_paths(report: Mapping[str, Any], layout: str) -> dict[str, Any]:
-    """``report`` with ``netlist_path``, ``abstracted_cells[].lef_path`` and
-    ``subcircuit.path`` as ``{path, scope}`` envelopes against the checkout
-    containing ``layout``.
+    """``report`` with ``netlist_path``, ``abstracted_cells[].lef_path``,
+    ``subcircuit.path`` and ``resistance_subcircuit.path`` as ``{path, scope}``
+    envelopes against the checkout containing ``layout``.
 
     A path becomes :func:`env_provenance.repo_relative_path`'s answer:
     ``{"path": <repo-relative>, "scope": "repo"}`` inside the checkout,
@@ -63,6 +64,12 @@ def scope_output_paths(report: Mapping[str, Any], layout: str) -> dict[str, Any]
         scoped["subcircuit"] = {
             **subcircuit,
             "path": _scope(subcircuit["path"], repo_root),
+        }
+    network = scoped.get("resistance_subcircuit")
+    if isinstance(network, Mapping) and "path" in network:
+        scoped["resistance_subcircuit"] = {
+            **network,
+            "path": _scope(network["path"], repo_root),
         }
     return scoped
 
