@@ -115,7 +115,7 @@ def _routing_islands(
 
     def register(role: str) -> kdb.Region:
         # A flat copy: the extractor's own region is deep, bound to its layout.
-        shapes = kdb.Region(list(_conductor(l2n, role).each()))
+        shapes = kdb.Region(*_conductor(l2n, role).begin_shapes_rec())
         routing.register(shapes, role)
         return shapes
 
