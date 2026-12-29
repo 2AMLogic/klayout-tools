@@ -15,7 +15,15 @@ from ..sim_batch_refusal import batch_attach_command, sim_launch_error
 
 def print_job_status_text(status: dict) -> None:
     print(f"job: {status['job_id']}  state: {status['state']}")
-    for key in ("detail", "elapsed_seconds", "updated_at", "submit_token"):
+    for key in (
+        "detail",
+        "elapsed_seconds",
+        "updated_at",
+        "submit_token",
+        "never_started",
+        "unstarted_seconds",
+        "diagnostic",
+    ):
         if key in status:
             print(f"{key}: {status[key]}")
     instance = status.get("instance") or {}

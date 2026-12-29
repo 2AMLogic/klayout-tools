@@ -23,14 +23,26 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig
 
 
-def _format_never_started(job_id: str, elapsed_s: float) -> str:
-    """The ``--attach`` diagnostic for a job with no ``status.json`` yet."""
+def _format_never_started(job_id: str, elapsed_s: float, *, waiting: bool) -> str:
+    """The diagnostic for a job with no ``status.json`` yet. ``waiting`` is
+    ``True`` for ``--attach``, which goes on polling, and ``False`` for
+    ``--job-status``, which waits for nothing and so names the withdrawal
+    command instead (#11989). Elapsed time cannot prove the job abandoned."""
+    outcome = (
+        "still waiting, but it may never run"
+        if waiting
+        else f"to withdraw the job, run: klt sim --cancel {job_id}"
+    )
     return (
         f"klt sim: batch job {job_id} was never started: it has a job.json "
         f"but no status.json after {elapsed_s:.0f}s, so no instance has "
-        "booted for it. Its launch was probably refused (for example "
-        "batch_concurrency_cap while earlier jobs sit pending) or never "
-        "issued; still waiting, but it may never run"
+        "booted for it. Elapsed time is the only evidence: its launch may "
+        "have been refused (for example batch_concurrency_cap while earlier "
+        "jobs sit pending), abandoned or never issued, or a client may still "
+        "be waiting for capacity to launch it. To check, look in `klt sim "
+        "--list-jobs --format json` for a hold with this job_id and waiting: "
+        "true (a missing hold is not proof, since holds lapse between "
+        f"retries); {outcome}"
     )
 
 
@@ -78,7 +90,7 @@ def _report_if_unstarted(
         and elapsed >= grace_s
     )
     if due:
-        print_diagnostic(_format_never_started(job_id, elapsed))
+        print_diagnostic(_format_never_started(job_id, elapsed, waiting=True))
     return reported or due
 
 
@@ -161,5 +173,5 @@ def unstarted_fields(
     return {
         "never_started": True,
         "unstarted_seconds": seconds,
-        "diagnostic": _format_never_started(job_id, seconds),
+        "diagnostic": _format_never_started(job_id, seconds, waiting=False),
     }
