@@ -4780,6 +4780,51 @@ row under the check's line (`warning: include_not_opened: <file> (...)`),
 `--attest --check` prints a passing check that carries one where it prints
 no other passing check, and a check served from the ledger reports the
 warnings its launch printed.
+
+**The fleet jobs behind a command: `batch_jobs` (issue #11686).** A declared
+command is often a wrapper whose last step is `klt sim --backend batch`, and
+a wrapper writes the child's `--report-out` and `batch-receipt.json` to a
+scratch directory it removes before it exits. The exit status then said the
+cold start passed but not *where* it ran: for a tool pin bump the reviewer's
+question is whether the fleet runner accepted the client version, and that
+fact -- the job id, the runner's own klt version -- went with the scratch
+directory. Every launch therefore hands its command one new, empty directory
+as `$KLT_BATCH_JOB_LEDGER`; each `klt` the command runs (the attesting `klt`
+through the shim above, or any other build) appends to it every batch job it
+publishes, and the runner identity a collection then reads from that job's
+outputs. The command's check then carries an additive `batch_jobs` list in
+the live `--format json` result, one entry per job:
+
+```json
+"batch_jobs": [
+  {"job_id": "klt-sim-1d2f4c6e9b3a", "unit_count": 12,
+   "runner_klt_version": "0.10.0", "runner_compatibility": "match",
+   "client_klt_version": "0.10.0"}
+]
+```
+
+`unit_count` is the number of units a `klt sim` job was submitted with --
+corners, deck lists and command lists alike -- and `null` for the job of
+another klt batch backend (`klt lvs --backend batch` and the like), which
+reports none. `runner_klt_version` is what the fleet image's own
+`klt --version` printed, never the client's, and `runner_compatibility` is
+`"match"` / `"mismatch"` exactly as `klt sim` reports them
+(docs/cli/sim.md); `client_klt_version` is the build that submitted, so a
+child klt other than the attesting one is visible. The three runner fields
+are `null` until a collection read the job's outputs: a `--submit-only` job,
+or one still running when the command hit its `timeout_s`. Each job belongs
+only to the check whose launch published it: an
+`--attach` or `--resume` collection of a job an earlier run launched records
+nothing, a skipped, carried or ledger-served check carries no `batch_jobs`,
+and no launch reads an earlier one's jobs. A failing or timed-out command
+still names a job it had already published. A child running a klt without
+this support, or one that does not inherit the variable, records nothing and
+the check has no `batch_jobs`. The ledger holds no bucket name, account id or
+path, and nothing in it can change an outcome: an entry that is malformed is
+skipped, and a ledger that cannot be made or read warns on stderr at most.
+A job id differs on every run, so the field is live-only like `duration_s`:
+never in an `--output` file or the `--check` diff, which stays `match`
+however many jobs a command launched, and `--format text` does not print it.
 A failing command that re-verifies a tier-verdict record -- its `argv`
 contains `signoff`, `--manifest` (or `--manifest=...`) and `--check` (or
 `--check=...`), whatever wrapper prefixes it carries -- additionally gets an
@@ -4796,10 +4841,11 @@ result only, it also carries `reused` -- which entry served it (`entry`,
 `head`, `recorded_at`) -- and no `duration_s`, and text output marks it
 `[reused earlier in this job]`. None of these fields is a `schema_version`
 change: `ledger_sourced` is an additive envelope boolean, and `output_tail`,
-`hint`, `duration_s`, `warnings` and `reused` are additive and live-only;
-`output_tail` and `hint` are absent unless the check failed in this run,
-`warnings` is absent unless a command this run launched or served printed
-one, while `duration_s` marks every command this run launched. `cwd`
+`hint`, `duration_s`, `warnings`, `batch_jobs` and `reused` are additive and
+live-only; `output_tail` and `hint` are absent unless the check failed in
+this run, `warnings` is absent unless a command this run launched or served
+printed one, `batch_jobs` unless a command this run launched published a
+batch job, while `duration_s` marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
 be launched or times out fails its check with `exit_status: null` and
 `error: "launch_failed"`/`"timeout"`; a `takes_candidate` command that passed
