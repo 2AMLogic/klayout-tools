@@ -5125,6 +5125,29 @@ is. (The `warnings[]` entry from issue #1385 names the layers that *were*
 scanned when a layout carries no recognisable label text at all; it is the
 first thing to read when `pin_count` is unexpectedly 0.)
 
+**A zero-label run names the text it skipped** (issue #11864). When no name
+is read, and the stream carries text on another datatype of a layer number
+one of the deck's label roles uses, `warnings[]` gains a second entry giving
+each such datatype, the role that reads that layer, and the override that
+reads the text instead:
+
+```
+text on datatype(s) this deck does not read named no net in 'TOP': 8/25 (label role 'metal0', read from 8/2). If it holds net names, read it with `--label-layer metal0=8/25` (each replaces that role's label layer, it does not add one). For a `klt place-and-route` layout, `klt extract --def-net-names` also names routed nets from the DEF net names their metal carries (issue #11864)
+```
+
+The entry is advisory: it changes no net, pin or `status`. It follows
+`--label-scope` (under `top` only the top cell's own text counts), and
+`--check --rerun` leaves it out of the comparison. When a role has several
+unread datatypes, all are listed and the override uses the one with the most
+distinct strings.
+
+**The #1385 entry never contradicts `pin_count`.** Names can reach pins without
+any label text, through `--def-net-names` or a global the deck synthesizes
+such as `vsubs`. When the response reports at least one pin, the zero-label
+entry says the pins take their names from another source, not that "0
+top-level pins will be promoted". `--check --rerun` treats the two wordings as
+equal, so a report committed with the earlier one still reruns as `match`.
+
 `--label-layer <role>=<layer>/<datatype>` re-points one label role at the
 purpose a given stream actually used, for one invocation:
 
@@ -5523,6 +5546,20 @@ required. See ["DEF-derived declared pins"](#def-derived-declared-pins---def-pin
 below for the full mechanism and a worked example against a real macro-scale
 corpus fixture.
 
+**IHP `sg13cmos5l` output needs one of these options** (issue #11864). The
+router's pin and net text follows the PDK's DEF layer map, so it sits on
+datatype 25 (`Metal1` 8/25 … `TopMetal1` 126/25), while the deck reads
+datatype 2 by default. A plain `klt extract --deck sg13cmos5l` of that stream
+therefore promotes no pin from it, and `warnings[]` names the datatypes. Use
+either:
+
+- `--def-net-names`, which names routed nets from the DEF. It names *every*
+  routed net, so add `--def-pins` to keep only the design's own ports.
+- `--label-layer metal0=8/25 …`, listing the roles the warning names. Without
+  `--abstract-cells`, standard-cell pin text on the same datatype is flattened
+  into net names too; add `--label-scope top` to read the top cell's text
+  alone.
+
 What else is implemented, so this failure mode is never silent even without
 `--def-pins`:
 
@@ -5532,7 +5569,10 @@ What else is implemented, so this failure mode is never silent even without
   specifically, at `request.io.layer_h`/`io.layer_v` — the observed
   real-world trigger is an I/O-pin-layer choice that lands on a GDS layer the
   target deck never scans for pin-name text at all (issue #1385's root
-  cause). This is a whole-layout check, independent of any flag.
+  cause). This is a whole-layout check, independent of any flag. Text on an
+  unread datatype is named as well, and the entry's wording follows the
+  response's `pin_count` (issue #11864, see "Overriding a deck's label
+  layers" below).
 - After every promotion/demotion pass above has run (`make_top_level_pins()`,
   `--top-cell-pins`, `--pins`/`declared_pins`, `--def-pins`), if the top
   circuit ends up with **zero** top-level pins for *any* reason, `warnings[]`

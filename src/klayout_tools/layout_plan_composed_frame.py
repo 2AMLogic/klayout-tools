@@ -17,7 +17,29 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from .gen_compose_base import orient_port
+from .gen_compose_base import QUARTER_TURN_ORIENTATIONS, orient_bbox_um, orient_port
+
+
+def placement_bboxes_um(
+    device_groups: list[dict[str, Any]], generated: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, float]]:
+    """``{group id: bbox_um}`` that ``rows[]``/``abutment[]`` are laid out
+    from, before translation.
+
+    A plan with any ``rotate_90``/``rotate_270`` group (issue #11831) is laid
+    out from every group's placed footprint, its ``klt gen`` bbox under its own
+    ``orientation`` as ``compose()`` will place it: a constraint has two sides,
+    so turning only one of them would misplace a flipped neighbour. A plan with
+    no quarter turn keeps each report's own ``bbox_um``, so its placement is
+    unchanged (issue #11844).
+    """
+    orientations = {g["id"]: g.get("orientation", "none") for g in device_groups}
+    if QUARTER_TURN_ORIENTATIONS.isdisjoint(orientations.values()):
+        return {group_id: generated[group_id]["bbox_um"] for group_id in orientations}
+    return {
+        group_id: orient_bbox_um(generated[group_id]["bbox_um"], orientation)
+        for group_id, orientation in orientations.items()
+    }
 
 
 def composed_ports(

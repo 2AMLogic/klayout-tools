@@ -1110,6 +1110,12 @@ inputs are unchanged can flip from `"match"` to `"mismatch"` on upgrade —
 callers gating on `status` should expect that (see `docs/cli/lvs.md`,
 "`reference.unresolved_subckt_call`").
 
+Issue #11759's `klt lvs` category `pin.short` (with `details.ports` and
+`details.labels`) is additive in the same way, with no `schema_version` bump,
+and likewise **forces** `status: "mismatch"`: a layout whose top-cell labels
+connect two separate reference ports can flip from `"match"` (exit 0) to
+`"mismatch"` (exit 3) on upgrade (see `docs/cli/lvs.md`, "`pin.short`").
+
 `klt lvs`'s `body_verification` block gains an `inspected_count` integer
 (issue #5749): how many MOS devices the body check actually examined, across
 every eligible class (generic and `compare_mos_flavour`-flavoured), present
@@ -1626,6 +1632,13 @@ not carry the resolving machine's `$HOME`): `"request"` (klt wrote a
 observe). `lines` is the written file's lines for `request`/`thread_pin`, else
 `null`; `sha256` is `sha256:<hex>` of the effective file's bytes, `null` for
 `none`/`runner`. Additive; no `schema_version` bump.
+
+For a local ngspice corner or deck-list run, `environment.threads_per_worker`
+records the launch pin. A positive `options.threads_per_worker` sets it
+explicitly. Otherwise klt pins to one for concurrent workers or when the
+executing host's one-minute load average exceeds its logical CPU count. A
+lone worker that keeps the ambient setting omits the field. A later init
+line or netlist `.control` command can change the count after launch.
 
 For corner-mode `batch` runs, the worker's own on-host report supplies
 `environment.remote.worker_environment.ngspice_init` (and the same field on
@@ -3687,7 +3700,7 @@ its handle in an ordinary checkout.
 
 | Command | Field(s) | `SCHEMA_VERSION` |
 |---|---|---|
-| `place-and-route` | `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588), `antenna_report_path` (also in the route stage and per-corner entries, null when no report was written, additive in #11119) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
+| `place-and-route` | `odb_path` (additive in #11872, paired with `odb_content_hash`; `--eco` reports also pair `def_path` with `def_content_hash`), `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588), `antenna_report_path` (also in the route stage and per-corner entries, null when no report was written, additive in #11119) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
 | `place-and-route` (nested `spef_sta` block) | `spef_path`, `sdf_path` | (parent's `SCHEMA_VERSION` = 1) |
 | `sim` | a corner report's `corners[].artifacts.*` (log, raw, waveform, deck, values, ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`, top-level `plots[].path` and `measurements[].plot` (absolute by default, a relative `--plot` as given). A report written with `--portable-paths` writes them relative to `outdir`, using the entry's own `outdir` if present after a merge. With a repo-scoped `outdir`, a file outside the checkout has a `null` path (#10968). | 4 |
 | `equiv` | `artifacts.{script_path,netlist_path,log_path}`, `artifacts.stage2_{script_path,log_path}` | 1 |
@@ -4119,12 +4132,14 @@ All eight share one contract:
   paths — the directory is host- and scrub-shape-specific and never
   verdict-bearing. `klt place-and-route --check --rerun` therefore reduces
   every output-path field (`netlist`/`provenance.deck.path`/`layer_map.path`
-  `{path, scope}` envelopes, `def_path`/`unrouted_def_path`/`gds_path`/
-  `verilog_path` at the top level, under `power.placed` and inside every
+  `{path, scope}` envelopes, `odb_path`/`def_path`/`unrouted_def_path`/
+  `gds_path`/`verilog_path` at the top level, under `power.placed` and inside every
   `corner_runs[]` entry, `corner_runs[].output_dir`, `macros[].lef`/`.lib`,
   `spef_sta.spef_path`/`sdf_path`) to its file name on **both** sides
   before diffing. The identity check stays: a different file *name* drifts,
   and so does an artifact going `null` ↔ path (missing or newly appearing).
+  `odb_content_hash` (issue #11872) is dropped from both sides: no output
+  artifact is compared by content.
   Message prose is not reduced, so it must not carry a path in the first
   place: the DEF-derived `power.placed.unavailable_reason` strings (and the
   `warnings[]` that quote them) name the DEF by file name only (issue
@@ -4774,7 +4789,9 @@ on `--from-def` alike, ahead of the envelope when a pass fails; see
 [`klt place-and-route`](cli/place-and-route.md) → "Passes, progress lines
 and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
-and so do the `--resume` recovery hints (`_warn_unlaunched`,
+as does the `klt sim: notice:` line naming a runner-resolved
+`options.osdi_preload` entry, which has to reach the submitter before the
+result (issue #11825), and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
