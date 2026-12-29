@@ -7524,8 +7524,9 @@ with `--resume`. An explicit `--attach` takes precedence over the file's
 `options.resume` setting. `--require-pdk-match` (`options.require_pdk_match`) is
 accepted on `batch` and grades each collected unit against its worker's PDK
 revision — see "Requiring a PDK revision match"; it keeps a one-deck request
-on a host-default `batch` backend, is refused on every other backend, and
-cannot be combined with `--resume`.
+on a host-default `batch` backend and is refused on every other backend. With
+`--resume`, a finished unit is skipped only if the worker stamp kept in its
+record passes the check (see "Resuming a deck run").
 
 ### Preservation and isolation
 
@@ -7765,7 +7766,9 @@ How a row relates to the `unit.json` beside it is stated under
 
 Every unit writes `<outdir>/<id>/unit.json`, whose `result` is that unit's
 result as the runner recorded it, beside the resume `key` and the runner's
-`output_sha256` map. For a unit run by a runner that has the content hashes
+`output_sha256` map. A `batch` collection adds a `worker_pdk` field beside
+them, outside `result`, when the job's worker reported a usable PDK stamp (see
+"Resuming a deck run"). For a unit run by a runner that has the content hashes
 (`0.10.11` and later, [#10397](https://github.com/2AMLogic/klayout-tools/issues/10397)),
 collected as the worker reported it, and neither resumed nor graded, the
 report's `units[]` entry **is** that `result`: the record is written from the
@@ -7911,6 +7914,8 @@ disk), so an interrupted run leaves either no record or a whole one. With
   the file the deck names is hashed, not what that file itself loads. On
   `batch` these files are not part of the key: the report names them instead
   ([below](#resume-deck-worker-files));
+- under `--require-pdk-match`, its record keeps a worker PDK stamp that passes
+  the check today ([below](#resume-deck-pdk-match));
 - it recorded `status: "pass"` with no `missing_outputs`;
 - every declared output still exists with its recorded SHA-256, and
   `stdout.bin`/`stderr.bin` exist and match any stream digests in the record.
@@ -8002,11 +8007,38 @@ shard map that `--attach <shard map>` collects (issue
 [#9978](https://github.com/2AMLogic/klayout-tools/issues/9978); see
 `--max-units-per-job` above).
 
-**Required PDK revision match.** `--resume` is refused together with
-`--require-pdk-match` / `options.require_pdk_match`, before anything is
-submitted or written (issue [#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)):
-a completion record does not say which PDK revision its worker used, so a
-skipped unit could not be graded.
+<a id="resume-deck-pdk-match"></a>
+**Required PDK revision match**
+([#11978](https://github.com/2AMLogic/klayout-tools/issues/11978)). `--resume`
+combines with `--require-pdk-match` / `options.require_pdk_match` on `batch`,
+so a sharded run can retry only its missing units and keep the check. When a
+`batch` job is collected (a blocking run, `--attach`, a `--resume` harvest or
+the recovery of a failed job), the client adds the PDK stamp of that job's
+worker to each unit's record, as `unit.json`'s `worker_pdk` (`variant`,
+`stamp_scheme`, `stamp_sha256`). It does so with or without the check. A later
+run that replaces the record replaces the stamp with it.
+
+Under the check, a unit is skipped only if its stamp passes the rules of
+"[Requiring a PDK revision match](#requiring-a-pdk-revision-match)" against
+what this run expects: the `models.pdk_expect` pin, else the stamp of this
+host's own install. Otherwise it is run again, and a notice on stderr counts
+the finished units that were not reused. That happens when:
+
+- the stamp differs from the expected one, for example after the pin changed;
+- the record has no stamp: it was written by a `local` run or by a `klt` from
+  before this rule, or the worker capture was missing or malformed, or lacked
+  the variant, scheme or digest;
+- the stamp could not describe the models that ran: the job staged models, or
+  one of its decks executed a declared `inputs[]` file (`stamp_scope_image`);
+- the job failed the check when it was collected (`pdk_stamp_mismatch` or
+  `pdk_stamp_not_comparable`). Such a record keeps no stamp even if the
+  expectation later changes to match the worker. To grade that job's results
+  again without paying for it, collect it with `--attach` while it is still on
+  the fleet.
+
+A matching stamp says nothing about each file only the worker can read, so a
+reused unit still lists those under `unverified_files`
+([above](#resume-deck-worker-files)).
 
 #### Decks a batch job is still running ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669))
 
@@ -15044,9 +15076,9 @@ split run gated by the flag refuses an `--attach <map>` that does not repeat
 it (`resume_fingerprint_mismatch`, naming `options.require_pdk_match`).
 Without a pin the expected stamp is resolved from the attaching machine's
 own PDK install; when attaching from another machine, use an explicit pin.
-`--resume` cannot be combined with the gate: a completion record does not
-say which PDK revision its worker used, so the combination is refused before
-anything is submitted.
+`--resume` combines with the gate: a unit is reused only when the worker
+stamp its completion record keeps passes the check, and is run again
+otherwise (see "Resuming a deck run").
 
 *Attaching a gated corner grid by its shard map.* A corner request's shard
 map is keyed by the resume fingerprint, and without a pin the gate keys the

@@ -3,6 +3,7 @@ and the resume key a record carries (``unit_input_key``)."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import uuid
@@ -25,6 +26,10 @@ UNIT_RECORD_FILENAME = "unit.json"
 #: Bumped only when the record's own shape changes incompatibly; a record
 #: carrying any other value is "not complete" (the unit re-runs).
 UNIT_RECORD_VERSION = 1
+
+#: Record field a ``batch`` client adds beside ``result``: the PDK stamp of
+#: the worker that ran the unit (issue #11978). The runner never writes it.
+WORKER_PDK_FIELD = "worker_pdk"
 
 
 def _host_file_digest(path: str | None) -> str | None:
@@ -132,14 +137,8 @@ def write_unit_record(
         "result": result,
     }
     result.update(content_hashes(key["outputs"], record))
-    final = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
-    temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, final)
+        _replace_record(unit_dir, record)
     except (OSError, TypeError, ValueError) as exc:
         diagnostics.append(
             {
@@ -149,10 +148,51 @@ def write_unit_record(
                 "this unit cannot be skipped by --resume",
             }
         )
-        try:
+
+
+def _replace_record(unit_dir: str, record: dict[str, Any]) -> None:
+    """Put ``record`` in place of ``<unit_dir>/unit.json`` whole or not at all."""
+    final = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
+    temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    try:
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, final)
+    finally:
+        with contextlib.suppress(OSError):
             os.remove(temp)
-        except OSError:
-            pass
+
+
+def set_worker_pdk(unit_dir: str, stamp: dict[str, str] | None) -> None:
+    """Make :data:`WORKER_PDK_FIELD` of the record under ``unit_dir`` be
+    ``stamp``, ``None`` removing it. Best effort: a unit with no readable
+    record, or one that cannot be rewritten, gets no stamp and so re-runs under
+    a gated ``--resume``."""
+    try:
+        path = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        if record.get(WORKER_PDK_FIELD) == stamp:
+            return
+        record.pop(WORKER_PDK_FIELD, None)
+        if stamp:
+            record[WORKER_PDK_FIELD] = stamp
+        _replace_record(unit_dir, record)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def worker_pdk(unit_dir: str) -> Any:
+    """The :data:`WORKER_PDK_FIELD` of the record under ``unit_dir``, unchecked;
+    ``None`` when there is none to read."""
+    try:
+        path = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle).get(WORKER_PDK_FIELD)
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _valid_closure(hashes: Any) -> bool:

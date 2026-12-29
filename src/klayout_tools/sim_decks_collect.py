@@ -256,6 +256,7 @@ def recover_failed(
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             sim_batch.collect_outputs(config, job_id, collected)
+            sim_decks_resume.stamp_units(units, collected, worker_request)
             report: dict[str, Any] | None = None
             try:
                 report = read_report(collected)
@@ -474,6 +475,7 @@ def collect(
                 sim_batch.collect_outputs(config, job_id, collected)
             timestamps.client_collected_at = sim_batch._utc_now()
             report = read_report(collected)
+            sim_decks_resume.stamp_units(units, collected, grading)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
                 **sim_batch._read_job_identity(collected, grading, report=report),
