@@ -30,6 +30,7 @@ from typing import Any
 
 from . import sim_cause
 from .sim_errors import SimError
+from .sim_fail_on_diagnostic import INCONCLUSIVE_DIAGNOSTIC_CODE
 from .sim_measurement_grading import _ABSENT_STATUS, _INCONCLUSIVE_STATUS
 from .sim_measurement_results import (
     UNEVALUATED_DIAGNOSTIC_CODE as UNEVALUATED_DIAGNOSTIC_CODE,
@@ -115,18 +116,24 @@ def solely_unevaluated(corner: dict[str, Any]) -> bool:
     itself ``inconclusive`` (a plausibility bound, an ambiguous margin) and
     ``options.fail_on_diagnostic`` named nothing. Such a corner's numbers are
     trustworthy -- a limit went unevaluated, nothing was distrusted -- so the
-    report rollup does not pull its grade down onto the other measurements.
-    False for every corner of a request that does not opt in."""
-    from . import sim  # the runner owns the other marker's code
-
+    other measurements keep their own grades and remain usable in reductions."""
+    if corner.get("status") != _INCONCLUSIVE_STATUS:
+        return False
     diagnostics = corner.get("diagnostics") or []
     if not any(d.get("code") == UNEVALUATED_DIAGNOSTIC_CODE for d in diagnostics):
         return False
-    if any(d.get("code") == sim.INCONCLUSIVE_DIAGNOSTIC_CODE for d in diagnostics):
+    if any(d.get("code") == INCONCLUSIVE_DIAGNOSTIC_CODE for d in diagnostics):
         return False
     return not any(
         m.get("status") == _INCONCLUSIVE_STATUS
         for m in corner.get("measurements") or []
+    )
+
+
+def distrusts_measurements(corner: dict[str, Any]) -> bool:
+    """Whether the corner's inconclusive grade disqualifies sibling values."""
+    return corner.get("status") == _INCONCLUSIVE_STATUS and not solely_unevaluated(
+        corner
     )
 
 
@@ -146,6 +153,6 @@ def rollup_pair_status(
     status = m["status"]
     if status == _ABSENT_STATUS and opted:
         return _INCONCLUSIVE_STATUS
-    if corner.get("status") == _INCONCLUSIVE_STATUS and not solely_unevaluated(corner):
+    if distrusts_measurements(corner):
         return _INCONCLUSIVE_STATUS
     return status

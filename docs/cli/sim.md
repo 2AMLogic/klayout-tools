@@ -4869,10 +4869,10 @@ merged corner order. Merging N per-process reports therefore yields the report
 one request over the same grid would.
 
 Sibling requests may use different model libraries for the same netlist.
-Each shard must agree on the measurement names, units and limits, and on
-the `spec_row` and `case` declarations whenever present. A disagreement
-returns `inconsistent_shards` (exit 10). The merged measurement rollup carries
-those row and case labels and grades limits over every declared corner.
+Each shard must agree on the measurement names, units, limits, and any
+`spec_row`, `case`, or `on_absent` settings carried in the rollup. A disagreement
+returns `inconsistent_shards` (exit 10). The merged rollup keeps these settings
+and grades the union of the corners.
 
 You can cite the merged report for item 5 of a `klt signoff` manifest.
 List the intended rows on the citation. Passing tagged measurements with
@@ -12117,7 +12117,9 @@ measurement. When that measurement is absent, its corner grades
 *why* a corner whose other numbers look fine is not a pass. The rollup
 `status` of that measurement is `inconclusive` whenever it is absent at a
 corner (`absent` at every corner included; only an `error` elsewhere outranks
-it); `worst_case` still skips the absent corners.
+it). The rollup echoes `on_absent: "inconclusive"` so `klt sim-merge` can
+recompute the grade from the saved shards. `worst_case` still skips absent
+corners.
 
 What the opt-in leaves alone:
 
@@ -12125,10 +12127,10 @@ What the opt-in leaves alone:
   and the `info` `measurement_absent` diagnostic -- still data, not a
   simulator failure. A `.meas` card ngspice rejects still grades `error` (and
   its corner `error`); a non-optional measurement with no value still does.
-- **Every other measurement**: a `pass`/`fail` sibling keeps its status and
-  rolls up as before -- the opt-in distrusts no number, a limit merely went
-  unevaluated, unlike `fail_on_diagnostic` -- and another `optional`
-  measurement without `on_absent` stays plain `absent` data.
+- A `pass`/`fail` sibling keeps its grade and contributes to Monte Carlo
+  statistics and cross-corner reductions. Other optional measurements
+  follow their own absence policies. A separate disqualification such as
+  `fail_on_diagnostic` still applies to the whole corner.
 - **Coverage**: the bound is still skipped with `unavailable_measurement`.
 - **Every request that declares neither field**: byte-identical.
 
@@ -12190,13 +12192,12 @@ grade the corner `error`; the batch backend's runner/client version check
 (`request.batch.runner_version_check`, see "Runner/client `klt` version skew")
 catches a known skew before launch, but `klt` does not separately detect whether
 a given older runner understands `optional`. A `remote` host's `klt` version is
-not checked. `on_absent` travels the same way, with the opposite skew: a runner
-that predates it ignores the field and grades the corner as plain `optional`
-would (`pass`). The report still shows that: a runner that honoured the opt-in
-writes the `measurement_unevaluated` marker on every corner where it fired,
-so `diagnostic_counts.by_code` lacking it while the measurement is `absent`
-somewhere means the runner ignored the field (the client's own rollup still
-grades that measurement `inconclusive`).
+not checked. The client verifies `on_absent: "inconclusive"` at collection.
+For each returned non-error corner with an opted-in absent measurement, the
+client requires the `inconclusive` grade and a `measurement_unevaluated`
+marker. If either is missing, collection fails with
+`on_absent_unsupported_worker` (exit 1). Update the worker's `klt` or use a
+local backend.
 
 ## Threshold-crossing time series (`measurements[].crossings`)
 
@@ -19316,7 +19317,7 @@ fields, which stay exactly as documented above. Always present.
 | `sim__corner__passed_count`     | `passed`       | Number of corners that passed; `aggregator: "sum"`, `higher_is_better: true` in the registry.                  |
 | `sim__corner__failed_count`     | `failed`       | Number of corners that failed; `aggregator: "sum"`, `higher_is_better: false`, `critical: true` in the registry. |
 | `sim__corner__errored_count`    | `errored`      | Number of corners that errored; `aggregator: "sum"`, `higher_is_better: false`, `critical: true` in the registry. |
-| `sim__corner__inconclusive_count` | `inconclusive` | Issue #2492. Number of corners graded inconclusive by `options.fail_on_diagnostic` (or by an absent `on_absent: "inconclusive"` measurement, issue #11903); `aggregator: "sum"`, `higher_is_better: false`, `critical: true` in the registry — for the same reason `errored` is critical: no trustworthy result exists for those corners. Always `0` for a request that does not opt in, so an existing `klt signoff` bundle is unaffected. |
+| `sim__corner__inconclusive_count` | `inconclusive` | Number of corners graded inconclusive by `options.fail_on_diagnostic` (issue #2492), a measurement plausibility check, an ambiguous margin, or an absent `on_absent: "inconclusive"` measurement (issue #11903). The registry sets `aggregator: "sum"`, `higher_is_better: false`, and `critical: true`. |
 
 **`measurements[].name` stays permanently out of scope for this registry.**
 Each measurement's `name` (e.g. `"vout"`, `"gain_db"`) is defined by the

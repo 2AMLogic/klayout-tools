@@ -390,22 +390,18 @@ def rollup_measurements(
     both of which outrank it); without a declared ``k_sigma`` nothing about
     the existing rollup changes.
 
-    A corner graded ``inconclusive`` contributes ``inconclusive`` to the aggregate
-    regardless of what its own measurement-vs-``limits`` comparison said -- so one
-    distrusted corner masks a concurrent clean ``fail`` at *this* aggregate, exactly as
-    one errored corner already does. That is deliberate (the aggregate reports the
-    strongest claim about trustworthiness, not the union of every corner's verdict);
-    ``corners[]`` and the top-level ``failed``/``inconclusive`` counts retain the
-    per-corner detail. ``worst_case`` still scans every corner, distrusted ones
-    included: it is a pointer to the corner worth looking at, and hiding the worst
-    margin would make an inconclusive rollup harder to debug, not easier.
+    A distrusted corner contributes ``inconclusive`` to each measurement's
+    aggregate. The per-corner verdicts remain in ``corners[]`` and the top-level
+    counts. ``worst_case`` includes distrusted values so the worst margin remains
+    visible in the report.
     """
     rollup: list[dict[str, Any]] = []
     for spec in measurements_spec:
         name = spec["name"]
         entries = sim_corner_extremes.corner_entries(name, corners)
 
-        agg_status = _aggregate_measurement_status(entries, sim_on_absent.opted(spec))
+        opted = sim_on_absent.opted(spec)
+        agg_status = _aggregate_measurement_status(entries, opted)
 
         worst_case = None
         worst_margin = None
@@ -428,6 +424,7 @@ def rollup_measurements(
             "limits": spec.get("limits"),
             "status": agg_status,
             "worst_case": worst_case,
+            **({"on_absent": spec["on_absent"]} if opted else {}),
             **sim_corner_extremes.corner_extremes(entries),  # issue #5221
             # Additive/optional (issue #2482): `step`/`derived_from` for an
             # `analysis_steps[]` measurement; nothing for any other one.

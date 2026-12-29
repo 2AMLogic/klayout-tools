@@ -15,6 +15,8 @@
   field reports byte-identically. The field is validated with `optional`
   (`"absent"`/`"inconclusive"`, and it requires `optional: true`; otherwise
   exit 1) and is scalar-analysis only. `klt sim-reassess` recomputes the
-  marker from the request and agrees with a live run. Docs:
-  `docs/cli/sim.md`'s "Optional measurements" and
-  `docs/json-contract.md`.
+  marker from the request and agrees with a live run. Saved rollups carry
+  the policy through shard merges. Valid sibling values still feed Monte
+  Carlo statistics and cross-corner reductions. Remote and batch collection
+  refuse worker results that ignored an opted-in absence. See
+  `docs/cli/sim.md`'s "Optional measurements" and `docs/json-contract.md`.

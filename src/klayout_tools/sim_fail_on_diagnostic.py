@@ -24,6 +24,9 @@ from __future__ import annotations
 
 from .sim_errors import SimError
 
+#: Corner marker naming the fail_on_diagnostic codes that disqualified the solve.
+INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
+
 
 def require_selectable_code(code: str) -> None:
     """Raise :class:`SimError` unless ``code`` can ever match ``fail_on_diagnostic``.

@@ -298,6 +298,7 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     _require_params_echo,
     _require_supply_echo,
     check_ngspice_options_echo,
+    require_on_absent_grade,
 )
 from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
 from .sim_engine_version import (
@@ -319,6 +320,9 @@ from .sim_environment_report import (
 )
 from .sim_expr_hint import unsupported_function_hint
 from .sim_expr_log import expr_control_lines
+from .sim_fail_on_diagnostic import (
+    INCONCLUSIVE_DIAGNOSTIC_CODE as INCONCLUSIVE_DIAGNOSTIC_CODE,
+)
 from .sim_memory_cap import MAX_WORKERS_ENV as MAX_WORKERS_ENV
 
 #: Moved to ``sim_mismatch_activity`` (issue #8020) so this module stays
@@ -675,11 +679,6 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     }
 )
 
-#: The marker diagnostic :func:`_grade_corner` attaches to a corner it graded
-#: ``inconclusive``, naming the ``options.fail_on_diagnostic`` code(s) that
-#: disqualified it (issue #2492) -- so the report says *why* a corner that
-#: produced perfectly good-looking numbers is not being reported as a pass.
-INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 INCONCLUSIVE_DIAGNOSTIC_PREFIX = (
     "graded inconclusive: options.fail_on_diagnostic lists "
 )
@@ -3188,6 +3187,7 @@ def _run_sim_corners(
     corners = sim_batch_resume.reassemble_corners(
         bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
+    require_on_absent_grade(per_corner_specs, corners, backend)
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
         backend_engine_version
