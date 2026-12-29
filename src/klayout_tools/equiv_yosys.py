@@ -33,6 +33,7 @@ from ._verilog_params import (
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
+from .equiv_liberty_ff import liberty_logic_reads
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -217,7 +218,7 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
         # liberty read; such a cell surfaces instead as a missing-submodule
         # `hierarchy` error if the netlist actually instantiates it.
         liberty = _engine_liberty_path(side["liberty"])
-        lines.append(f"read_liberty -ignore_miss_func {liberty}")
+        lines += liberty_logic_reads(side["liberty"], liberty)
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
@@ -227,8 +228,9 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
     if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
-        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
+        path = side["liberty_fallback"]
+        fallback = _engine_liberty_path(path)
+        lines += liberty_logic_reads(path, fallback, ignore_redef=True)
     lines += [
         line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
     ]
