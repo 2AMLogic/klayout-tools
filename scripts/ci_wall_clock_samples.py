@@ -107,3 +107,15 @@ def clean_jobs(run, exclude: frozenset[str]) -> tuple[dict[str, int], bool]:
         if name not in exclude and name not in lower_bound
     }
     return measured, not lower_bound
+
+
+def drop_fixed_basis(baselines: dict, budget: dict) -> dict:
+    """`baselines` minus the budget's `fixed_basis_jobs` (#11924).
+
+    Those jobs are always judged against their committed ceiling. The native
+    jobs are skipped in most merge groups, so how many samples one has, and
+    with it which limit applied, moved with the window. Call this after the
+    pool-contention estimate, in which these jobs still vote.
+    """
+    fixed = frozenset(budget.get("fixed_basis_jobs", []))
+    return {name: base for name, base in baselines.items() if name not in fixed}

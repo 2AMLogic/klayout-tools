@@ -127,7 +127,7 @@ from ci_wall_clock_attempt import (
 )
 from ci_wall_clock_attempt import as_json as attempt_as_json
 from ci_wall_clock_guidance import breach_guidance
-from ci_wall_clock_samples import clean_jobs
+from ci_wall_clock_samples import clean_jobs, drop_fixed_basis
 from ci_wall_clock_steps import (
     UNMEASURABLE_CONCLUSIONS,
     measure_cache_miss,
@@ -588,7 +588,7 @@ def build_model(
     factor, peers = pool_contention_factor(runs, baselines, cfg)
     return Model(
         cfg=cfg,
-        baselines=baselines,
+        baselines=drop_fixed_basis(baselines, budget),
         total_baseline=total_baseline,
         pool_factor=factor,
         peer_runs=peers,
