@@ -36,15 +36,15 @@ def _count_sdf_timingchecks(sdf_paths: Sequence[str]) -> int | None:
     supported.`` per *section*, whatever the section holds: on 13.0 a
     section carrying a ``SETUP``, a ``HOLD`` and a ``WIDTH`` warns once, and
     three single-check sections warn three times. That makes this count the
-    one the transcript scan observes whenever the transcript is intact. On
-    the cocotb path it often is not: ``vvp``'s C-level ``printf`` and the
-    embedded Python's logging share one captured stdout, a flush from
-    either can split a warning line, and the scan discards that line from
-    both buckets (issues #1136, #2996) -- right for the gate, one short for
-    the reported class. Every warning echoes the SDF's absolute path, so
-    which line a run loses follows the length of the run directory (issue
-    #10257). The SDF text has neither problem: each section in it is one the
-    simulator does not implement, wherever the run directory sits.
+    one the transcript scan observes whenever the transcript is intact, and
+    it is taken from the SDF so as not to depend on that. Before an Icarus
+    transcript was written unbuffered (issue #11810), a flush could split a
+    warning line, which the scan discards from both buckets (issues #1136,
+    #2996) -- right for the gate, one short for the reported class. Every
+    warning echoes the SDF's absolute path, so which line a run lost followed
+    the length of the run directory (issue #10257). Each section in the SDF
+    text is one the simulator does not implement, wherever that directory
+    sits.
 
     SDF places the group only directly under a ``CELL``; elsewhere it is a
     syntax error Icarus reports before annotating anything, so this counts
@@ -74,10 +74,9 @@ def _reconcile_sdf_dropped(
     files ``$sdf_annotate`` read as ``annotate_paths`` (issue #5769). Each
     ``TIMINGCHECK`` section in them is one the simulator drops, and Icarus
     warns exactly once per section, so :func:`_count_sdf_timingchecks` over
-    those files is what an intact transcript shows. A cocotb transcript
-    often is not intact (:func:`_count_sdf_timingchecks`), and before this
-    the gate reported the scan's count alone: a run of 300 sections read
-    299 or 300 by the length of its directory.
+    those files is what an intact transcript shows. Before this the gate
+    reported the scan's count alone, and a split warning line made a run of
+    300 sections read 299 or 300 by the length of its directory.
 
     The class is therefore the SDF's count wherever the SDF carries a
     section, never below what the scan itself counted, and the scan's own
