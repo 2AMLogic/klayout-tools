@@ -514,8 +514,8 @@ def _payload(
         "xschem": {**report["xschem"], "symbol_path": list(symbol_path)},
         **instances_payload(data),
     }
-    for key in ("pdk", "block"):
-        if isinstance(report.get(key), dict):
+    for key, kind in (("pdk", dict), ("block", dict), ("warnings", list)):
+        if isinstance(report.get(key), kind):
             payload[key] = report[key]
     payload["environment"] = {"remote": remote}
 
