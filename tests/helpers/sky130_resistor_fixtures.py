@@ -1,4 +1,5 @@
-"""Scratch layouts for the sky130 precision-poly-resistor rules (#11358).
+"""Scratch layouts for the sky130 precision-poly-resistor rules (#11358) and
+the npc enclosure of a poly licon (#11397).
 
 Shared by ``tests/test_drc_sky130_resistor_operand.py`` (the ``rpm`` rules
 and deck registration) and ``tests/test_drc_sky130_licon_rules.py`` (the
@@ -12,20 +13,21 @@ import klayout.db as kdb
 from klayout_tools.drc import run_drc
 
 RPM, URPM, POLY, POLY_RS, PSDM = (86, 20), (79, 20), (66, 20), (66, 13), (94, 20)
-NPC, LICON = (95, 20), (66, 44)
+NPC, LICON, DIFF = (95, 20), (66, 44), (65, 20)
 
 PSDM_RULE, NPC_RULE, STRADDLE_RULE = (
     "poly_rs.enclosed.psdm.1",  # rpm.4
     "poly_rs.enclosed.npc.1",  # rpm.5
     "rpm.straddle.poly.1",  # rpm.8
 )
-SHORT_EDGE_RULE, SLOT_RULE, OTHER_LICON_RULE = (
+SHORT_EDGE_RULE, SLOT_RULE, OTHER_LICON_RULE, POLY_LICON_RULE = (
     "licon.slot_edge.space.1",  # licon.2b
     "licon.slot.separation.1",  # licon.2c
     "licon.slot.separation.licon.1",  # licon.2d
+    "licon.enclosed.npc.1",  # licon.15
 )
 SLOT_RULES = (SHORT_EDGE_RULE, SLOT_RULE, OTHER_LICON_RULE)
-NEW_RULES = (PSDM_RULE, NPC_RULE, STRADDLE_RULE, *SLOT_RULES)
+NEW_RULES = (PSDM_RULE, NPC_RULE, STRADDLE_RULE, *SLOT_RULES, POLY_LICON_RULE)
 LYDRC = "sky130/klayout/sky130.lydrc"
 OPEN_PDKS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
 #: No applicable operand geometry in the selected cells.
@@ -93,7 +95,7 @@ def resistor(cuts, poly_rs=None, marker=RPM):
     ]
 
 
-#: The deck ids of the six transcribed rules -> source id, threshold, cover.
+#: The deck ids of the seven transcribed rules -> source id, threshold, cover.
 CASES = {
     PSDM_RULE: ("rpm.4", 110, PSDM),
     NPC_RULE: ("rpm.5", 95, NPC),
@@ -101,4 +103,5 @@ CASES = {
     SHORT_EDGE_RULE: ("licon.2b", 350, None),
     SLOT_RULE: ("licon.2c", 510, None),
     OTHER_LICON_RULE: ("licon.2d", 510, LICON),
+    POLY_LICON_RULE: ("licon.15", 100, NPC),
 }

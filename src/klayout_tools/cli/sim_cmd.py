@@ -19,21 +19,20 @@ Exit codes (see ``docs/cli/sim.md`` for the full table):
         ``options.node_voltage_bounds``/``measurements[].plausible_range``,
         issue #2493; either way a number exists but is not a real pass or
         fail), or zero measurements/bounds were actually checked
-        (``status: "not_checked"``) -- the sweep is
-        incomplete/untrustworthy
+        (``status: "not_checked"``) -- the sweep is incomplete/untrustworthy
 (2 is reserved for argparse usage errors, as with every other ``klt`` subcommand.)
 
 Exit codes 3/4 extend drc's precedent (0/1/2/3) rather than reusing 2 -- see
 docs/cli/sim.md's "Exit codes" section for the spike's flagged open question.
 
 ``--op-lint`` (issue #1718) runs the per-device operating-point sanity lint
-(:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request
-document* instead of the corner sweep, and emits that verb's own envelope.
-Its independent envelope uses the sweep's exit codes.
+(:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request document*
+instead of the corner sweep, in that verb's own envelope with these exit codes.
 """
 
 import argparse
 import os
+from contextlib import ExitStack
 from functools import partial
 
 from .. import sim_commands, sim_decks
@@ -41,9 +40,9 @@ from ..env_provenance import render_path_field
 from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
-from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
+from . import _sim_portable
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_check_models_cmd import reject_stray_pdk
 from .sim_check_models_cmd import run as _run_check_models
@@ -52,7 +51,7 @@ from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
-from .sim_job_text import launch_recovery, print_sharded_submit_text
+from .sim_job_text import print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
     print_engine,
@@ -63,6 +62,7 @@ from .sim_measurement_text import (
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
+from .sim_report_out import _track_error_report, emit_sweep_error
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -73,11 +73,9 @@ EXIT_CORNER_ERRORED = 4
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
     """Usage failures of the single-request form of ``klt sim`` (``None`` =
     the arguments are fine)."""
-    # A bare ``klt sim`` is a usage error (exit 2), worded as argparse words
-    # a missing positional. The job-by-id modes (``--job-status`` #5810,
-    # ``--cancel`` #4351) need no request; ``--op-lint`` does (it reads it).
-    # Presence, not truthiness: an empty id (``--job-status ""``) must still
-    # reach the job-id validator and fail as ``batch_job_id_invalid`` (#7651).
+    # A bare ``klt sim`` is a usage error (exit 2). The job-by-id modes need
+    # no request (``--op-lint`` reads it). Presence, not truthiness: an empty id
+    # (``--job-status ""``) must still reach the job-id validator (#7651).
     in_job_id_mode = (
         vars(args).get("job_status") is not None or vars(args).get("cancel") is not None
     )
@@ -143,11 +141,13 @@ def run(args: argparse.Namespace) -> int:
         return _run_job_cancel(args)
     if getattr(args, "job_status", None) is not None:
         return _run_job_status(args)
-    return _run_sweep(args)
+    # Hold the run's locks until its report is written (#11288).
+    with ExitStack() as ownership, _track_error_report(args):
+        return _run_sweep(args, ownership)
 
 
 @keeping_request_strings()
-def _run_sweep(args: argparse.Namespace) -> int:
+def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:
         report = run_sim(
             args.request,
@@ -173,17 +173,16 @@ def _run_sweep(args: argparse.Namespace) -> int:
             command_approvals=getattr(args, "command_approvals", None),
             pdk_root=getattr(args, "pdk_root", None),
             collect_partial=getattr(args, "collect_partial", False),
+            adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
             timeout_s=getattr(args, "timeout_s", None),
             report_out=getattr(args, "report_out", None),
+            _ownership=ownership,
         )
     except (SimError, OutputLockError) as exc:
-        return emit_sim_error(
-            exc, args.format, requests=(args.request,), **launch_recovery(exc, args)
-        )
+        return emit_sweep_error(exc, args)
 
-    report = portable_batch_report(
-        report, enabled=getattr(args, "portable_paths", False), backend=args.backend
-    )
+    printer = _sim_portable.text_printer(_print_text, args, report)
+    report = _sim_portable.apply(report, args)
     if (
         write_failure := _write_report_out(report, args, implicit_outdir=True)
     ) is not None:
@@ -197,13 +196,11 @@ def _run_sweep(args: argparse.Namespace) -> int:
         return EXIT_PASS
 
     if report.get("dry_run"):
-        # Issue #3064: a dry run reaching here passed every pre-dispatch
-        # check (a failure raised SimError above -> exit 1).
+        # Issue #3064: a dry run reaching here passed every pre-dispatch check.
         emit_success(report, args.format, _print_dry_run_text)
         return EXIT_PASS
 
     deck_mode = report.get("mode") in ("decks", "commands")
-    printer = _print_text
     if deck_mode:
         renderer = (
             _print_deck_text if report["mode"] == "decks" else _print_commands_text
@@ -311,6 +308,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             dry_run=getattr(args, "dry_run", False),
             collect_partial=bool(getattr(args, "collect_partial", False)),
+            adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
         )
     except SimError as exc:
         return emit_sim_error(exc, args.format, requests=args.batch_set)

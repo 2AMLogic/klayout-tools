@@ -6,8 +6,10 @@ cannot collide and inventory drift is named."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +20,7 @@ from klayout_tools import signoff_publish
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report, check_tier_report
+from klayout_tools.signoff_attest_carry import write_result
 from test_signoff import _attest_repo, _inventory, _manifest, _write_inventory
 from test_signoff_attest_record_format import (
     _attest,
@@ -137,6 +140,31 @@ def test_overlapping_publishers_leave_one_publishers_pair(tmp_path, monkeypatch)
     assert not overtook
     assert b_done.is_set()
     assert (records.read_bytes(), envelope.read_bytes()) == (b"B", b"B")
+
+
+def test_classic_writer_checks_again_after_waiting_for_the_publisher_lock(
+    tmp_path, monkeypatch
+):
+    fcntl = pytest.importorskip("fcntl")
+    envelope, records = tmp_path / "envelope", tmp_path / "records"
+    envelope.write_bytes(b'{"kind":"generic"}')
+    pair = [(str(records), b"pins"), (str(envelope), b'{"kind":"generic-records"}')]
+    flock = fcntl.flock
+
+    def records_publisher_goes_first(fd, operation):
+        # The classic writer has reached the directory lock. Give the
+        # competing publisher the lock first, as the OS is free to do.
+        monkeypatch.setattr(fcntl, "flock", flock)
+        assert os.path.samestat(os.fstat(fd), envelope.parent.stat())
+        assert operation == fcntl.LOCK_EX
+        assert signoff_publish.publish_together(pair) is None
+        return flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", records_publisher_goes_first)
+    message = write_result({"t1_item": 9}, str(envelope), None)
+
+    assert message and "record format" in message
+    assert [Path(path).read_bytes() for path, _ in pair] == [data for _, data in pair]
 
 
 def test_publishers_naming_one_directory_twice_do_not_deadlock(tmp_path):

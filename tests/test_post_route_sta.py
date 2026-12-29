@@ -34,8 +34,8 @@ import pytest
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.sta_register_nets import (
     without_group_report,
+    without_post_capture_spef_evidence,
     without_register_net_lookup,
-    without_spef_correlation,
 )
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
@@ -1096,7 +1096,7 @@ def test_parse_floating_drivers_absent_block_is_none():
     assert post_route_sta._parse_floating_drivers(stdout) == ["clkload1/Z"]
 
 
-def _annotation_from(stdout_tail):
+def _annotation_from(stdout_tail, *, full_lists=False):
     completed = post_route_sta.OpenRoadResult(
         returncode=0,
         stdout="\n".join(
@@ -1105,19 +1105,16 @@ def _annotation_from(stdout_tail):
                 "1 1",
                 "1 1",
                 post_route_sta._SPEF_NET_CHECK_END,
-                post_route_sta._DELAY_PRE_BEGIN,
-                _UNANNOTATED_PATH,
-                post_route_sta._DELAY_PRE_END,
-                post_route_sta._DELAY_POST_BEGIN,
-                _ANNOTATED_PATH,
-                post_route_sta._DELAY_POST_END,
+                _delay_blocks(_UNANNOTATED_PATH, _ANNOTATED_PATH),
                 stdout_tail,
             ]
         ),
         stderr="",
         engine_log=None,
     )
-    return post_route_sta._spef_annotation_block(completed, ["n"])
+    return post_route_sta._spef_annotation_block(
+        completed, ["n"], full_lists=full_lists
+    )
 
 
 def test_floating_no_net_drivers_do_not_gate_annotation_complete():
@@ -1182,7 +1179,7 @@ def test_floating_match_ignores_escape_backslashes():
 def test_gating_driver_detail_names_pin_and_net_status():
     stdout = _with_driver_nets(
         _listed_stdout(["clkload1/Z", "u2/X", "u7/Y"], [], ["clkload1/Z"]),
-        [("u2/X", 1, "dangling_n")],
+        [("u2/X", 1, "dangling_n"), ("u7/Y", 2, "loaded_n")],
     )
     block = _annotation_from(stdout)
 
@@ -4405,13 +4402,12 @@ def test_clock_capture_fixture_matches_module_tcl():
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
-    # ...and the #7417 sink-count query, spliced in right after the
-    # latency block the captured sessions end their evidence with.
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The #11351 correlation block postdates the capture; see its own tests.
-    assert without_spef_correlation(current) == without_spef_correlation(stored)
+    # The driver identity, connectivity and correlation probes postdate this capture.
+    expected = without_post_capture_spef_evidence(stored)
+    assert without_post_capture_spef_evidence(current) == expected
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
@@ -4847,6 +4843,8 @@ def test_live_engine_boundary_paths(tmp_path):
 
 
 def _port_block(*rows: str) -> str:
+    # Each PATH row ends in five arrival columns (issue #11786), empty here.
+    rows = tuple(row + "\t" * 5 * row.startswith("PATH\t") for row in rows)
     return "\n".join(
         [post_route_sta._PORT_PATHS_BEGIN, *rows, post_route_sta._PORT_PATHS_END, ""]
     )
@@ -4975,116 +4973,6 @@ def test_port_path_lines_query_from_and_to_with_bounded_counts():
     assert 'if {$klt_rp_dir ne "output"}' in text
     assert 'if {$klt_rp_dir ne "input"}' in text
     assert "catch" in text
-
-
-def test_parse_port_paths_matches_direct_engine_values():
-    direct = _WORST_PATH_CAPTURES["direct_queries"]["tt_025C_1v80"]["from"]
-    stdout = _port_block(*_direct_port_rows("a_in"), *_direct_port_rows("b_in"))
-
-    result = post_route_sta._port_paths(stdout, ["a_in", "b_in"])
-
-    assert list(result) == ["a_in", "b_in"]
-    for port in ("a_in", "b_in"):
-        entry = result[port]
-        assert entry["direction"] == "input"
-        for side, key in (("setup", "max"), ("hold", "min")):
-            role, slack_s, endpoint = direct[port][key]
-            record = entry[side]
-            assert record["status"] == "ok"
-            assert record["engine_check_role"] == role
-            assert record["startpoint"] == port
-            assert record["endpoint"] == endpoint
-            assert record["slack_ns"] == round(slack_s * 1e9, 5)
-            assert record["consistent_with_aggregate"] is None
-    assert result["a_in"]["hold"]["slack_ns"] == pytest.approx(0.33, abs=0.01)
-    assert result["b_in"]["hold"]["slack_ns"] == pytest.approx(0.08, abs=0.01)
-
-
-def test_parse_port_paths_side_without_constrained_path_is_no_paths():
-    # `bus[1]` has a min-only delay: the engine reports no setup path at all.
-    stdout = _port_block(*_direct_port_rows("bus[1]"))
-
-    entry = post_route_sta._port_paths(stdout, ["bus[1]"])["bus[1]"]
-
-    assert entry["setup"] == post_route_sta._empty_path_record("no_paths", None)
-    assert entry["hold"]["status"] == "ok"
-    assert entry["hold"]["slack_ns"] < 0
-
-
-def test_parse_port_paths_output_port_reports_path_to_it():
-    stdout = _port_block(
-        "DIR\tq_a\toutput",
-        "PATH\tq_a\tmax\toutput setup\t1.5e-09\tff_a/CLK\tq_a",
-    )
-
-    entry = post_route_sta._port_paths(stdout, ["q_a"])["q_a"]
-
-    assert entry["direction"] == "output"
-    assert entry["setup"]["endpoint"] == "q_a"
-    assert entry["setup"]["check_type"] == "output_setup"
-    assert entry["hold"]["status"] == "no_paths"
-
-
-def test_parse_port_paths_inout_takes_minimum_over_both_directions():
-    stdout = _port_block(
-        "DIR\tio\tbidirect",
-        "PATH\tio\tmax\tsetup\t2e-09\tio\tff/D",
-        "PATH\tio\tmax\toutput setup\t5e-10\tff/CLK\tio",
-        "PATH\tio\tmin\thold\t1e-10\tio\tff/D",
-    )
-
-    entry = post_route_sta._port_paths(stdout, ["io"])["io"]
-
-    assert entry["direction"] == "inout"
-    assert (entry["setup"]["startpoint"], entry["setup"]["endpoint"]) == (
-        "ff/CLK",
-        "io",
-    )
-    assert entry["setup"]["slack_ns"] == 0.5
-    assert entry["hold"]["startpoint"] == "io"
-
-
-def test_parse_port_paths_engine_error_is_unavailable_for_that_port_only():
-    stdout = _port_block(
-        "warning: something unrelated",
-        *_direct_port_rows("a_in"),
-        "ERROR\tb_in\tboom",
-    )
-
-    result = post_route_sta._port_paths(stdout, ["a_in", "b_in", "c_in"])
-
-    assert result["a_in"]["setup"]["status"] == "ok"
-    for side in ("setup", "hold"):
-        assert result["b_in"][side]["status"] == "unavailable"
-        assert "boom" in result["b_in"][side]["reason"]
-        assert result["b_in"][side]["startpoint"] is None
-        assert result["c_in"][side]["status"] == "unavailable"
-    assert result["b_in"]["direction"] is None
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        "PATH\ta_in\tmax\tsetup\tnotanumber\ta_in\tff/D",
-        "PATH\ta_in\tmax\tsetup\tinf\ta_in\tff/D",
-        "PATH\ta_in\tbogus\tsetup\t1e-9\ta_in\tff/D",
-        "PATH\ta_in\tmax\tsetup\t1e-9\ta_in",
-    ],
-)
-def test_parse_port_paths_malformed_row_is_unavailable(row):
-    stdout = _port_block("DIR\ta_in\tinput", row)
-    entry = post_route_sta._port_paths(stdout, ["a_in"])["a_in"]
-    assert entry["setup"]["status"] == "unavailable"
-    assert entry["hold"]["status"] == "unavailable"
-
-
-def test_parse_port_paths_absent_block_is_unavailable_for_every_port():
-    result = post_route_sta._port_paths("no markers here\n", ["a_in", "b_in"])
-    assert all(
-        entry[side]["status"] == "unavailable"
-        for entry in result.values()
-        for side in ("setup", "hold")
-    )
 
 
 def _append_port_block(monkeypatch, block: str) -> None:

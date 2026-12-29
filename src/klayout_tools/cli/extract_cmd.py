@@ -53,6 +53,7 @@ from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
+    _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
     _parse_resistance_paths,
@@ -323,12 +324,12 @@ def run(args: argparse.Namespace) -> int:
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # The graph's via resistance (#2983), its explicit build caps as
-            # `{builder keyword: value}` (#6964) and its declared ports, which
-            # `run_extract` parses (#10675). Each `None` when never given.
+            # The graph's via resistance (#2983), its build caps (#6964), its
+            # declared ports (#10675) and those ports' deck. `None` when not given.
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
             resistance_graph_caps=parse_resistance_graph_caps(args),
             resistance_ports=args.resistance_ports,
+            resistance_subcircuit=args.resistance_subcircuit,
             # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
             # the star/Gamma-shunt R/C model with a distributed ladder for
             # every `--critical-net`-named net. `False` when the flag was
@@ -467,20 +468,6 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
         batch_include=args.batch_include or (),
         batch_exclude=args.batch_exclude or (),
     )
-
-
-def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
-    """The requirement a parasitic-only flag breaks without ``--parasitics``
-    (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
-    ``None``. The runset engine is left to refuse ``--parasitics-file`` by
-    name itself, whichever other flags are given."""
-    if args.parasitics:
-        return None
-    if args.parasitic_variants:
-        return "--parasitic-variant requires --parasitics"
-    if args.parasitics_file and args.engine != RUNSET_ENGINE:
-        return "--parasitics-file requires --parasitics"
-    return None
 
 
 def _refuse_batch_coefficient_file(field: str) -> None:

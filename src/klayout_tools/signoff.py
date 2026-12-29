@@ -199,6 +199,7 @@ from .signoff_evidence_pin import (
     rehash_evidence_file,
     unanchored_detail,
 )
+from .signoff_exit_status import cited_exit_status
 
 # The fleet roll-up subsystem (issue #827, Phase 1c of epic #706) lives in
 # its own modules since issue #5636 -- `signoff_fleet.py` (the roll-up
@@ -369,6 +370,7 @@ from .signoff_store_pin import (
     _index_filtered_companion_candidates,
     store_pin_samples_entry,
 )
+from .signoff_synthesize_grade import synthesize_structural_clean
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.
@@ -414,7 +416,6 @@ from .signoff_upstream_source import read_upstream_source
 # The `klt yield` campaign-disclosure rollups (issue #2467), split out of
 # this file for its size-ratchet ceiling (issue #5815).
 from .signoff_yield_disclosure import _yield_campaign_disclosure, graded_entry_campaign
-from .synthesize_abc import unmapped_comb_cells
 
 __all__ = [
     "SignoffError",
@@ -1842,22 +1843,6 @@ _PASSING_STATUS_BY_KIND: dict[str, str] = {
 }
 
 
-def _synthesize_structural_clean(envelope: Mapping[str, Any]) -> bool:
-    """Grade structural defects and residual logic in custom ABC mappings."""
-    structural = envelope.get("structural")
-    if not isinstance(structural, dict):
-        return False
-    mapping = envelope.get("synthesis")
-    if isinstance(mapping, dict) and mapping.get("abc_script") is not None:
-        counts = envelope.get("instance_counts_by_type")
-        if not isinstance(counts, dict) or unmapped_comb_cells(counts):
-            return False
-    return all(
-        type(structural.get(key)) is int and structural[key] == 0
-        for key in ("unexpected_latches", "comb_loops", "multi_driven")
-    )
-
-
 def _status_token_passed(kind: str, envelope: _EvidenceEnvelope) -> bool:
     """One-passing-token kinds (``_PASSING_STATUS_BY_KIND``).
 
@@ -2059,7 +2044,7 @@ def _check_passed(kind: str, envelope: _EvidenceEnvelope) -> bool:
         passed = _erc_passed(envelope)
     elif kind == "synthesize":
         # Grade the saved netlist counts even when synthesis reported success.
-        passed = envelope.get("status") == "ok" and _synthesize_structural_clean(
+        passed = envelope.get("status") == "ok" and synthesize_structural_clean(
             envelope
         )
     elif kind == "lef-abstract":
@@ -3187,9 +3172,9 @@ def build_tier_report(
       several islands, two declared supplies resolved to one island, or a
       well/tub has no connected tap.
     - ``"lvs_supply_unproven"`` (issue #2025, item 11 only) -- the LVS half
-      of the item is unproven: ``power_connectivity.status`` is not
-      ``"match"`` (with a PDN citation), or the reference netlist did not
-      carry the supply nets (without one).
+      is unproven: ``power_connectivity.status`` is not ``"match"`` (with a PDN
+      citation), or the reference netlist did not carry the supply nets (without
+      one); ``"lvs_net_correspondence_omitted"`` (#11147) for a compacted report.
     - ``"lvs_did_not_pass"`` (issue #2495, item 11 only) -- the ERC half of
       the item *is* complete (every declared supply continuous, every
       declared tie computed and found, no supply-side finding) and the cited
@@ -3238,12 +3223,11 @@ def build_tier_report(
     envelope names -- ``True`` re-hashed and matched, ``False`` re-hashed
     and disagreed, ``None`` nothing was re-hashed, so the pinned hash was
     only ever compared to another claim; graded only by ``input_drift_refusal``
-    -- see :func:`_verify_input_artifact`), and ``exit_status``: for a file-backed entry
-    this is *inferred* as ``0`` (a readable, classifiable, non-error
-    envelope implies the producing command exited zero -- every ``klt``
-    verb emits an ``error``-kind envelope, not a success envelope, on any
-    nonzero exit); for a command-backed entry it is the subprocess's
-    *actually observed* return code, never inferred.
+    -- see :func:`_verify_input_artifact`), and ``exit_status``, which records
+    the subprocess return code for a command-backed entry. For a file-backed
+    entry, :mod:`.signoff_exit_status` derives the code from the envelope's
+    ``status`` (issue #11672). Passing reports yield ``0``. ERC, DRC and LVS
+    reports yield ``3`` when they find violations and ``4`` without a verdict.
 
     T2-T4 render as single ladder-row items (per the doc's "The ladder"
     table -- a Curator correction on issue #722: only T1 has an itemized
@@ -3980,8 +3964,8 @@ def _grade_evidence(
     one *is* named.
 
     **File-backed** (``spec["kind"] == "file"``): reads the envelope off
-    disk, exactly as Phase 0 (issue #722) did -- ``exit_status`` is
-    *inferred* as ``0``.
+    disk, exactly as Phase 0 (issue #722) did; ``exit_status`` is the
+    verb's own code for the envelope's ``status`` (:mod:`.signoff_exit_status`).
 
     **Command-backed** (``spec["kind"] == "command"``, issue #825): actually
     runs the given argv as a subprocess (``cwd=spec["cwd"]`` when given),
@@ -3989,7 +3973,7 @@ def _grade_evidence(
     :data:`_REASON_COMMAND_TIMEOUT` (issue #5763) and a launch failure
     :data:`_REASON_COMMAND_FAILED`. Stdout is parsed as JSON *before* the
     exit status is ever inspected -- exactly like the file-backed path,
-    which does not gate on an inferred exit code -- because a ``klt`` verb's
+    which has no exit code to gate on -- because a ``klt`` verb's
     own nonzero exit can mean "ran successfully and found a problem" (e.g.
     ``klt drc``'s ``EXIT_VIOLATIONS = 3``) just as easily as it can mean a
     genuine failure; per docs/json-contract.md, both shapes leave a
@@ -4730,8 +4714,8 @@ def _resolve_evidence(
     (:func:`_classify`'s verdict -- possibly ``"error"``, which this function
     deliberately does *not* itself reject, leaving that to the caller's own
     grading rules), ``file``/``command`` (exactly one of which is non-``None``,
-    per the citation contract), ``exit_status`` (observed for a
-    command-backed entry, inferred ``0`` for a file-backed one),
+    per the citation contract), ``exit_status`` (observed for a command-backed
+    entry, ``None`` for a file-backed one; see :mod:`.signoff_exit_status`),
     ``content_hash`` (the resolved *actual* input hash, including `klt
     yield`'s samples-document fallback -- never compared against the spec's
     pin here; that stays the caller's decision), and
@@ -4807,7 +4791,7 @@ def _resolve_evidence(
 
         file_label = file
         command_label = None
-        exit_status = 0
+        exit_status = None
         source_label = file
 
     # The parsed bytes narrowed to the one envelope this citation names --
@@ -4895,7 +4879,7 @@ def _citation(
         "content_hash": resolution["content_hash"],
         # None means the input was never re-hashed against its envelope (#2196).
         "input_verified": resolution.get("input_verified"),
-        "exit_status": resolution["exit_status"],
+        "exit_status": cited_exit_status(resolution),
     }
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))

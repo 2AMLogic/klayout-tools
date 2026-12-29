@@ -21,8 +21,10 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
+from .sim_report_destination import protect_recovery_files
 from .sim_request_overrides import _with_capacity_retries_override
 
 
@@ -166,7 +168,11 @@ class DeckJob:
             return
         self.submitted_at = timestamps.client_submitted_at = sim_batch._utc_now()
         sim_batch.submit_job(
-            self.config, self.job_id, self.spec, staged_inputs_root=self.upload_root
+            self.config,
+            self.job_id,
+            self.spec,
+            staged_inputs_root=self.upload_root,
+            unit_count=len(self.ids),
         )
         manifest.mark(self.index, "submitted")
         self.upload_root = None
@@ -202,7 +208,7 @@ def _stage_jobs(
 ) -> list[DeckJob]:
     from . import sim_decks
 
-    prepared = []
+    prepared: list[DeckJob] = []
     for index, ids in enumerate(groups):
         sub = slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
@@ -223,7 +229,9 @@ def _stage_jobs(
                 upload_root=root,
             )
         )
-
+    configs = reconcile_engine_minimum(pending_request, [j.config for j in prepared])
+    for job, config in zip(prepared, configs, strict=True):
+        job.config = config
     return prepared
 
 
@@ -241,6 +249,7 @@ def prepare(
     from . import sim_decks
 
     path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
+    protect_recovery_files(path)  # rechecked at publication
     groups = [[u["id"] for u in chunk] for chunk in slices]
     # Collectors run first so they can release their slots before new launches.
     prepared = []

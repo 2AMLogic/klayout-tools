@@ -162,32 +162,8 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "NAT.8",
         "NAT.9",
     ),
-    # `lres.rb`: the Nplus unsalicided Poly2 resistor rules (`LRES.*`).
-    "lres.rb": (
-        "LRES.1",
-        "LRES.2",
-        "LRES.3",
-        "LRES.4",
-        "LRES.5",
-        "LRES.6",
-        "LRES.7",
-        "LRES.9a",
-        "LRES.9b",
-    ),
-    # `pres.rb`: the Pplus unsalicided Poly2 resistor rules (`PRES.*`).
-    "pres.rb": (
-        "PRES.1",
-        "PRES.2",
-        "PRES.3",
-        "PRES.4",
-        "PRES.5",
-        "PRES.6",
-        "PRES.7",
-        "PRES.9a",
-        "PRES.9b",
-    ),
     # `mim_a.rb`: MiM capacitor Option A (`MIM.*`). The deck transcribes
-    # Option B only (`MIMTM.1`-`MIMTM.3`).
+    # Option B only (`MIMTM.1`-`MIMTM.3`, `MIMTM.10`).
     "mim_a.rb": (
         "MIM.1",
         "MIM.10",
@@ -202,9 +178,9 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "MIM.8b",
         "MIM.9",
     ),
-    # `mim_b.rb`: the Option B remainder (`MIMTM.4`-`MIMTM.11`).
+    # `mim_b.rb`: the Option B remainder (`MIMTM.4`-`MIMTM.9`, `MIMTM.11`;
+    # `MIMTM.10` is `mim.no_overlap.via3.1`, issue #11665).
     "mim_b.rb": (
-        "MIMTM.10",
         "MIMTM.11",
         "MIMTM.4",
         "MIMTM.5",

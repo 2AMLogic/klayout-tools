@@ -308,6 +308,17 @@ one-document-per-line requirement).
   `/blocks/ota_buffer` addresses a node *inside* that document, not a
   directory on the host. Only the fragment is excised — an absolute path on
   the document side of the `#` is still a finding.
+- **A single-path field holding a relative path is not flagged** (issue
+  #10968). In `../results (rev A)/plots/out.svg` the `/` after `)` looks like
+  a root to a text scan. Where a report defines a field as exactly one path, a
+  single-line value that does not *start* with `/`, `\` or a drive letter is
+  relative as a whole and is skipped: the `path` of any
+  `{path, scope: "repo"}` object, and `klt sim`'s `netlist`, `models_lib`,
+  `staged_files[]`/`staged_includes[].source_path`, `plots[].path`,
+  `measurements[].plot`, `requests[].report`/`expected_report`,
+  `corners[].artifacts.*`, `corners[].artifacts.plots[].path` and
+  `corners[].passes[].raw`. An absolute value there is still a finding, and
+  free text is scanned as before.
 - **Mapping keys are scanned too.** A dict *keyed* by an absolute path leaks
   exactly as thoroughly as one valued by it.
 - **Remote worker observations** (issues #5133 and #7484). The worker's

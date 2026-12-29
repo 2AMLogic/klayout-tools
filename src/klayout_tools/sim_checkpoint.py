@@ -12,14 +12,21 @@ from typing import TYPE_CHECKING, Any
 from . import sim_analysis_overrides as _sao
 from . import sim_batch_observer
 from ._provenance import sha256_file, sha256_file_required
-from .sim_checkpoint_file import _Checkpoint, _load_checkpoint
+from .sim_checkpoint_file import (
+    FINGERPRINT_SCHEME,
+    LEGACY_FINGERPRINT_SCHEME,
+    _Checkpoint,
+    _load_checkpoint,
+)
 from .sim_checkpoint_keys import (
     DEFAULT_MC_SEED_MODE as DEFAULT_MC_SEED_MODE,
 )
 from .sim_checkpoint_keys import (
     DEFAULT_MC_SEED_SCOPE as DEFAULT_MC_SEED_SCOPE,
 )
+from .sim_checkpoint_keys import DEFAULT_SAVE_MODE as DEFAULT_SAVE_MODE
 from .sim_checkpoint_keys import (
+    _key_in_deck_options,
     _key_in_initial_conditions,
     _key_in_mc_mismatch_scale,
     _key_in_mc_seed_options,
@@ -30,8 +37,6 @@ from .sim_transient_noise import key_in_fingerprint
 
 if TYPE_CHECKING:
     from .sim_batch_netlist import BatchNetlist
-
-DEFAULT_SAVE_MODE = "all"
 
 
 def _checkpoint_path(artifacts_dir: str) -> str:
@@ -71,32 +76,50 @@ def restore_checkpoint(
     #11270) matches with or without those lines, so on any backend it is reused
     only when it names this request; otherwise its corners are counted in
     ``unverified_init_corners``.
+
+    A launcher's identity also names its ``exec`` chain (issue #11664): a
+    determinable chain whose files could not all be hashed prevents reuse
+    like any other unreadable field.
     """
-    completed, loaded_engine_version, recorded, recorded_request, libraries, keyed = (
-        _load_checkpoint(checkpoint_path, fingerprint)
-    )
+    (
+        completed,
+        loaded_engine_version,
+        recorded,
+        recorded_request,
+        libraries,
+        keyed,
+        inits,
+    ) = _load_checkpoint(checkpoint_path, fingerprint)
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
     checkpoint.engine_identity = engine_identity
+    required = ["ngspice_binary", "binary_sha256", "version_banner"]
+    if engine_identity is not None and engine_identity.get("launcher_target"):
+        required.append("launcher_chain_sha256")
     if engine_identity is not None and (
         recorded != engine_identity
-        or not all(
-            engine_identity.get(field)
-            for field in ("ngspice_binary", "binary_sha256", "version_banner")
-        )
+        or not all(engine_identity.get(field) for field in required)
     ):
         checkpoint.discarded_corners = len(completed)
         checkpoint.recorded_engine_identity = recorded
         completed, loaded_engine_version = {}, None
     if match_request and recorded_request not in (None, request_sha256):
         checkpoint.superseded_corners = len(completed)
-        completed, loaded_engine_version, libraries = {}, None, {}
+        completed, loaded_engine_version = {}, None
     if not keyed and (recorded_request is None or recorded_request != request_sha256):
         checkpoint.unverified_init_corners = len(completed)
-        completed, loaded_engine_version, libraries = {}, None, {}
+        completed, loaded_engine_version = {}, None
     if not completed or recorded_request == request_sha256:
         checkpoint.request_sha256 = request_sha256
     checkpoint.completed = dict(completed)
-    checkpoint.worker_models_lib = libraries
+    # Worker evidence belongs to the retained result, not just its corner ID.
+    checkpoint.worker_models_lib = {
+        corner_id: digest
+        for corner_id, digest in libraries.items()
+        if corner_id in completed
+    }
+    checkpoint.worker_ngspice_init = {
+        corner_id: block for corner_id, block in inits.items() if corner_id in completed
+    }
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
 
@@ -120,8 +143,9 @@ def _checkpoint_fingerprint(
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
     ngspice_init: tuple[str, ...] = (),
-    netlist_closure: Sequence[dict[str, Any]] = (),
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
     snapshot: BatchNetlist | None = None,
+    fingerprint_scheme: int = FINGERPRINT_SCHEME,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
     corners actually run -- the basis for deciding whether an on-disk
@@ -138,12 +162,27 @@ def _checkpoint_fingerprint(
     changed since the checkpoint was written" -- the checkpoint is treated
     as if it did not exist, never silently reused against a since-modified
     matrix (see ``run_sim``'s docstring).
+
+    With a ``snapshot`` the top deck's digest is the snapshot's own, and the
+    include-closure key is ``netlist_closure`` when given -- a recorded key
+    a caller re-keys the run under (issue #11581) -- else the snapshot's
+    freshly keyed one.
+
+    ``fingerprint_scheme`` (:data:`FINGERPRINT_SCHEME`) recomputes the hash
+    as a client before #8390 did (:data:`LEGACY_FINGERPRINT_SCHEME`: no drawn
+    seeds, include closure or init lines), so a retained map of that scheme
+    can be recognised (issue #11555).
     """
-    netlist_sha256, netlist_closure = (
-        (snapshot.sha256, snapshot.closure_key())
-        if snapshot is not None
-        else (sha256_file(netlist_path), netlist_closure)
+    netlist_sha256 = (
+        snapshot.sha256 if snapshot is not None else sha256_file(netlist_path)
     )
+    netlist_closure = (
+        netlist_closure
+        if netlist_closure is not None
+        else (snapshot.closure_key() if snapshot is not None else [])
+    )
+    if fingerprint_scheme == LEGACY_FINGERPRINT_SCHEME:
+        netlist_closure, ngspice_init = (), ()
     payload: dict[str, Any] = {
         "netlist_sha256": netlist_sha256,
         "models_lib_sha256": sha256_file(models_lib),
@@ -154,18 +193,7 @@ def _checkpoint_fingerprint(
     }
     if pdk_requirement is not None:
         payload["pdk_requirement"] = pdk_requirement
-    if osdi_preload:
-        # Issue #2513: a rebuilt `.osdi` changes every device it defines, so
-        # it invalidates a checkpoint exactly like an edited model library.
-        # Only keyed in when declared, so a request without the option keeps
-        # its pre-#2513 fingerprint (and its existing checkpoint) unchanged.
-        payload["osdi_preload_sha256"] = [sha256_file(p) for p in osdi_preload]
-    if save_mode != DEFAULT_SAVE_MODE:
-        # Issue #2732: the saved set decides which measurements resolve, so
-        # a checkpoint written under one mode never applies to the other.
-        # Only keyed in off the default, so an existing checkpoint stays
-        # valid for a request that omits the option.
-        payload["save_mode"] = save_mode
+    _key_in_deck_options(payload, osdi_preload, save_mode, ngspice_options)
     # These optional waveforms and stimuli affect the measurements a corner
     # returns. Omit empty sequences to preserve older checkpoint fingerprints.
     # Issue #8395: so does the include closure (`netlist_sha256` covers the
@@ -179,14 +207,13 @@ def _checkpoint_fingerprint(
     ):
         if values:
             payload[key] = list(values)
-    if ngspice_options:
-        # Issue #3111: solver options change which solves converge, so a
-        # checkpoint written under other options never applies. Only keyed
-        # in when declared, leaving existing fingerprints untouched.
-        payload["ngspice_options"] = ngspice_options
     key_in_fingerprint(payload, transient_noise_seed)
     _key_in_mc_seed_options(payload, corner_points)
-    _key_in_mc_seeds(payload, corner_points)
+    # Issue #8390 keyed the seeds; the pre-#8390 scheme keys none (#11555).
+    _key_in_mc_seeds(
+        payload,
+        [] if fingerprint_scheme == LEGACY_FINGERPRINT_SCHEME else corner_points,
+    )
     _key_in_mc_mismatch_scale(payload, corner_points)
     if any(point.nodeset for point in corner_points):
         # Issue #3036: an initial guess can change which solution a
@@ -292,20 +319,46 @@ def resume_fingerprint(
     shard map share the same captured source bytes. ``pdk_root`` is the
     local runner's PDK-root pin, which a ``local`` closure key expands
     ``$PDK_ROOT`` with (:func:`netlist_closure_key`). The result can also key
-    the same run with another PDK requirement (issue #10900)."""
+    the same run with another PDK requirement (issue #10900), exposes the
+    closure key it was keyed with, so a recorded key's nonces can be tried in
+    its place (issue #11581), and recomputes the run's hash as a client before
+    #8390 wrote it (issue #11555)."""
     from . import sim_batch_shards
     from .sim_batch_shard_fingerprint import RunFingerprint
 
-    def keyed(requirement: dict[str, Any] | None) -> str:
-        keyed_inputs = {**inputs, "pdk_requirement": requirement}
+    def closure_key() -> list[dict[str, Any]]:
         if snapshot is not None:
-            return _checkpoint_fingerprint(**keyed_inputs, snapshot=snapshot)
-        closure = netlist_closure_key(
+            return snapshot.closure_key()
+        return netlist_closure_key(
             request, inputs["netlist_path"], local=local, pdk_root=pdk_root
         )
-        return _checkpoint_fingerprint(**keyed_inputs, netlist_closure=closure)
 
-    fingerprint = RunFingerprint(keyed, inputs["pdk_requirement"])
+    def keyed(
+        requirement: dict[str, Any] | None, closure: Sequence[dict[str, Any]] | None
+    ) -> str:
+        keyed_inputs = {**inputs, "pdk_requirement": requirement}
+        return _checkpoint_fingerprint(
+            **keyed_inputs, netlist_closure=closure, snapshot=snapshot
+        )
+
+    def as_before_8390(requirement: dict[str, Any] | None) -> str:
+        """The hash a client before #8390 computed for this run (issue
+        #11555): the same inputs under the pre-#8390 scheme."""
+        return _checkpoint_fingerprint(
+            **{**inputs, "pdk_requirement": requirement},
+            snapshot=snapshot,
+            fingerprint_scheme=LEGACY_FINGERPRINT_SCHEME,
+        )
+
+    # #8390 changed the hash of a drawn Monte Carlo schedule only. Without one
+    # the two schemes coincide, so an older client's map is not evidently ours.
+    drawn = any(point.mc_seed for point in inputs["corner_points"])
+    fingerprint = RunFingerprint(
+        keyed,
+        inputs["pdk_requirement"],
+        closure_key,
+        legacy=as_before_8390 if drawn else None,
+    )
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.
         # The fingerprint leaves out request fields the worker still reads, so

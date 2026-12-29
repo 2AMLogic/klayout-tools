@@ -5,7 +5,9 @@ The values come from the curated DRC decks (``diff.width.1`` and
 devices of a 5V/6V model), the MOS unit constants of ``gen_base`` and
 ``gen_layer_tables`` (the contact region and ``SD_PAD_GATE_GAP_MIN_UM``) and
 the per-family contact-to-gate floor and gate endcaps of
-``gen_layer_params``. The handoffs are specified in
+``gen_layer_params``. The field-poly clearance beside a taller S/D region is
+a cited literal per family (``_FIELD_POLY_SPACE_UM``), the way the wide-metal
+rule is in ``cmos_row_rules``. The handoffs are specified in
 docs/design/cmos-row-contract.md.
 """
 
@@ -46,21 +48,42 @@ class RowScheduleError(RowError):
     """A sizing failure with a stable, machine-readable code."""
 
 
+#: Field-poly clearance to an adjoining S/D region, in micrometres, keyed by
+#: the diffusion's voltage class. A channel lower than an adjoining region
+#: leaves its gate's field part beside that region: sky130 ``poly.4`` (``poly
+#: not(gate).separation(diff, 0.075, projection)``, sky130A.lydrc; Magic's
+#: ``sky130A.tech`` holds 75 under the same id) asks 0.075 um there, more
+#: than the pad-to-gate clearance :meth:`Rules.offset` reserves alone. The
+#: sky130 column is published for both classes. gf180mcu's ``PL.5a`` and
+#: ``PL.5b`` (field Poly2 to unrelated and related COMP; ``poly2.rb`` of the
+#: foundry runset at open-pdks ``f6eeac7d``) ask 0.10 um for 3.3V and 0.30 um
+#: under Dualgate, above the 0.08 um the contact-to-gate floor reserves.
+_FIELD_POLY_SPACE_UM: dict[str, dict[bool, str]] = {
+    "sky130": {False: "0.075", True: "0.075"},
+    "gf180mcu": {False: "0.10", True: "0.30"},
+}
+
+
 @dataclass(frozen=True)
 class Rules:
     """One family's strip rules at the input database unit.
 
     ``widths`` and ``spaces`` are keyed by whether the diffusion concerned is
     drawn under gf180mcu's Dualgate mark (``pdk_models._MOS_MODEL_FLAVOURS``
-    flavours ``06v0*`` and ``10v0_asym_*``); sky130 has one column.
+    flavours ``06v0*`` and ``10v0_asym_*``); sky130 has one column. ``field``
+    is keyed the same way: the field-poly clearance a gate keeps from an
+    adjoining S/D region taller than its channel.
     """
 
     dbu: Fraction
     contact_region: int
     gap: int
+    endcap: int
+    clearance: int
     layer: str
     widths: dict[bool, tuple[str, int]]
     spaces: dict[bool, int]
+    field: dict[bool, int]
     makeup: Fraction
     extra: Fraction
 
@@ -113,6 +136,12 @@ def _decimal(value: float) -> Fraction:
     return Fraction(str(value))
 
 
+def _field_poly(pdk: str, dbu: Fraction) -> dict[bool, int]:
+    """The field-poly clearances of ``pdk`` in database units, rounded up."""
+    table = _FIELD_POLY_SPACE_UM[pdk]
+    return {mv: _unit(Fraction(um), dbu) for mv, um in table.items()}
+
+
 def strip_rules(row: RowInput) -> tuple[str, Rules]:
     """Validate the input's family, scale and version; return its rules."""
     pdk = row.get("pdk") if isinstance(row, Mapping) else None
@@ -140,15 +169,14 @@ def strip_rules(row: RowInput) -> tuple[str, Rules]:
         _decimal(ENCLOSURE_MARGIN_UM), dbu
     )
     metal = PDK_ROLE_LAYERS[pdk]["metal"]
+    endcap = _unit(_decimal(_gate_bottom_endcap_um(pdk)), dbu)
+    clearance = _unit(_decimal(_gate_pad_clearance_um(pdk)), dbu)
     return pdk, Rules(
         dbu=dbu,
         contact_region=region,
-        gap=region
-        + _unit(
-            _decimal(_gate_pad_clearance_um(pdk))
-            + _decimal(_gate_bottom_endcap_um(pdk)),
-            dbu,
-        ),
+        gap=region + clearance + endcap,
+        endcap=endcap,
+        clearance=clearance,
         layer=get_layer_names(pdk)[metal] if metal is not None else "",
         widths={
             False: lv_width,
@@ -158,6 +186,7 @@ def strip_rules(row: RowInput) -> tuple[str, Rules]:
             False: lv_space[1],
             True: scaled("mv_space")[1] if "mv_space" in ids else lv_space[1],
         },
+        field=_field_poly(pdk, dbu),
         makeup=_decimal(SD_PAD_GATE_GAP_MIN_UM),
         extra=_decimal(_contact_gate_extra_offset_um(pdk)),
     )
@@ -224,7 +253,10 @@ def fit_segment(pdk: str, rules: Rules, segment: list[Sized]) -> list[Sized]:
     device puts every channel and the isolation of the segment in the MV
     column. A channel lower than both adjoining S/D regions leaves a notch as
     wide as the gate and its two clearances, so those clearances grow until the
-    notch meets the diffusion spacing.
+    notch meets the diffusion spacing. A channel lower than either adjoining
+    region also leaves its gate's field part beside that region, so each
+    clearance grows to the family's field-poly clearance (sky130 ``poly.4``)
+    wherever one is published.
     """
     marked = next((s.device["id"] for s in segment if s.mv), None)
     mv = marked is not None
@@ -240,5 +272,7 @@ def fit_segment(pdk: str, rules: Rules, segment: list[Sized]) -> list[Sized]:
         if min(heights[k], heights[k + 1]) > widths[k]:
             notch = rules.spaces[mv] - s.device["l_dbu"]
             offset = max(offset, (notch + 1) // 2)
+        if max(heights[k], heights[k + 1]) > widths[k]:
+            offset = max(offset, rules.field[mv])
         fitted.append(replace(s, offset=offset, mv=mv))
     return fitted

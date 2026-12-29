@@ -22,9 +22,7 @@ from . import (
     sim_batch_transport,
     sim_staging,
 )
-from . import (
-    sim_batch_launch_process as launch_process,
-)
+from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
@@ -46,6 +44,7 @@ from .sim_batch_verified_input import VerifiedBatchInput, share_identical_files
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 
 def seal_shard_inputs(spec: BatchJobSpec) -> tuple[BatchJobSpec, str]:
@@ -279,8 +278,7 @@ def open_submit_manifest(
 
 
 def recorded_submit_shards(
-    manifest: sim_batch._ShardManifest,
-    corner_points: list[CornerPoint],
+    manifest: sim_batch._ShardManifest, corner_points: list[CornerPoint]
 ) -> list[list[CornerPoint]]:
     """Recover the stored dispatch slots. An attach's leftover group has no job."""
     hosts = manifest.hosts
@@ -442,6 +440,7 @@ def submit_batch_shards(
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
         discard_record(os.path.dirname(manifest.path))
+        enable_error_report()  # also when every upload is already there
         return _dispatch_shards(
             config, manifest, shards, unit_starts, upload_copies, runner
         ), manifest.path
@@ -462,11 +461,23 @@ def _dispatch_shards(
             index = int(entry["index"])
             job_id = str(entry["job_id"])
             state = str(entry.get("state") or "launched")
+            identity: dict[str, Any] = {
+                "index": index,
+                "job_id": job_id,
+                "job_uri": sim_batch.job_uri(config, job_id),
+                "unit_start": unit_starts[index],
+                "unit_count": len(shards[index]),
+            }
             if state == "pending":
                 if index in upload_copies:
                     spec, root = upload_copies[index]
                     sim_batch.submit_job(
-                        config, job_id, spec, runner=runner, staged_inputs_root=root
+                        config,
+                        job_id,
+                        spec,
+                        runner=runner,
+                        staged_inputs_root=root,
+                        unit_count=identity["unit_count"],
                     )
                 manifest.mark(index, "submitted")
                 state = "submitted"
@@ -485,13 +496,5 @@ def _dispatch_shards(
                     "launched when an earlier submit stopped; not launching it "
                     "again -- --attach will report it if it never started"
                 )
-            identities.append(
-                {
-                    "index": index,
-                    "job_id": job_id,
-                    "job_uri": sim_batch.job_uri(config, job_id),
-                    "unit_start": unit_starts[index],
-                    "unit_count": len(shards[index]),
-                }
-            )
+            identities.append(identity)
     return identities

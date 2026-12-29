@@ -14,7 +14,9 @@ The FEM driver builds in a temporary clone at the supplied checkout's
 committed revision. Each FEM run solves its mesh with conductivity on and
 off at 1 GHz and 10 GHz. The default invocation recomputes the `klt mom`
 side and prints the comparison with the FEM runs in `results.json`.
-`docs/design/mom-validation.md` records the result.
+The error estimate refines the PEC box, the mesh and the `klt mom` segment
+size, one step each (`cross_check`). `docs/design/mom-validation.md` records
+the result.
 """
 
 from __future__ import annotations
@@ -65,20 +67,35 @@ FEM_PHYSICS = {
     "wafer_um": WAFER_UM,
 }
 
-# The coarse boxes have identical cells in their shared volume. The fine
-# run keeps the larger box fixed and reduces the first lateral and depth
-# steps. The wafer thickness is the same in all runs and in MoM.
+# Every coarse box lands its walls on grid planes of the larger ones, so the
+# coarse runs share their cells inside the smaller box. The mesh runs keep
+# the larger box fixed and start at 1.5 um and then 1 um in both directions.
+# The wafer thickness is the same in all runs and in MoM.
 _FEM_COMMON = "--growth 2 --max-step-um 64 --depth-growth 1.9 --depth-max-step-um 80"
 BOX_NEAR = "box_368_coarse"
 BOX_LARGE = "box_496_coarse"
+BOX_LARGER = "box_624_coarse"
 MESH_FINE = "box_496_fine"
+MESH_FINER = "box_496_finer"
+VACUUM_WAFER = "box_496_vacuum_wafer"
 FEM_RUNS: dict[str, str] = {
     "box_304_coarse": f"--box-half-um 304 --box-top-um 261 {_FEM_COMMON} --iterative",
     BOX_NEAR: f"--box-half-um 368 --box-top-um 325 {_FEM_COMMON} --iterative",
     BOX_LARGE: f"--box-half-um 496 --box-top-um 389 {_FEM_COMMON} --iterative",
     MESH_FINE: f"--box-half-um 496 --box-top-um 389 {_FEM_COMMON}"
     " --step-um 1.5 --depth-step-um 1.5 --iterative",
+    BOX_LARGER: f"--box-half-um 624 --box-top-um 517 {_FEM_COMMON} --iterative",
+    MESH_FINER: f"--box-half-um 496 --box-top-um 389 {_FEM_COMMON}"
+    " --step-um 1 --depth-step-um 1 --iterative",
+    VACUUM_WAFER: f"--box-half-um 496 --box-top-um 389 {_FEM_COMMON} --wafer-eps 1"
+    " --iterative",
 }
+#: The sensitivity run's departure from the fixture: it repeats
+#: `box_496_coarse` with the wafer's permittivity at 1, to measure what the
+#: permittivity is worth in the full-wave FEM and is not in the
+#: magneto-quasistatic correction (the polarization current, `omega eps /
+#: sigma` = 6.6e-4 at 10 GHz, and the loop's TM field).
+FEM_PHYSICS_CHANGES = {VACUUM_WAFER: {"wafer_eps": 1.0}}
 
 
 def run_fem(geode_fem_dir: Path, args: str, result_path: Path) -> dict[str, Any]:
@@ -122,7 +139,8 @@ def check_comparable(fem: dict[str, Any]) -> None:
     """Refuse FEM runs of another problem, preset, solver revision or driver."""
     for name, run in fem.items():
         params = run.get("params", {})
-        differing = [k for k, v in FEM_PHYSICS.items() if params.get(k) != v]
+        physics = {**FEM_PHYSICS, **FEM_PHYSICS_CHANGES.get(name, {})}
+        differing = [k for k, v in physics.items() if params.get(k) != v]
         if differing:
             raise ValueError(
                 f"FEM run {name!r} differs from the MoM fixture in "
@@ -199,31 +217,58 @@ def fem_delta(run: dict[str, Any]) -> dict[float, list[float]]:
 
 
 def cross_check(results: dict[str, Any]) -> dict[str, Any]:
-    """Estimate each observable's error from a box sweep and a mesh sweep."""
-    mom_ref = mom_delta(results["mom"], results["mom"]["segment_size_um"])
-    fem_near = fem_delta(results["fem"][BOX_NEAR])
-    fem_large = fem_delta(results["fem"][BOX_LARGE])
-    fem_fine = fem_delta(results["fem"][MESH_FINE])
+    """Estimate each observable's error from a box sweep, a mesh sweep and a
+    `klt mom` segment sweep.
+
+    The FEM reference is the largest coarse box plus the mesh change of the
+    box the mesh sweeps share, so the box and the mesh are refined
+    independently and their corrections add. Every term of the estimate is
+    the last step of its sweep, which bounds the remaining error of a sweep
+    whose steps shrink by at least half. `fem_tolerance_ohm` leaves out the
+    `klt mom` term.
+    """
+    mom_previous, mom_ref = (
+        mom_delta(results["mom"], segment_um) for segment_um in MOM_SEGMENT_UM[-2:]
+    )
+    box, larger, fine, finer = (
+        fem_delta(results["fem"][name])
+        for name in (BOX_LARGE, BOX_LARGER, MESH_FINE, MESH_FINER)
+    )
     points = []
     for frequency in FREQUENCIES_HZ:
-        near = fem_near[frequency]
-        large = fem_large[frequency]
-        fine = fem_fine[frequency]
-        mom_values = mom_ref[frequency]
-        box_change = [b - a for a, b in zip(near, large, strict=True)]
-        mesh_change = [b - a for a, b in zip(large, fine, strict=True)]
-        tolerance = [
+        box_change = [
+            b - a for a, b in zip(box[frequency], larger[frequency], strict=True)
+        ]
+        mesh_change = [
+            b - a for a, b in zip(fine[frequency], finer[frequency], strict=True)
+        ]
+        mom_change = [
+            b - a
+            for a, b in zip(mom_previous[frequency], mom_ref[frequency], strict=True)
+        ]
+        reference = [
+            widest + refined - coarse
+            for widest, refined, coarse in zip(
+                larger[frequency], finer[frequency], box[frequency], strict=True
+            )
+        ]
+        fem_tolerance = [
             abs(b) + abs(m) for b, m in zip(box_change, mesh_change, strict=True)
         ]
-        difference = [fem - mom for fem, mom in zip(fine, mom_values, strict=True)]
+        tolerance = [t + abs(s) for t, s in zip(fem_tolerance, mom_change, strict=True)]
+        difference = [
+            fem - mom for fem, mom in zip(reference, mom_ref[frequency], strict=True)
+        ]
         points.append(
             {
                 "frequency_hz": frequency,
-                "fem_delta_ohm": fine,
-                "klt_mom_delta_ohm": mom_values,
+                "fem_reference_ohm": reference,
+                "klt_mom_delta_ohm": mom_ref[frequency],
                 "difference_ohm": difference,
                 "box_change_ohm": box_change,
                 "mesh_change_ohm": mesh_change,
+                "mom_change_ohm": mom_change,
+                "fem_tolerance_ohm": fem_tolerance,
                 "tolerance_ohm": tolerance,
                 "exceeds_tolerance": [
                     abs(error) > limit
@@ -232,8 +277,10 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
             }
         )
     return {
-        "box_runs": [BOX_NEAR, BOX_LARGE],
-        "mesh_runs": [BOX_LARGE, MESH_FINE],
+        "reference": {"box_run": BOX_LARGER, "mesh_runs": [MESH_FINER, BOX_LARGE]},
+        "box_runs": [BOX_LARGE, BOX_LARGER],
+        "mesh_runs": [MESH_FINE, MESH_FINER],
+        "mom_segments_um": MOM_SEGMENT_UM[-2:],
         "points": points,
     }
 
@@ -279,6 +326,13 @@ def parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
         "--out", type=Path, help="output JSON (defaults to results.json with --fem)"
     )
     parser.add_argument(
+        "--adopt",
+        type=Path,
+        action="append",
+        help="reuse the FEM runs recorded in a replay's output (repeatable): "
+        "the outputs of `--fem --only ... --out ...` runs that solved concurrently",
+    )
+    parser.add_argument(
         "--work",
         type=Path,
         default=Path("build/substrate_eddy"),
@@ -287,6 +341,8 @@ def parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     args = parser.parse_args()
     if args.only and not args.fem:
         parser.error("--only needs --fem")
+    if args.adopt and args.fem and not args.only:
+        parser.error("--adopt with --fem needs --only: a full replay solves every run")
     if args.fem and args.geode_fem_dir is None:
         parser.error("--fem needs --geode-fem-dir")
     if args.fem and not (args.geode_fem_dir / "Cargo.toml").is_file():
@@ -294,10 +350,36 @@ def parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     return args
 
 
+def adopt_runs(paths: list[Path], fem: dict[str, Any]) -> None:
+    """Add the FEM runs recorded in other replays' outputs to `fem`.
+
+    A run already in hand under the same name must be the same run.
+    """
+    for path in paths:
+        try:
+            replay = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"cannot read adopted replay {path}: {exc}") from exc
+        runs = replay.get("fem") if isinstance(replay, dict) else None
+        if not isinstance(runs, dict) or not runs:
+            raise ValueError(f"adopted replay {path} needs a nonempty 'fem' map")
+        for name, run in runs.items():
+            if name not in FEM_RUNS:
+                raise ValueError(
+                    f"adopted FEM run {name!r} from {path} is not a preset"
+                )
+            if name in fem and fem[name] != run:
+                raise ValueError(
+                    f"adopted FEM run {name!r} from {path} differs from the one in hand"
+                )
+            fem.setdefault(name, run)
+
+
 def collect_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
-    recorded = out if args.fem or out.exists() else _RESULTS
+    recorded = out if args.fem or args.adopt or out.exists() else _RESULTS
     results = json.loads(recorded.read_text()) if recorded.exists() else {}
     fem = results.get("fem", {})
+    adopt_runs(args.adopt or [], fem)
     work = args.work.resolve()
     if args.fem:
         geode_fem_dir = args.geode_fem_dir.resolve()
@@ -337,7 +419,7 @@ def collect_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
         "mom": mom_data,
         "fem": {name: fem[name] for name in FEM_RUNS if name in fem},
     }
-    if all(name in fem for name in (BOX_NEAR, BOX_LARGE, MESH_FINE)):
+    if all(name in fem for name in (BOX_LARGE, BOX_LARGER, MESH_FINE, MESH_FINER)):
         results["cross_check"] = cross_check(results)
 
     return results
@@ -380,17 +462,26 @@ def main() -> int:
         parser.error(str(exc))
     print(table(results))
     if "cross_check" in results:
-        print("\n| f | component | FEM − MoM (ohm) | estimated error (ohm) | exceeds |")
-        print("|---|---|---:|---:|---|")
+        print(
+            "\n| f | component | FEM reference (ohm) | FEM − MoM (ohm) | box change | "
+            "mesh change | MoM change | FEM estimate | estimate | exceeds |"
+        )
+        print("|---|---|---:|---:|---:|---:|---:|---:|---:|---|")
         for point in results["cross_check"]["points"]:
             for index, label in enumerate(("dR", "d(wL)")):
-                difference = point["difference_ohm"][index]
-                limit = point["tolerance_ohm"][index]
-                exceeds = "yes" if point["exceeds_tolerance"][index] else "no"
-                print(
-                    f"| {point['frequency_hz'] / 1e9:g} GHz | {label} | "
-                    f"{difference:+.6g} | {limit:.6g} | {exceeds} |"
+                cells = (
+                    point["fem_reference_ohm"][index],
+                    point["difference_ohm"][index],
+                    point["box_change_ohm"][index],
+                    point["mesh_change_ohm"][index],
+                    point["mom_change_ohm"][index],
+                    point["fem_tolerance_ohm"][index],
+                    point["tolerance_ohm"][index],
                 )
+                exceeds = "yes" if point["exceeds_tolerance"][index] else "no"
+                numbers = " | ".join(f"{value:+.6g}" for value in cells)
+                frequency = point["frequency_hz"] / 1e9
+                print(f"| {frequency:g} GHz | {label} | {numbers} | {exceeds} |")
     return 0
 
 

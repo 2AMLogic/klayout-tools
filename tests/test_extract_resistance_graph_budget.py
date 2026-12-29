@@ -155,8 +155,8 @@ def test_budget_interrupts_factorisation_between_pivots(
             clock.now += 1.0
             return super().pop(node)
 
-    def eliminate(rows, ground, last):
-        return real(TimedRows(rows), ground, last)
+    def eliminate(rows, ground, last, **options):
+        return real(TimedRows(rows), ground, last, **options)
 
     monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
 
@@ -270,11 +270,11 @@ def _record_heartbeats(monkeypatch):
     real = ir_factor._eliminate
     lines = []
 
-    def eliminate(rows, ground, last):
+    def eliminate(rows, ground, last, **options):
         timer = extract_progress._active.get()
         if timer is not None and timer._progress:
             lines.append(f"{timer._label}: {timer._heartbeat_line()}")
-        return real(rows, ground, last)
+        return real(rows, ground, last, **options)
 
     monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
     return lines
@@ -464,3 +464,24 @@ def test_pex_stays_silent_without_the_graph_or_on_a_terminal(
     _, err = _pex(capsys, layout_path, *flags)
     assert narrating and not any(narrating)
     assert err == ""
+
+
+def test_pex_no_progress_suppresses_the_graph_heartbeat(
+    monkeypatch, capsys, tmp_path, layout_path
+):
+    monkeypatch.chdir(tmp_path)
+    # Redirected stderr: the one case the graph heartbeat is on by default.
+    monkeypatch.setattr("sys.stderr.isatty", lambda: False)
+    lines = _record_heartbeats(monkeypatch)
+
+    loud, err = _pex(capsys, layout_path, "--resistance-graph")
+    assert lines and all(line.startswith("klt pex: ") for line in lines)
+    assert err == ""
+    expected = loud["extraction"]["resistance_graph"]
+
+    lines.clear()
+    quiet, err = _pex(capsys, layout_path, "--resistance-graph", "--no-progress")
+
+    assert lines == []
+    assert err == ""
+    assert quiet["extraction"]["resistance_graph"] == expected

@@ -100,24 +100,25 @@ which is also where the ``_LV``/``_MV`` rule-id suffixes come from. Their
 ``provenance`` therefore cites ``comp.drc`` rather than the DRM CSV the
 other ``DF.*``-family entries cite.
 
-Their **end-of-line** companions (``CO.6a``/``CO.6b``, ``Vn.3c``/``Vn.4b``)
-are deliberately **not** transcribed (disclosed in
-``coverage.unmodeled_rules``, issue #3968): each conditions a
-0.06um margin on a narrow-metal (< 0.34um) end-of-line predicate, expressed
-in the PDK deck via ``first_edges``/``second_edges``/``extended_in``
-edge-set operations that :class:`~klayout_tools.decks.DrcRule`'s
-(layer, other_layer, check, threshold) vocabulary cannot express at all --
-the same class of gap as sky130's untranscribed holes-area rules
-(``m1.7``/``m2.7``/``m3.7``/``m4.7``/``m5.7``), and left for a follow-on
-that extends the vocabulary rather than approximated with a wrong
-threshold.
+The **end-of-line** companions (``Vn.3c``/``Vn.4b``) are deliberately
+**not** transcribed (disclosed in ``coverage.unmodeled_rules``, issue #3968):
+each conditions a 0.06um margin on a narrow-metal (< 0.34um) end-of-line
+predicate that :class:`~klayout_tools.decks.DrcRule`'s (layer, other_layer,
+check, threshold) vocabulary could not express when issue #3968 disclosed
+them -- the same class of gap as sky130's untranscribed holes-area rules
+(``m1.7``/``m2.7``/``m3.7``/``m4.7``/``m5.7``). The contact deck's ``CO.6a``
+is that statement on a contact, transcribed since issue #11309 as
+``check="eol_overlap"``; the via ids wait for a follow-on doing the same.
 
 ``Vn.3d``/``Vn.4c`` are **not** end-of-line rules: the conditional via side
 overlap (under 0.04um on one side puts 0.06um on the adjacent sides, at any
 metal width) is transcribed as eight ``check="via_side_overlap"`` rules
 since issue #10348 (:mod:`.gf180mcu_via_side_overlap`). ``CO.7``, the COMP
 contact to gate Poly2 spacing (0.15um), is transcribed since issue #11308
-(:mod:`.gf180mcu_contact`) with a ``DerivedLayer`` on each operand.
+(:mod:`.gf180mcu_contact`) with a ``DerivedLayer`` on each operand; the
+contact deck's ``CO.5a``/``CO.5b`` (butted-diffusion enclosure,
+``check="butted_enclosed"``) and ``CO.6a``/``CO.6b`` (``eol_overlap`` and
+the ``Vn.3d`` statement on ``contact.not(sramcore)``) since issue #11309.
 
 Provenance note (why this deck isn't transcribed from a ``.lydrc`` script
 the way ``sky130.py`` was): the companion KLayout-runnable DRC deck lives in
@@ -153,7 +154,7 @@ per-context splits, LVPWELL/DNWELL, the remaining BJT rules that key off
 DNWELL/LVPWELL, 5V/6V variants, and DFM guidelines all remain uncovered). ``MIMTM.2``'s
 sized/derived-layer need (see its own note below) is closed as of #345 via
 :class:`~klayout_tools.decks.DerivedLayer`; ``MIMTM.1``'s equivalent need is
-closed as of #1033, the same way.
+closed as of #1033, the same way, and ``MIMTM.10`` is modelled as of #11665.
 
 ``klt extract``'s MiM-capacitor device recognition (``EXTRACTION_DECK.capacitors``
 below, issue #225) is transcribed from a *different*, LVS-specific source
@@ -431,6 +432,10 @@ legitimate ``Metal4``/``Via4``/``Metal5`` routing throughout any layout.
 The scope avoids that: routing with no MiM cap nearby never overlaps the
 plate (see ``tests/test_drc.py``'s ``..._ordinary_routing_clean`` control).
 
+``MIMTM.10`` (``mim.no_overlap.via3.1``, issue #11665) uses the same plate
+as a forbidden zone for ``Via3``; :mod:`.gf180mcu_mim` holds the rule and
+states its two scope decisions against the foundry deck.
+
 The DRM's "10.4 MIM Capacitor" section defines two mutually-exclusive
 process options (a PDK is wired for one or the other, never both): Option A
 (``MIM.*``, bottom plate on ``Metal2``, for a 3-metal-layer process variant)
@@ -521,6 +526,7 @@ from .gf180mcu_lvs_provenance import (
 )
 from .gf180mcu_metal import metal_rules
 from .gf180mcu_metaltop import VARIANT_RULES, deck_for_variant  # noqa: F401  (`decks.get_deck` hooks, #10758)
+from .gf180mcu_mim import mim_rules
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_poly_res import poly_res_rules
 from .gf180mcu_provenance import (
@@ -542,6 +548,7 @@ DRC_RULE_SOURCES = (
     "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_metaltop",
+    "gf180mcu_mim",
     "gf180mcu_poly_res",
     "gf180mcu_provenance",
     "gf180mcu_sab",
@@ -855,9 +862,8 @@ DECK: list[DrcRule] = [
         # "enclosing" check reports (marginal facing-edge enclosure plus the
         # zero-overlap escape term, see `_run_check`'s `outside_region` in
         # `drc.py`), so this transcription is exact, not an approximation.
-        # The end-of-line companions "CO.6a"/"CO.6b" are *not* modeled -- see
-        # the module docstring's end-of-line coverage note (issue #551) and
-        # `_METAL_EOL_UNMODELED_RULES` (issue #3968).
+        # Its end-of-line companions "CO.6a"/"CO.6b" are transcribed since
+        # issue #11309 (`contact_rules`, :mod:`.gf180mcu_contact`).
         provenance=_gf180mcu_klayout_deck_provenance("contact", "CO.6"),
     ),
     DrcRule(
@@ -1090,7 +1096,7 @@ DECK: list[DrcRule] = [
         # (Metal5 as the conductor above Via4).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V4.4a"),
     ),
-    *contact_rules(_gf180mcu_klayout_deck_provenance),  # CO.7
+    *contact_rules(_gf180mcu_klayout_deck_provenance),  # CO.5a/b, CO.6a/b, CO.7
     *via_side_overlap_rules(_gf180mcu_klayout_deck_provenance),  # Vn.3d/Vn.4c
     *metal_rules(_gf180mcu_provenance),
     DrcRule(
@@ -1116,79 +1122,7 @@ DECK: list[DrcRule] = [
         scope="7.15 MetalTop",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.15 MetalTop", "MT.2a"),
     ),
-    DrcRule(
-        id="mim.space.1",
-        description=(
-            "minimum MiM virtual bottom plate spacing to other bottom-plate-"
-            "or-routing metal4 (fusetop-sized metal4, scoped to genuine MiM "
-            "structures)"
-        ),
-        layer=(46, 0),  # Metal4 -- reporting identity, matches the sibling MiM rules
-        other_layer=(46, 0),  # Metal4 -- the "other" side of the separation check
-        check="separation",
-        threshold_dbu=1200,  # 1.2 um
-        derived_layer=DerivedLayer(
-            base=(75, 0),  # FuseTop, sized (oversized) below
-            sized_by_um=1.06,
-            intersect_with=(46, 0),  # Metal4
-        ),
-        # DRM 10.4.2 MIM Option B, rule "MIMTM.1": "Minimum MiM bottom plate
-        # spacing to the bottom plate metal (whether adjacent MiM or routing
-        # metal)" -> 1.2um, per the DRM's own note scoped to the "virtual
-        # bottom plate" (FuseTop sized by 1.06um AND Metal4 restricted to
-        # wherever it already overlaps FuseTop) rather than raw Metal4 -- see
-        # `DerivedLayer`'s docstring and the module docstring's own
-        # `mim.space.1` note (issue #1033, mirroring `mim.enclosing.via4.1`'s
-        # #345 fix for the sibling rule) for why an unscoped check here used
-        # to over-flag: a blanket "Metal4-to-Metal4 spacing" check trips on
-        # any ordinary Metal4 routing/PDN geometry spaced tighter than 1.2um,
-        # regardless of whether a MiM capacitor is anywhere on the layout.
-        # The dispatch excludes whole plate-bearing polygons from the other
-        # side (#1033). It measures them separately against one another and
-        # checks each against its own virtual bottom plate (#10759).
-        scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.1"),
-    ),
-    DrcRule(
-        id="mim.enclosing.fusetop.1",
-        description="minimum MiM bottom plate (metal4) overlap of top plate (fusetop)",
-        layer=(46, 0),  # Metal4
-        other_layer=(75, 0),  # FuseTop
-        check="enclosing",
-        threshold_dbu=600,  # 0.6 um
-        # DRM 10.4.2 MIM Option B, rule "MIMTM.3": "Minimum MiM bottom plate
-        # overlap of Top plate" -> 0.6um.
-        scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.3"),
-    ),
-    DrcRule(
-        id="mim.enclosing.via4.1",
-        description=(
-            "minimum MiM bottom plate (raw metal4) overlap of the via4 within "
-            "1.06um of fusetop (scoped to genuine MiM structures)"
-        ),
-        layer=(46, 0),  # Metal4 -- the bottom plate, measured as drawn
-        other_layer=(41, 0),  # Via4 -- only polygons overlapping the zone below
-        check="enclosing",
-        threshold_dbu=400,  # 0.4 um
-        derived_layer=DerivedLayer(
-            base=(75, 0),  # FuseTop, sized (oversized) below
-            sized_by_um=1.06,
-            intersect_with=(46, 0),  # Metal4
-            mode="scope_other",
-        ),
-        # DRM 10.4.2 MIM Option B, rule "MIMTM.2": "Minimum MiM bottom plate
-        # overlap of Via4" -> 0.4um, "applicable for Vian-1 within 1.06um
-        # oversize of FuseTop layer (referenced to virtual bottom plate)".
-        # Transcribed as `rule_decks/mim_b.rb` reads it: the plate is a zone,
-        # `top_via.overlapping(mimtm_virtual)` picks the vias (one only
-        # touching its boundary is not checked) and `enclosed(topmin1_metal,
-        # 0.4.um)` measures raw Metal4. The zone encloses nothing itself
-        # (issue #11285) but still scopes the rule to genuine MiM structures;
-        # see the module docstring's MIMTM.2 note on why that scope matters.
-        scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.2"),
-    ),
+    *mim_rules(_gf180mcu_provenance),  # MIMTM.1/.2/.3/.10
     DrcRule(
         id="pad.enclosing.metal5.1",
         description="minimum top-metal (Metal5) overlap of pad opening",
@@ -1890,8 +1824,8 @@ def _offgrid_rules() -> list[DrcRule]:
 
 DECK += _offgrid_rules()
 
-# `SB.*` (`sab.rb`, #3001/#9059) and `HRES.*` (`hres.rb`, #11185). What is not
-# transcribed, and why, is in each module.
+# `SB.*` (`sab.rb`, #3001/#9059) and the poly-resistor chapters `HRES.*`, `PRES.*`
+# and `LRES.*` (#11185, #11191). What is not transcribed is in each module.
 DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
 DECK += poly_res_rules(_gf180mcu_klayout_deck_provenance)
 
@@ -2237,17 +2171,16 @@ _MT_MSLOT_UNMODELED_RULES: tuple[str, ...] = (
     "MT30.8",
 )
 
-#: Metal1-5 wide-metal spacing and the narrow-line end-of-line companions this
-#: deck does not transcribe (issue #3968). `Mn.2b` ("space to wide Metaln",
-#: length and width > 10um) needs a wide-metal predicate and `CO.6a`/`CO.6b`,
-#: `Vn.3c`/`Vn.4b` an end-of-line (narrow metal < 0.34um) predicate, neither
-#: of which `DrcRule`'s vocabulary can express; `Vn.3d`/`Vn.4c` are not
+#: Metal1-5 wide-metal spacing and the via narrow-line end-of-line companions
+#: this deck does not transcribe (issue #3968). `Mn.2b` ("space to wide Metaln",
+#: length and width > 10um) needs a wide-metal predicate `DrcRule`'s vocabulary
+#: cannot express. `Vn.3c`/`Vn.4b` are the end-of-line (narrow metal < 0.34um)
+#: predicate on a via, the `CO.6a` statement with 0.28um sides, left for a
+#: follow-on of `check="eol_overlap"` (#11309); `Vn.3d`/`Vn.4c` are not
 #: end-of-line rules and are transcribed (#10348). Ids are the native runset's
 #: (`M1.2b`...`M5.2b`; via ids are stack-keyed, so no `V5.*` for this 5LM stack).
 #: Remove an id here when its rule is added.
 _METAL_EOL_UNMODELED_RULES: tuple[str, ...] = (
-    "CO.6a",
-    "CO.6b",
     "M1.2b",
     "M2.2b",
     "M3.2b",

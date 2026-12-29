@@ -434,8 +434,9 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 36
+    assert len(_ALLOWED_REQUEST_KEYS) == 39
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
+    request["dont_touch"] = {}  # shape-checked at load time (#11745)
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
     path = _write_request(tmp_path / "request.json", request)
@@ -443,7 +444,6 @@ def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
 
 
 def test_cli_unknown_key_exits_one_and_writes_nothing(tmp_path, capsys):
-
     path = _write_request(tmp_path / "request.json", _base_request(bogus_field=1))
     report = _write(tmp_path / "report.json", "{}")
     for extra in ([], ["--check", report]):
@@ -7320,7 +7320,7 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
         "route_allow_congestion": False,
         "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met5",
-    }
+    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
 
 
 def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypatch):
@@ -7350,7 +7350,7 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
         "route_allow_congestion": True,
         "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met5",
-    }
+    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
 
 
 @pytest.mark.parametrize(

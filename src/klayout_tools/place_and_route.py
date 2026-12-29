@@ -49,6 +49,7 @@ from . import place_and_route_macro_models as _macro_models
 from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_open_inputs as _open_inputs  # issue #11674
 from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
@@ -56,7 +57,7 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, stage_script_path, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
@@ -127,6 +128,7 @@ from .place_and_route_cell_libraries import (
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
+from .place_and_route_dont_touch import validate_dont_touch
 from .place_and_route_fences import fence_failure_context, final_group_reports
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
@@ -150,7 +152,6 @@ from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
-from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
 from .place_and_route_macro_gap_probe import macro_gap_fields
@@ -297,13 +298,10 @@ from .place_and_route_script import (
 )
 
 # The post-route multi-corner sweep + SPEF-annotated STA subsystem (issues
-# #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). The
-# rest of this module never calls these directly by their own names -- they
-# are re-exported purely so `klayout_tools.place_and_route.<name>` keeps
-# working (the test suite imports several of them by that path from before
-# this split). The redundant `X as X` aliases mark them as intentional
-# re-exports (mirrors `gen_compose.py`'s own re-export block for
-# `gen_compose_routing.py`'s names).
+# #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). Names
+# this module does not call are re-exported so callers (the test suite among
+# them) keep reaching them as `klayout_tools.place_and_route.<name>`; the
+# redundant `X as X` aliases mark those re-exports as intentional.
 from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
@@ -446,6 +444,7 @@ def load_request(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
+    validate_dont_touch(request)  # issue #11745, also `--check`
     if "stage_timeout_s" in request:
         _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)
@@ -829,17 +828,22 @@ def _run_single_corner(
     resume: bool = False,
 ) -> dict[str, Any]:
     """One full floorplan-through-``target_stage`` flow for an already-loaded
-    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
-    or once per ``pdk.rebuild_corners`` entry).
-
-    The caller owns the output lock. Each rebuild corner gets its own
-    ``output_subdir`` and ``corner_override``.
+    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once, or
+    once per ``pdk.rebuild_corners`` entry). The caller owns the output lock;
+    each rebuild corner gets its own ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
     repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     # Issue #7538: every corner-independent validation, in one shared place.
+    checks = _validate_request_level(
+        request,
+        request_dir,
+        corner_override=corner_override,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
     (
         threads,
         engine,
@@ -880,19 +884,16 @@ def _run_single_corner(
         post_route_sdf_time_unit,
         timing_margins,
         route_pin_access,
+        route_detailed,
         macro_views,
-    ) = _validate_request_level(
-        request,
-        request_dir,
-        corner_override=corner_override,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-    )
+        dont_touch,
+    ) = checks
 
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(cell_library, pdk_info, interconnect_corner)
+    _open_inputs.reject_open_inputs(netlist_path, hdl_toplevel, cell_lef, macros)
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
@@ -910,7 +911,7 @@ def _run_single_corner(
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks.boundary
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -969,7 +970,7 @@ def _run_single_corner(
 
     for stage in stages_to_run:
         clocks = clocks.timed_after(stages)  # issue #10681
-        script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
+        script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
 
@@ -1007,10 +1008,11 @@ def _run_single_corner(
             max_antenna_repair_iterations=max_antenna_repair_iterations,
             antenna_repair_ratio_margin=antenna_repair_ratio_margin,
             route_pin_access=route_pin_access,
+            route_detailed=route_detailed,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
-        lines += views.stage_lines(stage)  # issue #11141
+        lines = dont_touch.stage_lines(stage, lines) + views.stage_lines(stage)
         write_script(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
@@ -1333,9 +1335,8 @@ def _run_single_corner(
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
-        # Issue #11290: one Liberty timing model per swept corner, from the
-        # routed checkpoint and the SPEF just extracted -- after every stage,
-        # so `--resume` regenerates them.
+        # Issue #11290: a Liberty timing model per swept corner, from the routed
+        # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
         assert checkpoint_path is not None and io_spec is not None  # at "route"
         timing_models = _macro_models.write_timing_models(
             views,
@@ -1345,6 +1346,7 @@ def _run_single_corner(
             clocks=clocks,
             io_spec=io_spec,
             library=library,
+            run_corner={"name": corner, "path": liberty_path},
             threads=threads,
             engine_logs=engine_logs,
             repo_root=out_root,
@@ -1483,13 +1485,7 @@ def _run_single_corner(
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage),
-        "applied": {
-            "placement_density": placement_density,
-            "route_congestion_iterations": route_congestion_iterations,
-            "route_allow_congestion": route_allow_congestion,
-            "antenna_repair_ratio_margin": antenna_repair_ratio_margin,
-            **route_layers.applied_fields(_signal_layer_range(cell_library, library)),
-        },
+        "applied": checks.applied_fields(),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
         "lef_rule_coverage": lef_rule_coverage,  # issue #10982

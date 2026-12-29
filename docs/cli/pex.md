@@ -8,7 +8,7 @@ Phase 1a of [Epic #709](https://github.com/2AMLogic/klayout-tools/issues/709)
 ("PEX-aware post-layout sim flow for klt").
 
 ```
-klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>] [--resistance-graph-max-net-seconds <s>]] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--parasitics-file <coeff.json>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
+klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>] [--resistance-graph-max-net-seconds <s>]] [--no-progress] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--parasitics-file <coeff.json>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
 klt pex --check <report.json> [--format text|json]
 klt pex <layout> --deck <deck> --measure-command <command> --reference-netlist <schematic.spice> [--measure-timeout-s <seconds>] [<every flag above>]
 klt pex <layout> --deck <deck> --extract-only [--reference-netlist <schematic.spice>] [<every flag above>]
@@ -246,7 +246,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   required (exit `2`). Per-invocation plumbing is **not** part of `request`
   and is never taken from a manifest, even if one carries it: `--format`,
   `--submit-only`, `--attach` itself, `--envelope-out`, and `--dry-run`
-  (issue #5464) always come from the command line you just typed.
+  (issue #5464) always come from the command line you just typed, as does
+  `--no-progress` (issue #11256).
   **Incremental manifest and re-running a submit**
   ([#4686](https://github.com/2AMLogic/klayout-tools/issues/4686)):
   `pex-submit.json` is rewritten atomically after every leg is submitted, with
@@ -720,6 +721,15 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   extraction also prints `klt extract`'s heartbeat, prefixed `klt pex:` and
   naming the net the graph is on. A short run, and any run without the graph
   flag, prints nothing new.
+- `--no-progress` (issue #11256) turns that heartbeat off -- the spelling
+  `klt extract` uses, for a caller that redirects stderr and reads it as one
+  document: with the heartbeat on, a long run that fails puts heartbeat lines
+  ahead of the JSON error envelope, and redirecting stderr away discards the
+  envelope too. PEX diagnostics and the error envelope still reach stderr, and
+  exit status and results are unchanged. Without `--resistance-graph` it
+  changes nothing. Like `--format`, it is per-invocation plumbing: a
+  `--submit-only` manifest does not record it, and a bare `--attach` takes it
+  from the command line.
 - `--distributed-rc` — passed through to `klt extract --distributed-rc`
   (issue #977, Epic #709 Phase 2b); requires `--critical-net`. Replaces the
   single-lumped-star R/C model with a distributed, multi-segment ladder for
@@ -2605,9 +2615,10 @@ Renames and parasitic cards apply only inside the selected subcircuit.
 When a runset label needs a different SPICE spelling or collides with another
 node, `runset_node_renames[]` records its `original` label, `runset_cluster_id`
 and resulting `node`. Geometry matching uses the cluster ID for every spelling.
-Each same-labelled island retains its own R/C values. Curated coupling rows
-identify endpoints by label. The writer records each skipped pair in
-`omitted_couplings[]` with its two `curated_nets` and a reason of
+Each same-labelled island retains its own R/C values. Gate-sidewall pairs
+identify endpoints by cluster ID, including coupled substrate references.
+Other curated coupling rows identify endpoints by label. The writer records
+each skipped pair in `omitted_couplings[]` with its two `curated_nets` and a reason of
 `ambiguous_label` or `unmatched_endpoint`.
 
 When ground capacitors are written, `substrate_return` records their actual

@@ -12,7 +12,8 @@ closure) at most once, lazily, so a call whose root already settles the question
 never opens an include. It is built per validator call and never cached across
 requests: an edited netlist is always read afresh. The shortcuts, the
 unresolved-include deferral and the diagnostics are exactly the ones the
-separate reads had.
+separate reads had. Every card is followed to the file ngspice loads for it,
+through the shared include search (issue #10657).
 """
 
 from __future__ import annotations
@@ -20,10 +21,13 @@ from __future__ import annotations
 import functools
 import os
 import re
+from collections.abc import Sequence
 from typing import NamedTuple
 
 from ._spice_text import circuit_lines, logical_lines
 from .sim_errors import SimError
+from .sim_include_expand import MAX_FILES, Card, DeckExpansion
+from .sim_include_reader import ClosureReader
 
 _WAVEFORM_KEYWORDS = frozenset(
     {"pwl", "pulse", "sin", "exp", "sffm", "am", "trnoise", "trrandom", "external"}
@@ -123,72 +127,105 @@ def _record_declaration(decl: _NetlistDeclarations, line: str) -> None:
             decl.voltage_specs[word] = " ".join(lowered.split()[3:])
 
 
-def resolve_netlist_include(reference: str, base_dir: str) -> str | None:
-    path = os.path.expanduser(reference.strip().strip("\"'"))
-    if not os.path.isabs(path):
-        path = os.path.join(base_dir, path)
-    return path if os.path.isfile(path) else None
+#: Each corner deck's ``(library, section)`` cards, in deck order.
+Decks = Sequence[Sequence[tuple[str, str]]]
 
 
-def _included_elements(netlist_path: str, includes: list[str]) -> set[str] | None:
+def _included_elements(
+    netlist_path: str,
+    text: str | None = None,
+    param_file: str | None = None,
+    decks: Decks = (),
+) -> set[str] | None:
     """Element names declared at the top level of every file the netlist
     pulls in through ``.include``/``.lib`` (recursively), or ``None`` when
     any reference cannot be resolved and read -- an unresolved declaration
-    is never assumed absent."""
-    closure = _included_declarations(netlist_path, includes)
-    return None if closure is None else closure[0]
+    is never assumed absent. ``text`` is the netlist's own, already read."""
+    closure = _walk_included_declarations(netlist_path, text, param_file, decks)
+    return None if not closure[2] else closure[0]
 
 
 def _included_declarations(
-    netlist_path: str, includes: list[str]
+    netlist_path: str,
+    text: str | None = None,
+    param_file: str | None = None,
+    decks: Decks = (),
 ) -> tuple[set[str], set[str]] | None:
     """``(elements, params)`` declared at the top level of every file in the
     ``.include``/``.lib`` closure (see :func:`_included_elements`; the same
     walk also collects the ``.param`` names, issue #3035)."""
-    elements, params, complete = _walk_included_declarations(netlist_path, includes)
+    elements, params, complete = _walk_included_declarations(
+        netlist_path, text, param_file, decks
+    )
     return (elements, params) if complete else None
 
 
 def _walk_included_declarations(
-    netlist_path: str, includes: list[str]
+    netlist_path: str,
+    text: str | None = None,
+    param_file: str | None = None,
+    decks: Decks = (),
 ) -> tuple[set[str], set[str], bool]:
-    """``(elements, params, complete)`` of the ``.include``/``.lib`` closure.
+    """``(elements, params, complete)`` of what the deck reads through
+    ``param_file`` and the netlist (``text`` when the caller has read it).
 
-    ``complete`` is ``False`` when any reference could not be resolved and
-    read, or the file bound was passed. The walk still reads every other
-    reference, so the two sets hold all the declarations this host *could*
-    read (issue #9463's near-miss warning reads them; an inconclusive closure
-    still never proves an element absent)."""
-    elements: set[str] = set()
-    params: set[str] = set()
-    seen: set[str] = set()
-    complete = True
-    pending = [
-        (ref, os.path.dirname(os.path.abspath(netlist_path))) for ref in includes
+    The cards are the ones the deck ends up with (issue #10657): the parameter
+    file is read first, each card names the file ngspice loads for it, a
+    ``.lib`` card pulls in only its own section, and a file included inside a
+    ``.subckt`` declares nothing global. ``decks`` are the corners' own
+    library sections, which expand before the netlist's ``.lib`` cards and so
+    join its search; a name counts only when every corner's deck has it.
+    ``complete`` is ``False`` when a card the deck follows could not be
+    resolved and read, or the file bound was passed. The walk still reads
+    every other reference, so the two sets hold all the declarations this host
+    *could* read (issue #9463's near-miss warning reads them; an inconclusive
+    closure still never proves an element absent)."""
+    found = [_deck_declarations(netlist_path, text, param_file, ())]
+    if decks and found[0][3]:
+        found = [
+            _deck_declarations(netlist_path, text, param_file, deck) for deck in decks
+        ]
+    elements = set.intersection(*(deck[0] for deck in found))
+    params = set.intersection(*(deck[1] for deck in found))
+    return elements, params, all(deck[2] for deck in found)
+
+
+def _deck_declarations(
+    netlist_path: str,
+    text: str | None,
+    param_file: str | None,
+    sections: Sequence[tuple[str, str]],
+) -> tuple[set[str], set[str], bool, bool]:
+    """One deck's :func:`_walk_included_declarations`, and whether a ``.lib``
+    card of the parameter file or netlist names a library."""
+    walk = DeckExpansion(
+        ClosureReader(expand_variables=True), max_files=_MAX_DECLARATION_FILES
+    )
+    if text is not None:
+        walk.preload(netlist_path, text)
+    read = walk.deck_reads(param_file, netlist_path)
+    complete = all(
+        cards is not None or path is None
+        for path, cards in zip((param_file, netlist_path), read, strict=True)
+    )
+    param_cards, netlist_cards = (cards or [] for cards in read)
+    has_library = any(card.kind == "lib" for card in (*param_cards, *netlist_cards))
+    deck = list(walk.in_place(param_cards))
+    libraries: list[Card] = []
+    for path, section in sections:
+        walk.max_files += MAX_FILES  # not counted against the netlist's bound
+        libraries += walk.section(path, section)
+    deck += walk.in_place(netlist_cards)
+    complete = complete and all(card.kind != "unresolved" for card in deck)
+    own = os.path.realpath(netlist_path)  # its elements are the caller's
+    lines = [
+        card.code
+        for card in (*libraries, *deck)
+        if card.kind != "unresolved"
+        and (card.path != own or card.code.lstrip().startswith("."))
     ]
-    while pending:
-        reference, base_dir = pending.pop()
-        path = resolve_netlist_include(reference, base_dir)
-        if path is None:
-            complete = False
-            continue
-        real = os.path.realpath(path)
-        if real in seen:
-            continue
-        seen.add(real)
-        if len(seen) > _MAX_DECLARATION_FILES:
-            complete = False
-            break
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                decl = _netlist_declarations(handle.read())
-        except OSError:
-            complete = False
-            continue
-        elements |= decl.elements
-        params |= decl.params
-        pending.extend((ref, os.path.dirname(path)) for ref in decl.includes)
-    return elements, params, complete
+    decl = _netlist_declarations("\n".join(lines))
+    return decl.elements, decl.params, complete, has_library
 
 
 def _supply_near_misses(name: str, elements: set[str]) -> list[str]:
@@ -245,8 +282,12 @@ class AlterNetlistScan:
     waveform is known, no ``.param`` is reported and no AC source is rejected.
     """
 
-    def __init__(self, netlist_path: str) -> None:
+    def __init__(
+        self, netlist_path: str, param_file: str | None = None, decks: Decks = ()
+    ) -> None:
         self.netlist_path = netlist_path
+        self.param_file = param_file  # ``models.param_file``, read first
+        self.decks = decks
         try:
             with open(netlist_path, encoding="utf-8") as handle:
                 self._text: str | None = handle.read()
@@ -270,7 +311,9 @@ class AlterNetlistScan:
         decl = self._declarations
         if decl is None:
             return None
-        return _included_elements(self.netlist_path, decl.includes)
+        return _included_elements(
+            self.netlist_path, self._text, self.param_file, self.decks
+        )
 
     def param_only_targets(self, targets: list[str]) -> dict[str, list[str]]:
         """The ``alter`` targets that name a top-level ``.param`` and no

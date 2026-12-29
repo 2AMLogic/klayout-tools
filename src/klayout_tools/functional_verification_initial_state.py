@@ -48,18 +48,23 @@ SEED_PLUSARG = "klt_init_seed"
 
 
 def resolve_module_plusargs(
-    testbench: Any, error: type[Exception], *, reserve_seed: bool = True
+    testbench: Any,
+    error: type[Exception],
+    *,
+    reserve_seed: bool = True,
+    where: str = "request.testbench.plusargs",
 ) -> list[str]:
     """Validate caller plusargs. Cocotb always reserves the shim seed name.
     A Verilog bench reserves it only when the runner supplies a seed.
-    """
-    entries = plusargs(testbench.get("plusargs"), error)
+    ``where`` names the field -- a ``testbench.runs[i]`` entry is itself a
+    ``{"plusargs": [...]}`` object validated under its own name (#11696)."""
+    entries = plusargs(testbench.get("plusargs"), error, where=where)
     if not reserve_seed:
         return entries
     for index, entry in enumerate(entries):
         if entry[1:].split("=", 1)[0] == SEED_PLUSARG:
             raise error(
-                f"request.testbench.plusargs[{index}] uses the klt-reserved "
+                f"{where}[{index}] uses the klt-reserved "
                 f"name '{SEED_PLUSARG}' (options.initial_state's own plusarg) "
                 "-- choose another name"
             )

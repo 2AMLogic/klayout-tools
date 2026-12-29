@@ -31,7 +31,6 @@ The aggregate payload is a versioned envelope (``schema_version`` 1,
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Callable
@@ -40,11 +39,11 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
+from . import _warn
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
 from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
-from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_dry_run import dry_run_report
 from .sim_set_member import (
     CAPACITY_CODES,  # noqa: F401  (re-exported)
@@ -71,6 +70,7 @@ from .sim_set_runtime import (
     _MemberScheduler,
     _record_job,
     _ShardTracker,
+    write_member_report,
 )
 
 SET_SCHEMA_VERSION = 1
@@ -125,6 +125,7 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
 
 
 @owns_run
+@_warn.record()
 def _run_one(
     index: int,
     path: str,
@@ -232,14 +233,10 @@ def _run_one(
             manifest.record_error(index, entry)
         return entry
 
-    os.makedirs(directory, exist_ok=True)
     report_path = os.path.join(directory, REPORT_FILENAME)
-    with open(report_path, "w", encoding="utf-8") as handle:
-        payload = portable_batch_report(
-            report, enabled=portable_base is not None, backend="batch"
-        )
-        json.dump(payload, handle, indent=2)
-        handle.write("\n")
+    write_member_report(
+        report_path, report, request=path, portable=portable_base is not None
+    )
     entry.update(
         collected_fields(
             report,
