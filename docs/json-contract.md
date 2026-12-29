@@ -669,7 +669,9 @@ class* (MOS: `w_um`/`l_um`/...; MiM capacitor: `c_f`/`area_um2`/
 `docs/cli/extract.md`'s `devices[]` schema table), so a new class simply
 adding its own key combination to that per-class map earns no
 `schema_version` bump. The concrete precedent: issue #1466's MoM capacitor
-devices (`cap_cmomi`/`cap_cmomf`) report only `w_um`/`l_um` — deliberately
+devices (`cap_cmomi`/`cap_cmomf`) report only `w_um`/`l_um` (for
+`cap_cmomi`, recognition-marker extents rather than the PCell's `w`/`l`,
+issue #11789 — see `docs/cli/extract.md`) — deliberately
 **no** `c_f`/`area_um2`/`perimeter_um` at all, since the real device's
 capacitance comes from its SPICE/Verilog-A model, not from LVS geometry —
 the same "some device classes simply have fewer of the common

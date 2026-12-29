@@ -3929,6 +3929,57 @@ produces a `device.deck_missing` warning naming the cards and the deck (see
 the three deck tables above only; give `layout.deck`/`reference.deck`
 whenever a pre-extracted netlist may contain a custom device class.
 
+### `cap_cmomi` reference dimensions are marker extents (issue #11789)
+
+`W`/`L` on a `cap_cmomi` reference card are compared against the layout's
+`w_um`/`l_um`, which are the **recognition marker's extents, not the PCell's
+`w`/`l`**. A reference carrying the parameters the cell was generated from
+(for example the simulation netlist's own `W=30U L=30U`) does not match. The
+LVS reference has to state the extents `klt extract` reports (`W=30.01U
+L=31.2U` for that cell with `feed=double`).
+
+The PCell rounds `w`/`l` down to whole tiles and draws the marker around the
+tiles and the feed pads, using `nx = max(1, floor(l/0.84 + 1e-6))` and
+`ny = max(2, floor(w/0.89 + 1e-6))`. The epsilon protects exact pitch
+multiples from floating-point rounding.
+
+| `feed`   | `l_um`            | `w_um`            |
+|----------|-------------------|-------------------|
+| `double` | `nx*0.84 + 1.8`   | `ny*0.89 + 0.64`  |
+| `same`   | `nx*0.84 + 1.25`  | `ny*0.89 + 0.42`  |
+| `none`   | `nx*0.84 + 0.1`   | `ny*0.89`         |
+
+Because a simulator floors `W`/`L` to tiles again, the marker extents are not
+a substitute for the cell parameters in simulation — see
+[`docs/cli/extract.md`](extract.md#cap_cmomi-w_uml_um-are-marker-extents-not-the-pcells-wl).
+
+`klt lvs` does not compare by cell parameters. On the `"klayout"` engine, a
+`device.property` entry for `w_um`/`l_um` says that the layout value is a
+marker extent, both in its `description` and in `details.marker_extent`:
+
+```json
+{
+  "feed": "double",
+  "pcell_parameter": "l",
+  "tile_um": 0.84,
+  "overhang_um": 1.8,
+  "layout_tiles": 35,
+  "reference_as_pcell_tiles": 35
+}
+```
+
+`layout_tiles` is the inferred PCell column count `nx` on an `l_um` entry
+or row count `ny` on a `w_um` entry. The layout value is
+`layout_tiles * tile_um + overhang_um`. When the reference supplies a
+positive dimension, `reference_as_pcell_tiles` gives the count it would draw if
+interpreted as a PCell `w` or `l`. Compare these counts per axis to see
+whether the reference would draw the same number of tiles.
+
+The explanation requires a measured `feed` and extents that fit the PCell
+axes as labelled. A 90° or 270° rotation swaps the extents. If both axis
+assignments fit and imply different tile counts, the report gives the
+standard `device.property` mismatch.
+
 ### Migrating a plain-element sg13cmos5l reference from 0.6 (issue #4424)
 
 For a GDS layout and a caller-generated SPICE reference, set
