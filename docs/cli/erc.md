@@ -3875,9 +3875,14 @@ the `klt erc` graph, which follows the spec. That graph can hold less than the
 runset's net, so it does not decide the credit. `klt erc` builds a second graph
 from the SG13G2 drawn layers alone: `GatPoly`, diffusion (which conducts),
 `Cont` 6/0, `Metal1` 8/0 through `TopMetal2` 134/0 and the vias between them.
-It ignores `vias[]`, `devices[]` and `--deck` device-body cuts. A built-in
-level gets `Ant_e` only if, for **every** gate-bearing `GatPoly` polygon on the
-net:
+It ignores `vias[]`, `devices[]` and `--deck` device-body cuts. That graph
+covers the whole layout; it is built once per run, and only when some gate is
+credit-eligible.
+
+A level is matched to a metal of that graph by its role's drawn layer, not its
+name, so a role spelled `metal1` is credited like `Metal1`. A built-in level
+whose role is drawn on none of those seven metals is withheld. A built-in level
+gets `Ant_e` only if, for **every** gate-bearing `GatPoly` polygon on the net:
 
 - the diffusion reachable from it in that graph is over 0.16 µm², and
 - the drawn metal area reachable from it, `Metal1` up to that level, divided by

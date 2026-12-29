@@ -134,3 +134,35 @@ def test_credit_withheld_above_metal1_does_not_jump_down(tmp_path):
     remedy = _level(report, "Metal2")["remedy"]
     assert remedy["type"] == "area_reduction"
     assert remedy["target_layer"] is None
+
+
+@pytest.mark.parametrize(
+    ("metal2_um2", "status"), [(0.0, "clean"), (20100, "violations")]
+)
+def test_case_varied_metal_role_names_are_credited_by_drawn_layer(
+    tmp_path, metal2_um2, status
+):
+    """PDK limits match role names case-insensitively, so the credit cannot
+    look a level up by its spelling."""
+    spec = _spec_dict()
+    for entry in spec["stackup"][1:]:
+        entry["name"] = entry["name"].lower()
+    for via in spec["vias"]:
+        via["between"] = [n if n == "GatPoly" else n.lower() for n in via["between"]]
+    report = _case(tmp_path, spec=spec, metal2_um2=metal2_um2)
+
+    assert _level(report, "metal1")["antenna_ratio_max"] == 20000.0
+    assert _level(report, "metal1")["verdict"] == "pass"
+    assert report["status"] == status
+
+
+def test_level_drawn_off_the_sg13g2_metals_is_not_credited(tmp_path):
+    """A role can take a metal's limit by name while drawn somewhere else,
+    where the runset graph has nothing to measure."""
+    spec = _spec_dict()
+    spec["stackup"].append({"name": "Metal3", "layer": "200/0"})
+    report = _case(tmp_path, spec=spec)
+
+    assert _gate(report)["antenna_diode"]["credit_withheld_levels"] == ["Metal3"]
+    assert _level(report, "Metal3")["antenna_ratio_max"] == 200.0
+    assert _level(report)["antenna_ratio_max"] == 20000.0

@@ -76,7 +76,7 @@ _STACK = (
     ("TopMetal1", (126, 0), (125, 0)),
     ("TopMetal2", (134, 0), (133, 0)),
 )
-_METAL_NAMES = tuple(name for name, _, _ in _STACK)
+_METAL_LAYERS = tuple(metal for _, metal, _ in _STACK)
 
 #: One gate-bearing poly polygon: its gate area, and the drawn area of each
 #: metal reachable from it (``None``: the runset graph gives it no credit).
@@ -225,14 +225,25 @@ class _RunsetNets:
         return readings
 
 
-def _within_ant_e(level: str, graded: set[str], readings: list[_Reading]) -> bool:
-    """Whether the runset's ratio at ``level`` is provably within ``Ant_e``.
+def _within_ant_e(
+    level: tuple[int, int],
+    graded: set[tuple[int, int]],
+    readings: list[_Reading],
+) -> bool:
+    """Whether the runset's ratio on drawn layer ``level`` is provably within
+    ``Ant_e``; never, for a layer that is not a :data:`_STACK` metal.
 
     Metal above ``level`` counts too unless the report grades it (``graded``),
     so an omitted or unchecked upper level cannot leave a clean report."""
-    top = _METAL_NAMES.index(level)
-    counted = [n for i, n in enumerate(_METAL_NAMES) if i <= top or n not in graded]
-    return all(
+    if level not in _METAL_LAYERS:
+        return False
+    top = _METAL_LAYERS.index(level)
+    counted = [
+        name
+        for i, (name, metal, _) in enumerate(_STACK)
+        if i <= top or metal not in graded
+    ]
+    return bool(readings) and all(
         metals is not None
         and round(sum(metals[n] for n in counted) / gate_um2, 6)
         <= SG13G2_ANT_E_MAX_RATIO
@@ -312,17 +323,17 @@ def _apply_sg13g2_credit(
     A level graded from the spec's ``antenna_limits`` keeps that limit. So
     does a level within ``Ant_e`` on the ``klt erc`` net but not provably so
     in the runset's (:func:`_within_ant_e`): it keeps ``Ant_b`` and is listed
-    as withheld. ``layers`` maps a ``stackup`` role to its drawn layer."""
+    as withheld. ``layers`` maps a ``stackup`` role to its drawn layer, which
+    identifies the runset metal: a role name may be spelled any way."""
     levels = gate["levels"]
     withheld = gate["antenna_diode"]["credit_withheld_levels"]
-    drawn = {layers[e["layer"]] for e in levels if e["antenna_ratio_max"] is not None}
-    graded = {name for name, metal, _ in _STACK if metal in drawn}
+    graded = {layers[e["layer"]] for e in levels if e["antenna_ratio_max"] is not None}
     for level in levels:
         source = level["antenna_ratio_source"]
         if source is None or not source.startswith(_SG13G2_ANTENNA_SOURCE_URL):
             continue
         over = level["antenna_ratio"] > SG13G2_ANT_E_MAX_RATIO
-        if not over and not _within_ant_e(level["layer"], graded, readings):
+        if not over and not _within_ant_e(layers[level["layer"]], graded, readings):
             withheld.append(level["layer"])
             continue
         level["antenna_ratio_max"] = SG13G2_ANT_E_MAX_RATIO
