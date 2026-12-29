@@ -71,7 +71,8 @@ from typing import Any
 
 from ._layout import write_layout
 from ._pdk_pcell_registration import (
-    check_shim_origin,
+    VendorImportConflict,
+    bind_compat_shim,
     diagnosed_reason,
     libraries_for_technology,
     live_libraries,
@@ -449,17 +450,18 @@ def _scan_libraries(
     preloaded = preloaded_libraries(lib_dir, kdb)
     with observe_package_imports(lib_dir, kdb) as imported_ids:
         for package in packages:
-            # Reuse the autoloaded handles and construct missing libraries.
-            existing = [
-                handle
-                for handle in preloaded.get(package, ())
-                if not handle._destroyed()
-            ]
-            loaded.extend((package, handle) for handle in existing)
             package_dir = os.path.join(lib_dir, package)
-            before = live_libraries(kdb)
             try:
+                # First: a refused shim also rules out autoloaded libraries.
                 _apply_sys_path_hint(lib_dir, package)
+                # Reuse the autoloaded handles and construct missing libraries.
+                existing = [
+                    handle
+                    for handle in preloaded.get(package, ())
+                    if not handle._destroyed()
+                ]
+                loaded.extend((package, handle) for handle in existing)
+                before = live_libraries(kdb)
                 failure = load_package(package, lib_dir, kdb, imported_ids, existing)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
@@ -482,8 +484,8 @@ def _scan_libraries(
 
 def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     """Put ``package``'s known compat-shim directory (if any) first on
-    ``sys.path`` before it is imported (issue #1630), and refuse a shim that
-    would still come from somewhere else (:func:`check_shim_origin`).
+    ``sys.path`` before it is imported (issue #1630), and bind the shim to it
+    (:func:`bind_compat_shim`). A refused shim leaves ``sys.path`` as it was.
 
     A no-op for every package with no :data:`_VENDOR_COMPAT_SHIMS` entry --
     in particular sky130A's ``cells``, whose missing ``gdsfactory`` is a
@@ -501,10 +503,15 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     if shim is None:
         return
     hint_path = os.path.join(lib_dir, *shim.sys_path_hint)
+    before = sys.path.copy()
     if hint_path in sys.path:
         sys.path.remove(hint_path)
     sys.path.insert(0, hint_path)
-    check_shim_origin(shim.provides_module, Path(hint_path))
+    try:
+        bind_compat_shim(shim.provides_module, Path(hint_path))
+    except VendorImportConflict:
+        sys.path[:] = before
+        raise
 
 
 def _unavailable_entry(

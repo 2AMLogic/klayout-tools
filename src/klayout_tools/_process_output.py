@@ -33,7 +33,7 @@ if hasattr(os, "register_at_fork"):
 _null_stream: TextIO | None = None
 
 
-def _flush(*streams: TextIO | None) -> None:
+def flush_streams(*streams: TextIO | None) -> None:
     for stream in streams:
         if stream is not None:
             # A closed stream, or a reader that has gone, holds nothing to keep.
@@ -55,10 +55,10 @@ def _loggers() -> list[logging.Logger]:
 
 
 @contextmanager
-def _preserved_logging(sink: TextIO) -> Iterator[None]:
+def preserved_logging(sink: TextIO) -> Iterator[None]:
     """Undo what the body did to ``logging``, so the caller's records keep
     going where they went. ``logging.warning()`` with no root handler installs
-    one bound to ``sys.stderr``, which is ``sink`` while output is discarded."""
+    one bound to ``sys.stderr``, which is ``sink`` while output is redirected."""
     disabled_below = logging.root.manager.disable
     saved = [(x, x.handlers[:], x.level, x.propagate, x.disabled) for x in _loggers()]
     try:
@@ -97,7 +97,7 @@ def discard_process_output() -> Iterator[None]:
     """
     with _redirect_lock:
         streams = sys.stdout, sys.stderr
-        _flush(*streams)
+        flush_streams(*streams)
         flush_native()  # What is already buffered still belongs to the caller.
         sink = _discarding_stream()
         saved: list[tuple[int, int, bool]] = []
@@ -109,12 +109,12 @@ def discard_process_output() -> Iterator[None]:
                     saved.append((fd, os.dup(fd), inheritable))
                     os.dup2(sink.fileno(), fd)
             sys.stdout = sys.stderr = sink
-            with _preserved_logging(sink):
+            with preserved_logging(sink):
                 yield
         finally:
             # Writes still buffered on the real streams (``sys.__stdout__``, a
             # kept reference) must drain while fds 1 and 2 are the null device.
-            _flush(*streams, sys.__stdout__, sys.__stderr__, sink)
+            flush_streams(*streams, sys.__stdout__, sys.__stderr__, sink)
             flush_native()
             sys.stdout, sys.stderr = streams
             for fd, copy, inheritable in saved:

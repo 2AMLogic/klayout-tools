@@ -16,8 +16,15 @@ from typing import Any
 from ._broken_pipe import ignore_closed_stderr
 from ._magic_input import MagicInputError, magic_input_message, refuse_magic_input
 from ._oasis_span import require_oasis_span
-from ._process_output import flush_native, process_streams_lock
+from ._process_output import flush_native, flush_streams, process_streams_lock
 from ._stream_dbu import stream_dbu_problem
+
+
+def _drain_stdout() -> None:
+    """Write out what Python's streams and C stdio hold for fd 1. ``puts`` and
+    ``print(file=sys.__stdout__)`` stay buffered on a pipe or file."""
+    flush_streams(sys.stdout, sys.__stdout__)
+    flush_native()
 
 
 @contextmanager
@@ -28,7 +35,7 @@ def native_stdout_to_stderr() -> Iterator[None]:
             # Embedded callers can close the Python stream while fd 1 stays open.
             with suppress(ValueError):
                 sys.stdout.flush()
-        flush_native()  # What native code has buffered is still the caller's.
+        _drain_stdout()  # What is already buffered is still the caller's.
         try:
             saved = os.dup(1)
         except OSError as exc:
@@ -48,13 +55,13 @@ def native_stdout_to_stderr() -> Iterator[None]:
                 except MagicInputError:
                     # Discard diagnostics from the rejected read so the CLI
                     # can report the refusal as a single error.
-                    flush_native()
+                    _drain_stdout()
                     capture.truncate(0)
                     raise
                 finally:
-                    # ``puts`` on a pipe or file stays buffered until flushed,
-                    # and would otherwise follow klt's report onto stdout.
-                    flush_native()
+                    # Anything left buffered would follow klt's report onto
+                    # stdout, so drain while fd 1 is still the capture.
+                    _drain_stdout()
                     os.dup2(saved, 1, inheritable=inheritable)
                     capture.seek(0)
                     with ignore_closed_stderr():

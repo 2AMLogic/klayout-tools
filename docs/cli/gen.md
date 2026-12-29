@@ -3997,11 +3997,15 @@ technology needs to be set.
 `cni` must come from the selected install (a symlink to the same directory
 counts). One found elsewhere, such as on `PYTHONPATH` or already imported from
 another root, is reported `unavailable`; start a fresh Python process with the
-PDK you want.
+PDK you want. klt loads every part of `cni` from that one directory, so a module
+missing there is reported missing rather than taken from a later path, and a
+refused install changes nothing for one already loaded.
 
 Anything a vendor PCell package prints while loading or drawing (for example
 IHP's `Python package 'psutil' not found!` warning) goes to **stderr**, so
-`--format json` output on stdout stays parseable.
+`--format json` output on stdout stays parseable. `logging` handlers and levels
+that existed before such a call are restored after it, and a handler the vendor
+bound to the captured stream is removed, so your own later records still arrive.
 
 Checked against IHP-Open-PDK `f7bca326` with its pinned submodules, both
 processes: the libraries list, and every cell draws with its default

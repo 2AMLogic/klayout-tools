@@ -19,6 +19,7 @@ from typing import Any
 
 from ._broken_pipe import print_diagnostic
 from ._c_stdout import native_stdout_to_stderr
+from ._process_output import preserved_logging
 from .pdk_families import pdk_variant_family
 
 _COMPLETED_MODULES: set[ModuleType] = set()
@@ -47,14 +48,18 @@ def vendor_stdout_to_stderr() -> Iterator[None]:
     IHP's libraries warn through ``pya.Logger`` (native fd 1) and report draw
     failures with ``print()`` (issue #11790). What vendor Python writes to
     either stream is held until the call returns, so a stderr reader that has
-    gone cannot raise inside registration or drawing. Also a decorator.
+    gone cannot raise inside registration or drawing. A ``logging`` handler the
+    vendor binds to the held stream is removed with the rest of what the call
+    did to ``logging``, so the caller's later records are not swallowed. Also a
+    decorator.
     """
     held = io.TextIOWrapper(
         io.BytesIO(), encoding="utf-8", errors="backslashreplace", write_through=True
     )
     try:
-        with native_stdout_to_stderr(), redirect_stdout(held), redirect_stderr(held):
-            yield
+        with native_stdout_to_stderr(), preserved_logging(held):
+            with redirect_stdout(held), redirect_stderr(held):
+                yield
     finally:
         # ``held`` stays open: a vendor may keep a reference to it.
         if text := held.buffer.getvalue().decode("utf-8", "replace"):
@@ -103,14 +108,17 @@ def _belongs_to_package(origin: str | None, package_dir: Path) -> bool:
     return Path(origin).parent.resolve().is_relative_to(package_dir.resolve())
 
 
-def check_shim_origin(name: str, shim_dir: Path) -> None:
-    """Refuse a compat shim that would come from outside ``shim_dir``.
+def bind_compat_shim(name: str, shim_dir: Path) -> None:
+    """Make ``name`` resolve from ``shim_dir`` alone, or refuse it.
 
     A shim already imported wins over ``sys.path``, whichever install it came
     from. IHP's ``cni`` has no ``__init__.py``, and such a namespace package has
     no origin of its own: check the directory it searches first, and every part
-    of it already imported.
+    of it already imported. It also searches every ``sys.path`` entry, again
+    whenever ``sys.path`` changes, so it is then limited to that first directory:
+    neither a later install nor a module missing here can bring in another's.
     """
+    spec = None
     shim = sys.modules.get(name)
     if shim is not None:
         found = list(getattr(shim, "__path__", ()))[:1]
@@ -134,6 +142,11 @@ def check_shim_origin(name: str, shim_dir: Path) -> None:
                 f"compat shim {name!r} resolves to {origin!r}, but the selected PDK "
                 f"requires '{shim_dir}'. Use a fresh Python process with that PDK."
             )
+    if spec is None or not spec.has_location:
+        shim = importlib.import_module(name)  # a namespace package runs no code
+        first = list(getattr(shim, "__path__", ()))[:1]
+        if first and getattr(shim, "__file__", None) is None:
+            shim.__path__ = first
 
 
 def import_vendor_module(name: str, package_dir: Path) -> ModuleType:

@@ -16,148 +16,31 @@ import json
 import os
 import subprocess
 import sys
-from functools import partial
 from types import SimpleNamespace
 
 import klayout.db as kdb
 import pytest
 
-from helpers.pdk_install_fixtures import make_install
+from helpers.ihp_pcell_fixtures import (
+    PROCESSES,
+    PYTHON_DIR,
+    clean_env,
+    ihp_tree,
+    klt_gen,
+    listing_report,
+)
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import pdk, pdk_pcell
 from klayout_tools._pdk_pcell_registration import libraries_for_technology
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
-_make_install = partial(make_install, assets=("klayout",))
 
-_PYTHON_DIR = "libs.tech/klayout/python"
-
-_PROCESSES = [("ihp-sg13g2", "sg13g2"), ("ihp-sg13cmos5l", "sg13cmos5l")]
-
-#: ``cni`` leaves ``tkinter`` imported, as the real shim's ``cni.dlo`` does;
-#: the PCell then draws nothing unless klt removes it first. The library writes
-#: on import and while drawing, through each of the channels a vendor has: KLayout's
-#: logger, Python's two streams and C's buffered ``stdout``.
-_VENDOR_PACKAGE = """\
-import ctypes
-import sys
-
-from cni.tech import Tech
-
-import pya
-
-
-class Box(pya.PCellDeclarationHelper):
-    def __init__(self):
-        super().__init__()
-        self.param("layer", self.TypeLayer, "Layer", default=pya.LayerInfo(1, 0))
-
-    def display_text_impl(self):
-        return "Box"
-
-    def produce_impl(self):
-        print("vendor print while drawing")
-        print("vendor stderr while drawing", file=sys.stderr)
-        pya.Logger.warn("vendor warning while drawing")
-        ctypes.CDLL(None).puts(b"vendor native buffer while drawing")
-        if "tkinter" in sys.modules:
-            return
-        index = self.cell.layout().layer(self.layer)
-        self.cell.shapes(index).insert(pya.DBox(0.0, 0.0, 1.0, 1.0))
-
-
-class Library(pya.Library):
-    def __init__(self):
-        super().__init__()
-        self.technology = "{technology}"
-        self.layout().register_pcell("Box", Box())
-        self.register("{library}")
-
-
-print("vendor print on import")
-pya.Logger.warn("vendor warning on import")
-Library()
-ctypes.CDLL(None).puts(b"vendor native buffer on import")
-"""
-
-
-def _write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-
-
-def _ihp_tree(
-    tmp_path, variant, technology, *, library="SG13_dev", shim=True, name="pdk_install"
-):
-    """An IHP-shaped root holding ``variant``; returns ``(root, package)``.
-
-    The shim lives in ``ihp-sg13g2``. ``shim=False`` leaves it unpopulated, so
-    on cmos5l the symlink dangles.
-    """
-    root = tmp_path / name
-    python_dir = _make_install(root, variant) / _PYTHON_DIR
-    python_dir.mkdir(parents=True)
-    if shim:
-        owner = root / "ihp-sg13g2" / _PYTHON_DIR / "pycell4klayout-api"
-        cni = owner / "source" / "python" / "cni"
-        # No __init__.py: upstream's ``cni`` is a namespace package.
-        _write(
-            cni / "tech.py",
-            "import sys\nsys.modules['tkinter'] = sys\nclass Tech:\n    pass\n",
-        )
-    if variant != "ihp-sg13g2":
-        (python_dir / "pycell4klayout-api").symlink_to(
-            "../../../../ihp-sg13g2/libs.tech/klayout/python/pycell4klayout-api"
-        )
-    package = f"{technology}_pycell_lib"
-    _write(
-        python_dir / package / "__init__.py",
-        _VENDOR_PACKAGE.format(technology=technology, library=library),
-    )
-    return root, package
-
-
-def _env():
-    # PYTHONUNBUFFERED would also unbuffer C's stdout and hide what it holds.
-    dropped = ("PYTHONPATH", "PYTHONUNBUFFERED", "PDK", "PDK_ROOT")
-    return {key: value for key, value in os.environ.items() if key not in dropped}
-
-
-def _klt_gen(root, variant, *args, stderr=subprocess.PIPE):
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "klayout_tools.cli",
-            "gen",
-            *args,
-            "--pdk",
-            variant,
-            "--pdk-root",
-            str(root),
-            "--format",
-            "json",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=stderr,
-        text=True,
-        env=_env(),
-        cwd=root,
-    )
-
-
-def _listing(root, variant):
-    result = _klt_gen(root, variant, "--list-pdk-pcells")
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout), result.stderr
-
-
-@pytest.mark.parametrize(("variant", "technology"), _PROCESSES)
+@pytest.mark.parametrize(("variant", "technology"), PROCESSES)
 def test_library_bound_to_the_process_technology_lists(tmp_path, variant, technology):
-    root, package = _ihp_tree(tmp_path, variant, technology)
+    root, package = ihp_tree(tmp_path, variant, technology)
 
-    report, stderr = _listing(root, variant)
+    report, stderr = listing_report(root, variant)
 
     assert report["unavailable"] == []
     assert [(lib["library"], lib["package"]) for lib in report["libraries"]] == [
@@ -166,14 +49,16 @@ def test_library_bound_to_the_process_technology_lists(tmp_path, variant, techno
     assert "vendor warning on import" in stderr
     assert "vendor print on import" in stderr
     assert "vendor native buffer on import" in stderr
+    assert "vendor original stdout on import" in stderr
+    assert "vendor logging on import" in stderr
 
 
-@pytest.mark.parametrize(("variant", "technology"), _PROCESSES)
+@pytest.mark.parametrize(("variant", "technology"), PROCESSES)
 def test_library_bound_to_the_process_technology_draws(tmp_path, variant, technology):
-    root, _package = _ihp_tree(tmp_path, variant, technology)
+    root, _package = ihp_tree(tmp_path, variant, technology)
     output = tmp_path / "box.gds"
 
-    result = _klt_gen(root, variant, "--pdk-pcell", "SG13_dev/Box", "-o", str(output))
+    result = klt_gen(root, variant, "--pdk-pcell", "SG13_dev/Box", "-o", str(output))
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["bbox_um"] == {
@@ -182,7 +67,7 @@ def test_library_bound_to_the_process_technology_draws(tmp_path, variant, techno
         "x1": 1.0,
         "y1": 1.0,
     }
-    for channel in ("warning", "print", "stderr", "native buffer"):
+    for channel in ("warning", "print", "stderr", "native buffer", "original stdout"):
         assert f"vendor {channel} while drawing" in result.stderr
     layout = kdb.Layout()
     layout.read(str(output))
@@ -193,24 +78,24 @@ def test_library_bound_to_the_process_technology_draws(tmp_path, variant, techno
 @pytest.mark.parametrize("variant", ["ihp-sg13g2", "ihp-sg13cmos5l"])
 def test_library_bound_to_an_unrelated_technology_is_excluded(tmp_path, variant):
     technology = variant.removeprefix("ihp-")
-    root, package = _ihp_tree(tmp_path, variant, technology)
-    init = root / variant / _PYTHON_DIR / package / "__init__.py"
+    root, package = ihp_tree(tmp_path, variant, technology)
+    init = root / variant / PYTHON_DIR / package / "__init__.py"
     init.write_text(init.read_text().replace(f'"{technology}"', '"sky130A"'))
 
-    report, _stderr = _listing(root, variant)
+    report, _stderr = listing_report(root, variant)
 
     assert report["libraries"] == []
     assert report["unavailable"] == []
 
 
-@pytest.mark.parametrize("variant_and_technology", _PROCESSES)
+@pytest.mark.parametrize("variant_and_technology", PROCESSES)
 def test_missing_shim_is_reported_by_listing_and_pdk_find(
     tmp_path, variant_and_technology
 ):
     variant, technology = variant_and_technology
-    root, package = _ihp_tree(tmp_path, variant, technology, shim=False)
+    root, package = ihp_tree(tmp_path, variant, technology, shim=False)
 
-    report, _stderr = _listing(root, variant)
+    report, _stderr = listing_report(root, variant)
 
     [entry] = report["unavailable"]
     assert (entry["package"], entry["missing_dependency"]) == (package, "cni")
@@ -230,18 +115,18 @@ def test_cmos5l_shim_entry_matches_sg13g2_and_says_it_is_a_symlink():
     assert "symlink" not in g2.source_hint
 
 
-@pytest.mark.parametrize(("variant", "technology"), _PROCESSES)
+@pytest.mark.parametrize(("variant", "technology"), PROCESSES)
 def test_closed_stderr_reader_loses_only_the_vendor_output(
     tmp_path, variant, technology
 ):
-    root, package = _ihp_tree(tmp_path, variant, technology)
+    root, package = ihp_tree(tmp_path, variant, technology)
     output = tmp_path / "box.gds"
     read_end, write_end = os.pipe()
     os.close(read_end)
 
     try:
-        listing = _klt_gen(root, variant, "--list-pdk-pcells", stderr=write_end)
-        drawing = _klt_gen(
+        listing = klt_gen(root, variant, "--list-pdk-pcells", stderr=write_end)
+        drawing = klt_gen(
             root,
             variant,
             "--pdk-pcell",
@@ -277,7 +162,7 @@ def _second_listing(first, second):
         [sys.executable, "-c", _TWO_LISTINGS, str(first), str(second)],
         capture_output=True,
         text=True,
-        env=_env(),
+        env=clean_env(),
         cwd=first,
     )
     assert result.returncode == 0, result.stderr
@@ -285,8 +170,8 @@ def _second_listing(first, second):
 
 
 def test_one_install_shares_its_shim_through_the_symlink(tmp_path):
-    root, _package = _ihp_tree(tmp_path, "ihp-sg13g2", "sg13g2")
-    _ihp_tree(tmp_path, "ihp-sg13cmos5l", "sg13cmos5l")
+    root, _package = ihp_tree(tmp_path, "ihp-sg13g2", "sg13g2")
+    ihp_tree(tmp_path, "ihp-sg13cmos5l", "sg13cmos5l")
 
     report = _second_listing(root, root)
 
@@ -296,8 +181,8 @@ def test_one_install_shares_its_shim_through_the_symlink(tmp_path):
 
 @pytest.mark.parametrize("second_has_shim", [True, False])
 def test_shim_imported_from_another_install_is_refused(tmp_path, second_has_shim):
-    first, _package = _ihp_tree(tmp_path, "ihp-sg13g2", "sg13g2", name="first")
-    second, package = _ihp_tree(
+    first, _package = ihp_tree(tmp_path, "ihp-sg13g2", "sg13g2", name="first")
+    second, package = ihp_tree(
         tmp_path,
         "ihp-sg13cmos5l",
         "sg13cmos5l",
