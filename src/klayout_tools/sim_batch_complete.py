@@ -26,7 +26,10 @@ provenance and re-reads no remote object. ``remote`` holds only the jobs of
 the run that finished, so each worker's reported model library is kept per
 corner as well (issue #10653): a corner that came from the checkpoint has it
 nowhere else once that file is cleared. A record written before these were
-kept is reused without them.
+kept is reused without them. Since issue #11576 each corner report names the
+job whose collection returned it (``job_id``), so a corner stays attributable
+to its job after the map is gone; a record written before that is reused with
+the field absent, never inferred.
 
 These artifacts also decide a resumed run's backend
 (:func:`continues_batch_run`, issue #8915; :func:`fresh_batch_run`, #8949).
@@ -241,9 +244,8 @@ def finish(
     (#10653) and the retry ledger (issue #11689). Return False when the
     checkpoint and last receipt are needed for a retry. A record already here
     is the one this run replayed (a fresh run discards it first), so only the
-    map is left to remove unless ``--retry-errored`` re-opened it. Replace a
-    re-opened record with the whole result, even if the entire sweep was
-    retried in one job and some units timed out again.
+    map is left to remove, unless ``--retry-errored`` re-opened it: then write
+    the whole result, even if one job retried everything and some timed out.
     """
     if backend != "batch" or outstanding or attach_job_id is not None:
         return True
