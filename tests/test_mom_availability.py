@@ -49,46 +49,64 @@ def test_help_reports_importable_extension(monkeypatch, capsys):
     assert "pip install" not in out
 
 
-def test_help_reports_missing_extension_with_setup_route(monkeypatch, capsys):
-    _make_missing(monkeypatch)
-    monkeypatch.setattr(mom_cmd, "identity", lambda: {"git_commit": COMMIT})
-    out = _mom_help(capsys)
-    assert f"{MODULE}: unavailable (not importable by {sys.executable})" in out
-    assert "ModuleNotFoundError" in out
-    assert "cargo/rustc" in out
-    assert (
-        f"'klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@{COMMIT}"
-        "#subdirectory=native/mom'"
-    ) in out
-    assert "Building the native extension" in out
-    assert "Traceback" not in out
-
-
 @pytest.mark.parametrize(
     "has_pip, installer",
-    [(True, "{python} -m pip install"), (False, "uv pip install --python {python}")],
+    [
+        (True, "'/opt/my tools/bin/python' -m pip install --force-reinstall"),
+        (
+            False,
+            "uv pip install --python '/opt/my tools/bin/python'"
+            " --reinstall-package klt-mom-native",
+        ),
+    ],
 )
-def test_install_command_targets_the_running_interpreter(
-    monkeypatch, has_pip, installer
+def test_help_reports_missing_extension_with_pinned_setup(
+    monkeypatch, capsys, has_pip, installer
 ):
+    _make_missing(monkeypatch)
     monkeypatch.setattr(sys, "executable", "/opt/my tools/bin/python")
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name: object() if has_pip else None
     )
-    monkeypatch.setattr(mom_cmd, "identity", lambda: {"git_commit": None})
-    command = mom_cmd._install_command()
-    assert command.startswith(installer.format(python="'/opt/my tools/bin/python'"))
-    # With no recorded commit the source is unpinned rather than "@None".
-    assert shlex.split(command)[-1] == (
-        "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools"
+    monkeypatch.setattr(mom_cmd, "identity", lambda: {"git_commit": COMMIT})
+    out = _mom_help(capsys)
+    requirement = (
+        f"klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@{COMMIT}"
         "#subdirectory=native/mom"
     )
+    assert f"{MODULE}: unavailable (not importable by {sys.executable})" in out
+    assert "ModuleNotFoundError" in out
+    assert "cargo/rustc" in out
+    assert f"    {installer} {shlex.quote(requirement)}\n" in out
+    assert "Building the native extension" in out
+    assert "Traceback" not in out
 
 
-def test_help_survives_an_unloadable_extension(tmp_path):
-    """A shared object the dynamic loader rejects, in a real interpreter."""
+def test_help_points_to_matching_archive_without_a_recorded_commit(monkeypatch, capsys):
+    _make_missing(monkeypatch)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(mom_cmd, "identity", lambda: {"git_commit": None})
+    out = _mom_help(capsys)
+    assert "no recorded source commit" in out
+    assert "from the root of the source archive used to build it" in out
+    python = shlex.quote(sys.executable)
+    assert f"    {python} -m pip install --force-reinstall ./native/mom\n" in out
+    assert "git+" not in out
+
+
+def test_help_recommends_reinstalling_an_unloadable_extension(tmp_path):
+    """Leave distribution metadata in place when the loader rejects the binary."""
     suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
-    (tmp_path / f"{MODULE}{suffix}").write_bytes(b"not a shared object")
+    binary = tmp_path / f"{MODULE}{suffix}"
+    binary.write_bytes(b"not a shared object")
+    dist_info = tmp_path / "klt_mom_native-0.1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: klt-mom-native\nVersion: 0.1.0\n"
+    )
+    (dist_info / "RECORD").write_text(
+        f"{binary.name},,\n{dist_info.name}/METADATA,,\n{dist_info.name}/RECORD,,\n"
+    )
     source = str(Path(klayout_tools.__file__).parents[1])
     result = subprocess.run(
         [sys.executable, "-m", "klayout_tools.cli", "mom", "--help"],
@@ -100,6 +118,10 @@ def test_help_survives_an_unloadable_extension(tmp_path):
     assert result.returncode == 0, result.stderr
     assert f"{MODULE}: unavailable" in result.stdout
     assert "ImportError" in result.stdout
+    assert (
+        " -m pip install --force-reinstall " in result.stdout
+        or " --reinstall-package klt-mom-native " in result.stdout
+    )
     assert "Traceback" not in result.stdout + result.stderr
 
 

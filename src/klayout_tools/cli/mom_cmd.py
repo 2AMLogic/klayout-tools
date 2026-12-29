@@ -61,28 +61,36 @@ def solver_status() -> str:
     return (
         f"{heading} unavailable (not importable by {sys.executable})\n"
         f"  {reason}\n"
-        "  No prebuilt wheel is published. To build it from source, put git and\n"
-        "  a Rust toolchain (cargo/rustc, https://rustup.rs) on PATH, then run:\n"
-        f"    {_install_command()}\n"
-        "  and re-run `klt mom --help`. For uvx and repo checkouts, see\n"
-        f"  'Building the native extension' in {docs}"
+        "  Building the native extension requires a Rust toolchain (cargo/rustc,\n"
+        "  https://rustup.rs) on PATH.\n"
+        f"{_setup_instructions()}\n"
+        "  Re-run `klt mom --help` to check the installation.\n"
+        "  For uvx and repo checkouts, see 'Building the native extension' in\n"
+        f"  {docs}"
     )
 
 
-def _install_command() -> str:
-    """The command that builds the extension from this build's own commit into
-    the running interpreter; a uv-made environment has no pip to run."""
+def _setup_instructions() -> str:
+    """Install or replace the extension using the matching source."""
     commit = identity()["git_commit"]
-    at_commit = f"@{commit}" if commit else ""
-    requirement = (
-        f"klt-mom-native @ {_NATIVE_SOURCE}{at_commit}#subdirectory=native/mom"
-    )
-    python = shlex.quote(sys.executable)
-    if importlib.util.find_spec("pip") is not None:
-        installer = f"{python} -m pip install"
+    if commit:
+        source = f"klt-mom-native @ {_NATIVE_SOURCE}@{commit}#subdirectory=native/mom"
+        instructions = "  Put git on PATH and run the command below."
     else:
-        installer = f"uv pip install --python {python}"
-    return f"{installer} {shlex.quote(requirement)}"
+        source = "./native/mom"
+        instructions = (
+            "  This klt build has no recorded source commit. Run the command below\n"
+            "  from the root of the source archive used to build it."
+        )
+    python = shlex.quote(sys.executable)
+    # The distribution may still be registered even if its binary cannot load.
+    if importlib.util.find_spec("pip") is not None:
+        installer = f"{python} -m pip install --force-reinstall"
+    else:
+        installer = (
+            f"uv pip install --python {python} --reinstall-package klt-mom-native"
+        )
+    return f"{instructions}\n    {installer} {shlex.quote(source)}"
 
 
 def run(args: argparse.Namespace) -> int:

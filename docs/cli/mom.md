@@ -128,35 +128,44 @@ installable with no Rust toolchain in sight.
 `klt_mom_native` is `available` or `unavailable` in the interpreter running
 `klt`, and names that interpreter. It needs no layout or spec file and exits
 `0` either way. When unavailable, it also shows why the import failed (missing
-module, or a binary the loader rejects) and prints an install command.
+module, or a binary the loader rejects) and prints an install command using
+the matching source.
 
 ### From an installed build
 
 Building from source needs:
 
 - a Rust toolchain (`cargo`/`rustc`, from <https://rustup.rs>) on `PATH`;
-- `git` on `PATH`, to fetch the source. No separate checkout or `maturin`
-  install is needed: pip/uv fetches both the source and the build backend.
+- `git` on `PATH` when fetching the source from GitHub. pip or uv fetches
+  the source at the recorded commit and installs the `maturin` build backend.
 
-Run the command that `klt mom --help` prints. It takes the source from the
-commit your `klt` was built from and installs into the interpreter running
-`klt`:
+When the build records a commit, run the command that `klt mom --help`
+prints. It installs from that commit into the interpreter running `klt`.
 
 ```bash
-/path/to/klt/python -m pip install \
+/path/to/klt/python -m pip install --force-reinstall \
   "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@<commit>#subdirectory=native/mom"
 ```
 
-In an environment without pip (one made by uv), it prints
-`uv pip install --python /path/to/klt/python ...` instead. Then run
-`klt mom --help` again: it should report `available`.
+In an environment without pip, help prints the equivalent
+`uv pip install --python /path/to/klt/python --reinstall-package klt-mom-native ...`
+command. Both commands replace an existing installation whose binary fails
+to load. Run `klt mom --help` again to confirm it reports `available`.
+
+If the build has no recorded commit, unpack the source archive used to build
+it and run the command printed by help from the archive root. The command
+installs from `./native/mom`. If the matching source is unavailable, install
+`klayout-tools` and the extension from the same known checkout or revision.
 
 `uv tool upgrade` or `uv tool install --reinstall` rebuilds a tool
 environment and can drop a package added that way. To record it as part of
 the tool, or to use `uvx` (whose environments are cached and disposable),
 pass the same requirement with `--with`. Take both values from one
 `klt version --format json` report, so the two builds match: `<commit>` is its
-`git_commit` and `<reinstall_spec>` is its `reinstall_spec`.
+`git_commit` and `<reinstall_spec>` is its `reinstall_spec`. This recipe
+requires both fields to be populated. If either is missing, pick a known
+revision for `<commit>` and use
+`git+https://github.com/2AMLogic/klayout-tools@<commit>` as `<reinstall_spec>`.
 
 ```bash
 uv tool install --reinstall "<reinstall_spec>" \
