@@ -8296,14 +8296,12 @@ def test_run_sim_stubbed_recovered_singular_matrix_reports_pass(tmp_path, monkey
     codes = {d["code"]: d["severity"] for d in corner["diagnostics"]}
     assert codes["singular_matrix"] == "warning"
     assert codes.get("nonconvergence") == "warning"
-    # Issue #2491: the top-level rollup must still count a recovered
-    # warning-severity diagnostic on this otherwise-`pass`ed corner -- the
-    # whole point of the rollup is that a caller reading only `passed`/
-    # `failed`/`errored` cannot see this without it.
+    # Count the stepping warnings and the successful fallback on a passing corner.
     diagnostic_counts = report["diagnostic_counts"]
     assert diagnostic_counts["by_code"]["singular_matrix"] == 1
     assert diagnostic_counts["by_code"]["nonconvergence"] == 1
-    assert diagnostic_counts["by_severity"] == {"warning": 2}
+    assert diagnostic_counts["by_code"]["transient_op_recovery"] == 1
+    assert diagnostic_counts["by_severity"] == {"warning": 2, "info": 1}
     assert diagnostic_counts["corners_with_diagnostics"] == 1
 
 
@@ -8421,7 +8419,8 @@ def test_run_sim_stubbed_diagnostic_counts_every_corner(tmp_path, monkeypatch):
     diagnostic_counts = report["diagnostic_counts"]
     assert diagnostic_counts["by_code"]["singular_matrix"] == 2
     assert diagnostic_counts["by_code"]["nonconvergence"] == 2
-    assert diagnostic_counts["by_severity"] == {"warning": 4}
+    assert diagnostic_counts["by_code"]["transient_op_recovery"] == 2
+    assert diagnostic_counts["by_severity"] == {"warning": 4, "info": 2}
     assert diagnostic_counts["corners_with_diagnostics"] == 2
 
 

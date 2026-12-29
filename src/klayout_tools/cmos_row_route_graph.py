@@ -3,8 +3,9 @@
 :func:`build_graph` takes the net's grid from
 :mod:`klayout_tools.cmos_row_grid` and adds what the grid does not give: a
 vertex per terminal pad, the stubs that reach it from the tracks beside it,
-and the price of each edge. :mod:`klayout_tools.cmos_row_router` searches
-the result, and :func:`draw` turns the edges it used into wires and vias.
+and the base price of each edge. :mod:`klayout_tools.cmos_row_router` searches
+the result, :mod:`klayout_tools.cmos_row_negotiate` reprices it where nets
+compete, and :func:`draw` turns the edges it used into wires and vias.
 """
 
 from __future__ import annotations
@@ -19,10 +20,6 @@ from .cmos_row_routing import Via, Wire
 
 #: A vertex's place: its layer role, then X and Y.
 Point = tuple[str, int, int]
-#: An edge named by its ends, so that two nets' graphs can share the name.
-EdgeKey = tuple[Point, Point]
-#: The pitches each net's edge has been priced up by.
-History = dict[tuple[str, EdgeKey], int]
 
 
 @dataclass(frozen=True)
@@ -53,12 +50,6 @@ class Graph:
     stubs: set[tuple[int, int]]
 
 
-def edge_key(points: Mapping[int, Point], a: int, b: int) -> EdgeKey:
-    """The edge between two vertices by its ends, in order."""
-    first, second = points[a], points[b]
-    return (first, second) if first <= second else (second, first)
-
-
 def _label(entry: Mapping) -> str:
     """The terminal an access entry names."""
     where = (
@@ -77,7 +68,7 @@ def _touching(a: Box, b: Box) -> bool:
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
 
 
-def _apart(a: Box, b: Box, gap: int) -> bool:
+def apart(a: Box, b: Box, gap: int) -> bool:
     """Required edge-to-edge clearance on at least one axis."""
     return (
         a[2] + gap <= b[0]
@@ -257,11 +248,10 @@ class _Builder:
     """The graph under construction: the grid's vertices, wire edges and via
     edges first, then a vertex per pad and bend."""
 
-    def __init__(self, model: RowGridModel, grid: Mapping, history: History):
+    def __init__(self, model: RowGridModel, grid: Mapping):
         self.model = model
         self.net = model.net or ""
         self.pitch = grid["pitch_dbu"]
-        self.history = history
         self.sites = _sites(model)
         roles = {name: role for role, name in model.names.items()}
         points: dict[int, Point] = {
@@ -286,7 +276,7 @@ class _Builder:
     def _near_site(self, a: int, b: int) -> bool:
         """Whether the edge draws within the spacing rule of a via site."""
         return any(
-            not _apart(box, site, self.model.rules.layers[role].space)
+            not apart(box, site, self.model.rules.layers[role].space)
             for role, box in edge_boxes(self.model, self.graph.points, a, b)
             for site in self.sites.get(role, ())
         )
@@ -297,8 +287,6 @@ class _Builder:
         ``reach`` marks an edge that reaches a pad."""
         if self._near_site(a, b):
             cost += self.pitch
-        key = (self.net, edge_key(self.graph.points, a, b))
-        cost += self.pitch * self.history.get(key, 0)
         self.graph.edges[a].append((b, cost))
         self.graph.edges[b].append((a, cost))
         if reach:
@@ -333,15 +321,12 @@ class _Builder:
 
 
 def build_graph(
-    model: RowGridModel,
-    grid: Mapping,
-    access: Sequence[Mapping],
-    history: History,
+    model: RowGridModel, grid: Mapping, access: Sequence[Mapping]
 ) -> tuple[Graph, list[Terminal]]:
     """The net's grid with, per terminal, a pad vertex and the edges that
     reach it, and the terminals. ``access`` is the geometry's, in the order
     ``model`` and ``grid`` hold it."""
-    builder = _Builder(model, grid, history)
+    builder = _Builder(model, grid)
     terminals: dict[tuple[str, Box], Terminal] = {}
     pads: dict[tuple[str, Box], int] = {}
     for entry, reached, raw in zip(model.entries, grid["access"], access, strict=True):

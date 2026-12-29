@@ -64,7 +64,7 @@ def _named(keys: Iterable[tuple[str, int]]) -> list[str]:
 
 
 def _details(
-    pairs: list[tuple[StateBit, StateBit, str]], compared: dict[str, int]
+    pairs: list[tuple[StateBit, StateBit, str]], compared: dict[str, int] | None
 ) -> dict[str, Any]:
     """The ``transition_check`` fields that describe an established map:
     each side's flip-flop count and the pairs they form, flip-flop types,
@@ -161,6 +161,8 @@ def _block(
         "register_types": None,
         "compared": None,
         "mapping": None,
+        "proven": None,
+        "unproven": None,
         "violations": violations,
         "reason": reason,
         "hierarchy_separator_normalised": False,
