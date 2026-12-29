@@ -4,6 +4,7 @@ equivalence restricted to the inputs that satisfy a condition.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 from pathlib import Path
@@ -67,7 +68,7 @@ def test_assumption_excludes_the_only_difference(tmp_path, gold, gate):
 
 @needs_tools
 def test_difference_inside_the_assumption_is_a_counterexample(tmp_path):
-    assume = "sel == 3 && d[0]"
+    assume = "sel == 3 && (d & 3'd1) != 0"
     report = run_equiv(_write_request(tmp_path, "one", "zero", assume=assume))
 
     assert report["status"] == "counterexample"
@@ -100,10 +101,9 @@ def test_unsatisfiable_assumption_is_never_equivalent(tmp_path, assume):
         ("sel + 1", "must be 1 bit wide, not 32"),
         ("sel !=", "could not be applied"),
         ("sel sel", "could not be applied"),
-        ("sel[2]", "outside or against the declared range"),
-        ("d[0:1] == 0", "outside or against the declared range"),
-        ("d[sel]", "decimal constants"),
-        ("d[1][0]", "only an input name can be indexed"),
+        ("d[0]", "selects are not supported"),
+        ("sel == 0 && d[2:1] == 0", "selects are not supported"),
+        ("d]", "unsupported syntax"),
     ],
 )
 def test_assumption_that_cannot_be_applied_is_an_error(tmp_path, assume, message):
@@ -114,7 +114,7 @@ def test_assumption_that_cannot_be_applied_is_an_error(tmp_path, assume, message
 
 @needs_tools
 @pytest.mark.parametrize("declared", [False, True])
-def test_assumption_reads_gold_ranges_and_signedness(tmp_path, declared):
+def test_assumption_reads_gold_widths_and_signedness(tmp_path, declared):
     """A signed port with an offset range, an ascending one, and a port named
     with a SystemVerilog keyword, which Verilog allows. With a declared, unused
     blackbox they are read from the design the opaque check inspected."""
@@ -138,7 +138,7 @@ def test_assumption_reads_gold_ranges_and_signedness(tmp_path, declared):
         return run_equiv(str(path))["status"]
 
     assert _status("s < 0") == "equivalent"
-    assert _status("s != 2 && u[0:1] == 0 && logic") == "equivalent"
+    assert _status("s != 2 && u < 4 && logic") == "equivalent"
     assert _status("s >= 0") == "counterexample"
 
 
@@ -272,3 +272,100 @@ def test_text_output_names_the_assumption(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "assume: sel != 3  (verdict covers only these inputs)" in out
     assert "three_valued" not in out
+
+
+@needs_tools
+def test_packed_array_port_is_read_whole_and_never_selected(tmp_path):
+    """On ``[1:0][1:0] a`` the source's ``a[1]`` is two bits, but the
+    elaborated port is flat: a select is refused, never read as bit 1."""
+    head = "module m(input [1:0][1:0] a, output y);\n  assign y = "
+    (tmp_path / "gold.v").write_text(head + "(a == 4'b0100);\nendmodule\n")
+    (tmp_path / "gate.v").write_text(head + "1'b0;\nendmodule\n")
+    path = tmp_path / "request.json"
+    request = {
+        "gold": {"sources": ["gold.v"], "top": "m"},
+        "gate": {"sources": ["gate.v"], "top": "m"},
+    }
+
+    path.write_text(json.dumps({**request, "assume": "a[1] == 2'd1"}))
+    with pytest.raises(EquivError, match="selects are not supported"):
+        run_equiv(str(path))
+
+    path.write_text(json.dumps({**request, "assume": "(a >> 2) == 4'd1"}))
+    report = run_equiv(str(path))
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["inputs"]["a"]["value"] == 4
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("gate", "status"), [("1'b1", "equivalent"), ("1'b0", "counterexample")]
+)
+def test_input_named_like_the_assumption_result(tmp_path, gate, status):
+    head = "module m(input klt_assume_ok, input klt_assume_ok_, output y);\n"
+    (tmp_path / "gold.v").write_text(head + "  assign y = klt_assume_ok;\nendmodule\n")
+    (tmp_path / "gate.v").write_text(head + f"  assign y = {gate};\nendmodule\n")
+    path = tmp_path / "request.json"
+    request = {
+        "gold": {"sources": ["gold.v"], "top": "m"},
+        "gate": {"sources": ["gate.v"], "top": "m"},
+        "assume": "klt_assume_ok && !klt_assume_ok_",
+    }
+    path.write_text(json.dumps(request))
+
+    report = run_equiv(str(path))
+
+    assert report["status"] == status
+    if status == "counterexample":
+        inputs = report["counterexample"]["inputs"]
+        assert inputs["klt_assume_ok"]["value"] == 1
+        assert inputs["klt_assume_ok_"]["value"] == 0
+        assert report["counterexample"]["confirmed_by_simulation"] is True
+
+
+def _opaque_request(tmp_path: Path, **fields) -> str:
+    (tmp_path / "hard.v").write_text(_HARD)
+    (tmp_path / "m.v").write_text(
+        "module m(input a, output y);\n  hard u(.a(a), .y(y));\nendmodule\n"
+    )
+    side = {"sources": ["m.v"], "top": "m", "blackbox_verilog": ["hard.v"]}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({"gold": side, "gate": side, **fields}))
+    return str(path)
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("assume", "message"),
+    [
+        ("absent", "'absent' is not a port of gold"),
+        ("y", "'y' is not an input of gold"),
+        ("a &&", "could not be applied"),
+        ("{a, a}", "must be 1 bit wide"),
+    ],
+)
+def test_inapplicable_assumption_is_an_error_past_the_opaque_stop(
+    tmp_path, assume, message
+):
+    with pytest.raises(EquivError, match="request.assume") as caught:
+        run_equiv(_opaque_request(tmp_path, assume=assume))
+    assert message in str(caught.value)
+
+
+@needs_tools
+def test_validation_timeout_past_the_opaque_stop_is_reported(tmp_path, monkeypatch):
+    real = equiv._run_yosys_subprocess
+
+    def _run(script_path, *args):
+        run = real(script_path, *args)
+        if Path(script_path).stem == "equiv_gold_ports":
+            return dataclasses.replace(run, timed_out=True, returncode=None)
+        return run
+
+    monkeypatch.setattr(equiv, "_run_yosys_subprocess", _run)
+
+    report = run_equiv(_opaque_request(tmp_path, assume="a"))
+
+    assert report["status"] == "inconclusive"
+    codes = [d["code"] for d in report["diagnostics"]]
+    assert codes == ["opaque_cell_unprovable"] * 2 + ["process_timeout"]

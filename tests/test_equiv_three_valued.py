@@ -139,6 +139,62 @@ def test_written_z_is_a_value_of_its_own(tmp_path, other):
     assert same["status"] == "equivalent"
 
 
+@needs_tools
+@pytest.mark.parametrize(
+    "body",
+    [
+        "assign y = a ? 1'bz : 1'b0;",
+        "reg r; always @* if (a) r = 1'bz; else r = 1'b0; assign y = r;",
+        "bufif0 (y, 1'b0, a);",
+        "wire w = 1'bz; assign y = w & a;",
+    ],
+)
+def test_conditional_z_is_never_certified_equivalent(tmp_path, body):
+    head = "module m(input a, output y);\n  "
+    gold = head + body + "\nendmodule\n"
+    gate = head + "assign y = 1'b0;\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["tristate_unsupported"]
+
+
+@needs_tools
+def test_confirmed_counterexample_stands_beside_a_conditional_z(tmp_path):
+    head = "module m(input a, output p, output q);\n  assign p = a ? 1'bz : 1'b0;\n"
+    gold = head + "  assign q = a;\nendmodule\n"
+    gate = head + "  assign q = ~a;\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["confirmed_by_simulation"] is True
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("body", "against_zero"),
+    [
+        ("assign y = 1'bx;", "counterexample"),
+        ("wire w; assign y = w;", "counterexample"),
+        ("assign y = a ? 1'bx : 1'b0;", "equivalent"),
+        ("wire w; assign y = w & a;", "equivalent"),
+    ],
+)
+def test_default_comparison_of_wired_and_computed_x(tmp_path, body, against_zero):
+    """What the guide states: only an ``x`` out of logic is solved as ``0``."""
+    head = "module m(input a, output y);\n  "
+    gold = head + body + "\nendmodule\n"
+
+    def _status(bit: str) -> str:
+        gate = head + f"assign y = 1'b{bit};\nendmodule\n"
+        return run_equiv(_request(tmp_path, gold, gate))["status"]
+
+    assert _status("0") == against_zero
+    assert _status("1") == "counterexample"
+
+
 def test_only_bits_unknown_on_both_sides_are_discounted():
     model = {
         "gold_outputs": {"p": {"bin": "x0"}, "q": {"bin": "x0"}},
@@ -233,7 +289,7 @@ def test_text_outside_the_expression_vocabulary_is_refused(expression):
 
 
 def test_tokens_cover_operators_and_literals():
-    tokens = tokenize_assumption(" {a, b[1:0]} <= 3'd5 && ~&c ? !d : e>>>8'h0_F ")
+    tokens = tokenize_assumption(" {a, b} <= 3'd5 && ~&c ? !d : e>>>8'h0_F ")
     with pytest.raises(EquivError):
         tokenize_assumption("8'h_F")
     assert [text for kind, text in tokens if kind == "name"] == list("abcde")

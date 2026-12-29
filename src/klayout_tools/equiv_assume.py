@@ -1,10 +1,11 @@
 """Applying ``request.assume`` to the combinational proof (issue #11739).
 
 The assumption is compiled as a module of its own, ``klt_assume``, whose
-ports are gold's inputs with gold's ranges and signedness, so the expression
-reads exactly as it would inside gold. A wrapper around the ``miter`` circuit
-feeds it the same inputs as both sides, and the proof is constrained to the
-inputs where its one output bit is ``1``.
+ports are gold's inputs with gold's widths and signedness, so a whole-port
+reference reads as it would inside gold (selects are refused: see
+:func:`~klayout_tools.equiv_policy.tokenize_assumption`). A wrapper around the
+``miter`` circuit feeds it the same inputs as both sides, and the proof is
+constrained to the inputs where its one output bit is ``1``.
 
 Two short Yosys runs come before the proof: one reads gold's ports, one
 compiles the assumption alone, so a request that cannot be applied stops
@@ -17,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -41,10 +41,8 @@ from .equiv_yosys import (
 _WHERE = f"request.{ASSUME_FIELD}"
 _ASSUME_MODULE = "klt_assume"
 _TOP_MODULE = "klt_equiv_top"
-#: The assumption's value. No miter port can collide with it: those are all
-#: ``in_*``, ``gold_*``, ``gate_*`` or ``trigger``.
+#: The stem of the port carrying the assumption's value: see :func:`_ok_name`.
 _OK = "klt_assume_ok"
-_DECIMAL_RE = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -58,44 +56,15 @@ class AssumptionPlan:
     elapsed_s: float
 
 
-def _check_select(
-    tokens: list[tuple[str, str]], at: int, name: str, port: dict[str, Any]
-) -> None:
-    """Require the ``[`` at ``tokens[at]`` to start a constant select inside
-    the port's declared range. Yosys reads an out-of-range or reversed select
-    without an error, which would change what the assumption means."""
-    width, low = len(port["bits"]), port.get("offset", 0)
-    end = next((i for i in range(at, len(tokens)) if tokens[i][1] == "]"), at)
-    inside = [text for _, text in tokens[at + 1 : end]]
-    indices = inside[::2]
-    if (
-        len(inside) not in (1, 3)
-        or inside[1:2] not in ([], [":"])
-        or not all(_DECIMAL_RE.fullmatch(index) for index in indices)
-    ):
-        raise EquivError(
-            f"{_WHERE}: a select of '{name}' must be [N] or [N:M] with decimal "
-            "constants"
-        )
-    values = [int(index) for index in indices]
-    ascending = bool(port.get("upto"))
-    reversed_part = values[0] != values[-1] and (values[0] < values[-1]) != ascending
-    if reversed_part or not all(low <= value < low + width for value in values):
-        raise EquivError(
-            f"{_WHERE}: select [{':'.join(indices)}] is outside or against the "
-            f"declared range of '{name}'"
-        )
-
-
 def _bind_expression(
     tokens: list[tuple[str, str]], ports: dict[str, dict[str, Any]]
 ) -> str:
     """The expression as Verilog, after checking every name is an input of
-    gold and every select is in range. Tokens are re-joined with spaces, so
-    Yosys splits them where the validation did."""
+    gold. Tokens are re-joined with spaces, so Yosys splits them where the
+    validation did."""
     inputs = [name for name, port in ports.items() if port["direction"] == "input"]
     words: list[str] = []
-    for index, (kind, text) in enumerate(tokens):
+    for kind, text in tokens:
         if kind == "name":
             if text not in inputs:
                 reason = "is not an input of" if text in ports else "is not a port of"
@@ -103,13 +72,7 @@ def _bind_expression(
                     f"{_WHERE}: '{text}' {reason} gold (its inputs: "
                     f"{', '.join(sorted(inputs)) or 'none'})"
                 )
-            words.append(verilog_identifier(text))
-            continue
-        if text == "[":
-            kind_before, name = tokens[index - 1] if index else ("", "")
-            if kind_before != "name":
-                raise EquivError(f"{_WHERE}: only an input name can be indexed")
-            _check_select(tokens, index, name, ports[name])
+            text = verilog_identifier(text)
         words.append(text)
     return " ".join(words)
 
@@ -120,12 +83,23 @@ def _range(port: dict[str, Any]) -> str:
     return f"[{low}:{high}]" if port.get("upto") else f"[{high}:{low}]"
 
 
+def _ok_name(ports: dict[str, dict[str, Any]]) -> str:
+    """A name for the assumption's value that no gold port has: the assumption
+    module declares both. No miter port can collide with it, since those are
+    all ``in_*``, ``gold_*``, ``gate_*`` or ``trigger``."""
+    name = _OK
+    while name in ports:
+        name += "_"
+    return name
+
+
 def _harness_source(expression: str, ports: dict[str, dict[str, Any]]) -> str:
     """The assumption module and the wrapper that joins it to ``miter``."""
     assume_ports: list[str] = []
     assume_pins: list[str] = []
     top_ports: list[str] = []
     miter_pins: list[str] = []
+    ok = _ok_name(ports)
     for name, port in ports.items():
         width = f"[{len(port['bits']) - 1}:0]"
         sides = {"input": ("in",), "output": ("gold", "gate")}.get(
@@ -143,10 +117,10 @@ def _harness_source(expression: str, ports: dict[str, dict[str, Any]]) -> str:
             assume_pins.append(f".{ident}({verilog_identifier(f'in_{name}')})")
     # `$bits` carries the expression's own width to the port, where it is
     # checked; a plain 1-bit port would truncate a wider one silently.
-    assume_ports.append(f"output wire [$bits({expression})-1:0] {_OK}")
-    top_ports += ["output wire trigger", f"output wire {_OK}"]
+    assume_ports.append(f"output wire [$bits({expression})-1:0] {ok}")
+    top_ports += ["output wire trigger", f"output wire {ok}"]
     miter_pins.append(".trigger(trigger)")
-    assume_pins.append(f".{_OK}({_OK})")
+    assume_pins.append(f".{ok}({ok})")
 
     def _listed(entries: list[str]) -> str:
         return ",\n    ".join(entries)
@@ -155,7 +129,7 @@ def _harness_source(expression: str, ports: dict[str, dict[str, Any]]) -> str:
         [
             "`default_nettype none",
             f"module {_ASSUME_MODULE} (\n    {_listed(assume_ports)}\n);",
-            f"  assign {_OK} = ({expression});",
+            f"  assign {ok} = ({expression});",
             "endmodule",
             f"module {_TOP_MODULE} (\n    {_listed(top_ports)}\n);",
             f"  miter u_miter (\n    {_listed(miter_pins)}\n  );",
@@ -243,13 +217,14 @@ def plan_assumption(
     if run.returncode != 0:
         message = yosys_error_message(run.stdout, run.stderr, run.returncode)
         raise EquivError(f"{_WHERE} could not be applied: {message}")
-    width = len(_read_ports(check_path, _ASSUME_MODULE)[_OK]["bits"])
+    ok = _ok_name(ports)
+    width = len(_read_ports(check_path, _ASSUME_MODULE)[ok]["bits"])
     if width != 1:
         raise EquivError(
             f"{_WHERE} must be 1 bit wide, not {width} (compare it, e.g. 'sel != 0')"
         )
 
-    sat = f"{sat_flags}-set {_OK} 1 -timeout {max(1, round(timeout_s))}"
+    sat = f"{sat_flags}-set {ok} 1 -timeout {max(1, round(timeout_s))}"
     proof_lines = [
         f"read_verilog {yosys_path_token(harness)}",
         f"hierarchy -top {_TOP_MODULE}",

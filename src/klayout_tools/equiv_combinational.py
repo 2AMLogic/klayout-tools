@@ -27,9 +27,13 @@ from .equiv_gold_x import (
 )
 from .equiv_gold_x_scan import scan_gold_x_outputs
 from .equiv_opaque import opaque_cell_diagnostic
-from .equiv_opaque_check import opaque_check
+from .equiv_opaque_check import OpaqueStop, opaque_check
 from .equiv_pdk import _PdkLiberty
-from .equiv_policy import UNDEF_SAT_FLAGS, ComparisonPolicy
+from .equiv_policy import (
+    UNDEF_SAT_FLAGS,
+    ComparisonPolicy,
+    conditional_z_diagnostic,
+)
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
 from .equiv_yosys import (
@@ -55,6 +59,7 @@ def _write_script(
     gold_x_miter_path: str | None = None,
     sat_flags: str = "",
     proof_lines: list[str] | None = None,
+    sides_json_path: str | None = None,
 ) -> None:
     """Generate the ``.ys`` equivalence-check script.
 
@@ -78,6 +83,8 @@ def _write_script(
 
     ``sat_flags`` adds ``sat`` options (``request.three_valued``);
     ``proof_lines`` replaces the proof after the miter (``request.assume``).
+    ``sides_json_path`` is where ``gold``/``gate`` are also dumped, for
+    :func:`~klayout_tools.equiv_policy.conditional_z_diagnostic`.
     """
     lines: list[str] = []
 
@@ -91,6 +98,8 @@ def _write_script(
         + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
     )
     lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
+    if sides_json_path is not None:
+        lines.append(f"write_json {yosys_path_token(sides_json_path)}")
     lines += miter_proof_lines(sat_timeout_s, gold_x_miter_path, sat_flags, proof_lines)
 
     try:
@@ -112,6 +121,7 @@ def _run_proof(
     output_dir: str,
     netlist_path: str,
     miter_path: str | None,
+    sides_path: str | None,
     run_yosys: Callable[..., _YosysRunResult],
     yosys_binary: str,
     timeout_s: float,
@@ -147,6 +157,7 @@ def _run_proof(
         gold_x_miter_path=miter_path,
         sat_flags=sat_flags,
         proof_lines=None if plan is None else plan.proof_lines,
+        sides_json_path=sides_path,
     )
     run = run_yosys(script_path, timeout_s, yosys_binary)
     elapsed_s = run.elapsed_s + (0.0 if plan is None else plan.elapsed_s)
@@ -167,6 +178,49 @@ class _Proof:
     diagnostics: list[dict[str, str]]
 
 
+def _timeout_diagnostic(timeout_s: float) -> dict[str, str]:
+    return {
+        "severity": "error",
+        "code": "process_timeout",
+        "message": (
+            f"yosys did not complete within {timeout_s}s "
+            "(process killed) -- proof is inconclusive, not "
+            "'equivalent'"
+        ),
+    }
+
+
+def _check_stopped_assumption(
+    assume: str | None,
+    stop: OpaqueStop,
+    *,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    output_dir: str,
+    run_yosys: Callable[..., _YosysRunResult],
+    yosys_binary: str,
+    timeout_s: float,
+) -> tuple[list[dict[str, str]], float]:
+    """An assumption that cannot be applied is an error even when the
+    opaque-instance check ends the run: validate it against gold's ports as
+    that check read them. A check that did not finish left none to read."""
+    if assume is None or not stop.designs:
+        return stop.diagnostics, stop.elapsed_s
+    plan = plan_assumption(
+        expression=assume,
+        sat_flags="",
+        gold=stop.proof_sides(gold, gate)[0],
+        output_dir=output_dir,
+        run_yosys=run_yosys,
+        yosys_binary=yosys_binary,
+        timeout_s=timeout_s,
+    )
+    diagnostics = stop.diagnostics
+    if plan.timed_out is not None:
+        diagnostics = [*diagnostics, _timeout_diagnostic(timeout_s)]
+    return diagnostics, round(stop.elapsed_s + plan.elapsed_s, 3)
+
+
 def _run_checked_proof(
     *,
     policy: ComparisonPolicy,
@@ -175,6 +229,7 @@ def _run_checked_proof(
     port_map: dict[str, str],
     output_dir: str,
     miter_path: str | None,
+    sides_path: str | None,
     run_yosys: Callable[..., _YosysRunResult],
     yosys_binary: str,
     timeout_s: float,
@@ -191,14 +246,18 @@ def _run_checked_proof(
         run_yosys=run_yosys,
     )
     if stop.diagnostics:
+        diagnostics, elapsed_s = _check_stopped_assumption(
+            policy.assume,
+            stop,
+            gold=inputs.gold,
+            gate=inputs.gate,
+            output_dir=output_dir,
+            run_yosys=run_yosys,
+            yosys_binary=yosys_binary,
+            timeout_s=timeout_s,
+        )
         return _Proof(
-            None,
-            None,
-            stop.script_path,
-            "",
-            stop.log_path,
-            stop.elapsed_s,
-            stop.diagnostics,
+            None, None, stop.script_path, "", stop.log_path, elapsed_s, diagnostics
         )
     gold, gate = stop.proof_sides(inputs.gold, inputs.gate)
     netlist_path = os.path.join(output_dir, "equiv_netlist.v")
@@ -211,6 +270,7 @@ def _run_checked_proof(
         output_dir=output_dir,
         netlist_path=netlist_path,
         miter_path=miter_path,
+        sides_path=sides_path,
         run_yosys=run_yosys,
         yosys_binary=yosys_binary,
         timeout_s=timeout_s,
@@ -253,17 +313,7 @@ def _judge_proof(
     counterexample = None
     diagnostics: list[dict[str, str]] = []
     if run.timed_out:
-        diagnostics = [
-            {
-                "severity": "error",
-                "code": "process_timeout",
-                "message": (
-                    f"yosys did not complete within {timeout_s}s "
-                    "(process killed) -- proof is inconclusive, not "
-                    "'equivalent'"
-                ),
-            }
-        ]
+        diagnostics = [_timeout_diagnostic(timeout_s)]
     elif run.returncode != 0:
         # Issue #9652: stopped at a declared opaque instance -> "inconclusive".
         opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
@@ -306,6 +356,24 @@ def _judge_proof(
     return status, counterexample, diagnostics
 
 
+def _refuse_conditional_z(
+    status: str,
+    counterexample: dict[str, Any] | None,
+    diagnostics: list[dict[str, str]],
+    sides_path: str | None,
+) -> tuple[str, list[dict[str, str]]]:
+    """``inconclusive`` for a three-valued verdict over a conditional ``z``
+    (``sides_path`` is ``None`` outside that mode). A counterexample the replay
+    confirmed is evidence of its own and stands."""
+    confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
+    if sides_path is None or status == "inconclusive" or confirmed:
+        return status, diagnostics
+    diagnostic = conditional_z_diagnostic(sides_path)
+    if diagnostic is None:
+        return status, diagnostics
+    return "inconclusive", [*diagnostics, diagnostic]
+
+
 def run_combinational(
     *,
     engine: str,
@@ -336,6 +404,9 @@ def run_combinational(
     miter_path = (
         os.path.join(output_dir, "gold_x_miter.json") if ignore_gold_x else None
     )
+    sides_path = None
+    if policy.three_valued:
+        sides_path = os.path.join(output_dir, "equiv_sides.json")
 
     inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     run_yosys = inputs.snapshot.runner(run_yosys_fn)
@@ -346,6 +417,7 @@ def run_combinational(
         port_map=port_map or {},
         output_dir=output_dir,
         miter_path=miter_path,
+        sides_path=sides_path,
         run_yosys=run_yosys,
         yosys_binary=yosys_binary,
         timeout_s=effective_timeout_s,
@@ -373,6 +445,9 @@ def run_combinational(
             request_doc=request_doc,
             request_dir=request_dir,
             confirm_fn=confirm_fn,
+        )
+        status, diagnostics = _refuse_conditional_z(
+            status, counterexample, diagnostics, sides_path
         )
 
     gold_x_outputs = None

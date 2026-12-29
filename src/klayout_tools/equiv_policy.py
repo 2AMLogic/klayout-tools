@@ -5,7 +5,8 @@ output bit as a value of its own instead of solving it as ``0``.
 
 This module reads and validates both fields, echoes them into the report and
 compares that echo under ``--check``. It also owns the ``sat`` options for
-unknown values and the bit rule a three-valued replay is judged by. How an
+unknown values, the bit rule a three-valued replay is judged by and the refusal
+of the one construct that mode cannot model, a conditional ``z``. How an
 assumption becomes part of the proof is :mod:`klayout_tools.equiv_assume`'s.
 Both fields belong to the combinational ``"yosys"`` engine;
 ``"yosys-sequential"`` refuses them. Leaf module: ``equiv_gold_x`` imports it.
@@ -13,6 +14,7 @@ Both fields belong to the combinational ``"yosys"`` engine;
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -32,7 +34,8 @@ UNDEF_SAT_FLAGS = "-enable_undef -set-def-inputs "
 #: generated Verilog module, so it is read as these tokens and nothing else:
 #: no ``;``, assignment, comment, attribute, string, escape, macro or ``$``
 #: call can be spelled, and every name is later checked against gold's inputs.
-#: Literals carry no ``x``/``z``/``?`` digit.
+#: Literals carry no ``x``/``z``/``?`` digit. ``[`` is read only to be refused
+#: by name.
 _TOKEN_RE = re.compile(
     r"""\s*(?:
     (?P<number>(?:(?:[0-9]+\s*)?'[sS]?
@@ -41,17 +44,21 @@ _TOKEN_RE = re.compile(
       )|[0-9][0-9_]*)
     |(?P<name>[A-Za-z_][A-Za-z0-9_$]*)
     |(?P<op><<<|>>>|<<|>>|<=|>=|==|!=|&&|\|\||~&|~\||~\^|\^~
-        |[!~&|^<>+\-?:()\[\]{},])
+        |[!~&|^<>+\-?:()\[{},])
     )""",
     re.VERBOSE,
 )
-_CLOSERS = {")": "(", "]": "[", "}": "{"}
+_CLOSERS = {")": "(", "}": "{"}
 
 
 def tokenize_assumption(expression: str) -> list[tuple[str, str]]:
     """``expression`` as ``(kind, text)`` tokens, ``kind`` being ``"number"``,
     ``"name"`` or ``"op"``. Raises :class:`EquivError` for a character outside
-    the vocabulary or unbalanced brackets."""
+    the vocabulary, a select or unbalanced brackets.
+
+    Selects are refused because the elaborated design keeps a port only as a
+    flat vector: on ``input [1:0][1:0] a`` the source's ``a[1]`` is two bits,
+    not one. A whole port's value is the same either way."""
     where = f"request.{ASSUME_FIELD}"
     text = expression.rstrip()
     tokens: list[tuple[str, str]] = []
@@ -66,7 +73,13 @@ def tokenize_assumption(expression: str) -> list[tuple[str, str]]:
         kind = str(match.lastgroup)
         token = match.group(kind)
         tokens.append((kind, token))
-        if token in ("(", "[", "{"):
+        if token == "[":
+            raise EquivError(
+                f"{where}: bit and part selects are not supported, because a "
+                "port's packed dimensions are not known to the proof; mask the "
+                'whole port instead, e.g. "(d & 3\'d1) != 0" for bit 0'
+            )
+        if token in ("(", "{"):
             open_brackets.append(token)
         elif token in _CLOSERS:
             if not open_brackets or open_brackets.pop() != _CLOSERS[token]:
@@ -146,6 +159,33 @@ def differing_outside_shared_x(
         )
 
     return [name for name in names if _differs(name)]
+
+
+def conditional_z_diagnostic(sides_json_path: str) -> dict[str, str] | None:
+    """The ``tristate_unsupported`` diagnostic when a ``z`` constant feeds any
+    cell of the elaborated designs (``a ? 1'bz : 1'b0``), else ``None``.
+    ``sat`` does not keep such a ``z`` apart from ``0``, ``1`` or ``x``; one
+    wired straight to an output reaches the comparison and is not affected."""
+    try:
+        with open(sides_json_path, encoding="utf-8") as handle:
+            modules = json.load(handle)["modules"].values()
+        conditional = any(
+            "z" in bits
+            for module in modules
+            for cell in module.get("cells", {}).values()
+            for bits in cell.get("connections", {}).values()
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
+    if not conditional:
+        return None
+    return {
+        "severity": "error",
+        "code": "tristate_unsupported",
+        "message": f"request.{THREE_VALUED_FIELD} cannot model a high-impedance "
+        "value that passes through logic (tri-state, e.g. a ? 1'bz : b): the "
+        "proof is inconclusive, not 'equivalent'",
+    }
 
 
 def policy_checks(
