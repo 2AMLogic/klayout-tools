@@ -670,6 +670,20 @@ carries its `step` provenance field. Consumers that switch on measurement
 `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Unreached
 `.meas` targets (`measurements[].on_unreached`)".
 
+`measurements[].on_absent` (issue #11903) is the same shape once more: an
+optional request field on a measurement that declares `optional: true`
+(`"absent"` default, `"inconclusive"` opt-in) whose default reproduces the
+response byte-for-byte. The per-corner measurement still has
+`status: "absent"`, `value: null`, and an `info` `measurement_absent`
+diagnostic. The corner uses the existing `"inconclusive"` grade with a new
+`warning` marker diagnostic, `measurement_unevaluated`. The measurement's
+rollup echoes `on_absent: "inconclusive"` for shard merges and grades
+`"inconclusive"` if the measurement was absent at a corner, subject to error
+precedence. Sibling values stay eligible for rollups and reductions when the
+opt-in is the sole cause of the corner grade. This is additive under the
+existing `schema_version`. See [`docs/cli/sim.md`](cli/sim.md)'s "Absence
+that must not read as a pass".
+
 `stimulus` (issue #2977) is a new optional **request** block (declarative
 timed edges, expanded by `klt sim` into PWL sources) with two new optional
 **response** members under `environment`: `environment.stimulus` (the schedule
