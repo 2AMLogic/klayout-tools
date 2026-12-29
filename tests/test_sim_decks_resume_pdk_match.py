@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import scrub_pdk_search_space
-from klayout_tools import sim
+from klayout_tools import sim, sim_decks_record
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_decks import TestBatchAsync, write_request
@@ -369,6 +369,20 @@ def test_units_recovered_from_a_failed_job(tmp_path, fleet, killed, stamp):
     reused = [] if stamp != _PDK_SHA else ["d0"] if killed else ["d0", "d1"]
     assert fleet.take() == sorted({"d0", "d1"} - set(reused))
     assert report["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "text", [None, "{not json", "[]"], ids=["absent", "malformed", "not-an-object"]
+)
+def test_an_unreadable_record_gives_and_takes_no_stamp(tmp_path, text):
+    path = tmp_path / "unit.json"
+    if text is not None:
+        path.write_text(text)
+
+    sim_decks_record.set_worker_pdk(str(tmp_path), _STAMP)
+
+    assert sim_decks_record.worker_pdk(str(tmp_path)) is None
+    assert (path.read_text() if path.exists() else None) == text
 
 
 def test_a_reused_unit_still_lists_the_files_only_the_worker_reads(tmp_path, fleet):
