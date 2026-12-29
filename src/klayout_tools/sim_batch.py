@@ -1320,7 +1320,7 @@ def poll_status(
             reported=unstarted_reported,
             last_state=last_state,
             status=status,
-            job_id=job_id,
+            job=(config, job_id),
             elapsed=now - started,
         )
         if status is not None:

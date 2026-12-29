@@ -7,6 +7,7 @@ blocking poller's never-started diagnostic and timeout check (moved out of
 
 from __future__ import annotations
 
+import subprocess
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -14,35 +15,65 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import (
     BATCH_WAITING_STATES,
     DEFAULT_POLL_INTERVAL_S,
+    PROFILE_ENV,
+    PROVISION_SCRIPT_ENV,
+    REGION_ENV,
     BatchPollTimeout,
 )
 from .sim_batch_observer import current_job_observer
+from .sim_batch_refusal import shell_arg, shell_join
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
 
 
-def _format_never_started(job_id: str, elapsed_s: float, *, waiting: bool) -> str:
+def _fleet_command(config: BatchConfig, request_path: str | None, *verb: str) -> str:
+    """A ``klt sim`` command aimed at the fleet ``config`` resolved (#11989).
+    The request file, when there is one, reapplies its ``batch`` block; the
+    variables pin what came from the environment or the fleet config."""
+    pins = (
+        (PROVISION_SCRIPT_ENV, config.provision_script),
+        (PROFILE_ENV, config.profile),
+        (REGION_ENV, config.region),
+    )
+    prefix = "".join(f"{name}={shell_arg(value)} " for name, value in pins if value)
+    request = [] if request_path is None else [request_path]
+    return prefix + shell_join(["klt", "sim", *request, *verb])
+
+
+def _format_never_started(
+    config: BatchConfig,
+    job_id: str,
+    elapsed_s: float,
+    *,
+    waiting: bool,
+    request_path: str | None = None,
+) -> str:
     """The diagnostic for a job with no ``status.json`` yet. ``waiting`` is
     ``True`` for ``--attach``, which goes on polling, and ``False`` for
     ``--job-status``, which waits for nothing and so names the withdrawal
-    command instead (#11989). Elapsed time cannot prove the job abandoned."""
+    command instead (#11989). A missing runner report is all it knows: an
+    instance may be up, and elapsed time cannot prove the job abandoned."""
+    inventory = _fleet_command(config, request_path, "--list-jobs", "--format", "json")
     outcome = (
         "still waiting, but it may never run"
         if waiting
-        else f"to withdraw the job, run: klt sim --cancel {job_id}"
+        else "to withdraw the job, run: "
+        + _fleet_command(config, request_path, "--cancel", job_id)
     )
     return (
-        f"klt sim: batch job {job_id} was never started: it has a job.json "
-        f"but no status.json after {elapsed_s:.0f}s, so no instance has "
-        "booted for it. Elapsed time is the only evidence: its launch may "
-        "have been refused (for example batch_concurrency_cap while earlier "
-        "jobs sit pending), abandoned or never issued, or a client may still "
-        "be waiting for capacity to launch it. To check, look in `klt sim "
-        "--list-jobs --format json` for a hold with this job_id and waiting: "
-        "true (a missing hold is not proof, since holds lapse between "
-        f"retries); {outcome}"
+        f"klt sim: batch job {job_id} has no runner report, so klt counts it "
+        "as never started: it has a job.json but no status.json after "
+        f"{elapsed_s:.0f}s. Elapsed time is the only evidence: an instance may "
+        "be up without having published a status yet; the launch may have been "
+        "refused (for example batch_concurrency_cap while earlier jobs sit "
+        "pending), abandoned or never issued; or a client may still be waiting "
+        "for capacity to launch it. Before resubmitting or cancelling, run "
+        f"`{inventory}` and look for this job_id in jobs (its instances) and "
+        "for a row with this job_id and waiting: true in fleet.reservations (a "
+        "missing row is not proof, since holds lapse between retries); "
+        f"{outcome}"
     )
 
 
@@ -75,7 +106,7 @@ def _report_if_unstarted(
     reported: bool,
     last_state: str | None,
     status: dict[str, Any] | None,
-    job_id: str,
+    job: tuple[BatchConfig, str],
     elapsed: float,
 ) -> bool:
     """Print the never-started diagnostic once ``grace_s`` has passed with no
@@ -90,7 +121,7 @@ def _report_if_unstarted(
         and elapsed >= grace_s
     )
     if due:
-        print_diagnostic(_format_never_started(job_id, elapsed, waiting=True))
+        print_diagnostic(_format_never_started(*job, elapsed, waiting=True))
     return reported or due
 
 
@@ -160,18 +191,45 @@ def unstarted_seconds(
     return age if age >= sim_batch._BATCH_PROVISION_SLACK_S else None
 
 
+def _status_confirmed_missing(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> bool:
+    """Read ``status.json`` once more: ``True`` only when S3 answers that there
+    is no such object. A record of any kind, or any other failure, is not."""
+    # Both import ``sim_batch``, which imports this module.
+    from . import sim_batch
+    from .sim_batch_cancel import _status_object_missing
+
+    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
+    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
+    try:
+        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return False
+    return result.returncode != 0 and _status_object_missing(result.stderr or "", uri)
+
+
 def unstarted_fields(
+    config: BatchConfig,
     job_id: str,
     status: dict[str, Any] | None,
     job_head: dict[str, Any] | None,
     now: datetime | None,
+    run: CommandRunner,
+    request_path: str | None,
 ) -> dict[str, Any]:
-    """Payload fields for a never-started job (``{}`` when it is not one)."""
+    """Payload fields for a never-started job (``{}`` when it is not one).
+
+    A ``None`` ``status`` covers a failed or malformed read as much as a
+    missing object. The diagnostic names a cancel command, so an old job is
+    flagged only once a second read confirms ``status.json`` is missing."""
     seconds = unstarted_seconds(status, job_head, now)
-    if seconds is None:
+    if seconds is None or not _status_confirmed_missing(config, job_id, run):
         return {}
     return {
         "never_started": True,
         "unstarted_seconds": seconds,
-        "diagnostic": _format_never_started(job_id, seconds, waiting=False),
+        "diagnostic": _format_never_started(
+            config, job_id, seconds, waiting=False, request_path=request_path
+        ),
     }

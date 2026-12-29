@@ -410,6 +410,7 @@ def read_job_status(
     *,
     runner: remote_transport.CommandRunner | None = None,
     now: datetime | None = None,
+    request_path: str | None = None,
 ) -> dict[str, Any]:
     """One status read for ``job_id``: ``status.json`` fields as JSON.
 
@@ -429,7 +430,7 @@ def read_job_status(
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
     Return the request digest, unit count, shard position and submit token
     when present in the staged object metadata.
-    ``now`` is for tests.
+    ``request_path`` is named in the never-started commands; ``now`` is for tests.
     """
     _check_job_id(job_id)
     # Resolved at call time so a patched default transport is honoured.
@@ -466,7 +467,9 @@ def read_job_status(
     if state == "failed":
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
-    payload.update(unstarted_fields(job_id, status, job_head, now))
+    payload.update(
+        unstarted_fields(config, job_id, status, job_head, now, run, request_path)
+    )
     payload.update(status_fields(config, job_id, job_head, run))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:

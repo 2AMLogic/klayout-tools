@@ -3327,23 +3327,33 @@ backend" for the resolution order and the no-bucket error):
 | `terminal` | `true` for `done`/`failed`/`timeout`/`cancelled` |
 | `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
-| `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job (no `status.json`) whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and a "never started" message that names `klt sim --cancel <job-id>` as the way to withdraw the job. The text format prints all three. The verdict is age-only, not proof that the job is abandoned (see "A `never_started` job" below). Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332), [#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)) |
+| `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job whose `status.json` is confirmed missing (S3 answers that there is no such object) and whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and a "never started" message with the commands that list the fleet and withdraw the job. A status read that failed (throttled, denied) or returned something other than a status record still reports `pending`, without these three fields. The text format prints all three. The verdict is a missing runner report plus age, not proof that nothing booted or that the job is abandoned (see "A `never_started` job" below). Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332), [#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)) |
 | `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read metadata for batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
 | `request_sha256`, `unit_count`, `shard_index`, `shard_count` | The job's request identity as stored with its `job.json` ([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)), the same fields `--list-jobs` reports per job: the digest of the request file, the units the job runs, and which shard of the shard map it is (`0` of `1` for a whole-request job). Read from the same `job.json` head as `submit_token`; additive and absent for a job staged before klt recorded one, by another verb, or when that read failed (the same stderr warning). See "List jobs on the fleet". |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
 | `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
 
-**A `never_started` job may still be launched.** `klt` judges it from the age
-of `job.json` alone, and a client can sit in a capacity wait
-(`--wait-for-capacity`) for longer than 1800 s. Before withdrawing or
-resubmitting it, look in `klt sim --list-jobs --format json` for a
-`fleet.reservations` row with its `job_id` and `waiting: true`: that is a launch
-still waiting for admission. A missing row is not proof that no client is
-waiting, since a waiting launch's hold lapses between retries (and an older
-provisioner sends no rows), so repeat the listing. To withdraw the job, run
-`klt sim --cancel <job-id>`, passing the same request file if the status read
-took one (see `--cancel` below)
+**A `never_started` job may be booting, or may still be launched.** `klt` knows
+only that no runner has published `status.json` and how old `job.json` is. An
+instance can be up before it publishes its first status, and a client can sit in
+a capacity wait (`--wait-for-capacity`) for longer than 1800 s. Before
+withdrawing or resubmitting the job, run the `--list-jobs` command in
+`diagnostic` and look for its `job_id` in two places:
+
+- `jobs`: an entry with this `job_id` lists the instances running for it.
+- `fleet.reservations`: a row with this `job_id` and `waiting: true` is a launch
+  still waiting for admission. A missing row is not proof that no client is
+  waiting, since a waiting launch's hold lapses between retries (and an older
+  provisioner sends no rows), so repeat the listing.
+
+To withdraw the job, run the `--cancel` command in `diagnostic` (see
+`--cancel` below). Both commands are written for the fleet the status read
+used: they set `KLT_BATCH_PROVISION_SCRIPT`, `KLT_BATCH_PROFILE` and, when one
+is configured, `KLT_BATCH_REGION`, and repeat the request file if `klt sim
+--job-status` was given one. Run them from the same directory and shell: any
+other `KLT_BATCH_*` override, such as the job bucket, is not repeated. `klt
+place-and-route --job-status` prints them without a request file
 ([#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)).
 
 **An absent `stale` is not proof that the job is alive.** `stale` describes
@@ -3670,7 +3680,8 @@ that does not write it leaves the field absent (runner dependency tracked on
 `--attach` on a job that has a `job.json` but no `status.json` after 120 s
 (for example the launch was refused with `batch_concurrency_cap`, was never
 issued, or is still waiting for capacity) prints one stderr line naming the job
-as never started. It only reports: polling continues to its normal timeout.
+as never started, with the `--list-jobs` command for its fleet. It only reports:
+polling continues to its normal timeout.
 
 `--submit-only` also keeps the [submit receipt](#submit-receipt-and-client-termination-3065)
 (`batch-receipt.json`) in the artifacts directory, so the job id survives the
