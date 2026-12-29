@@ -25167,8 +25167,7 @@ _LVS_SCHEMA = json.loads(
     ).read_text()
 )
 
-#: Fields present in every non-error report, whatever the variant.
-_LVS_ALWAYS_REQUIRED = [
+_LVS_ALWAYS_REQUIRED = [  # present in every non-error report, whatever the variant
     "schema_version",
     "engine",
     "layout",
@@ -25194,6 +25193,7 @@ _LVS_ALWAYS_REQUIRED = [
     "provenance",
     "mismatches",
     "net_correspondence",
+    *("net_correspondence_omitted", "net_correspondence_count"),
 ]
 
 

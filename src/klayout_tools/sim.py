@@ -98,6 +98,7 @@ from . import (
     sim_batch_complete,
     sim_batch_history,
     sim_batch_launch_fields,
+    sim_batch_legacy_resume,
     sim_batch_pdk,
     sim_batch_resume,
     sim_batch_reuse,
@@ -282,6 +283,9 @@ from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
 from .sim_corners import (
     validate_nodeset_rules as _validate_nodeset_rules,
 )
+from .sim_coverage_block import build_coverage as _build_coverage
+from .sim_coverage_block import capture_only_requested as _capture_only_requested
+from .sim_coverage_block import summarise_coverage_requested
 from .sim_decks import run_deck_request
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
@@ -360,8 +364,10 @@ from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_inc
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
 from .sim_osdi_settle import (
+    disclose_runner_resolved_osdi,
     finalize_osdi_preload,
     osdi_runner_environment_fields,
+    refuse_unstaged_offhost_osdi,
     resettle_osdi_preload_for_local,
 )
 from .sim_pdk_ambiguity import warn_pdk_ambiguity as _warn_pdk_ambiguity
@@ -373,12 +379,12 @@ from .sim_pin_settle import (
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
-from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
-from .sim_resume_engine import close_resume_checkpoint, open_resume_checkpoint
+from .sim_resume_engine import close_resume_checkpoint
 from .sim_resume_engine import local_engine_identity as local_engine_identity
+from .sim_resume_engine import open_resume_checkpoint as _open_resume_checkpoint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -435,6 +441,9 @@ from .sim_measurement_grading import (
 )
 from .sim_measurement_grading import (
     SAVE_MODE_NETLIST_NO_VALUE_HINT as SAVE_MODE_NETLIST_NO_VALUE_HINT,
+)
+from .sim_measurement_grading import (
+    _attach_not_reached_count,
 )
 from .sim_measurement_grading import (
     _cycle_mean_measurement_result as _cycle_mean_measurement_result,
@@ -523,6 +532,8 @@ from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
+from .sim_staging_data import DataFileLink, data_file_links, link_data_files
+from .sim_staging_data import mark_data_files as _mark_data_files
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_param_targets,
@@ -672,6 +683,9 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
 #: disqualified it (issue #2492) -- so the report says *why* a corner that
 #: produced perfectly good-looking numbers is not being reported as a pass.
 INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
+INCONCLUSIVE_DIAGNOSTIC_PREFIX = (
+    "graded inconclusive: options.fail_on_diagnostic lists "
+)
 
 #: The warning :func:`_run_corner` attaches when ``waveform.raw`` exceeds
 #: ``options.waveform_max_bytes`` and the JSON conversion is skipped (#3211).
@@ -1331,6 +1345,7 @@ def run_sim(
     timeout_s: float | None = None,
     report_out: str | None = None,
     submit_token: str | None = None,
+    adopt_legacy_fingerprint: bool = False,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1401,9 +1416,9 @@ def run_sim(
       ``status: "inconclusive"``; an unrecognised code raises
       :class:`SimError`. See the guide's
       "Grading a recovered diagnostic as inconclusive".
-    - ``require_pdk_match``: ``batch`` corner and deck-list requests --
-      grade each unit against its worker's PDK revision. See the guide's
-      "Requiring a PDK revision match".
+    - ``require_pdk_match``: ``batch`` corner and deck-list requests -- grade
+      each unit against its worker's PDK revision; an unpinned blocking run
+      with no local stamp is refused. See "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
@@ -1429,6 +1444,10 @@ def run_sim(
       refused on any other form.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
+    - ``adopt_legacy_fingerprint`` (``--adopt-legacy-fingerprint``): recover
+      a Monte Carlo shard map written before #8390 keyed the drawn seeds, on
+      ``--resume`` or ``--attach <shard map> --collect-partial`` (corner
+      requests only; guide: "Adopting a pre-#8390 Monte Carlo shard map").
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
@@ -1466,7 +1485,9 @@ def run_sim(
     absolute_artifacts_dir = (
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
-    refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    refuse_corner_only_flags(
+        request, pdk_root, timeout_s, collect_partial, adopt_legacy_fingerprint
+    )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
@@ -1540,6 +1561,7 @@ def run_sim(
         collect_partial=collect_partial,
         timeout_s=timeout_s,
         submit_token=submit_token,
+        adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         _ownership=_ownership,
     )
 
@@ -1649,11 +1671,10 @@ def _dispatch_deck_request(
             f"unsupported backend '{resolved_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    # A deck request's engine is always ngspice (plan_deck_units
-    # enforces it), so the host-default's ngspice-only condition holds. A
-    # single deck is one unit: like a one-corner request it stays local
-    # under a host default rather than waiting on a Spot instance -- unless
-    # a required PDK match (issue #9399) keeps it on batch, or is refused.
+    # Deck engines are always ngspice (plan_deck_units enforces it). A single
+    # deck is one unit: like a one-corner request it stays local under a host
+    # default rather than waiting on a Spot instance -- unless a required PDK
+    # match (issue #9399) keeps it on batch, or is refused.
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         sim_batch_pdk.allow_backend_fallback(
@@ -1696,6 +1717,7 @@ def _dispatch_deck_request(
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
+    sim_batch_pdk.require_expected_stamp(request, submit_only or attach_job_id)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #3625: the `engine_version` pin (issue #3041) applies to decks too
     # -- they run on ngspice just like corners. Local backends are probed
@@ -1780,6 +1802,7 @@ class _ResolvedSimRequest:
     monte_carlo_stats: Any
     netlist_identity: Any
     netlist_identity_error: Any
+    request_identity: str
     adapt_environment: Any
     netlist_overrides_report: Any
     mismatch_sensitivity: Any
@@ -1807,6 +1830,7 @@ class _ResolvedSimRequest:
     stimulus_lines: Any
     stimulus_signals: Any
     stimulus_by_corner: Any
+    summarise_coverage: bool
     sweep_started: Any
     report_warnings: Any
     threads_per_worker: Any
@@ -1852,6 +1876,7 @@ def _prepare_sim_request(
     Everything here runs before the first artifact write or backend dispatch;
     the order of the checks is the error precedence the JSON reports, so it
     must not be reordered."""
+    request_identity = sim_netlist_identity.request_identity(request)  # #11395
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
     request = _with_capacity_wait_override(request, capacity_wait_s)
@@ -1914,6 +1939,7 @@ def _prepare_sim_request(
     netlist_path = resolve_relative(netlist_ref, request_dir)
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}", carried=(netlist_path,))
+    request = _mark_data_files(request, netlist_path, backend)
 
     netlist_source = request.get("netlist_source")
     if netlist_source is not None and netlist_source not in SUPPORTED_NETLIST_SOURCES:
@@ -2023,18 +2049,9 @@ def _prepare_sim_request(
         backend_from_host_default,
         reason_ok=not osdi_preload or stage_model_inputs,
     )
-    if osdi_preload and backend in OFFHOST_BACKENDS and not stage_model_inputs:
-        raise SimError(
-            f"options.osdi_preload is not supported for backend {backend!r}: "
-            "an `.osdi` file is a host-architecture shared library compiled "
-            "against this host's ngspice, so it is neither staged to nor "
-            "resolved on the off-host instance -- run OSDI-model sweeps with "
-            "backend 'local' or 'local-parallel', or set "
-            "options.stage_model_inputs: true to upload binaries built for "
-            "the runner's platform and ngspice OSDI ABI, or name an "
-            "image-baked `.osdi` as `$PDK_ROOT/<rel>` (or under "
-            "models.pdk_root) so the runner resolves it"
-        )
+    refuse_unstaged_offhost_osdi(
+        osdi_preload, backend, backend in OFFHOST_BACKENDS, stage_model_inputs
+    )
     osdi_preload, osdi_runner_environment = finalize_osdi_preload(
         options,
         request_dir,
@@ -2101,6 +2118,7 @@ def _prepare_sim_request(
     capture_only = _capture_only_requested(
         options, want_waveforms=want_waveforms, measurements_spec=measurements_spec
     )
+    summarise_coverage = summarise_coverage_requested(options)
 
     max_workers = max_workers if max_workers is not None else options.get("max_workers")
     if max_workers is not None:
@@ -2527,6 +2545,7 @@ def _prepare_sim_request(
         monte_carlo_stats=monte_carlo_stats,
         netlist_identity=netlist_identity,
         netlist_identity_error=netlist_identity_error,
+        request_identity=request_identity,
         adapt_environment=adapt_env,
         netlist_overrides_report=netlist_overrides_report,
         mismatch_sensitivity=sensitivity_plan,
@@ -2554,6 +2573,7 @@ def _prepare_sim_request(
         stimulus_lines=stimulus_lines,
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
+        summarise_coverage=summarise_coverage,
         sweep_started=sweep_started,
         report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
@@ -2563,17 +2583,6 @@ def _prepare_sim_request(
         waveform_decimate=waveform_decimate,
         waveform_vectors=waveform_vectors,
     )
-
-
-def _open_resume_checkpoint(
-    checkpoint_path: str,
-    resume: bool | None,
-    fingerprint: Callable[[], str],
-    run: _ResolvedSimRequest,
-    netlist: Any,
-) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
-    """Hash the request inputs and open a checkpoint only when resuming."""
-    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
 
 
 @sim_include_reader.scoped_deck_env
@@ -2601,14 +2610,14 @@ def _run_sim_corners(
     collect_partial: bool = False,
     timeout_s: float | None = None,
     submit_token: str | None = None,
+    adopt_legacy_fingerprint: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """The corner-sweep body of :func:`run_sim` -- every parameter, the
-    request/response contract, and the deck-list dispatch alternative
-    are documented there. Kept as its own function so the deck dispatch
-    in ``run_sim`` adds nothing to this sweep's own complexity budget.
-    ``request`` is ``run_sim``'s already-loaded request, passed through so
-    the request file is read and expanded once per run."""
+    """The corner-sweep body of :func:`run_sim`, which documents every
+    parameter, the request/response contract and the deck-list alternative.
+    Its own function so the deck dispatch adds nothing to this sweep's
+    complexity budget. ``request`` is ``run_sim``'s already-loaded one, so the
+    file is read and expanded once per run."""
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -2629,6 +2638,7 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
+    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
@@ -2661,6 +2671,7 @@ def _run_sim_corners(
     monte_carlo_stats = resolved.monte_carlo_stats
     netlist_identity = resolved.netlist_identity
     netlist_identity_error = resolved.netlist_identity_error
+    request_identity = resolved.request_identity
     netlist_overrides_report = resolved.netlist_overrides_report
     netlist_path = resolved.netlist_path
     netlist_source = resolved.netlist_source
@@ -2679,7 +2690,8 @@ def _run_sim_corners(
     request = resolved.request
     request_dir = resolved.request_dir
     requested_backend = resolved.requested_backend
-    resume = resolved.resume
+    # A legacy attach writes nothing, its checkpoint included (#11555).
+    resume = resolved.resume and not (adopt_legacy_fingerprint and collect_partial)
     save_mode = resolved.save_mode
     save_vectors = resolved.save_vectors
     complex_vectors = resolved.complex_vectors
@@ -2687,6 +2699,7 @@ def _run_sim_corners(
     stimulus_lines = resolved.stimulus_lines
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
+    summarise_coverage = resolved.summarise_coverage
     sweep_started = resolved.sweep_started
     report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
@@ -2748,6 +2761,18 @@ def _run_sim_corners(
         local=backend not in OFFHOST_BACKENDS,
         snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
         pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
+    )
+    harvesting = resume and backend == "batch" and attach_job_id is None
+    sim_batch_legacy_resume.adopt_for_resume(
+        artifacts_dir,
+        request,
+        shard_fingerprint,
+        corner_points,
+        requested=adopt_legacy_fingerprint,
+        active=harvesting and not (dry_run or submit_only),
+        timeout_s=timeout_s,
+        netlist=netlist_digests,
+        report_netlist=report_netlist_digests,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
@@ -2837,7 +2862,7 @@ def _run_sim_corners(
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
     effective_threads = _effective_threads_per_worker(
-        threads_per_worker, backend, max_workers, len(dispatch_points)
+        threads_per_worker, backend, max_workers, len(dispatch_points), engine
     )
     # Two-pass fail-fast probe (issue #1694, opt-in via `fail_fast_probe`/
     # `options.fail_fast_probe`): run once per grid, before any real corner
@@ -2866,6 +2891,7 @@ def _run_sim_corners(
             ngspice_init=_with_thread_pin(
                 ngspice_init_lines, effective_threads, engine
             ),
+            threads_per_worker=effective_threads,
             osdi_preload=osdi_preload,
             save_mode=save_mode,
             ngspice_options=ngspice_options,
@@ -2942,6 +2968,10 @@ def _run_sim_corners(
             "transient_noise_seed": transient_noise_seed,
             "stimulus_lines": stimulus_lines,
             "convergence_retry": convergence_retry,
+            "section_lib_digests": {
+                models_lib: model_digests.models_lib_sha256,
+                **dict(model_digests.corner_section_libs),
+            },
         }
         if backend not in OFFHOST_BACKENDS
         else {"request_dir": request_dir}
@@ -2953,6 +2983,8 @@ def _run_sim_corners(
         hosts,
         submit_only,
         collect_partial,
+        resume,
+        adopt_legacy_fingerprint,
     )
     _check_capacity_wait_applies(capacity_wait_s, backend, attach_job_id)
 
@@ -2972,6 +3004,10 @@ def _run_sim_corners(
     )
     save_diagnostic = sim_save_diagnostic.preflight(
         netlist_path, engine, save_mode, save_vectors, want_waveforms
+    )
+    # Issue #11825: said after preflight and before anything is submitted.
+    osdi_notices = disclose_runner_resolved_osdi(
+        osdi_runner_environment, stage_model_inputs, dry_run
     )
     if dry_run:
         published_runner: dict[str, Any] = {}
@@ -2994,6 +3030,7 @@ def _run_sim_corners(
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
             report_warnings=report_warnings,
+            request_notices=osdi_notices,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3207,6 +3244,14 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
+    ngspice_init_env = sim_spiceinit.observe_batch_init(  # Issue #11663
+        ngspice_init_env,
+        resolved,
+        backend,
+        remote_environment,
+        pre_completed,
+        checkpoint,
+    )
     # Issue #10653: the worker libraries, read before the checkpoint is cleared.
     reuse = sim_batch_reuse.models_lib_reuse(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
@@ -3245,17 +3290,9 @@ def _run_sim_corners(
         signals_by_name, hints_by_signal = sim_plot.prepare_annotations(
             measurements_spec
         )
-        os.makedirs(plot_dir, exist_ok=True)
-        for corner in corners:
-            corner_plots = sim_plot.write_corner_plots(
-                corner=corner,
-                plot_dir=plot_dir,
-                analysis_kind=analysis.get("kind"),
-                hints_by_signal=hints_by_signal,
-            )
-            if corner_plots:
-                corner["artifacts"]["plots"] = corner_plots
-                plots_by_corner[corner["corner_id"]] = corner_plots
+        plots_by_corner = sim_plot.write_all_corner_plots(
+            corners, plot_dir, analysis.get("kind"), hints_by_signal
+        )
 
     measurements_rollup = _rollup_measurements(
         measurements_spec, corners, monte_carlo_stats
@@ -3274,7 +3311,11 @@ def _run_sim_corners(
 
     grid_stats = sim_probit_sigma.rollup(monte_carlo_stats, corner_points, corners)
     coverage = _build_coverage(
-        measurements_rollup, corners, capture_only=capture_only, grid_stats=grid_stats
+        measurements_rollup,
+        corners,
+        capture_only=capture_only,
+        grid_stats=grid_stats,
+        summarise=summarise_coverage,
     )
     measurements_rollup.extend(grid_stats)
     graded = grade_corners(corners, measurements_rollup, coverage)
@@ -3341,7 +3382,7 @@ def _run_sim_corners(
     # so the setting is part of the report's evidence.
     environment.update({"ngspice_options": ngspice_options} if ngspice_options else {})
     sim_netlist_identity.stamp_netlist_identity(
-        environment, netlist_identity, netlist_identity_error
+        environment, netlist_identity, netlist_identity_error, request_identity
     )
     environment.update(sim_env_report.netlist_source_environment(netlist_source))
     environment.update(model_digests.environment(repo_root=repo_root))
@@ -3538,7 +3579,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
-    + [sim_mismatch_sensitivity.REQUEST_KEY]
+    + [sim_mismatch_sensitivity.REQUEST_KEY, "_staged_data_files"]
 )
 
 
@@ -3560,6 +3601,7 @@ def _build_dry_run_report(
     published_runner: dict[str, Any] | None = None,
     report_warnings: Sequence[dict[str, Any]] = (),
     instance_refusal: dict[str, Any] | None = None,
+    request_notices: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3595,6 +3637,7 @@ def _build_dry_run_report(
         units.append(unit)
     warnings = unknown_key_warnings(request, _KNOWN_REQUEST_KEYS)
     warnings += staged_model_environment.get("closure_warnings", [])
+    warnings += request_notices
     report: dict[str, Any] = {
         "dry_run": True,
         "status": "valid",
@@ -4139,13 +4182,13 @@ def _run_local(
     pdk_root: str | None = None,
     parallel: bool = False,
     concurrent_shards: bool = False,
+    section_lib_digests: dict[str | None, str | None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``local`` backend -- and, since issue #6896, the one shared local
     entry point both local backends bind their corner runner at.
 
-    Both schedulers call the same runner with the resolved options. A batch
-    worker publishes each graded result after its convergence retries finish.
-    A calibration probe may cancel the sweep before scheduling.
+    Both schedulers share the resolved options and filesource links. A batch
+    worker publishes each result after retries. A probe may cancel the sweep.
     """
     workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
     if probe_abort is not None:
@@ -4164,7 +4207,7 @@ def _run_local(
 
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
     memory_kill_context = sim_memory_kill.bind_context(workers, request)
-
+    data_links = data_file_links(netlist_path)
     identity = os.environ.get(corner_recovery.IDENTITY_ENV)
 
     def run_corner(point: CornerPoint) -> tuple[dict[str, Any], str | None]:
@@ -4172,6 +4215,7 @@ def _run_local(
             point=point,
             measure_peak_rss=measure_peak_rss,
             memory_kill_context=memory_kill_context,
+            data_links=data_links,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -4199,6 +4243,12 @@ def _run_local(
             threads_per_worker=threads_per_worker,
             pdk_root=pdk_root,
         )
+        if section_lib_digests is not None:
+            result.update(
+                sim_netlist_identity.section_record(
+                    point, models_lib, section_lib_digests
+                )
+            )
         if identity:
             corner_recovery.publish(
                 identity, point, result, version, artifacts_dir, workers
@@ -4618,36 +4668,10 @@ def _grade_corner(
 ) -> str:
     """One corner's aggregate ``status``: ``error > inconclusive > fail > pass``.
 
-    Mirrors the response's own aggregate precedence. Any engine-level
-    diagnostic still at severity ``"error"`` (timeout, an *unrecovered*
-    singular matrix/nonconvergence, netlist, unresolvable measurement,
-    unknown) means no trustworthy result exists for this corner, which
-    always outranks a clean limit violation.
-
-    ``disqualifying`` (issue #2492) is the sorted set of this corner's
-    diagnostic codes the caller listed in ``options.fail_on_diagnostic``,
-    sampled by :func:`_run_corner` **before** the recovered-stepping
-    severity downgrade. When nonempty the corner grades ``inconclusive``
-    and gains an :data:`INCONCLUSIVE_DIAGNOSTIC_CODE` marker diagnostic
-    naming those codes -- appended here (mutating ``diagnostics`` in place)
-    so the report always says *why* a corner whose numbers look fine is not
-    a pass.
-
-    The *other* route to ``inconclusive`` (issue #2493) is a measurement
-    whose value fell outside its declared plausibility bound: that is graded
-    onto the measurement itself by :func:`_grade_measurement_value`, which
-    has already run by the time this is called, so it arrives here as a
-    ``measurement_results`` entry already carrying
-    :data:`_INCONCLUSIVE_STATUS` and needs no separate branch. Both reasons
-    land on the same status by design -- see :data:`_INCONCLUSIVE_STATUS`.
-
-    ``inconclusive`` is ranked directly under ``error`` and *above* ``fail``
-    for the same reason ``error`` outranks ``fail``: this corner's numbers
-    are not trusted, and a limit miss computed from untrusted numbers is not
-    a defensible claim about the design -- reporting "the circuit missed its
-    spec" would assert more than the run can support. It stays *below*
-    ``error`` because an errored corner produced no number at all, which is
-    strictly less information than a number the run declines to trust.
+    Engine or measurement errors outrank diagnostic policy. A policy match
+    appends an inconclusive marker, while implausible values already carry an
+    inconclusive measurement status. Both outrank a limit failure. The caller
+    samples ``disqualifying`` before downgrading recovered stepping messages.
     """
     if any(d["severity"] == "error" for d in diagnostics) or any(
         m["status"] == "error" for m in measurement_results
@@ -4658,10 +4682,7 @@ def _grade_corner(
             {
                 "severity": "warning",
                 "code": INCONCLUSIVE_DIAGNOSTIC_CODE,
-                "message": (
-                    "graded inconclusive: options.fail_on_diagnostic lists "
-                    + ", ".join(disqualifying)
-                ),
+                "message": INCONCLUSIVE_DIAGNOSTIC_PREFIX + ", ".join(disqualifying),
             }
         )
         return _INCONCLUSIVE_STATUS
@@ -4734,9 +4755,7 @@ def _worker_env_kwargs(
 
 
 def _threads_environment(effective: int | None) -> dict[str, int]:
-    """Additive/optional ``environment.threads_per_worker`` (issue #2970): the
-    OpenMP thread count each ngspice worker actually ran with. Absent when the
-    ambient environment decided (a single worker, nothing requested)."""
+    """Record the resolved launch pin when klt chose a thread count."""
     return {} if effective is None else {"threads_per_worker": effective}
 
 
@@ -4750,28 +4769,19 @@ def _validate_threads_per_worker(value: Any) -> int | None:
 
 
 def _effective_threads_per_worker(
-    explicit: int | None, backend: str, max_workers: int | None, units: int
+    explicit: int | None, backend: str, max_workers: int | None, units: int, engine: str
 ) -> int | None:
-    """Resolve the per-worker OpenMP thread count (issue #2970); ``None`` for
-    the off-host backends, whose worker re-resolves it from the forwarded
-    request.
-
-    An explicit ``options.threads_per_worker`` always wins. Otherwise
-    workers sharing a host run single-threaded: N workers x ngspice's default
-    OpenMP team oversubscribes the cores (measured 270x per-unit slowdown on
-    the batch fleet). A lone worker keeps the ambient behaviour. A netlist
-    that itself ``set num_threads=N`` still overrides this (it runs later).
-    """
+    """Resolve the pin once on the executing host, before probing or dispatch."""
     if backend in OFFHOST_BACKENDS:
         return None
     if explicit is not None:
         return explicit
-    if (
-        backend == "local-parallel"
-        and min(sim_memory_cap.resolve_max_workers(max_workers), units) > 1
-    ):
-        return 1
-    return None
+    workers = (
+        sim_memory_cap.resolve_max_workers(max_workers)
+        if backend == "local-parallel"
+        else 1
+    )
+    return sim_spiceinit.default_threads_per_worker(min(workers, units), engine)
 
 
 def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
@@ -4816,13 +4826,12 @@ def _run_corner(
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
     memory_kill_context: sim_memory_kill.Context | None = None,
+    data_links: Sequence[DataFileLink] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Run one corner point through the selected engine's batch binary and
-    classify the result.
-
-    Returns ``(corner_report, engine_version_or_none)``. A missing executable,
-    timeout or unsuccessful engine exit is recorded in the corner report.
-    Unexpected exceptions propagate after the scratch directory is released.
+    """Run one corner point through the selected engine's batch binary, classify
+    the result, and return ``(corner_report, engine_version_or_none)``. A missing
+    executable, timeout or unsuccessful engine exit is recorded in the corner
+    report. Unexpected exceptions propagate after the scratch directory is released.
 
     ``ngspice -b`` reads a deck with a control block from ``_write_corner_deck``.
     Xyce accepts ``-b`` for compatibility and reads ``_write_xyce_deck``'s
@@ -4833,21 +4842,17 @@ def _run_corner(
     ``fail_on_diagnostic`` (issue #2492, the already-validated
     ``options.fail_on_diagnostic`` codes -- see
     :func:`_validate_fail_on_diagnostic`) grades this corner
-    ``status: "inconclusive"`` when it emitted any listed code. The match is
-    taken on the diagnostic's ``code`` **before** the recovered-stepping
-    severity downgrade below, so a ``singular_matrix`` that ngspice's own
-    gmin/source stepping recovered from -- and which is therefore about to
-    be demoted to ``severity: "warning"`` and would otherwise grade
-    ``pass`` -- still counts. That is the whole point of the option: it is
-    how a caller says "I do not trust a solve that needed stepping to
-    converge". Empty (the default) leaves grading byte-identical to before.
+    ``status: "inconclusive"`` when it emitted any listed code. The match is taken
+    on the diagnostic's ``code`` **before** the recovered-stepping severity
+    downgrade below, so a ``singular_matrix`` that ngspice's own gmin/source
+    stepping recovered from -- about to be demoted to ``severity: "warning"``
+    and otherwise grading ``pass`` -- still counts. That is the whole point of
+    the option: it is how a caller says "I do not trust a solve that needed
+    stepping to converge". Empty (the default) leaves grading byte-identical.
 
-    ``_prepare_corner_run`` writes the validated ``ngspice_init`` lines to
-    the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
-    that directory as its cwd, so init and relative include paths resolve
-    there for both retained artifacts and temporary runs.
-
-    ``memory_kill_context`` (issue #8357): see :mod:`sim_memory_kill`.
+    The corner directory is the simulator's cwd for retained and temporary
+    runs alike. It holds ``.spiceinit`` (#2520) and the ``filesource`` data
+    links (#11656). For ``memory_kill_context`` see :mod:`sim_memory_kill` (#8357).
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -4864,6 +4869,7 @@ def _run_corner(
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
             run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
+        link_data_files(netlist_path, corner_dir, links=data_links)
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,
             netlist_path=run_netlist_path,
@@ -5175,9 +5181,8 @@ def _run_corner(
             sim_complex_vectors.artifact_fields(complex_vectors, complex_outcome)
         )
         artifacts.update(sim_twoport.artifact_fields(analysis, twoport_outcome))
+        log_identity = {}
         if keep_artifacts:
-            if os.path.isfile(log_path):
-                artifacts["log"] = log_path
             if raw_path is not None and os.path.isfile(raw_path):
                 artifacts["raw"] = raw_path
                 raw_size = os.path.getsize(raw_path)
@@ -5238,6 +5243,13 @@ def _run_corner(
                     corner_dir, deck_path, log_path, portable_roots
                 )
             )
+            if os.path.isfile(log_path):
+                artifacts["log"] = log_path
+                # Bind reassessment to the log after portable path rewriting.
+                with contextlib.suppress(OSError):
+                    log_identity = (
+                        {"log_sha256": sha256_file(log_path)} if not is_xyce else {}
+                    )
             if os.path.isfile(deck_path):
                 artifacts["deck"] = deck_path
             # Issue #11324: the values without the log's runner-dependent framing.
@@ -5285,7 +5297,9 @@ def _run_corner(
         **sim_memory_kill.corner_field(oom_watch.report),  # issue #8357
         "measurements": measurement_results,
         "diagnostics": diagnostics,
+        "fail_on_diagnostic": list(fail_on_diagnostic),
         "artifacts": artifacts,
+        **log_identity,
         **noise_fields,
         **sim_waveform_opts.report_field(
             waveform_decimate, artifacts, waveform_vectors
@@ -6388,6 +6402,7 @@ def _run_calibration_probe(
     keep_artifacts: bool,
     ngspice_binary: str | None = None,
     ngspice_init: tuple[str, ...] = (),
+    threads_per_worker: int | None = None,
     osdi_preload: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     ngspice_options: dict[str, Any] | None = None,
@@ -6464,6 +6479,7 @@ def _run_calibration_probe(
                 text=True,
                 timeout=probe_timeout_s,
                 cwd=probe_dir,
+                **_worker_env_kwargs(threads_per_worker),
             )
         except subprocess.TimeoutExpired:
             timed_out = True
@@ -6494,6 +6510,7 @@ def _run_fail_fast_probe(
     keep_artifacts: bool,
     ngspice_binary: str | None = None,
     ngspice_init: tuple[str, ...] = (),
+    threads_per_worker: int | None = None,
     osdi_preload: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     ngspice_options: dict[str, Any] | None = None,
@@ -6542,6 +6559,7 @@ def _run_fail_fast_probe(
         keep_artifacts=keep_artifacts,
         ngspice_binary=ngspice_binary,
         ngspice_init=ngspice_init,
+        threads_per_worker=threads_per_worker,
         osdi_preload=osdi_preload,
         save_mode=save_mode,
         ngspice_options=ngspice_options,
@@ -6988,60 +7006,6 @@ def _parse_measurements(log_text: str) -> dict[str, float]:
     for name in failed:
         values.pop(name, None)
     return values
-
-
-def _capture_only_requested(
-    options: dict[str, Any],
-    *,
-    want_waveforms: bool,
-    measurements_spec: list[dict[str, Any]],
-) -> bool:
-    """Validate and return ``request.options.capture_only`` (issue #3158).
-
-    Absent means ``False``. ``true`` declares "capture the waveforms, check
-    nothing", so it only makes sense for a request that does capture them
-    (``options.waveforms`` or ``--plot``) and declares no measurements --
-    anything else would turn the flag into a general "suppress exit 4"
-    switch for a genuinely unchecked run, so it is a request error.
-    """
-    value = options.get("capture_only", False)
-    if not isinstance(value, bool):
-        raise SimError(
-            f"request.options.capture_only must be a boolean (got {value!r})"
-        )
-    if not value:
-        return False
-    if not want_waveforms:
-        raise SimError(
-            "request.options.capture_only requires options.waveforms: true "
-            "(or --plot): there is nothing to capture otherwise"
-        )
-    if measurements_spec:
-        raise SimError(
-            "request.options.capture_only conflicts with a non-empty "
-            "`measurements` list: declare measurements to be checked, or "
-            "none to capture waveforms only"
-        )
-    return True
-
-
-def _attach_not_reached_count(
-    report: dict[str, Any],
-    measurements_spec: list[dict[str, Any]],
-    corners: list[dict[str, Any]],
-) -> None:
-    """Additive/optional (issue #3108): the top-level ``not_reached`` count,
-    present only when some measurement declared ``on_unreached`` so a request
-    that never opts in keeps its exact report shape. Counts corner x
-    measurement results, kept apart from ``errored`` (which counts corners)."""
-    if not any("on_unreached" in spec for spec in measurements_spec):
-        return
-    report["not_reached"] = sum(
-        1
-        for corner in corners
-        for m in corner["measurements"]
-        if m["status"] == NOT_REACHED_STATUS
-    )
 
 
 # --------------------------------------------------------------------------- #

@@ -48,6 +48,14 @@ num-complex = "0.4"
 [dev-dependencies]
 approx = "0.7"
 
+# The unit tests run real retarded-kernel and layered-medium solves, which are
+# about an order of magnitude slower unoptimized: with the two-port winding
+# tests (#10061) that took CI's `Native engines (Rust)` job past its wall-clock
+# budget. Optimize this crate's test build only; debug assertions and overflow
+# checks stay on, and dependencies keep their cached unoptimized artifacts.
+[profile.test.package.klt-mom-native]
+opt-level = 2
+
 [profile.release]
 lto = true
 # `debug = 1` (line tables only) is load-bearing, not a debugging nicety: with

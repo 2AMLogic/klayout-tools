@@ -19,7 +19,9 @@ refused for capacity: one whose ``run`` raised ``batch_no_capacity`` /
 ``--wait-for-capacity`` budget -- the same refusal, seen by the set's scan
 before the launch gave up. Either way the member's own worker cancels the
 job left queued (the fleet must confirm a queued-only withdrawal), then submits
-the unfinished units again, up to N more times with doubling backoff.
+the unfinished units again, up to N more times with doubling backoff. A member
+that stops waiting for good names on stderr the job it leaves on the fleet
+(:mod:`klayout_tools.sim_batch_staged`, issue #11334).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from .sim_batch_contract import (
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_batch_refusal import shell_arg, sim_launch_error
+from .sim_batch_staged import _escaped, _ids, announce_staged_jobs
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -202,22 +205,6 @@ def _diagnostic_codes(report: dict[str, Any]) -> set[str | None]:
     }
 
 
-def _escaped(value: object) -> str:
-    """``value`` with each control character as a visible escape, for a text
-    row or notice that names a string from outside ``klt`` (issue #10741): a
-    member file name, a job id or state the fleet reported, an error message.
-    Imported on use: the ``cli`` package imports this module."""
-    from .cli._stdout_encoding import escaped
-
-    return escaped(value)
-
-
-def _ids(job_ids: list[str]) -> str:
-    """Job ids as a notice lists them, each fitted as :func:`_escaped` does
-    (issue #10770): they are the fleet's strings, not ``klt``'s own."""
-    return _escaped(", ".join(job_ids))
-
-
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
     print_diagnostic(
@@ -295,7 +282,12 @@ def run_with_capacity_retries(
     cancel: Callable[[str, str], Any],
     sleep: Callable[[float], None],
 ) -> dict[str, Any]:
-    """Retry a launch refusal or a report that confirms the scheduler's stall."""
+    """Retry a launch refusal or a report that confirms the scheduler's stall.
+
+    A member that ends here on a capacity code, raised or reported, names on
+    stderr the job it leaves on the fleet (issue #11334): the final one it
+    staged and did not withdraw, as far as this client observed still queued.
+    The line prints when the member ends, whatever its siblings are doing."""
     capacity_retry = False
     previous_report = None
     while True:
@@ -308,14 +300,13 @@ def run_with_capacity_retries(
                 path, tracker, limit, "launch_refusal", cancel, budget_s
             )
             if number is None:
+                _announce_staged_jobs(path, tracker, exc.code, raised=True)
                 raise
             code = exc.code
         else:
-            if (
-                not limit
-                or client_interrupted(report)
-                or (report_code := _reported_stall_code(report)) is None
-            ):
+            report_code = _reported_stall_code(report)
+            if not limit or client_interrupted(report) or report_code is None:
+                _announce_staged_jobs(path, tracker, report_code)
                 return report
             code = report_code
             signal: RetrySignal = (
@@ -327,6 +318,7 @@ def run_with_capacity_retries(
             if number is None or not pending:
                 if signal == "poll_timeout":
                     _raise_exhausted_stall(path, tracker, limit, budget_s)
+                _announce_staged_jobs(path, tracker, code)
                 return report
             previous_report = _partial_report(report)
 
@@ -334,6 +326,15 @@ def run_with_capacity_retries(
         _announce_capacity_retry(path, pending, code, budget_s, number, limit, backoff)
         sleep(backoff)
         capacity_retry = True
+
+
+def _announce_staged_jobs(
+    path: str, tracker: _ShardTracker, code: str | None, *, raised: bool = False
+) -> None:
+    if code in CAPACITY_CODES:
+        tracker.refresh_allocations()
+        _, jobs = tracker.unfinished_snapshot()
+        announce_staged_jobs(path, jobs, refusal=code if raised else None)
 
 
 def _raise_exhausted_stall(

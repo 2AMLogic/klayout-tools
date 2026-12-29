@@ -14,6 +14,7 @@ _SHARED = {
     "extraction",
     "extraction_inductor",
     "extraction_resistor_well",
+    "extraction_sub_metal",
     "finfet",
     "parasitics",
     "user_deck",

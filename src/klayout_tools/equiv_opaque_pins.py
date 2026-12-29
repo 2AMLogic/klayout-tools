@@ -344,6 +344,25 @@ def _downstream(cells: list[_Cell], sources: set[Any]) -> set[Any]:
     return affected
 
 
+def _transparent(
+    cells: dict[str, Any], roots: dict[Any, Any], opaque: frozenset[str]
+) -> list[_Cell]:
+    """The cells an unknown value passes through changed: everything but
+    assignments (already resolved) and declared macros, whose outputs are
+    not functions of anything known."""
+    transparent: list[_Cell] = []
+    for cell in cells.values():
+        if cell["type"] != "$_BUF_" and cell["type"] not in opaque:
+            read: list[Any] = []
+            written: list[Any] = []
+            for name, bits in _resolved(cell, roots).items():
+                (read if cell["port_directions"][name] == "input" else written).extend(
+                    bits
+                )
+            transparent.append((str(cell["type"]), read, written))
+    return transparent
+
+
 def check_released(
     top_module: dict[str, Any],
     instance: str,
@@ -360,16 +379,7 @@ def check_released(
     cells = top_module["cells"]
     roots = _wire_sources(list(cells.values()))
     resolved = {name: _resolved(cell, roots) for name, cell in cells.items()}
-    transparent: list[_Cell] = []
-    for cell_name, cell in cells.items():
-        if cell["type"] != "$_BUF_" and cell["type"] not in opaque:
-            read: list[Any] = []
-            written: list[Any] = []
-            for name, bits in resolved[cell_name].items():
-                (read if cell["port_directions"][name] == "input" else written).extend(
-                    bits
-                )
-            transparent.append((str(cell["type"]), read, written))
+    transparent = _transparent(cells, roots, opaque)
     output_bits = {
         bit: (name, index)
         for name, port in ports.items()

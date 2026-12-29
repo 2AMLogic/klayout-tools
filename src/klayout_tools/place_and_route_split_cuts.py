@@ -40,6 +40,7 @@ from .place_and_route_deck_warnings import (
     GF180MCU_MV_LIBRARIES,
     SPLIT_CUTS_DRC_RULES,
 )
+from .place_and_route_post_route import post_route_pass
 
 #: The one split layer :func:`deck_result` is measured for: the ORFS
 #: ``-split_cuts {Metal3 0.128}`` tuning, whose adjacent stacks (Via2, Via3)
@@ -441,20 +442,21 @@ def deck_result(
             f"only; run klt drc --deck {GF180MCU_DECK} on gds_path"
         )
         return result
-    try:
-        from . import drc  # local: only this check needs the DRC engine
+    with post_route_pass("split_cuts_drc"):  # named while it runs (#11743)
+        try:
+            from . import drc  # local: only this check needs the DRC engine
 
-        report = drc.run_drc(
-            gds_path,
-            GF180MCU_DECK,
-            top=top,
-            rules=list(SPLIT_CUTS_DRC_RULES),
-            max_violations=0,
-        )
-    except Exception as exc:  # the deck is advisory: never fail the route
-        result["reason"] = f"deck error: {exc}"
-        return result
-    _fill(result, report)
+            report = drc.run_drc(
+                gds_path,
+                GF180MCU_DECK,
+                top=top,
+                rules=list(SPLIT_CUTS_DRC_RULES),
+                max_violations=0,
+            )
+        except Exception as exc:  # the deck is advisory: never fail the route
+            result["reason"] = f"deck error: {exc}"
+            return result
+        _fill(result, report)
     return result
 
 

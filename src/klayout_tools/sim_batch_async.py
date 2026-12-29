@@ -48,9 +48,7 @@ from .sim_batch import (
     resolve_batch_config,
     submit_job,
 )
-from .sim_batch import (
-    refuse_hosts_over_units as refuse_hosts_over_units,
-)
+from .sim_batch import refuse_hosts_over_units as refuse_hosts_over_units
 from .sim_batch_capacity_watch import launch_single_job
 from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
@@ -345,6 +343,7 @@ def launch_prepared_job(
             spec,
             runner=runner,
             job_json_args=stored,
+            unit_count=unit_count,
             **(submit_extra or {}),
         )
         if recorded is None:

@@ -290,7 +290,6 @@ from ._openroad_engine import (
     openroad_version,
     run_openroad,
     timing_status,
-    timing_violation_report_lines,
     write_sdf_line,
 )
 from ._openroad_io import format_engine_error, read_metrics, script_stem, write_script
@@ -313,6 +312,8 @@ from ._request_fields import check_known_fields
 from ._sta_artifact_inputs import StoredInputs
 from ._sta_artifact_inputs import resolve_def as _resolve_def
 from ._sta_artifact_inputs import resolve_verilog as _resolve_verilog
+from ._sta_boundary import validate_boundary as _validate_boundary
+from ._sta_boundary import validate_input_transitions as _validate_input_transitions
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
@@ -351,9 +352,6 @@ from ._sta_false_paths import _false_path_echo, _validate_false_path_edges
 from ._sta_false_paths import _false_path_lines as _false_path_lines
 from ._sta_false_paths import _validate_false_path_from as _validate_false_path_from
 from ._sta_io_delay_clock import IoDelayMap
-from ._sta_io_delay_clock import (
-    check_port_delay_key as _check_port_delay_key,
-)
 from ._sta_io_delay_clock import delays_for_corner as _delays_for_corner
 from ._sta_io_delay_clock import (
     validate_sta_port_delay_maps as _validate_port_delay_maps,
@@ -433,6 +431,11 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _parse_electrical_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
+from .post_route_sta_group_stages import (
+    _group_stages_corner_field,
+    _validate_report_path_group_stages,
+    group_stage_lines,
+)
 from .post_route_sta_input_arrivals import input_arrivals as _input_arrivals
 from .post_route_sta_instance_paths import (
     _instance_path_lines,
@@ -453,16 +456,24 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_io_delay_lines,
     _request_io_delay_lines,
 )
+from .post_route_sta_path_classes import (
+    _path_class_corner_field,
+    _path_class_lines,
+    _validate_path_classes,
+)
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
-    _PORT_PATHS_BEGIN,
-    _PORT_PATHS_END,
     _WORST_PATHS_BEGIN,
     _WORST_PATHS_END,
     _empty_path_record,
-    _port_paths,
-    _validate_report_ports,
     _worst_paths,
     _worst_paths_by_group,
+)
+from .post_route_sta_port_paths import (  # noqa: F401 -- re-exported names
+    _PORT_PATHS_BEGIN,
+    _PORT_PATHS_END,
+    _port_path_lines,
+    _port_paths,
+    _validate_report_ports,
 )
 from .post_route_sta_reg_to_reg import (
     _reg_to_reg_corner_field,
@@ -476,9 +487,14 @@ from .post_route_sta_stages import (
     _worst_path_stage_lines,
 )
 from .post_route_sta_violating_endpoints import (
+    _HOLD_VIOLATIONS_BEGIN,
+    _HOLD_VIOLATIONS_END,
+    _SETUP_VIOLATIONS_BEGIN,
+    _SETUP_VIOLATIONS_END,
     _validate_max_violating_endpoints,
     _violating_endpoint_lines,
     _violating_endpoints_corner_field,
+    _violation_count_lines,
 )
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -495,13 +511,7 @@ from .post_route_sta_violating_endpoints import (
 #: evidence verifiable only on the host that produced it.
 SCHEMA_VERSION = 2
 
-_SETUP_VIOLATIONS_BEGIN = "===KLT_STA_SETUP_VIOLATIONS_BEGIN==="
-_SETUP_VIOLATIONS_END = "===KLT_STA_SETUP_VIOLATIONS_END==="
-_HOLD_VIOLATIONS_BEGIN = "===KLT_STA_HOLD_VIOLATIONS_BEGIN==="
-_HOLD_VIOLATIONS_END = "===KLT_STA_HOLD_VIOLATIONS_END==="
 _SPEF_NET_CHECK_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
-#: Liberty cell/pin identifier for ``constraints.driving_cell`` (issue #3742).
-_LIBERTY_IDENT_RE = re.compile(r"[A-Za-z0-9_$.]+")
 
 #: Brackets the ``read_spef`` call itself, so every diagnostic OpenSTA's own
 #: SPEF *reader* emits while parsing the file lands in one delimited stdout
@@ -561,13 +571,6 @@ _NO_PATHS_FOUND = "no paths found"
 #: tuple/:func:`_validate_geometry_source`) since it is the *only* legal
 #: value in that mode, never a caller choice among several.
 _GEOMETRY_SOURCES = ("routed", "placement_estimate")
-
-#: Issue #1825: the ``constraints.wire_load_mode`` values OpenSTA/Liberty's
-#: wire-load-model mechanism accepts (``set_wire_load_mode``) -- only
-#: meaningful alongside ``constraints.wire_load_model`` in a ``verilog``-mode
-#: request (see this module's own docstring "From-scratch netlist input"
-#: section).
-_WIRE_LOAD_MODES = ("top", "enclosed", "segmented")
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -693,7 +696,9 @@ def run_sta(
         ),
         report_ports=_validate_report_ports(request["constraints"], clock_port),
         report_path_stages=_validate_report_path_stages(request["constraints"]),
+        group_stages=_validate_report_path_group_stages(request["constraints"]),
         report_reg_to_reg=_validate_report_reg_to_reg(request["constraints"]),
+        report_path_classes=_validate_path_classes(request["constraints"]),
         max_violating_endpoints=_validate_max_violating_endpoints(
             request["constraints"]
         ),
@@ -703,7 +708,7 @@ def run_sta(
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
-    wire_load_model, wire_load_mode = _validate_wire_load_estimate(
+    wire_load_model, wire_load_mode = _sta_wire_load.validate_estimate(
         request["constraints"], has_verilog
     )
     clock_transition = _transition.validate_clock_transition(request["constraints"])
@@ -998,7 +1003,9 @@ class _StaConstraints:
     boundary: dict[str, Any] | None
     report_ports: list[str] | None
     report_path_stages: bool
+    group_stages: bool  # `constraints.report_path_group_stages`
     report_reg_to_reg: bool
+    report_path_classes: bool  # `constraints.report_path_classes` (#11747)
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
@@ -1225,6 +1232,8 @@ def _dispatch_sta(
         "instance_paths",
         "selected_paths",
         "reg_to_reg",
+        "path_group_stages",
+        "path_classes",
         "generated_clocks",
         "violating_endpoints",
         "derived_input_delays",
@@ -1385,7 +1394,9 @@ def _run_corner_session(
         boundary=constraints.boundary,
         report_ports=constraints.report_ports,
         report_path_stages=constraints.report_path_stages,
+        group_stages=constraints.group_stages,
         report_reg_to_reg=constraints.report_reg_to_reg,
+        report_path_classes=constraints.report_path_classes,
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
@@ -1507,6 +1518,10 @@ def _run_corner_session(
     )
     corner_fields.update(
         _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
+    )
+    corner_fields.update(_group_stages_corner_field(stdout, constraints.group_stages))
+    corner_fields.update(
+        _path_class_corner_field(stdout, constraints.report_path_classes)
     )
     corner_fields.update(
         _violating_endpoints_corner_field(
@@ -1978,193 +1993,6 @@ def _validate_io_delay(value: Any, which: str) -> float | None:
     return float(value)
 
 
-def _validate_input_transitions(
-    constraints: dict[str, Any], clock_port: str
-) -> tuple[float | None, dict[str, float] | None]:
-    """``constraints.input_transition_ns`` / ``.input_transitions`` (issue
-    #3227): the default input slew (ns) for non-clock inputs, and a literal
-    port/bus-bit -> slew map overriding it. Returns ``(input_transition_ns,
-    input_transitions)``, each ``None`` when omitted (the map also when
-    empty), which leaves the generated Tcl byte-identical. Values must be
-    finite, non-boolean numbers ``>= 0``; keys follow the same literal-port
-    rules as the I/O delay maps (clock port rejected here; existence and
-    direction are checked in the engine session by :func:`_port_check_lines`).
-    """
-    scalar = _validate_non_negative_number(
-        constraints.get("input_transition_ns"),
-        "request.constraints.input_transition_ns",
-    )
-    return scalar, _validate_port_number_map(
-        constraints.get("input_transitions"),
-        "request.constraints.input_transitions",
-        "input",
-        clock_port,
-    )
-
-
-def _validate_driving_cell(value: Any, field: str) -> dict[str, str]:
-    """One ``{"cell": ..., "pin": ..., "input_pin": ...}`` driving-cell entry
-    (``input_pin`` optional). Names are literal liberty identifiers -- never
-    Tcl, never a pattern."""
-    if not isinstance(value, dict):
-        raise PostRouteStaError(
-            f'{field} must be a JSON object {{"cell": ..., "pin": ...}} '
-            '(optional "input_pin")'
-        )
-    unknown = sorted(set(value) - {"cell", "pin", "input_pin"})
-    if unknown:
-        raise PostRouteStaError(
-            f"{field} has unknown key(s) {unknown}; allowed: cell, pin, input_pin"
-        )
-    parsed: dict[str, str] = {}
-    for key in ("cell", "pin", "input_pin"):
-        item = value.get(key)
-        if item is None and key != "input_pin":
-            raise PostRouteStaError(f"{field}.{key} is required")
-        if item is None:
-            continue
-        if (
-            not isinstance(item, str)
-            or not item
-            or not _LIBERTY_IDENT_RE.fullmatch(item)
-        ):
-            raise PostRouteStaError(
-                f"{field}.{key} must be a literal liberty name matching [A-Za-z0-9_$.]+"
-            )
-        parsed[key] = item
-    return parsed
-
-
-def _validate_boundary(
-    constraints: dict[str, Any],
-    clock_port: str,
-    input_transition_ns: float | None,
-    input_transitions: dict[str, float] | None,
-) -> dict[str, Any] | None:
-    """Validate the optional driving cells and output loads for a timing boundary.
-
-    The data driver and input transitions must target disjoint ports. The
-    primary clock driver is independent of those data-port constraints.
-    Port existence and direction are checked in the engine session.
-    """
-    prefix = "request.constraints."
-    boundary = _validate_driving_cells(constraints, clock_port, prefix)
-    if boundary:
-        _check_driving_cell_conflicts(
-            boundary, input_transition_ns, input_transitions, prefix
-        )
-    boundary.update(_validate_output_loads(constraints, clock_port, prefix))
-    return boundary or None
-
-
-def _validate_driving_cells(
-    constraints: dict[str, Any], clock_port: str, prefix: str
-) -> dict[str, Any]:
-    """The ``driving_cell`` / ``driving_cells`` half of
-    :func:`_validate_boundary` (only the supplied, non-empty keys)."""
-    boundary: dict[str, Any] = {}
-    for key in ("driving_cell", "clock_driving_cell"):
-        if constraints.get(key) is not None:
-            boundary[key] = _validate_driving_cell(constraints[key], f"{prefix}{key}")
-    field = f"{prefix}driving_cells"
-    cells = constraints.get("driving_cells")
-    if cells is not None:
-        if not isinstance(cells, dict):
-            raise PostRouteStaError(
-                f"{field} must be a JSON object mapping port names to driving cells"
-            )
-        parsed_cells: dict[str, dict[str, str]] = {}
-        for port, entry in cells.items():
-            _check_port_delay_key(field, "input", port, clock_port)
-            parsed_cells[port] = _validate_driving_cell(entry, f"{field}[{port!r}]")
-        if parsed_cells:
-            boundary["driving_cells"] = parsed_cells
-    return boundary
-
-
-def _check_driving_cell_conflicts(
-    boundary: dict[str, Any],
-    input_transition_ns: float | None,
-    input_transitions: dict[str, float] | None,
-    prefix: str,
-) -> None:
-    """Reject a driving cell combined with an input transition on the same
-    port (or with the scalar ``input_transition_ns``)."""
-    if "driving_cell" not in boundary and "driving_cells" not in boundary:
-        return
-    if input_transition_ns is not None:
-        raise PostRouteStaError(
-            f"{prefix}input_transition_ns cannot be combined with "
-            "driving_cell/driving_cells -- a driving cell sets the input "
-            "slew itself; give per-port input_transitions for the rest"
-        )
-    overlap = sorted(
-        set(boundary.get("driving_cells", {})) & set(input_transitions or {})
-    )
-    if overlap:
-        raise PostRouteStaError(
-            f"{prefix}driving_cells and {prefix}input_transitions both "
-            f"name port(s) {overlap} -- a port takes one or the other"
-        )
-
-
-def _validate_output_loads(
-    constraints: dict[str, Any], clock_port: str, prefix: str
-) -> dict[str, Any]:
-    """The ``output_load_pf`` / ``output_loads`` half of
-    :func:`_validate_boundary` (only the supplied, non-empty keys)."""
-    boundary: dict[str, Any] = {}
-    scalar = _validate_non_negative_number(
-        constraints.get("output_load_pf"), f"{prefix}output_load_pf"
-    )
-    if scalar is not None:
-        boundary["output_load_pf"] = scalar
-    loads = _validate_port_number_map(
-        constraints.get("output_loads"), f"{prefix}output_loads", "output", clock_port
-    )
-    if loads is not None:
-        boundary["output_loads"] = loads
-    return boundary
-
-
-def _validate_non_negative_number(value: Any, field: str) -> float | None:
-    """One output load (pF) or input-transition value (ns): ``None`` when
-    omitted, else a finite, non-boolean number ``>= 0`` (``0`` is a valid
-    load, and an ideal edge)."""
-    if value is None:
-        return None
-    if not is_finite_number(value) or value < 0:
-        raise PostRouteStaError(f"{field} must be a finite non-negative number")
-    return float(value)
-
-
-def _validate_port_number_map(
-    value: Any, field: str, which: str, clock_port: str
-) -> dict[str, float] | None:
-    """One ``{"<port>": <number>}`` map -- ``input_transitions`` or
-    ``output_loads``: ``None`` when omitted or empty, else every entry through
-    :func:`_validate_non_negative_number`. Keys take the I/O delay maps'
-    literal-port checks (:func:`_check_port_delay_key`) for direction
-    ``which``, which rejects the clock port for ``"input"`` only; existence
-    and direction are checked in the engine session."""
-    if value is None:
-        return None
-    if not isinstance(value, dict):
-        raise PostRouteStaError(
-            f"{field} must be a JSON object mapping port names to numbers"
-        )
-    parsed: dict[str, float] = {}
-    for port, entry in value.items():
-        _check_port_delay_key(field, which, port, clock_port)
-        number = _validate_non_negative_number(entry, f"{field}[{port!r}]")
-        if number is None:
-            raise PostRouteStaError(
-                f"{field}[{port!r}] must be a finite non-negative number"
-            )
-        parsed[port] = number
-    return parsed or None
-
-
 def _resolve_pdk_selection(
     request: dict[str, Any],
 ) -> tuple[str, str | None, list[str] | None]:
@@ -2308,48 +2136,6 @@ def _sdf_record(
     return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
 
 
-def _validate_wire_load_estimate(
-    constraints: dict[str, Any], has_verilog: bool
-) -> tuple[str | None, str | None]:
-    """Validate ``constraints.wire_load_model``/``.wire_load_mode`` (issue
-    #1825), returning ``(wire_load_model, wire_load_mode)`` -- both ``None``
-    unless ``has_verilog`` (a ``def``-mode request's parasitics never come
-    from a liberty wire-load model, so both fields are rejected outright
-    rather than silently ignored there).
-
-    ``constraints`` is already known to be a JSON object by the time this is
-    called -- :func:`_validate_constraints` (always called first) raises
-    otherwise.
-    """
-    wire_load_model = constraints.get("wire_load_model")
-    wire_load_mode = constraints.get("wire_load_mode")
-    if not has_verilog:
-        if wire_load_model is not None or wire_load_mode is not None:
-            raise PostRouteStaError(
-                "constraints.wire_load_model/wire_load_mode are only valid "
-                "when request.verilog is given -- a def-mode run's "
-                "parasitics come from real (or caller-supplied spef) "
-                "geometry, never a liberty wire-load model"
-            )
-        return None, None
-
-    if wire_load_model is not None and (
-        not isinstance(wire_load_model, str) or not wire_load_model
-    ):
-        raise PostRouteStaError(
-            "constraints.wire_load_model must be a non-empty string when given"
-        )
-    if wire_load_mode is not None and wire_load_mode not in _WIRE_LOAD_MODES:
-        raise PostRouteStaError(
-            "constraints.wire_load_mode must be one of: " + ", ".join(_WIRE_LOAD_MODES)
-        )
-    if wire_load_mode is not None and wire_load_model is None:
-        raise PostRouteStaError(
-            "constraints.wire_load_mode requires constraints.wire_load_model"
-        )
-    return wire_load_model, wire_load_mode
-
-
 def _validate_macros(
     macros: Any,
     request_dir: str,
@@ -2462,60 +2248,6 @@ def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
     )
 
 
-def _port_path_lines(report_ports: list[str] | None) -> list[str]:
-    """Per-port worst setup (``max``) and hold (``min``) path ends,
-    marker-delimited (issue #3042); no lines at all without
-    ``report_ports``, so an unrequested session is byte-identical.
-
-    For each port: its direction, then ``find_timing_paths -from <port>``
-    when the port can launch a path (``input``/``inout``/``bidirect``) and
-    ``-to <port>`` when it can capture one (``output``/``inout``/
-    ``bidirect``), each with ``-group_path_count 1 -endpoint_path_count 1``
-    -- so output is bounded by (ports x path groups x 2), never by design
-    size. Every port is ``catch``-wrapped on its own: a failed query yields
-    an ``ERROR`` row for that port (reported as ``status: "unavailable"``),
-    never a fabricated path. Port names were verified by
-    :func:`_port_check_lines` before this runs."""
-    if not report_ports:
-        return []
-    ports = " ".join(_tcl_literal(port) for port in report_ports)
-    query = "find_timing_paths {flag} $klt_rp_port -path_delay $klt_rp_side "
-    query += "-group_path_count 1 -endpoint_path_count 1"
-    row = (
-        'puts "PATH\\t$klt_rp_name\\t$klt_rp_side\\t[$klt_pe check_role]\\t'
-        "[$klt_pe slack]\\t[get_full_name [get_property $klt_pe startpoint]]\\t"
-        '[get_full_name [get_property $klt_pe endpoint]]"'
-    )
-    lines = [
-        f'puts "{_PORT_PATHS_BEGIN}"',
-        f"foreach klt_rp_name [list {ports}] {{",
-        "    if {[catch {",
-        "        set klt_rp_port [get_ports $klt_rp_name]",
-        "        set klt_rp_dir [get_property $klt_rp_port direction]",
-        '        puts "DIR\\t$klt_rp_name\\t$klt_rp_dir"',
-        "        foreach klt_rp_side {max min} {",
-    ]
-    for flag, excluded in (("-from", "output"), ("-to", "input")):
-        lines += [
-            f'            if {{$klt_rp_dir ne "{excluded}"}} {{',
-            f"                foreach klt_pe [{query.format(flag=flag)}] {{",
-            f"                    {row}",
-            f"                    {_register_nets.note_path_pins('klt_pe')}",
-            "                }",
-            "            }",
-        ]
-    lines += [
-        "        }",
-        "    } klt_rp_error]} {",
-        '        puts "ERROR\\t$klt_rp_name\\t'
-        '[string map [list \\n { } \\t { }] $klt_rp_error]"',
-        "    }",
-        "}",
-        f'puts "{_PORT_PATHS_END}"',
-    ]
-    return lines
-
-
 def _delay_fingerprint_lines(begin: str, end: str) -> list[str]:
     """A marker-delimited ``report_checks`` block, emitted once *before* and
     once *after* ``read_spef`` (issue #1624).
@@ -2565,28 +2297,6 @@ def _parasitic_annotation_lines() -> list[str]:
         *SPEF_DRIVER_NET_LINES,
         *SPEF_LOADLESS_INPUT_LINES,
     ]
-
-
-def _violation_count_lines() -> list[str]:
-    """Marker-delimited setup/hold violator reports for this module's
-    standalone ``klt sta`` session (single corner and each
-    ``corners[]`` entry -- every per-corner session calls this).
-
-    Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
-    (issue #2741): the setup side counts data setup + recovery + clock-gating
-    setup and the hold side data hold + removal + clock-gating hold -- the
-    same populations ``report_worst_slack_metric``/``report_tns_metric``
-    measure -- so ``setup_violation_count``/``hold_violation_count`` agree
-    with the WNS/TNS fields next to them. Unit: violating endpoints (one
-    ``-format end`` row per endpoint per path group), not enumerated paths.
-    """
-    return timing_violation_report_lines(
-        setup_begin=_SETUP_VIOLATIONS_BEGIN,
-        setup_end=_SETUP_VIOLATIONS_END,
-        hold_begin=_HOLD_VIOLATIONS_BEGIN,
-        hold_end=_HOLD_VIOLATIONS_END,
-    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2721,7 +2431,9 @@ def _build_sta_session_lines(
     boundary: dict[str, Any] | None = None,
     report_ports: list[str] | None = None,
     report_path_stages: bool = False,
+    group_stages: bool = False,
     report_reg_to_reg: bool = False,
+    report_path_classes: bool = False,
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
@@ -2797,11 +2509,13 @@ def _build_sta_session_lines(
     lines += _worst_path_lines()
     lines += _reg_to_reg_lines(report_reg_to_reg)  # issue #10955
     lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
+    lines += group_stage_lines(group_stages)  # issue #11855
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
     lines += _selected.selected_path_lines(selected_paths)
     lines += _worst_n.worst_path_lines(selected_paths)
+    lines += _path_class_lines(report_path_classes)  # issue #11747
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.

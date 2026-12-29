@@ -133,9 +133,10 @@ def add_sim_parser(
             "when given, supplies the bucket/region/profile; without one "
             "they resolve from the KLT_BATCH_* environment and the fleet "
             "batch-fleet.env. The bucket and jobs prefix must match that "
-            "file. --dry-run conflicts with --cancel. A job with nothing "
-            "live to terminate fails with error.code "
-            "batch_cancel_nothing_to_cancel. See docs/cli/sim.md."
+            "file. --dry-run conflicts with --cancel. A refusal saying "
+            "nothing to cancel has error.code "
+            "batch_cancel_nothing_to_cancel; a finished job's refusal has "
+            "none. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
@@ -195,6 +196,19 @@ def add_sim_parser(
             "`environment.remote.unfinished_shards` (exit 4). Nothing is "
             "re-launched; a later plain --attach finishes the rest. "
             "Refused without --attach <shard map>. See docs/cli/sim.md."
+        ),
+    )
+    sim_parser.add_argument(
+        "--adopt-legacy-fingerprint",
+        dest="adopt_legacy",
+        action="store_true",
+        default=False,
+        help=(
+            "recover a Monte Carlo shard map written before #8390 keyed the "
+            "drawn seeds (resume_fingerprint_mismatch on an unchanged request): "
+            "with --resume, verify its request digest and adopt it under the "
+            "current fingerprint; with --attach <shard map> --collect-partial, "
+            "report its finished units without writing it. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

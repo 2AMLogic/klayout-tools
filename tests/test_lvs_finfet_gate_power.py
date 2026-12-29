@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import tempfile
 from types import SimpleNamespace
+from typing import Any
 
 from klayout_tools.lvs_finfet_power import (
     derive_finfet_gate_level_power,
@@ -222,85 +223,93 @@ def test_already_graded_block_is_never_rederived():
     assert block is graded
 
 
+def _assemble(
+    status: str,
+    *,
+    omit_net_correspondence: bool = False,
+    ungraded_cells: list[dict[str, Any]] | None = None,
+) -> dict:
+    """Assemble a FinFET gate-level LVS report."""
+    from klayout_tools.lvs_report import assemble_lvs_report
+
+    opts = SimpleNamespace(
+        deck_options=None,
+        label_layers=None,
+        join_same_named_nets=False,
+        def_net_names=False,
+        def_pins_echo=None,
+        layout_abstraction=SimpleNamespace(patterns=(), echo={}),
+        ignore_devices_in_cells=(),
+        layout_conversion_echo={},
+        parameter_tolerance=None,
+        combine_devices=False,
+        combine_devices_per_circuit=None,
+        combine_devices_max_attempts=5,
+        apply_resistor_fixed_offset=True,
+        flatten_layout=False,
+        flatten_reference=True,
+        compare_timeout_s=None,
+        netgen_setup_echo=None,
+        compare_parameters=None,
+        device_class_pairs=None,
+        source_cards=None,
+        power_connectivity_echo=None,
+        anchor_top_level_pins_echo=None,
+        derive_net_anchors=False,
+        strict_top_level_pin_count=False,
+        strict_reference_parameters=False,
+        compare_mos_flavour=False,
+        ignore_mos_bulk=False,
+        supply_nets=["VPWR", "VGND"],
+        finfet_bulk=None,
+        normalize_stacks=False,
+        finfet_layout=True,
+        power_connectivity_enabled=True,
+        hierarchical=False,
+    )
+    return assemble_lvs_report(
+        mismatches=[],
+        status=status,
+        engine="netgen",
+        engine_version="1.0",
+        netgen_binary="/usr/bin/netgen",
+        layout_deck_name=None,
+        layout_hash_source=LAYOUT_PATH,
+        layout_coverage={},
+        layout_input_role="layout",
+        layout_circuit=SimpleNamespace(name="TOP", each_pin=lambda: ()),
+        layout_abstracted_cells=[],
+        reference_circuit=SimpleNamespace(name="TOP", each_pin=lambda: ()),
+        reference_form="gate-level-verilog",
+        reference_spec={},
+        reference_pdk_info=None,
+        reference_pin_order_sources=[],
+        reference_pin_order_files=[],
+        reference_netlist_path=REFERENCE_PATH,
+        extracted_netlist_path=None,
+        equivalent_pins_applied=None,
+        constant_bindings=[],
+        power_connectivity=dict(FINFET_STUB),
+        body_verification=None,
+        anchor_top_level_pins=False,
+        anchored_pins=[],
+        device_parameter_coverage=None,
+        counts={},
+        device_classes={},
+        net_correspondence=list(SUPPLY_PAIRS),
+        portable_paths=False,
+        request_dir=".",
+        opts=opts,
+        omit_net_correspondence=omit_net_correspondence,
+        ungraded_cells=ungraded_cells,
+    )
+
+
 def test_assemble_lvs_report_wires_the_derivation():
     """The report-building call site: a FinFET gate-level run with a matched
     compare and paired supplies ships the derived verdict; the same inputs
     under a mismatched compare ship the stub verbatim."""
-    from klayout_tools.lvs_report import assemble_lvs_report
-
-    def _run(status: str, ungraded_cells=None) -> dict:
-        opts = SimpleNamespace(
-            deck_options=None,
-            label_layers=None,
-            join_same_named_nets=False,
-            def_net_names=False,
-            def_pins_echo=None,
-            layout_abstraction=SimpleNamespace(patterns=(), echo={}),
-            ignore_devices_in_cells=(),
-            layout_conversion_echo={},
-            parameter_tolerance=None,
-            combine_devices=False,
-            combine_devices_per_circuit=None,
-            combine_devices_max_attempts=5,
-            apply_resistor_fixed_offset=True,
-            flatten_layout=False,
-            flatten_reference=True,
-            compare_timeout_s=None,
-            netgen_setup_echo=None,
-            compare_parameters=None,
-            device_class_pairs=None,
-            source_cards=None,
-            power_connectivity_echo=None,
-            anchor_top_level_pins_echo=None,
-            derive_net_anchors=False,
-            strict_top_level_pin_count=False,
-            strict_reference_parameters=False,
-            compare_mos_flavour=False,
-            ignore_mos_bulk=False,
-            supply_nets=["VPWR", "VGND"],
-            finfet_bulk=None,
-            normalize_stacks=False,
-            finfet_layout=True,
-            power_connectivity_enabled=True,
-            hierarchical=False,
-        )
-        return assemble_lvs_report(
-            mismatches=[],
-            status=status,
-            engine="netgen",
-            engine_version="1.0",
-            netgen_binary="/usr/bin/netgen",
-            layout_deck_name=None,
-            layout_hash_source=LAYOUT_PATH,
-            layout_coverage={},
-            layout_input_role="layout",
-            layout_circuit=SimpleNamespace(name="TOP", each_pin=lambda: ()),
-            layout_abstracted_cells=[],
-            reference_circuit=SimpleNamespace(name="TOP", each_pin=lambda: ()),
-            reference_form="gate-level-verilog",
-            reference_spec={},
-            reference_pdk_info=None,
-            reference_pin_order_sources=[],
-            reference_pin_order_files=[],
-            reference_netlist_path=REFERENCE_PATH,
-            extracted_netlist_path=None,
-            equivalent_pins_applied=None,
-            constant_bindings=[],
-            power_connectivity=dict(FINFET_STUB),
-            body_verification=None,
-            anchor_top_level_pins=False,
-            anchored_pins=[],
-            device_parameter_coverage=None,
-            counts={},
-            device_classes={},
-            net_correspondence=list(SUPPLY_PAIRS),
-            ungraded_cells=ungraded_cells,
-            portable_paths=False,
-            request_dir=".",
-            opts=opts,
-        )
-
-    matched = _run("match")
+    matched = _assemble("match")
     assert matched["status"] == "match"
     assert matched["power_connectivity"]["status"] == "match"
     assert "expanded-cell compare" in matched["power_connectivity"]["reason"]
@@ -310,16 +319,57 @@ def test_assemble_lvs_report_wires_the_derivation():
         "enabled": False,
         "anchored_pin_count": 0,
     }
+    assert matched["net_correspondence_omitted"] is False
+    assert matched["net_correspondence_count"] == len(SUPPLY_PAIRS)
+    assert matched["net_correspondence"] == SUPPLY_PAIRS
 
-    mismatched = _run("mismatch")
+    mismatched = _assemble("mismatch")
     assert mismatched["power_connectivity"] == FINFET_STUB
 
     # Issue #11263: a device-less macro withholds the verdict of the same
     # matched compare, naming its pins; an empty list derives as above.
-    withheld = _run("match", UNGRADED)["power_connectivity"]
+    withheld = _assemble("match", ungraded_cells=UNGRADED)["power_connectivity"]
     assert withheld["status"] == "unchecked"
     assert "MACRO (VDD, A)" in withheld["reason"]
-    assert _run("match", [])["power_connectivity"]["status"] == "match"
+    assert (
+        _assemble("match", ungraded_cells=[])["power_connectivity"]["status"] == "match"
+    )
+
+    compacted = _assemble(
+        "match", omit_net_correspondence=True, ungraded_cells=UNGRADED
+    )
+    assert compacted["net_correspondence"] == []
+    assert compacted["power_connectivity"] == withheld
+
+
+def test_assemble_lvs_report_compaction_derives_from_the_full_list():
+    """Issue #11147: ``--omit-net-correspondence`` blanks ``net_correspondence``
+    only after the derivation read it. A compacted report ships the derived
+    ``match`` beside ``net_correspondence: []`` and the dropped-row count,
+    and is otherwise byte-identical to the uncompacted one -- a reader of the
+    saved report still gets the verdict the full list proved."""
+    plain = _assemble("match")
+    compacted = _assemble("match", omit_net_correspondence=True)
+
+    assert compacted["net_correspondence"] == []
+    assert compacted["net_correspondence_omitted"] is True
+    assert compacted["net_correspondence_count"] == len(SUPPLY_PAIRS)
+    assert compacted["power_connectivity"] == plain["power_connectivity"]
+    assert compacted["power_connectivity"]["status"] == "match"
+    assert {
+        key: value
+        for key, value in compacted.items()
+        if key not in ("net_correspondence", "net_correspondence_omitted")
+    } == {
+        key: value
+        for key, value in plain.items()
+        if key not in ("net_correspondence", "net_correspondence_omitted")
+    }
+
+    # The mismatched compare is never derived, compacted or not.
+    mismatched = _assemble("mismatch", omit_net_correspondence=True)
+    assert mismatched["power_connectivity"] == FINFET_STUB
+    assert mismatched["net_correspondence"] == []
 
 
 # --------------------------------------------------------------------------- #

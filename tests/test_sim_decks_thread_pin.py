@@ -1,17 +1,13 @@
-"""`klt sim` deck path: the ngspice thread pin (issue #9908).
+"""Deck-list ngspice thread pins at launch (#9908, #11849).
 
-The deck path pins as the corner path does (#3619): an explicit
-`options.threads_per_worker` always, else `set num_threads=1` in every
-pending unit's generated `.spiceinit` when the pool the executing host
-resolved can run more than one of them at once. The stub engine inspects
-the unit init at launch, the fake batch fleet runs the real worker, and both
-report shapes -- one job and a split -- carry the worker's evidence.
+The fake fleet runs the real worker for both single and split jobs.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -209,11 +205,14 @@ class TestImplicitPin:
         assert _spiceinits(tmp_path) == []
         assert "threads_per_worker" not in report["environment"]
 
-    def test_engine_sees_the_pin_at_launch(self, tmp_path):
-        # The stub copies .spiceinit from its cwd while it runs: a declared
-        # output copied from it proves the pin was there at spawn time.
+    @pytest.mark.parametrize(("count", "load"), [(2, 0), (1, 5)])
+    def test_engine_sees_the_pin_at_launch(self, tmp_path, monkeypatch, count, load):
+        # Each engine copies its working directory's init at launch.
+        monkeypatch.setattr(os, "cpu_count", lambda: 4)
+        monkeypatch.setattr(os, "getloadavg", lambda: (load, 0, 0))
         request = _decks(
             tmp_path,
+            count=count,
             backend="local-parallel",
             max_workers=2,
             deck="* stub-copy-input: .spiceinit seen.spiceinit\n",
@@ -222,7 +221,9 @@ class TestImplicitPin:
             deck["outputs"] = ["seen.spiceinit"]
         report = run_local(tmp_path, request)
         assert report["status"] == "pass", report["units"]
-        assert (tmp_path / "out" / "d1" / "seen.spiceinit").read_text() == f"{_PIN}\n"
+        assert report["environment"]["threads_per_worker"] == 1
+        seen = sorted((tmp_path / "out").glob("*/seen.spiceinit"))
+        assert [path.read_text() for path in seen] == [f"{_PIN}\n"] * count
 
     def test_nothing_launched_reports_no_launch_configuration(self, tmp_path):
         request = _decks(tmp_path, backend="local-parallel", max_workers=2)

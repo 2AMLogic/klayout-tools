@@ -960,7 +960,9 @@ expose, and `klt gen --pdk-pcell <library>/<cell>` to instantiate one.
 the PDK's PyCell packages are usable before it tries to load them. It is
 `not_required` when no shipped package needs a vendored compat shim (sky130A,
 gf180mcuD), `present` when each required shim directory has content, and
-`missing` when one is absent or empty. The ihp-sg13g2 release tarball omits git
+`missing` when one is absent or empty. It covers `sg13g2_pycell_lib` and
+`sg13cmos5l_pycell_lib`; the latter reaches the shim through a symlink into the
+sibling `ihp-sg13g2` tree (issue #11790). The ihp-sg13g2 release tarball omits git
 submodules, so a `fetched:<version>` install reports `missing` for
 `sg13g2_pycell_lib` (its `pycell4klayout-api` shim): `has_pcell_library` is
 `true` but the package cannot load. The `reason` `klt gen --list-pdk-pcells` /
@@ -1164,7 +1166,7 @@ The following fields describe the host running this command:
 | `identity.variant` | Resolved PDK variant. |
 | `identity.models[]` | One row per declared library with `name`, portable `path` and `scope`, `present`, and the SHA-256 hex digest of its bytes. External files have `path: null`; missing files have `present: false` and `sha256: null`. |
 | `expectation` | With `--expect`, differences in `missing_from_pins`, `extra_pins`, and `digest_mismatches`. All three arrays are empty on a match. Otherwise this field is null when no pins were requested. |
-| `load_probe` | With `--load-probe` and a nonempty set, the resolved ngspice's `engine_version`, `engine_build.binary_sha256`, and per-model `name`, `loaded`, new registered `devices` and failure `reason`. Otherwise null. |
+| `load_probe` | With `--load-probe` and a nonempty set, the resolved ngspice's `engine_version`, `engine_build.binary_sha256` (with `binary_kind` and, for a launcher script, `launcher_target` / `launcher_target_sha256`, as `klt sim` reports them -- "Which file `binary_sha256` covers" in [sim.md](sim.md)), and per-model `name`, `loaded`, new registered `devices` and failure `reason`. Otherwise null. |
 
 Digest-only verification works without ngspice. The optional probe starts
 ngspice with `-n -b` in a fresh directory and home. It compares each

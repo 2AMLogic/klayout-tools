@@ -49,6 +49,7 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_init_lines,
+    sim_batch_legacy_skips,
     sim_batch_observer,
     sim_batch_resume,
     sim_batch_reuse,
@@ -101,24 +102,25 @@ def load(
         dict[str, Any] | None,
         dict[str, Any] | None,
         dict[str, str],
+        dict[str, dict[str, Any]],
     ]
     | None
 ):
     """``({corner_id: report}, engine_version, remote, history, {corner_id:
-    models_lib_sha256})`` from the record at ``path``, or ``None`` when there
-    is none. ``remote`` and ``history`` are the provenance the completing run
-    reported -- its ``environment.remote`` and what
-    :func:`sim_batch_history.begin` carries (issue #9356) -- or ``None`` when
-    the record kept none it can use, and the last is empty when it kept no
-    worker library (issue #10653): one written before they were stored is
-    reused as before, without them. An
-    unreadable record, or one written for a different request (fingerprint)
-    or different units (ids or seeds) or a different resolved netlist (an
-    edit in a transitive ``.include`` changes none of the request, the top
-    netlist or the fingerprint), or one with no identity to compare (a record
-    predating it, or a closure that cannot be resolved or fully hashed now),
-    raises -- never a silent re-run that re-bills a finished member and never
-    a re-report of another request's results."""
+    models_lib_sha256}, {corner_id: ngspice_init})`` from the record at
+    ``path``, or ``None`` when there is none. ``remote`` and ``history`` are
+    the provenance the completing run reported -- its ``environment.remote`` and
+    what :func:`sim_batch_history.begin` carries (issue #9356) -- or ``None``
+    when the record kept none it can use, and each per-corner map is empty when
+    it kept none (issues #10653, #11663): a record written before they were
+    stored is reused as before, without them. An unreadable record, or one
+    written for a different request (fingerprint) or different units (ids or
+    seeds) or a different resolved netlist (an edit in a transitive
+    ``.include`` changes none of the request, the top netlist or the
+    fingerprint), or one with no identity to compare (a record predating it, or
+    a closure that cannot be resolved or fully hashed now), raises -- never a
+    silent re-run that re-bills a finished member and never a re-report of
+    another request's results."""
     if not os.path.isfile(path):
         return None
     try:
@@ -180,6 +182,7 @@ def load(
         remote if isinstance(remote, dict) and remote else None,
         history if isinstance(history, dict) else None,
         sim_batch_reuse.recorded_libraries(document),
+        sim_batch_reuse.recorded_ngspice_init(document),
     )
 
 
@@ -233,20 +236,28 @@ def finish(
     ``checkpoint``, not yet cleared, supplies each corner's worker library
     (#10653). Return False when the checkpoint and last receipt are needed for a retry.
     """
-    if backend != "batch" or outstanding or attach_job_id is not None:
+    if backend != "batch" or attach_job_id is not None:
+        return True
+    path = record_path(artifacts_dir)
+    if outstanding:
+        sim_batch_legacy_skips.retire_orphaned_job(artifacts_dir, corners, remote)
+        sim_batch_legacy_skips.note_skipped_retry(
+            path, corners, remote, checkpoint, history
+        )
         return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    path = record_path(artifacts_dir)
     request_sha256 = (
         sim_batch_shards.resume_request_sha256(request)
         if checkpoint is None
         else checkpoint.request_sha256
     )
-    # A record still here is the one this run replayed (a fresh run discards
-    # it first), so only the map is left to remove.
+    # A record still here is the one this run replayed (a fresh run discards it
+    # first); rewrite it only if it is an older one with skips now retried (#10610).
     has_map = os.path.isfile(map_path)
-    if not os.path.isfile(path) and (
-        has_map or (resume_subset and request_sha256 is not None)
+    superseded = sim_batch_legacy_skips.holds_skips(path)
+    if superseded or (
+        not os.path.isfile(path)
+        and (has_map or (resume_subset and request_sha256 is not None))
     ):
         # The last job's receipt checks every option; the completion record
         # ignores execution limits. Keep the checkpoint paired with that receipt
@@ -267,13 +278,16 @@ def finish(
         }
         if request_sha256 is not None:
             document["request_sha256"] = request_sha256
-        if checkpoint is not None:
+        ran = {corner["corner_id"] for corner in corners}
+        if checkpoint is None:
+            # Nothing was reused: this run's jobs produced every corner.
+            inits = sim_batch_reuse.worker_ngspice_init_by_corner(remote)
+        else:
+            inits = checkpoint.worker_ngspice_init
             document.update(
-                sim_batch_reuse.recorded_payload(
-                    checkpoint.worker_models_lib,
-                    {corner["corner_id"] for corner in corners},
-                )
+                sim_batch_reuse.recorded_payload(checkpoint.worker_models_lib, ran)
             )
+        document.update(sim_batch_reuse.recorded_init_payload(inits, ran))
         if not _write(path, document):
             return False
     sim_batch._remove_shard_manifest(artifacts_dir)
@@ -351,14 +365,21 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            harvested = {"fleet": fleet} if fleet else None
+            from .sim_batch_legacy_fingerprint import merged_block
+
+            rows: dict[str, Any] = {"fleet": fleet} if fleet else {}
+            harvested = {**rows, **merged_block(remote)} or None  # #11555
             checkpoint.completed.clear()
             checkpoint.engine_version = version
+            # An attempt with a checkpoint recorded what produced each retained
+            # result. Without one its own jobs did, and any file is older.
+            kept = dict(checkpoint.worker_ngspice_init) if "resume" in env else None
             sim_batch_resume._record_batch_checkpoint(
-                checkpoint, backend, units, version, harvested
+                checkpoint, backend, units, version, harvested, inits=kept
             )
             return version, harvested, None
         if read_records:
+            sim_batch_legacy_skips.discard_checkpoint_skips(pre_completed, checkpoint)
             loaded = load(
                 path,
                 checkpoint.fingerprint,
@@ -366,17 +387,10 @@ def reuse_or_harvest(
                 netlist_sha,
                 harvest_kwargs["request"],
             )
-            if loaded is not None:
-                corners, engine_version, remote, history, libraries = loaded
-                pre_completed.update(corners)
-                # The record covers every corner, so it also replaces whatever
-                # a leftover checkpoint.json said about them (issue #10653).
-                checkpoint.worker_models_lib = libraries
-                print_diagnostic(
-                    f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-                    f"completed run from {path}; nothing submitted"
-                )
-                return engine_version, remote, history
+            if restored := sim_batch_legacy_skips.restore_record(
+                path, loaded, pre_completed, checkpoint, corner_points, harvest_kwargs
+            ):
+                return restored
             if not os.path.isfile(
                 os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
             ):
