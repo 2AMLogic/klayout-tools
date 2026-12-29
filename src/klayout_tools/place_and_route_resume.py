@@ -49,6 +49,7 @@ _REQUEST_HASH_EXCLUDE = (
     "target_stage",
     "threads",
     "stage_timeout_s",
+    "pin_audit_timeout_s",
     "fail_on_skipped_lef_rule",
     *_POST_ROUTE_PASS_KEYS,
 )

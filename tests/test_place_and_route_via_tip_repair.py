@@ -3,8 +3,11 @@
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.place_and_route_via_index import merged_grid
 from klayout_tools.place_and_route_via_pad import trim_via_pads
 from klayout_tools.place_and_route_via_tip import check_via_pad_tips
+
+_EVERYWHERE = kdb.Box(-1000, -1000, 1000, 1000)
 
 
 def _pair(cell_name="VIA_VIA12", rotation=0):
@@ -347,13 +350,12 @@ def test_successive_local_merges_preserve_whole_conductors():
 
     # Edits at opposite ends of a long wire must see each other's full conductor.
     metal = kdb.Region(kdb.Box(0, 0, 500, 10)) + kdb.Region(kdb.Box(0, 20, 10, 30))
-    indexed = kdb.Shapes()
-    indexed.insert(metal)
+    indexed = merged_grid(metal, 0.001)
     for edit in (kdb.Box(0, 10, 10, 20), kdb.Box(490, 10, 500, 20)):
         extra = kdb.Region(edit)
         _merge_repair(kdb, indexed, extra)
         metal = (metal + extra).merged()
-        actual = kdb.Region(indexed)
+        actual = kdb.Region(indexed.items(_EVERYWHERE))
         assert actual.count() == metal.count()
         assert (actual ^ metal).is_empty()
 
@@ -374,12 +376,11 @@ def test_merge_repair_merges_conductor_that_only_touches_the_edit(edit, merged_c
     # The neighbour lookup must be touch-inclusive: a conductor abutting the
     # edit's bounding box with no overlap still has to be re-merged with it.
     metal = kdb.Region(kdb.Box(30, 0, 40, 10)) + kdb.Region(kdb.Box(100, 0, 110, 10))
-    indexed = kdb.Shapes()
-    indexed.insert(metal)
+    indexed = merged_grid(metal, 0.001)
     extra = kdb.Region(edit)
     _merge_repair(kdb, indexed, extra)
     reference = (metal + extra).merged()
-    actual = kdb.Region(indexed)
+    actual = kdb.Region(indexed.items(_EVERYWHERE))
     # The edit joins the touching conductor; the far one is left alone.
     assert reference.count() == merged_count
     # Count is the discriminating check: an unmerged abutting box covers the

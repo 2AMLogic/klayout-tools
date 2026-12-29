@@ -1118,18 +1118,10 @@ def _drop_sdf_non_interconnect_entries(sdf_path: str) -> tuple[str, int] | None:
     handing ``sdf_path`` itself to ``$sdf_annotate`` unchanged.
 
     The ``options.sdf.entries: "interconnect"`` mode's whole implementation
-    (issue #2364): the net-delay back-annotation configuration that issue's
-    isolation table validated on a timing-clean sky130A design -- a design
-    whose SPEF-annotated STA closes both setup and hold with positive slack
-    still simulates correctly with ``INTERCONNECT``-only annotation, while
-    any SDF carrying ``IOPATH`` module-path delays kills the same design
-    even at a 10x-relaxed clock period, which a genuine timing failure on a
-    positive-slack design cannot produce. The suspected mechanism is the
-    sky130 specify-branch models' ``*_delayed`` nets interacting with
-    Icarus's module-path-delay scheduling; whatever its exact shape, the
-    entry class is the discriminator, so the supported configuration is the
-    one that annotates the surviving class honestly rather than leaving
-    callers to hand-filter SDF text off-tool.
+    (issue #2364): net-delay back-annotation without leaving callers to
+    hand-filter SDF text off-tool. The failure #2364 saw under ``IOPATH``
+    annotation was later traced to the bench racing the annotated clock tree
+    (issue #11859), not to the cell models or the simulator.
 
     Every delay entry whose text does not start with ``(INTERCONNECT`` is
     dropped -- on a real ``write_sdf`` output that is the ``IOPATH``

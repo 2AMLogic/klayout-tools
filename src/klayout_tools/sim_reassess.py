@@ -27,6 +27,7 @@ from ._jsongz import GZIP_MAGIC, READ_ERRORS
 from .sim_corner_point import CornerPoint
 from .sim_corner_rules import _apply_nodeset_rules
 from .sim_corners import expand_corners, validate_nodeset_rules
+from .sim_coverage_block import block_options
 from .sim_errors import SimError
 from .sim_meas_lint import _meas_at_lint
 from .sim_reassess_corner import (
@@ -395,9 +396,7 @@ def _rollup(
     if "plots" in source or any("plot" in row for row in source["measurements"]):
         attach_plots(measurements, corners, specs, source.get("plots") or [])
     coverage = sim_report_rollup.build_coverage(
-        measurements,
-        corners,
-        capture_only=(source.get("coverage") or {}).get("capture_only") is True,
+        measurements, corners, **block_options(source.get("coverage"))
     )
     graded = sim_report_rollup.grade_corners(corners, measurements, coverage)
     remote = (report.get("environment") or {}).get("remote")
