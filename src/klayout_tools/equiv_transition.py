@@ -282,17 +282,18 @@ def _map(
     proven and checked on the registers as the designs store them."""
 
     sharing = Sharing()
+    stated = {"register_map": register_map} if register_map else {}
     attempts: Counter[str] = Counter()
     stored = False
     while True:
-        mapped = plan(document, sharing, register_map)
+        mapped = plan(document, sharing, **stated)
         if not isinstance(mapped, str):
             problem = startup_problem(mapped)
             if problem is None:
                 return "planned", mapped._replace(as_stored=stored), budget.elapsed
             mapped, readings = problem, []
         else:
-            readings = duplicate_groups(document, sharing, register_map)
+            readings = duplicate_groups(document, sharing, **stated)
         expired = budget.spent("mapping the registers")
         if expired:
             return "inconclusive", expired, budget.elapsed

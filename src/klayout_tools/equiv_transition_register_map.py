@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 from ._report_verify import get_path
@@ -199,11 +200,23 @@ def _listed(items: list[Any], spell: Callable[[Any], str] = str) -> str:
 @dataclass(frozen=True)
 class RegisterNames:
     """What a request calls each side's flip-flops, and the pairs it states:
-    ``shown`` is ``{side: {cell: name}}`` and ``stated`` is ``{gate cell:
-    [gold cells]}``."""
+    ``stated`` is ``{gate cell: [gold cells]}``. The names cost a pass over
+    each module, so they are only read once a map or a refusal needs them."""
 
-    shown: dict[str, dict[str, str]]
-    stated: dict[str, list[str]]
+    modules: tuple[dict[str, Any], dict[str, Any]]
+    registers: tuple[list[Register], list[Register]]
+    stated: dict[str, list[str]] = field(default_factory=dict)
+
+    @cached_property
+    def sides(self) -> tuple[_Side, _Side]:
+        gold, gate = map(_Side, _SIDES, self.modules, self.registers)
+        return gold, gate
+
+    @property
+    def shown(self) -> dict[str, dict[str, str]]:
+        """``{side: {cell: the name to show it by}}``."""
+
+        return {side.side: side.shown for side in self.sides}
 
     @property
     def shared_by(self) -> str:
@@ -286,19 +299,18 @@ def identify(
     """The names of the ``(gold, gate)`` flip-flops with ``register_map``
     resolved against them, or why an entry of it cannot be."""
 
-    gold, gate = (_Side(*each) for each in zip(_SIDES, modules, registers, strict=True))
-    stated: dict[str, list[str]] = {}
+    names = RegisterNames(modules, registers)
     misfits: list[tuple[_Side, str]] = []
     for gate_name, gold_name in (register_map or {}).items():
+        gold, gate = names.sides
         theirs, ours = gate.table.get(gate_name, []), gold.table.get(gold_name, [])
         if len(theirs) == 1 and len(ours) == 1:
-            stated.setdefault(theirs[0], []).extend(ours)
+            names.stated.setdefault(theirs[0], []).extend(ours)
             continue
         if len(theirs) != 1:
             misfits.append((gate, gate_name))
         if len(ours) != 1:
             misfits.append((gold, gold_name))
-    names = RegisterNames({"gold": gold.shown, "gate": gate.shown}, stated)
     if not misfits:
         return names, None
     said = _listed(misfits, lambda misfit: misfit[0].problem(misfit[1]))

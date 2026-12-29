@@ -282,7 +282,7 @@ def _scan(
         gold = gate = {}
         left, right = [], []
         gold_init = gate_init = {}
-        names, misfit = RegisterNames({}, {}), None
+        names, misfit = RegisterNames(({}, {}), ([], [])), None
         problem = f"the analysis export is not a Yosys design ({exc!r})"
     return _Scanned(
         gold,
