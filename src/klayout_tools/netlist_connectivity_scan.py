@@ -31,9 +31,11 @@ What makes a finding, and what deliberately does not:
   a module defined in the netlist, or an entry of the ``pin_directions`` map
   the caller builds from Liberty (:func:`liberty_pin_directions`) or LEF
   (:func:`lef_pin_directions`).
-- **Undriven net** (``undriven_nets``): a net a cell input or an ``assign``
-  reads that nothing drives -- no cell output, no ``assign``, no module
-  input/inout port, no ``supply0``/``supply1`` declaration -- bit by bit.
+- **Undriven net** (``undriven_nets``): a live read of a bit with no driver
+  from a cell output, assignment, module input/inout or supply declaration.
+  An ``assign`` or net initializer reads its sources only when its target
+  reaches a cell input or module output/inout, possibly through other
+  assignments. Unused aliases and cycles with no such load are silent.
 - Never an unconnected *output*, an ``inout``, or a supply pin (Liberty
   ``pg_pin`` groups and LEF pins whose ``USE`` is ``POWER``/``GROUND`` are
   not inputs to this scan): gate-level netlists omit all three routinely.
@@ -54,6 +56,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._netlist_connectivity_lex import _bits_in_order
+from ._netlist_connectivity_live import live_reads
 from ._netlist_connectivity_parse import (
     _GATE_PRIMITIVES,
     _Instance,
@@ -194,8 +197,9 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
     process: its drivers are not visible here."""
     if module.behavioural:
         return []
+    reads = live_reads(module)
     undriven: dict[str, set[int]] = {}
-    for base, index in module.read:
+    for base, index in reads:
         if base in module.uncertain or (base, None) in module.driven:
             continue
         if index is None:
@@ -210,7 +214,7 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
             undriven.setdefault(base, set()).add(index)
     findings = []
     for base in sorted(undriven):
-        line = min(line for (net, _), line in module.read.items() if net == base)
+        line = min(line for (net, _), line in reads.items() if net == base)
         findings.append(
             {
                 "kind": "undriven_net",
@@ -239,7 +243,7 @@ def scan_open_inputs(
     Each list is sorted (pins by module, instance and port; nets by module
     and net; cells by name) so two scans of one netlist compare equal.
     ``line`` is the 1-based netlist line of the instance, or of the first
-    read of the net. Only the modules under ``top`` are scanned -- a netlist
+    live read of the net. Only the modules under ``top`` are scanned -- a netlist
     that bundles several designs is judged on the one being built.
     ``unchecked_cells`` names every cell type instantiated under ``top``
     that neither ``pin_directions`` nor the netlist's own module
@@ -299,8 +303,8 @@ def describe_finding(finding: dict[str, Any]) -> str:
 def summarize_open_inputs(
     netlist_path: str, scan: dict[str, list[Any]], *, max_items: int = FINDINGS_TEXT_MAX
 ) -> str:
-    """``netlist '<path>' has N input pin(s) with no connection and M net(s)
-    that cells read and nothing drives:``, then up to ``max_items``
+    """``netlist '<path>' has N input pin(s) with no connection and M undriven
+    net(s) with live loads:``, then up to ``max_items``
     findings one per line and ``(+K more)`` when the lists are longer -- the
     shared body of the P&R rejection message and of ``klt synthesize``'s
     text output."""
@@ -309,7 +313,7 @@ def summarize_open_inputs(
     if pins:
         parts.append(f"{len(pins)} input pin(s) with no connection")
     if nets:
-        parts.append(f"{len(nets)} net(s) that cells read and nothing drives")
+        parts.append(f"{len(nets)} undriven net(s) with live loads")
     shown = [*pins, *nets][:max_items]
     more = len(pins) + len(nets) - len(shown)
     lines = [f"netlist '{netlist_path}' has {' and '.join(parts)}:"]

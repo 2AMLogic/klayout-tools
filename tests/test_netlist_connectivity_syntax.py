@@ -208,3 +208,43 @@ endmodule
 """
 
     assert [f["net"] for f in _scan(text)["undriven_nets"]] == ["open"]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "assignment", "read", "expected"),
+    [
+        ("wire [3:0] x;", "assign w[1:0] = x;", "w[1]", [1]),
+        ("wire [1:0] x;", "assign w = x;", "w[3]", []),
+        ("wire signed [1:0] x;", "assign w = (x);", "w[3]", [1]),
+        ("wire signed [1:0] x;", "assign w = x[1:0];", "w[3]", []),
+        ("wire [0:3] x;", "assign w[1+:2] = x[1+:2];", "w[1]", [2]),
+        ("wire [3:0] x;", "assign {w[0], w[3]} = x[2-:2];", "w[3]", [1]),
+    ],
+)
+def test_live_bit_through_sized_wiring(declaration, assignment, read, expected):
+    text = f"""\
+module top(output y);
+  {declaration}
+  wire [3:0] w;
+  {assignment}
+  assign y = {read};
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "x", expected)] if expected else [], [])
+
+
+def test_unresolved_target_width_retains_sources_only_for_a_live_target():
+    text = """\
+module top #(parameter N = 2) (input a, output y);
+  wire [N-1:0] w;
+  wire [1:0] x;
+  assign w = x;
+  assign y = a;
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(text.replace("y = a", "y = w[1]"))) == (
+        [],
+        [("top", "x", [0, 1])],
+        [],
+    )

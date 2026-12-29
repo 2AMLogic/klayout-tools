@@ -1653,6 +1653,7 @@
         "klayout_tools.lef_header",
         "klayout_tools.liberty_parse",
         "klayout_tools._netlist_connectivity_lex",
+        "klayout_tools._netlist_connectivity_live",
         "klayout_tools._netlist_connectivity_parse",
         "klayout_tools.macro_blackbox",
         "klayout_tools.macro_lef_binding",

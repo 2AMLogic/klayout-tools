@@ -146,8 +146,9 @@ def _int_range(tokens: Sequence[_Tok]) -> tuple[int, int] | None:
     return None
 
 
-def _bits_in_order(msb: int, lsb: int) -> list[int]:
-    return list(range(msb, lsb - 1, -1)) if msb >= lsb else list(range(msb, lsb + 1))
+def _bits_in_order(msb: int, lsb: int) -> range:
+    step = -1 if msb >= lsb else 1
+    return range(msb, lsb + step, step)
 
 
 def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:

@@ -121,6 +121,9 @@ _OPAQUE_PRIMITIVES = frozenset(
 _STEPPED_OVER = _STRUCTURAL_KEYWORDS | _DECLARATION_MODIFIERS
 _PRIMITIVES = _GATE_PRIMITIVES | _OPAQUE_PRIMITIVES
 
+# None denotes a scalar. An empty tuple denotes a range with unresolved bounds.
+_Bounds = tuple[int, int] | tuple[()] | None
+
 
 @dataclass
 class _Instance:
@@ -141,9 +144,13 @@ class _Module:
     name: str
     line: int
     directions: dict[str, str] = field(default_factory=dict)
-    declared: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    declared: dict[str, _Bounds] = field(default_factory=dict)
+    signed: set[str] = field(default_factory=set)
     port_order: list[str] = field(default_factory=list)
     instances: list[_Instance] = field(default_factory=list)
+    assignments: list[tuple[Sequence[_Tok], Sequence[_Tok]]] = field(
+        default_factory=list
+    )
     driven: set[NetRef] = field(default_factory=set)
     read: dict[NetRef, int] = field(default_factory=dict)
     uncertain: set[str] = field(default_factory=set)
@@ -156,13 +163,20 @@ class _Module:
         for ref in refs:
             self.read.setdefault(ref, line)
 
+    def assign(self, lhs: Sequence[_Tok], rhs: Sequence[_Tok]) -> None:
+        self.drive(_expr_refs(lhs))
+        self.assignments.append((lhs, rhs))
+
     def declare(
         self,
         keyword: str,
         direction: str | None,
         name: str,
-        rng: tuple[int, int] | None,
+        rng: _Bounds,
+        signed: bool,
     ) -> None:
+        if signed:
+            self.signed.add(name)
         if direction is not None:
             self.directions[name] = direction
             self.declared[name] = rng
@@ -178,28 +192,31 @@ class _Module:
         ANSI-style list (where a port without its own direction keyword
         inherits the previous one's)."""
         direction: str | None = None
-        rng: tuple[int, int] | None = None
+        rng: _Bounds = None
+        signed = False
         for item in _split_top_level(tokens):
             k = 0
             if item[k].kind == "ident" and item[k].value in _DIRECTIONS:
                 direction = item[k].value
                 rng = None
+                signed = False
                 k += 1
             while (
                 k < len(item)
                 and item[k].kind == "ident"
                 and item[k].value in _DECLARATION_MODIFIERS
             ):
+                signed |= item[k].value == "signed"
                 k += 1
             if k < len(item) and item[k].value == "[":
                 j = _skip_matched(item, k, "[")
-                rng = _int_range(item[k + 1 : j - 1])
+                rng = _int_range(item[k + 1 : j - 1]) or ()
                 k = j
             if k >= len(item) or not _is_name(item[k]):
                 continue
             self.port_order.append(item[k].value)
             if direction is not None:
-                self.declare("wire", direction, item[k].value, rng)
+                self.declare("wire", direction, item[k].value, rng, signed)
 
 
 def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
@@ -209,18 +226,20 @@ def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     keyword = tokens[i].value
     i += 1
     direction = keyword if keyword in _DIRECTIONS else None
-    pending: tuple[int, int] | None = None
+    pending: _Bounds = () if keyword == "integer" else None
+    signed = False
     while i < len(tokens):
         tok = tokens[i]
         if tok.value == ";":
             return i + 1
         if tok.kind == "ident" and tok.value in _DECLARATION_MODIFIERS:
+            signed |= tok.value == "signed"
             i += 1
         elif tok.value == "(":
             i = _skip_matched(tokens, i, "(")
         elif tok.value == "[":
             j = _skip_matched(tokens, i, "[")
-            pending = _int_range(tokens[i + 1 : j - 1])
+            pending = _int_range(tokens[i + 1 : j - 1]) or ()
             i = j
         elif _is_name(tok):
             name = tok.value
@@ -228,13 +247,12 @@ def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
             rng = pending
             if i < len(tokens) and tokens[i].value == "[":
                 j = _skip_matched(tokens, i, "[")
-                rng = _int_range(tokens[i + 1 : j - 1])
+                rng = _int_range(tokens[i + 1 : j - 1]) or ()
                 i = j
-            module.declare(keyword, direction, name, rng)
+            module.declare(keyword, direction, name, rng, signed)
             if i < len(tokens) and tokens[i].value == "=":
                 j = _top_level_end(tokens, i + 1, {";", ","})
-                module.load(_expr_refs(tokens[i + 1 : j]), tok.line)
-                module.drive([(name, None)])
+                module.assign([tok], tokens[i + 1 : j])
                 i = j
         else:
             i += 1
@@ -243,14 +261,13 @@ def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
 
 def _assign(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     """One ``assign`` statement, each of its comma-separated ``lhs = rhs``
-    items a driver of the ``lhs`` nets and a load of the ``rhs`` nets."""
+    items recorded separately so only a live target loads its sources."""
     i += 1
     end = _top_level_end(tokens, i, {";"})
     for item in _split_top_level(tokens[i:end]):
         for k, tok in enumerate(item):
             if tok.value == "=" and k > 0:
-                module.load(_expr_refs(item[k + 1 :]), item[0].line)
-                module.drive(_expr_refs(item[:k]))
+                module.assign(item[:k], item[k + 1 :])
                 break
     return min(end + 1, len(tokens))
 
