@@ -194,7 +194,7 @@ def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
     ``600``: a recorded integer can only be restored in the request file."""
     recorded = record.get(SUBMITTED_TIMEOUT_KEY)
     current = (request.get("options") or {}).get("timeout_s")
-    if type(recorded) not in (int, float) or (
+    if not isinstance(recorded, (int, float)) or (
         type(current) is type(recorded) and current == recorded
     ):
         return ""
