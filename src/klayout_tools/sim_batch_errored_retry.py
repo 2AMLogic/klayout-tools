@@ -35,7 +35,15 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import print_diagnostic
-from .sim_batch_reuse import RECORDED_LIBRARIES, _corners, recorded_libraries
+from .sim_batch_reuse import (
+    RECORDED_LIBRARIES,
+    RECORDED_NGSPICE_INIT,
+    _corners,
+    recorded_init_payload,
+    recorded_libraries,
+    recorded_ngspice_init,
+    recorded_payload,
+)
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -176,6 +184,7 @@ def reopen(
             del pre_completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
+            checkpoint.worker_ngspice_init.pop(unit, None)
             attempts[unit] = attempts.get(unit, 0) + 1
         if os.path.isfile(record):
             _reopen_record(record, set(selected), attempts)
@@ -301,14 +310,15 @@ def _reopen_record(path: str, dropped: set[str], attempts: dict[str, int]) -> No
         raise _record_error(path, exc) from exc
     document["corners"] = corners
     document[ATTEMPTS_KEY] = dict(attempts)
-    kept = {
-        unit: digest
-        for unit, digest in recorded_libraries(document).items()
-        if unit not in dropped
+    # Worker evidence goes with the report it describes (#10653, #11663).
+    ran = {corner["corner_id"] for corner in corners}
+    evidence = {
+        **recorded_payload(recorded_libraries(document), ran),
+        **recorded_init_payload(recorded_ngspice_init(document), ran),
     }
     document.pop(RECORDED_LIBRARIES, None)
-    if kept:
-        document[RECORDED_LIBRARIES] = kept
+    document.pop(RECORDED_NGSPICE_INIT, None)
+    document.update(evidence)
     if not _write(path, document):  # it reports its own OSError
         raise _record_error(path, None)
 

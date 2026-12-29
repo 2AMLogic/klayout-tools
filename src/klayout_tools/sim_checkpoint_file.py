@@ -8,43 +8,43 @@ import json
 import os
 import threading
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from .sim_batch_errored_retry import attempts_in, recorded_attempts
-from .sim_batch_reuse import recorded_libraries, recorded_payload
+from .sim_batch_reuse import (
+    recorded_init_payload,
+    recorded_libraries,
+    recorded_ngspice_init,
+    recorded_payload,
+)
 
 #: Written into every checkpoint whose fingerprint keys ``options.ngspice_init``
 #: (issue #11270). A file without it may have run under lines it does not show.
 INIT_KEYED = "fingerprint_keys_ngspice_init"
 
-#: What a missing, unreadable or stale checkpoint yields: nothing completed,
-#: and no retry ledger (issue #11689).
-_NOTHING: tuple[
-    dict[str, dict[str, Any]], None, None, None, dict[str, str], bool, dict[str, int]
-] = ({}, None, None, None, {}, False, {})
+
+class _LoadedCheckpoint(NamedTuple):
+    """What a checkpoint file records; every per-corner map is keyed by id."""
+
+    completed: dict[str, dict[str, Any]]
+    engine_version: str | None
+    engine_identity: Any
+    request_sha256: Any
+    models_lib: dict[str, str]  # worker library hash (issue #10653)
+    init_keyed: bool
+    ngspice_init: dict[str, dict[str, Any]]  # observed init (issue #11663)
+    retry_attempts: dict[str, int]  # --retry-errored ledger (issue #11689)
 
 
-def _load_checkpoint(
-    path: str, fingerprint: str
-) -> tuple[
-    dict[str, dict[str, Any]],
-    str | None,
-    Any,
-    Any,
-    dict[str, str],
-    bool,
-    dict[str, int],
-]:
-    """Read a checkpoint file, returning ``({corner_id: corner_report},
-    engine_version, engine_identity, request_sha256,
-    {corner_id: models_lib_sha256}, init_keyed, {corner_id: retry_attempts})``
-    -- all empty/``None``/``False`` when the file is
+def _load_checkpoint(path: str, fingerprint: str) -> _LoadedCheckpoint:
+    """Read a checkpoint file. Every field is empty/``None``/``False`` when the
+    file is
     missing, unreadable, not valid JSON, or its own fingerprint does not match
     ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises: a
     corrupt or stale checkpoint degrades to "nothing completed yet", the same
     outcome as no checkpoint at all, rather than aborting the sweep.
     """
-    nothing = _NOTHING
+    nothing = _LoadedCheckpoint({}, None, None, None, {}, False, {}, {})
     if not os.path.isfile(path):
         return nothing
     try:
@@ -57,13 +57,14 @@ def _load_checkpoint(
     completed = data.get("completed")
     if not isinstance(completed, dict):
         return nothing
-    return (
+    return _LoadedCheckpoint(
         completed,
         data.get("engine_version"),
         data.get("engine_identity"),
         data.get("request_sha256"),
         recorded_libraries(data),
         data.get(INIT_KEYED) is True,
+        recorded_ngspice_init(data),
         attempts_in(data),
     )
 
@@ -117,6 +118,9 @@ class _Checkpoint:
         #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
         #: the corners it produced (issue #10653).
         self.worker_models_lib: dict[str, str] = {}
+        #: ``{corner_id: ngspice_init}``, the same for the worker's observed
+        #: init file (issue #11663).
+        self.worker_ngspice_init: dict[str, dict[str, Any]] = {}
         #: ``{corner_id: attempts}``: how many times ``--resume --retry-errored``
         #: re-opened each unit that ran and errored (issue #11689). Written with
         #: every flush so the bound outlives an interrupted retry.
@@ -129,11 +133,7 @@ class _Checkpoint:
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
     ) -> None:
-        with self._lock:
-            self.completed[corner_id] = report
-            if engine_version is not None:
-                self.engine_version = engine_version
-            self._flush_locked()
+        self.record_many(((corner_id, report),), engine_version)
 
     def flush(self) -> None:
         """Write the file as it stands, corners and retry ledger alike, without
@@ -152,6 +152,7 @@ class _Checkpoint:
         items: Iterable[tuple[str, dict[str, Any]]],
         engine_version: str | None,
         worker_models_lib: dict[str, str] | None = None,
+        worker_ngspice_init: dict[str, dict[str, Any] | None] | None = None,
         *,
         persist: bool = True,
     ) -> None:
@@ -164,13 +165,20 @@ class _Checkpoint:
 
         ``worker_models_lib`` (issue #10653) is the ``{corner_id: sha256}``
         the batch jobs reported; only entries whose corner is recorded reach
-        the file. Without ``persist`` the file is not rewritten."""
+        the file. ``worker_ngspice_init`` (issue #11663) replaces the earlier
+        observation for each corner recorded again. A missing entry or ``None``
+        clears it. Without ``persist`` the file is not rewritten."""
         with self._lock:
             items = list(items)
             if not items:
                 return
+            inits = worker_ngspice_init or {}
             for corner_id, report in items:
                 self.completed[corner_id] = report
+                if block := inits.get(corner_id):
+                    self.worker_ngspice_init[corner_id] = block
+                else:
+                    self.worker_ngspice_init.pop(corner_id, None)
             self.worker_models_lib.update(worker_models_lib or {})
             if engine_version is not None:
                 self.engine_version = engine_version
@@ -186,6 +194,7 @@ class _Checkpoint:
         with self._lock:
             self.completed = {}
             self.worker_models_lib = {}
+            self.worker_ngspice_init = {}
             self.retried_units = {}
             try:
                 os.remove(self._path)
@@ -206,6 +215,7 @@ class _Checkpoint:
         if self.request_sha256 is not None:
             payload["request_sha256"] = self.request_sha256
         payload.update(recorded_payload(self.worker_models_lib, self.completed))
+        payload.update(recorded_init_payload(self.worker_ngspice_init, self.completed))
         payload.update(recorded_attempts(self))
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)

@@ -51,7 +51,7 @@ def test_load_admits_a_record_a_retry_reopened_and_returns_its_ledger(tmp_path):
 
     assert loaded is not None
     assert list(loaded[0]) == ids[1:]
-    assert loaded[5] == {ids[0]: 1}
+    assert loaded[6] == {ids[0]: 1}
 
 
 def test_load_refuses_a_record_missing_a_unit_the_ledger_does_not_name(tmp_path):
@@ -205,3 +205,32 @@ def test_reuse_or_harvest_keeps_a_reopened_record_outstanding_with_its_jobs(
     err = capsys.readouterr().err
     assert "reused 2 of 3 unit(s)" in err
     assert "1 re-opened unit(s) stay outstanding" in err
+
+
+def test_reopen_keeps_worker_evidence_only_for_the_reports_it_keeps(tmp_path):
+    points = _points(2)
+    ids = [point.corner_id for point in points]
+    block = {"source": "none"}
+    _record(
+        tmp_path,
+        points,
+        worker_models_lib_sha256=dict.fromkeys(ids, "a" * 64),
+        worker_ngspice_init={"observations": [block], "corners": dict.fromkeys(ids, 0)},
+    )
+    checkpoint = _checkpoint(tmp_path)
+    checkpoint.worker_models_lib = dict.fromkeys(ids, "a" * 64)
+    checkpoint.worker_ngspice_init = dict.fromkeys(ids, block)
+    pre_completed = {
+        ids[0]: _corner(ids[0], "error", "timeout"),
+        ids[1]: _corner(ids[1], "pass"),
+    }
+    checkpoint.completed = dict(pre_completed)
+
+    assert retry.reopen(True, False, pre_completed, checkpoint, points) == [ids[0]]
+
+    assert list(checkpoint.worker_ngspice_init) == [ids[1]]
+    for name in ("batch-complete.json", "checkpoint.json"):
+        document = json.loads((tmp_path / name).read_text())
+        assert list(document["worker_models_lib_sha256"]) == [ids[1]], name
+        assert list(document["worker_ngspice_init"]["corners"]) == [ids[1]], name
+        assert document["retry_attempts"] == {ids[0]: 1}, name

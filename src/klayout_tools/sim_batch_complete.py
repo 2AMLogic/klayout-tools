@@ -108,26 +108,20 @@ def load(
         dict[str, Any] | None,
         dict[str, Any] | None,
         dict[str, str],
+        dict[str, dict[str, Any]],
         dict[str, int],
     ]
     | None
 ):
-    """``({corner_id: report}, engine_version, remote, history, {corner_id:
-    models_lib_sha256}, {corner_id: retry_attempts})`` from the record at
-    ``path``, or ``None`` when there is none. ``remote`` and ``history`` are
-    the provenance the completing run reported -- its ``environment.remote``
-    and what :func:`sim_batch_history.begin` carries (issue #9356) -- or
-    ``None`` when the record kept none it can use, and the two last are empty
-    when it kept no worker library (issue #10653) and no retry ledger (issue
-    #11689): one written before they were stored is reused as before, without
-    them. An unreadable record, or one written for a different request
-    (fingerprint) or different units (ids or seeds) or a different resolved
-    netlist (an edit in a transitive ``.include`` changes none of the request,
-    the top netlist or the fingerprint), or one with no identity to compare (a
-    record predating it, or a closure that cannot be resolved or fully hashed
-    now), raises -- never a silent re-run that re-bills a finished member and
-    never a re-report of another request's results. A record lacks a unit
-    only when ``--retry-errored`` re-opened it (:mod:`sim_batch_errored_retry`)."""
+    """``({corner_id: report}, engine_version, remote, history, models_lib,
+    ngspice_init, retry_attempts)`` from the record at ``path``, or ``None``
+    when there is none. ``remote`` and ``history`` (issue #9356) are ``None``,
+    and the per-corner maps (#10653, #11663, #11689) empty, when the record
+    kept none. An unreadable record, one for another request, other units or
+    another resolved netlist (a transitive ``.include`` edit counts), or one
+    with no identity to compare raises -- never a silent re-run that re-bills
+    a finished member, never a re-report of another request's results. A unit
+    may be missing only when ``--retry-errored`` re-opened it."""
     if not os.path.isfile(path):
         return None
     try:
@@ -189,6 +183,7 @@ def load(
         remote if isinstance(remote, dict) and remote else None,
         history if isinstance(history, dict) else None,
         sim_batch_reuse.recorded_libraries(document),
+        sim_batch_reuse.recorded_ngspice_init(document),
         attempts,
     )
 
@@ -265,10 +260,9 @@ def finish(
         (resume_subset or retried) and request_sha256 is not None
     )
     if reopened_record or (needs_new_record and not os.path.isfile(path)):
-        # The last job's receipt checks every option; the completion record
-        # ignores execution limits. Keep the receipt's behavior for a new
-        # unsharded record. A re-opened record must persist even a timed-out
-        # retry so changed limits cannot bill the same attempt again.
+        # The last job's receipt checks every option; this record ignores
+        # execution limits, so a new unsharded one keeps the receipt's behavior.
+        # A re-opened record persists even a timed-out retry: no second billing.
         if not (has_map or reopened_record or retried) and any(
             map(sim_batch_shards.stopped_by_limit, corners)
         ):
@@ -287,14 +281,17 @@ def finish(
         }
         if request_sha256 is not None:
             document["request_sha256"] = request_sha256
-        if checkpoint is not None:
+        ran = {corner["corner_id"] for corner in corners}
+        if checkpoint is None:
+            # Nothing was reused: this run's jobs produced every corner.
+            inits = sim_batch_reuse.worker_ngspice_init_by_corner(remote)
+        else:
+            inits = checkpoint.worker_ngspice_init
             document.update(
-                sim_batch_reuse.recorded_payload(
-                    checkpoint.worker_models_lib,
-                    {corner["corner_id"] for corner in corners},
-                )
+                sim_batch_reuse.recorded_payload(checkpoint.worker_models_lib, ran)
             )
         document.update(recorded_attempts(checkpoint))
+        document.update(sim_batch_reuse.recorded_init_payload(inits, ran))
         if not _write(path, document):
             return False
     sim_batch._remove_shard_manifest(artifacts_dir)
@@ -379,8 +376,11 @@ def reuse_or_harvest(
             harvested = {"fleet": fleet} if fleet else None
             checkpoint.completed.clear()
             checkpoint.engine_version = version
+            # An attempt with a checkpoint recorded what produced each retained
+            # result. Without one its own jobs did, and any file is older.
+            kept = dict(checkpoint.worker_ngspice_init) if "resume" in env else None
             sim_batch_resume._record_batch_checkpoint(
-                checkpoint, backend, units, version, harvested
+                checkpoint, backend, units, version, harvested, inits=kept
             )
             return version, harvested, None
         if read_records:

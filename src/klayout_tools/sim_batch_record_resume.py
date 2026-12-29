@@ -105,11 +105,12 @@ def reuse_record(
                 pre_completed, checkpoint, corner_points
             )
         return None
-    corners, engine_version, remote, history, libraries, attempts = loaded
+    corners, engine_version, remote, history, libraries, inits, attempts = loaded
     pre_completed.update(corners)
     # The record covers every corner, so it also replaces whatever a leftover
     # checkpoint.json said about them (issue #10653).
     checkpoint.worker_models_lib = libraries
+    checkpoint.worker_ngspice_init = inits
     checkpoint.retried_units = attempts
     reopened = len(corner_points) - len(corners)
     if reopened:

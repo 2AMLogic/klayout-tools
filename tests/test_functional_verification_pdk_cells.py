@@ -8,7 +8,8 @@ downloads a real PDK. The per-variant view shapes the issue measured on a
 real host are rebuilt here: the ``primitives.v`` + ``<lib>.v`` pair
 (sky130A/sky130_fd_sc_hd), ``<lib>.v`` alone (gf180mcuD's
 ``gf180mcu_osu_sc_gp9t3v3``), no ``verilog/`` view at all (its sibling
-``gp12t3v3``), and the ``__blackbox*.v`` siblings sky130 ships.
+``gp12t3v3``), the ``__blackbox*.v`` siblings sky130 ships, and IHP's
+``<stem>_udp.v`` + ``<lib>.v`` pair (issue #11760).
 """
 
 from __future__ import annotations
@@ -105,6 +106,88 @@ def test_library_model_only_resolves_with_one_entry(tmp_path):
             / "gf180mcu_osu_sc_gp9t3v3.v"
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("lib", "udp_name"),
+    [
+        ("sg13g2_stdcell", "sg13g2_udp.v"),
+        ("sg13cmos5l_stdcell", "sg13cmos5l_udp.v"),
+    ],
+)
+def test_stem_udp_file_precedes_library_model(tmp_path, lib, udp_name):
+    """Issue #11760: IHP ships no ``primitives.v``; the UDPs live in a
+    sibling named after the library without its ``_stdcell`` suffix."""
+    variant_dir = _install(tmp_path, "ihp-sg13g2")
+    view_dir = _make_verilog_view(variant_dir, lib, primitives=False) / "verilog"
+    (view_dir / udp_name).write_text("", encoding="utf-8")
+
+    models, _ = resolve_cell_models_for_cell_library(
+        lib,
+        FunctionalVerificationError,
+        variant="ihp-sg13g2",
+        root=str(tmp_path / "install"),
+    )
+
+    assert models == [str(view_dir / udp_name), str(view_dir / f"{lib}.v")]
+
+
+def test_symlinked_udp_names_resolve_to_one_entry(tmp_path):
+    """``primitives.v`` aliasing ``<stem>_udp.v`` is one file: listing both
+    names would redeclare its modules. The first probed name is kept."""
+    variant_dir = _install(tmp_path, "ihp-sg13g2")
+    view_dir = (
+        _make_verilog_view(variant_dir, "sg13g2_stdcell", primitives=False) / "verilog"
+    )
+    (view_dir / "sg13g2_udp.v").write_text("", encoding="utf-8")
+    (view_dir / "primitives.v").symlink_to("sg13g2_udp.v")
+
+    models, _ = resolve_cell_models_for_cell_library(
+        "sg13g2_stdcell",
+        FunctionalVerificationError,
+        root=str(tmp_path / "install"),
+    )
+
+    assert models == [
+        str(view_dir / "primitives.v"),
+        str(view_dir / "sg13g2_stdcell.v"),
+    ]
+
+
+def test_distinct_udp_files_both_resolve_in_probe_order(tmp_path):
+    variant_dir = _install(tmp_path, "ihp-sg13g2")
+    view_dir = _make_verilog_view(variant_dir, "sg13g2_stdcell") / "verilog"
+    (view_dir / "sg13g2_udp.v").write_text("", encoding="utf-8")
+
+    models, _ = resolve_cell_models_for_cell_library(
+        "sg13g2_stdcell",
+        FunctionalVerificationError,
+        root=str(tmp_path / "install"),
+    )
+
+    assert models == [
+        str(view_dir / name)
+        for name in ("primitives.v", "sg13g2_udp.v", "sg13g2_stdcell.v")
+    ]
+
+
+def test_udp_file_without_library_model_is_still_refused(tmp_path):
+    """A UDP file alone models no cells: ``<lib>.v`` stays required."""
+    variant_dir = _install(tmp_path, "ihp-sg13g2")
+    lib_dir = _make_verilog_view(
+        variant_dir, "sg13g2_stdcell", primitives=False, library_model=False
+    )
+    (lib_dir / "verilog" / "sg13g2_udp.v").write_text("", encoding="utf-8")
+
+    with pytest.raises(
+        FunctionalVerificationError, match="no sg13g2_stdcell\\.v"
+    ) as exc_info:
+        resolve_cell_models_for_cell_library(
+            "sg13g2_stdcell",
+            FunctionalVerificationError,
+            root=str(tmp_path / "install"),
+        )
+    assert exc_info.value.code == "pdk_no_cell_models"
 
 
 def test_no_verilog_view_is_a_named_refusal(tmp_path):

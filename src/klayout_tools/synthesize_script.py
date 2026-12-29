@@ -17,7 +17,11 @@ import functools
 import os
 
 from . import env_provenance, env_provenance_repo, synthesize_abc
-from ._verilog_params import chparam_lines, synthesize_source_lines
+from ._verilog_params import (
+    chparam_lines,
+    macro_blackbox_lines,
+    synthesize_source_lines,
+)
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_abc_timing import AbcStatsCapture
 
@@ -398,18 +402,14 @@ def _write_script_lines(
         sources, defines, parameters, include_dirs, spell=path
     )
     # Issue #2635: every declared hard macro's blackbox declaration, before
-    # `hierarchy` -- see :func:`_write_script`'s own docstring for why the
+    # `hierarchy` -- `macro_blackbox_lines`' own docstring says why the
     # position and the `-lib` flag are both load-bearing.
-    for macro_input in macro_inputs:
-        reader = (
-            "read_liberty -lib"
-            if macro_input["source"] == "liberty"
-            else "read_verilog -lib"
-        )
-        macro_text = _script_input_text(
-            macro_input["path"], repo_root=repo_root, pdk_root=pdk_root
-        )
-        frontend.append(f"{reader} {macro_text}")
+    frontend += macro_blackbox_lines(
+        macro_inputs,
+        spell=functools.partial(
+            _script_input_text, repo_root=repo_root, pdk_root=pdk_root
+        ),
+    )
     # Issue #3466: top-level parameter overrides apply between the reads and
     # `hierarchy`, so elaboration sees the overridden value.
     frontend += chparam_lines(parameters or {}, hdl_toplevel)

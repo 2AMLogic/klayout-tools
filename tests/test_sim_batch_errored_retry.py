@@ -126,8 +126,8 @@ def test_checkpoint_keeps_the_ledger_across_flush_load_and_clear(tmp_path):
     checkpoint.retried_units = {"b": 1}
     checkpoint.flush()
     assert json.loads(path.read_text())["retry_attempts"] == {"b": 1}
-    assert _load_checkpoint(str(path), "fp")[6] == {"b": 1}
-    assert _load_checkpoint(str(path), "other")[6] == {}
+    assert _load_checkpoint(str(path), "fp").retry_attempts == {"b": 1}
+    assert _load_checkpoint(str(path), "other").retry_attempts == {}
 
     checkpoint.clear()
     assert checkpoint.retried_units == {}
