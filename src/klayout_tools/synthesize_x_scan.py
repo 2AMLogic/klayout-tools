@@ -179,7 +179,8 @@ def open_input_scan(
             netlist_text = handle.read()
     except OSError:
         return {"open_input_pins": [], "undriven_nets": [], "unchecked_cells": []}
-    pin_directions = dict(liberty_pin_directions(liberty_path))
+    # No liberty (the generic target, issue #12001): no standard cells to know.
+    pin_directions = dict(liberty_pin_directions(liberty_path)) if liberty_path else {}
     for macro in macros:
         pins: CellPins | None
         if macro.get("lef") is not None:

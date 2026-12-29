@@ -10157,7 +10157,10 @@ It grades `met` when `status` is `"ok"` **and** `structural.unexpected_latches`,
 `structural.comb_loops` and `structural.multi_driven` are all `0`. (`status`
 is only ever `"ok"` — a failed run raises instead of emitting a response —
 so the structural counts are the real verdict.) A non-zero count renders
-`check_failed`; synthesis warnings alone do not fail it. Freshness uses the
+`check_failed`; synthesis warnings alone do not fail it. A
+[generic-target](synthesize.md#generic-target-synthesis-without-a-standard-cell-library)
+report (one with a `target` object, issue #12001) also renders
+`check_failed`: its netlist is mapped to no standard-cell library. Freshness uses the
 usual `content_hash` pin against `provenance.input.content_hash`.
 
 **`input_verified` stays `null`.** `synthesize` is not in the input-artifact
