@@ -30,6 +30,7 @@ from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
+from .place_and_route_dont_touch import DontTouch, validate_dont_touch
 from .place_and_route_extract_deck import check_extract_deck_family
 from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
@@ -133,6 +134,7 @@ _ALLOWED_REQUEST_KEYS = (
     "macro_views",
     # Issue #11291: the opt-in density-frontier search.
     "utilization_search",
+    "dont_touch",
 )
 
 
@@ -185,6 +187,7 @@ class _RequestLevelChecks(NamedTuple):
     route_pin_access: PinAccessSettings
     route_detailed: DetailedRouteSettings
     macro_views: bool
+    dont_touch: DontTouch
 
     def applied_fields(self) -> dict[str, Any]:
         """The response's ``applied`` block: the placement, global-route and
@@ -199,6 +202,7 @@ class _RequestLevelChecks(NamedTuple):
             **self.route_layers.applied_fields(
                 _signal_layer_range(self.cell_library, self.library)
             ),
+            **self.dont_touch.applied_fields(),
         }
 
 
@@ -441,6 +445,7 @@ def _validate_request_level(
         route_pin_access=route_pin_access,
         route_detailed=route_detailed,
         macro_views=macro_views,
+        dont_touch=validate_dont_touch(request),
     )
 
 

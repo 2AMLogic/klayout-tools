@@ -39,6 +39,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
+from . import _warn
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
 from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
@@ -124,6 +125,7 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
 
 
 @owns_run
+@_warn.record()
 def _run_one(
     index: int,
     path: str,

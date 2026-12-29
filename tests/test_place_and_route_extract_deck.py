@@ -110,15 +110,19 @@ def test_custom_library_reaches_post_route_spef_with_the_named_deck(
 
 def test_named_deck_reaches_the_audit_without_post_route_spef(tmp_path, monkeypatch):
     request_path = _request(
-        tmp_path, monkeypatch, library={**_INPUTS, "extract_deck": "sky130"}
+        tmp_path,
+        monkeypatch,
+        library={**_INPUTS, "extract_deck": "sky130"},
+        dont_touch={"nets": ["clk"]},
     )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
     audit_decks = _record_audit_decks(monkeypatch)
 
-    place_and_route.run_place_and_route(request_path)
+    report = place_and_route.run_place_and_route(request_path)
 
     assert audit_decks == ["sky130"]
+    assert report["applied"]["dont_touch"] == {"instances": [], "nets": ["clk"]}
 
 
 def test_custom_library_without_the_field_still_has_no_audit_deck(
