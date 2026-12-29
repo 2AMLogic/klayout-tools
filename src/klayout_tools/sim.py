@@ -625,6 +625,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # An `optional` measurement with no value (issue #2925); info severity.
         "measurement_absent",
         "unknown",
+        sim_homotopy.TRANSIENT_OP_RECOVERY_CODE,
         "op_metastable",  # `analysis.op_check` (issue #5077); a warning
         # Incomplete `noise.mechanism` decomposition (#5553); warning.
         "noise_mechanism_incomplete",
@@ -5134,14 +5135,13 @@ def _run_corner(
         if aborted_diagnostic is not None:
             diagnostics.append(aborted_diagnostic)
 
-        # Both engines may narrate failed stepping attempts on the path to a
-        # successful solve. Only these two codes are eligible for recovery.
-        # Issue #2492: sampled *before* the downgrade immediately below, on the
-        # diagnostic's `code` rather than its severity. A caller who listed
-        # `singular_matrix` is saying they distrust exactly the case the
-        # downgrade exists to forgive, so reading this after the downgrade (or
-        # reading `severity` instead of `code`) would make the option a no-op
-        # for its single most important use.
+        fallbacks, stepping = sim_homotopy.recovery_diagnostics(
+            engine, log_text, analysis.get("steps", ())
+        )
+        diagnostics.extend(fallbacks)
+
+        # Match codes before downgrading recovered stepping errors (#2492).
+        # The caller may distrust a solve that still produced measurements.
         disqualifying = sorted(
             {d["code"] for d in diagnostics if d["code"] in fail_on_diagnostic}
         )
@@ -5162,7 +5162,7 @@ def _run_corner(
             )
 
         status = _grade_corner(diagnostics, measurement_results, disqualifying)
-        diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
+        diagnostics.extend(stepping)
         diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
             sim_waveform_artifact.post_grading_diagnostics(
                 save_vectors, waveform_vectors, raw_path, log_text, engine

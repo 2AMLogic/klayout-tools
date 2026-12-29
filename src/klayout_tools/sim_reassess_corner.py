@@ -349,6 +349,10 @@ def _settle(
     from . import sim
 
     results = corner["measurements"]
+    # Archives from before #11993 carry the completion only in the retained log.
+    if not any(d["code"] == sim_homotopy.TRANSIENT_OP_RECOVERY_CODE for d in window):
+        if fallback := sim_homotopy.transient_op_diagnostic(log_text):
+            window.append(fallback)
     recovered = sim._recovered_from_stepping(specs, results, log_text)
     disqualifying = sorted(
         {d["code"] for d in window if d["code"] in fail_on_diagnostic}

@@ -85,7 +85,9 @@ A confirmed miss becomes what the live grader writes for an opted-in card:
   used to grade it, including any CLI override applied to that run. Older reports supply the policy
   from the request and any codes named in the archive's inconclusive diagnostics.
   An override that never appeared in those diagnostics is unavailable in older
-  reports. Warnings appended after grading, including DC `AT=` lint, stay
+  reports. When re-grading a corner from an older report, reassessment also
+  checks its retained log for a successful `transient_op_recovery`.
+  Warnings appended after grading, including DC `AT=` lint, stay
   outside that policy. A second measurement that still errored keeps the corner
   `error` even when the selected miss qualifies.
 - An informational diagnostic that explains why a convergence retry was skipped
