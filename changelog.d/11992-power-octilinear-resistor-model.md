@@ -2,5 +2,6 @@
   polygon with diagonal edges, such as a mitred bus, gets a centreline
   resistor model (each run at its width perpendicular to flow) instead of
   leaving its whole island unsolved; `warnings` says where it was applied.
-  Other angles and shapes the model cannot cover stay unsolved with a reason.
+  It covers unbranched conductors with 45-degree mitres and square width
+  steps; anything else stays unsolved with a reason.
   Manhattan-only layouts report as before.

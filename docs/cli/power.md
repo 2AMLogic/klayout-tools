@@ -459,7 +459,8 @@ connectivity graph uses, scoped down to only the layers this spec declares.
   ring, or of any L/T/comb-shaped bus — is **decomposed, not
   approximated**. See "Non-rectangular segments" below.
 - A merged polygon with **45° edges** (a mitred bus, a diagonal strap) is
-  modelled along its **centrelines**. See "45-degree segments" below.
+  modelled along its **centrelines** when it is an unbranched conductor in the
+  supported class, and left unsolved otherwise. See "45-degree segments" below.
 - Each via role's net geometry becomes **one via edge per merged via
   polygon**, connecting, on each of the two metal roles it bridges, the node
   *nearest* (straight-line distance) the via's center **among the nodes of
@@ -542,20 +543,34 @@ one that is quietly optimistic is not.
 
 45° geometry has no exact decomposition into rectangles, so a merged polygon
 with any diagonal edge (an *octilinear* polygon: every edge a multiple of 45°)
-is modelled as a graph of centrelines instead:
+is modelled as a graph of centrelines instead. Only one class of conductor is
+modelled; anything else is left unsolved.
 
-1. Every **straight run** is found: a rectangle, in any of the four
-   octilinear directions, whose two long sides are both polygon boundary.
-2. What the runs do not cover (a mitre wedge, a T or cross junction, a taper,
-   a chamfered end) is lumped into **one node per junction**, placed where the
-   adjoining centrelines meet.
-3. Each run becomes two edges, node to centre node to node, each
-   `sheet_resistance_ohm_per_sq * length_um / cross_um`. `length_um` is along
-   the centreline and `cross_um` is the width **perpendicular to it**, for a
-   diagonal run too, so `current_limit_a` and both current densities are
-   judged across the metal. A narrow diagonal neck is flagged at its own width.
+**Supported geometry.** All of the following:
 
-Pads, loads and vias snap to these nodes (bends, junctions, run centres and
+- unbranched: an open conductor or a closed ring, with no tap, T or cross;
+- every bend is a 45° mitre, at the same width on both sides;
+- any change of width is a square step on a straight stretch, symmetric about
+  the centreline (a neck, for instance);
+- open ends are cut square;
+- every straight run is long enough (table below), measured along its
+  centreline between bends, steps and ends, in multiples of its own width.
+
+| Run | Shortest length |
+|---|---|
+| Between two bends, or a straight conductor with no bend | 1.6 widths |
+| From an open end to one bend | 1.0 width |
+| Beside a width step (either side of it) | 2.0 times the **wider** of the two widths |
+
+This is checked, not assumed: the outline of that conductor is rebuilt from
+the straight runs found, and it must match the polygon to within 6 database
+units everywhere. Each run then becomes two edges, node to centre node to
+node, each `sheet_resistance_ohm_per_sq * length_um / cross_um`. `length_um`
+is along the centreline and `cross_um` is the width **perpendicular to it**,
+for a diagonal run too, so `current_limit_a` and both current densities are
+judged across the metal. A narrow diagonal neck is flagged at its own width.
+
+Pads, loads and vias snap to these nodes (bends, steps, run centres and
 ends). The cross-section pooling described under "A split arm is judged on its
 cross-section" below is for the rectangle mesh; a diagonal edge is always
 judged on its own width. A `warnings` entry names the net and island:
@@ -563,48 +578,27 @@ judged on its own width. A `warnings` entry names the net and island:
 ```text
 power net 'VPWR' island 'VPWR#0': octilinear (45-degree) resistor model applied
 to 1 segment(s), as 3 straight run(s) -- resistance is modelled along each
-centreline at the width perpendicular to it, with bends and junctions lumped to
-a point
+centreline at the width perpendicular to it, with each bend lumped to a point
 ```
 
 Polygons with only horizontal and vertical edges never take this path; their
 reports are unchanged.
 
-**Reference and bound.** The reference is the **centreline estimate**,
-`sheet_resistance_ohm_per_sq * centreline_length / width`.
+**Reference and bound.** The reference is the **centreline estimate**, the sum
+over the runs of `sheet_resistance_ohm_per_sq * centreline_length / width`.
 
-| Geometry | Stated bound on pad-to-load resistance |
+| Supported geometry | Stated bound on pad-to-load resistance |
 |---|---|
-| Constant-width mitred runs at least as long as the conductor is wide, and straight diagonal segments, in any octilinear orientation | within **1 %** of the centreline estimate, and **−3 % to +6 %** of a fine field solution |
+| Constant width: mitred bends and straight diagonals, in any octilinear orientation | within **1 %** of the centreline estimate, and **−3 % to +6 %** of a fine field solution |
+| With width steps | within **1 %** of the centreline estimate, and **−6 % to +1 %** of a fine field solution |
 
 For example, a 10 µm mitred bus with runs of 50, 42 and 50 µm at
 0.1 Ω/sq solves to 1.424 Ω (1.4286 Ω on a gridded outline whose field solution
 is 1.4107 Ω, +1.3 %). The excess over a field solution comes from the current
-cutting the inside of each bend, so the model mostly errs toward more droop.
-`tests/test_power_octilinear.py` asserts both halves of the bound.
-
-**Outside that class the bound does not apply.** These shapes are still solved,
-with junctions lumped to a point (the same kind of approximation the rectangle
-mesh makes at a corner). Figures measured against field solutions on sample
-shapes, not guarantees:
-
-| Shape | Measured error |
-|---|---|
-| 45° tap, current passing straight along the rail | +1 % to +3 % |
-| 45° tap, current turning into the tap by 45° | +3 % to +14 % (larger for a narrower tap) |
-| 45° tap, current turning back into the tap (by 135°) | +22 % to +25 % |
-| 45° taper between two widths | +3 % to +16 % (larger with the width ratio) |
-| Corner whose runs are only as long as the width | up to +17 % |
-| Wide pad, short wide stub or chamfered end face | −5 % to +2 % |
-| A piece about as short as it is wide, with obliquely cut ends | up to +42 % against equipotential end faces |
-
-A junction is solved as its centreline estimate, which is longer than the path
-the current takes through it: the tap figures err high (more droop), like the
-rectangle mesh at a T (about +10 % for a narrow 90° stem). Do not read the 1 %
-bound into a branched net's droop.
-
-Runs shorter than the width can also miss the centreline estimate (−10 % was
-seen on a sub-width stub after a right-angle turn).
+cutting the inside of each bend (about 0.09 squares per bend), so bends err
+toward more droop. A width step errs the other way, as in the rectangle mesh:
+the resistance of the current spreading out of the narrow section is not
+modelled. `tests/test_power_octilinear.py` asserts both halves of the bound.
 
 The island stays **unsolved**, with the cause in `unsolved_reason`, when the
 polygon:
@@ -612,14 +606,20 @@ polygon:
 - has an edge that is not a multiple of 45° (allowing 4 database units of
   vertex rounding);
 - has no straight constant-width segment (a triangle, for instance);
-- has a region too large, for the widths meeting there, to lump into one node;
-- necks at a junction: between two runs meeting there, no way through is at
-  least 90 % as wide as the narrower one (a V-notch, two conductors overlapping
-  only at a corner, a deeply chamfered outer corner), since no edge would carry
-  that waist's resistance or EM limit; or
+- branches (a tap, T or cross junction);
+- turns by 90° or 135°, changes width at a bend, or has a one-sided step or
+  jog;
+- has an outline its straight runs do not account for (a taper, notch, slit,
+  tab, or a chamfered or slanted end);
+- has runs that do not join into one conductor (a link too thin to carry a
+  run);
+- has a run shorter than the table above allows (a square piece, for
+  instance, which has no evident direction of flow); or
 - has more vertices than `max_decomposition_cells`.
 
-`klt extract --resistance-graph` is still Manhattan-only.
+So a mitred grid drawn as one merged polygon per layer, with taps or
+crossings on that layer, is not solved. `klt extract --resistance-graph` is
+still Manhattan-only.
 
 ### Device bodies are not wires (`devices[]`, issue #2260)
 

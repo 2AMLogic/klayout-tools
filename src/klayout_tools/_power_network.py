@@ -271,7 +271,7 @@ def _warn_how_modelled(
             f"{prefix}octilinear (45-degree) resistor model applied to "
             f"{tallies['polygons']} segment(s), as {tallies['runs']} straight "
             "run(s) -- resistance is modelled along each centreline at the width "
-            "perpendicular to it, with bends and junctions lumped to a point"
+            "perpendicular to it, with each bend lumped to a point"
         )
 
 

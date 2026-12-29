@@ -154,7 +154,10 @@ def _sides(edges: list[Edge], k: int) -> list[_Side]:
 
 
 def _extend(arms: list[Arm], piece: Arm) -> None:
-    """Append ``piece``, or lengthen the arm it continues with the same sides."""
+    """Append ``piece``, or lengthen the arm it continues with the same sides.
+
+    This can join over a narrowing shorter than ``PROBE``; the planner's
+    whole-outline comparison is what refuses such a polygon."""
     for index in range(len(arms) - 1, -1, -1):
         arm = arms[index]
         if (

@@ -23,6 +23,7 @@ _AMP = 1e-3
 # The bounds documented in docs/cli/power.md, "45-degree segments".
 _CENTRELINE_REL = 0.01
 _FIELD_UNDER, _FIELD_OVER = 0.03, 0.06
+_STEP_UNDER, _STEP_OVER = 0.06, 0.01
 
 _MITRED = [(0, 0), (50, 0), (80, 30), (130, 30)]
 _MANHATTAN = [(0, 0), (50, 0), (50, 30), (130, 30)]
@@ -145,7 +146,7 @@ def test_manhattan_control_keeps_the_rectangle_mesh(tmp_path):
     [
         (_MITRED, 10),
         (_MITRED, 2),
-        ([(0, 0), (12, 0), (20, 8), (32, 8)], 10),
+        ([(0, 0), (12, 0), (24, 12), (36, 12)], 10),
         ([(0, 0), (40, 40)], 10),
     ],
     ids=["long", "narrow", "short", "diagonal-only"],
@@ -235,14 +236,18 @@ def _field_ohm(points, step: float) -> float:
     [
         # Straight runs 50 / 42 / 50 um on a 10 um conductor.
         [(0, 5), (48, 5), (78, 35), (130, 35), (130, 25), (82, 25), (52, -5), (0, -5)],
-        # Straight runs about as long as the conductor is wide.
-        [(0, 5), (8, 5), (18, 15), (30, 15), (30, 5), (22, 5), (12, -5), (0, -5)],
+        # The shortest runs supported: 1.0 / 1.7 / 1.0 widths.
+        [(0, 5), (8, 5), (20, 17), (32, 17), (32, 7), (24, 7), (12, -5), (0, -5)],
     ],
-    ids=["long-runs", "runs-as-long-as-wide"],
+    ids=["long-runs", "shortest-runs"],
 )
 def test_mitred_bus_agrees_with_a_field_solution(tmp_path, outline):
-    end = (outline[3][0], outline[3][1] - 5)
-    report = _run(tmp_path, [_polygon(*outline)], (0, 0), end)
+    # Resistance in squares does not depend on scale. These grid outlines have a
+    # diagonal 1 % narrower than the straight runs, so the model is given them
+    # at 1/50 size, where that difference is within vertex rounding.
+    small = [(x / 50, y / 50) for x, y in outline]
+    end = (small[3][0], small[3][1] - 0.1)
+    report = _run(tmp_path, [_polygon(*small)], (0, 0), end)
     field = _field_ohm(outline, 1.0)
     assert -_FIELD_UNDER <= _solved_ohm(report) / field - 1 <= _FIELD_OVER
 
@@ -284,89 +289,52 @@ def test_narrow_diagonal_neck_is_over_limit_at_its_perpendicular_width(tmp_path)
         )
 
 
-# --- junctions ----------------------------------------------------------------
+# --- the other supported shapes ----------------------------------------------
 
 
-def test_diagonal_tap_off_a_rail(tmp_path):
-    rail = kdb.Box(_um(0), _um(-5), _um(100), _um(5))
-    tap = [(50, 0), (90, 40)]
-    report = _run(tmp_path, [rail, _path(tap, 10)], (0, 0), tap[-1])
-    assert _component_count(_island(report)) == 1
-    assert _solved_ohm(report) == pytest.approx(
-        _centreline_ohm([(0, 0), *tap], 10), rel=_CENTRELINE_REL
-    )
-
-
-def test_diagonal_cross_keeps_both_conductors(tmp_path):
-    arms = [_path([(0, 0), (60, 60)], 4), _path([(0, 60), (60, 0)], 4)]
-    report = _run(tmp_path, arms, (0, 0), (60, 60))
-    assert _solved_ohm(report) == pytest.approx(
-        _centreline_ohm([(0, 0), (60, 60)], 4), rel=_CENTRELINE_REL
-    )
-
-
-def test_chamfered_ring_with_a_strap_solves_as_the_loop_it_is(tmp_path):
-    outer = [(10, 0), (90, 0), (100, 10), (100, 90), (90, 100), (10, 100)]
-    inner = [(14.142, 10), (85.858, 10), (90, 14.142), (90, 85.858)]
-    inner += [(85.858, 90), (14.142, 90), (10, 85.858), (10, 14.142)]
-    ring = kdb.Region(_polygon(*outer, (0, 90), (0, 10))) - kdb.Region(_polygon(*inner))
-    ring.insert(kdb.Box(_um(48), _um(5), _um(52), _um(95)))
+def test_chamfered_ring_solves_as_the_two_way_loop_it_is(tmp_path):
+    outer = [(20, 0), (80, 0), (100, 20), (100, 80), (80, 100), (20, 100)]
+    inner = [(24.142, 10), (75.858, 10), (90, 24.142), (90, 75.858)]
+    inner += [(75.858, 90), (24.142, 90), (10, 75.858), (10, 24.142)]
+    ring = kdb.Region(_polygon(*outer, (0, 80), (0, 20))) - kdb.Region(_polygon(*inner))
     (shape,) = ring.merged().each()
     report = _run(tmp_path, [shape], (50, 5), (50, 95))
     assert _component_count(_island(report)) == 1
-    side = _SHEET * (2 * 37.929 + 2 * 10 + 75.858) / 10
-    strap = _SHEET * 90 / 4
-    expected = 1 / (2 / side + 1 / strap)
-    assert _solved_ohm(report) == pytest.approx(expected, rel=_CENTRELINE_REL)
-
-
-def test_short_last_run_after_a_right_angle_keeps_its_own_direction(tmp_path):
-    points = [
-        (23.151, -39.154),
-        (2.62, -59.686),
-        (-68.302, -59.686),
-        (-68.302, -73.317),
-    ]
-    report = _run(tmp_path, [_path(points, 10)], points[0], points[-1])
+    # Each way round is 160 um of 10 um conductor, from pad to load.
     assert _solved_ohm(report) == pytest.approx(
-        _centreline_ohm(points, 10), rel=_CENTRELINE_REL
+        _SHEET * 160 / 10 / 2, rel=_CENTRELINE_REL
     )
 
 
-def test_a_clipped_corner_beside_a_branch_is_not_taken_for_a_neck(tmp_path):
-    bus = [(19.329, 11.476), (21.929, 8.876), (27.367, 8.876), (30.674, 12.183)]
-    root, end = (29.0205, 10.5295), (29.021, 20.899)
-    shapes = [_path(bus, 1), _path([root, end], 2)]
-    (merged,) = kdb.Region(shapes).merged().each()
-    report = _run(tmp_path, [merged], bus[0], end)
-    assert _component_count(_island(report)) == 1
-    assert _solved_ohm(report) > 0
-
-
-@pytest.mark.parametrize(
-    "end",
-    [
-        [(100, 0), (100, 7), (97, 10)],  # one corner chamfered
-        [(100, 0), (100, 0.5), (90.5, 10)],  # slanted cap
-    ],
-    ids=["chamfer", "slanted"],
-)
-def test_slanted_end_cap_carries_the_segment_on(tmp_path, end):
-    report = _run(tmp_path, [_polygon((0, 0), *end, (0, 10))], (0, 5), (100, 5))
-    (xmax,) = {max(node["x_um"] for node in _island(report)["nodes"])}
-    assert 94 < xmax < 100
-    assert _solved_ohm(report) == pytest.approx(_SHEET * xmax / 10, rel=1e-6)
-
-
-def test_taper_errs_high_within_its_documented_figure(tmp_path):
-    taper = [(0, -5), (30, -5), (34, -1), (44, -1), (48, -5), (78, -5)]
-    taper += [(78, 5), (48, 5), (44, 1), (34, 1), (30, 5), (0, 5)]
-    report = _run(tmp_path, [_polygon(*taper)], (0, 0), (78, 0))
-    # Field solution of this outline: 1.2992 ohm.
-    assert 1.2992 < _solved_ohm(report) < 1.2992 * 1.04
+@pytest.mark.parametrize("narrow", [8, 4, 2, 1])
+def test_stepped_neck_stays_within_its_stated_bounds(tmp_path, narrow):
+    half = narrow / 2
+    outline = [(0, -5), (20, -5), (20, -half), (40, -half), (40, -5), (60, -5)]
+    outline += [(60, 5), (40, 5), (40, half), (20, half), (20, 5), (0, 5)]
+    pad, load = _turned_45([(0, 0), (60, 0)])
+    report = _run(tmp_path, [_polygon(*_turned_45(outline))], pad, load)
+    series = _SHEET * (20 / 10 + 20 / narrow + 20 / 10)
+    assert _solved_ohm(report) == pytest.approx(series, rel=_CENTRELINE_REL)
+    # The field solution is of the same outline before turning (its resistance
+    # does not depend on orientation).
+    field = _field_ohm(outline, 0.5)
+    assert -_STEP_UNDER <= _solved_ohm(report) / field - 1 <= _STEP_OVER
 
 
 # --- what stays unsolved ------------------------------------------------------
+
+
+_RAIL = kdb.Box(0, -5000, 100000, 5000)
+_OUTLINE = "its outline is not that of its straight runs"
+
+
+def _merged(*shapes) -> kdb.Polygon:
+    (merged,) = kdb.Region(list(shapes)).merged().each()
+    return merged
+
+
+def _turned_polygon(*points) -> kdb.Polygon:
+    return _polygon(*_turned_45(points))
 
 
 @pytest.mark.parametrize(
@@ -382,11 +350,64 @@ def test_taper_errs_high_within_its_documented_figure(tmp_path):
                 (0, 0), (46, 0), (50, 4), (54, 0), (100, 0),
                 (100, 10), (54, 10), (50, 6), (46, 10), (0, 10),
             ),
-            "it necks",
+            _OUTLINE,
         ),
-        (_polygon((0, 0), (80, 0), (80, 64), (20, 4), (0, 4)), "too large"),
+        (_polygon((0, 0), (80, 0), (80, 64), (20, 4), (0, 4)), _OUTLINE),
+        (_merged(_RAIL, _path([(50, 0), (90, 40)], 10)), "branches"),
+        (
+            _merged(_path([(0, 0), (60, 60)], 4), _path([(0, 60), (60, 0)], 4)),
+            "branches",
+        ),
+        # A constant-width dogleg with two right-angle corners, turned 45 degrees.
+        (
+            _turned_polygon(
+                (0, -5), (17, -5), (17, 7), (24, 7),
+                (24, 17), (7, 17), (7, 5), (0, 5),
+            ),
+            "it turns by 90 degrees",
+        ),
+        (
+            _polygon(
+                (0, -3), (47.243, -3), (22.121, 22.122),
+                (17.879, 17.88), (32.759, 3), (0, 3),
+            ),
+            "it turns by 135 degrees",
+        ),
+        # 45-degree bends whose middle run is only 1.2 widths long.
+        (_path([(0, 0), (20, 0), (28.5, 8.5), (48.5, 8.5)], 10), "is shorter than"),
+        # A symmetric 45-degree taper between short runs.
+        (
+            _polygon(
+                (0, -5), (10, -5), (14.5, -0.5), (15.5, -0.5), (20, -5), (30, -5),
+                (30, 5), (20, 5), (15.5, 0.5), (14.5, 0.5), (10, 5), (0, 5),
+            ),
+            _OUTLINE,
+        ),
+        (_polygon((0, 0), (100, 0), (100, 7), (97, 10), (0, 10)), _OUTLINE),
+        (_polygon((0, 0), (100, 0), (100, 0.5), (90.5, 10), (0, 10)), _OUTLINE),
+        # A 6 nm long neck, 0.1 um wide, part-way along a 10 um conductor.
+        (
+            _turned_polygon(
+                (0, -5), (30, -5), (30, -0.05), (30.006, -0.05), (30.006, -5),
+                (60, -5), (60, 5), (30.006, 5), (30.006, 0.05), (30, 0.05),
+                (30, 5), (0, 5),
+            ),
+            _OUTLINE,
+        ),
+        # Two stubs joined by a bridge too thin to carry a run.
+        (
+            _turned_polygon(
+                (0, -1), (5, -1), (5, -0.001), (8, -0.001), (8, -1), (13, -1),
+                (13, 1), (8, 1), (8, 0.001), (5, 0.001), (5, 1), (0, 1),
+            ),
+            "do not join into one conductor",
+        ),
     ],
-    ids=["30-degrees", "triangle", "v-notch", "wedge"],
+    ids=[
+        "30-degrees", "triangle", "v-notch", "wedge", "tap", "cross",
+        "right-angle-dogleg", "hairpin", "short-run", "taper", "chamfered-end",
+        "slanted-end", "short-neck", "thin-bridge",
+    ],
 )  # fmt: skip
 def test_geometry_the_model_cannot_cover_stays_unsolved(tmp_path, shape, reason):
     report = _run(tmp_path, [shape], (1, 1), (2, 1))
@@ -395,6 +416,20 @@ def test_geometry_the_model_cannot_cover_stays_unsolved(tmp_path, shape, reason)
     assert "axis-aligned" in island["unsolved_reason"]
     assert reason in island["unsolved_reason"]
     assert any("unsolved" in warning for warning in report["warnings"])
+
+
+@pytest.mark.parametrize(
+    "contacts",
+    [((5, 5), (15, -5)), ((5, -5), (15, 5))],
+    ids=["one-face-pair", "the-other"],
+)
+def test_a_square_diagonal_conductor_has_no_evident_direction(tmp_path, contacts):
+    square = _polygon((0, 0), (10, 10), (20, 0), (10, -10))
+    report = _run(tmp_path, [square], *contacts, limit=_AMP)
+    island = _island(report)
+    assert island["edges"] == []
+    assert "is shorter than" in island["unsolved_reason"]
+    assert report["em_verdict"]["status"] != "pass"
 
 
 def test_the_mesh_cell_cap_bounds_the_octilinear_model_too(tmp_path):

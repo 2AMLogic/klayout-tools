@@ -3,36 +3,36 @@
 
 A merged polygon with diagonal edges has no decomposition into axis-aligned
 rectangles, so :mod:`klayout_tools.resistor_mesh` cannot model it. This module
-models it as a **centreline graph** instead:
+models it as a **centreline graph**, for one class of conductor only:
 
-1. every straight, constant-width *segment* -- a rectangle, in one of the four
-   octilinear directions, whose two long sides are both polygon boundary -- is
-   found by a trapezoidal sweep of the polygon in that direction;
-2. what the segments do not cover (mitre wedges, T and cross junctions, tapers,
-   chamfered ends) is lumped into one node per junction, placed where the
-   adjoining centrelines meet;
-3. each segment becomes two resistors along its centreline, node to centre to
-   node: ``sheet_resistance * length / perpendicular width``.
+- unbranched (an open path or a closed ring);
+- bending only by 45 degrees, as a mitre, at constant width;
+- changing width only at a square, symmetric step on a straight stretch;
+- every straight run long enough for the centreline estimate to hold.
 
-For a constant-width mitred path this is exactly the centreline estimate. A
-polygon the model cannot cover (:func:`plan_octilinear`'s ``reason``) is
-refused, never approximated by a bounding box.
+Every straight *run* -- a rectangle, in one of the four octilinear directions,
+whose two long sides are both polygon boundary -- is found by
+:mod:`klayout_tools._power_octilinear_segments`. The runs are joined end to
+end, the outline of the conductor they describe is rebuilt, and it must match
+the polygon to within ``_MATCH`` database units everywhere. That one comparison
+refuses every taper, notch, sliver, tab or cut end the runs do not account for.
+Each run then becomes two resistors, node to centre to node:
+``sheet_resistance * length / perpendicular width``.
 
-Step 1 lives in :mod:`klayout_tools._power_octilinear_segments`; this module
-does the rest. All geometry is in database units, and ``klayout.db`` is
+A polygon outside the class (:func:`plan_octilinear`'s ``reason``) is refused,
+never approximated. All geometry is in database units, and ``klayout.db`` is
 imported lazily.
 """
 
 from __future__ import annotations
 
-import itertools
 import math
 from typing import TYPE_CHECKING, NamedTuple
 
 from ._power_octilinear_segments import (
     AXES,
     GROW,
-    PROBE,
+    SKEW,
     TOL,
     Arm,
     Edge,
@@ -50,11 +50,16 @@ from ._unionfind import UnionFind
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-# A junction may reach this many (widest adjoining) widths from its node.
-_MAX_REACH = 1.5
-# At a junction the metal may not narrow below this fraction of the narrower of
-# two segments meeting there: no edge would carry that waist.
-_MIN_WAIST = 0.9
+# Shortest run, in its own widths: between two bends, or with no bend at all
+# (where a shorter one has no evident direction of flow) ...
+_MIN_RUN = 1.6
+# ... ending in a cap after one bend ...
+_MIN_END_RUN = 1.0
+# ... and beside a width step, in widths of the wider side.
+_MIN_STEP_RUN = 2.0
+# How far, in dbu, the metal may differ from the outline of the modelled
+# conductor: vertex rounding, as for ``SKEW``.
+_MATCH = SKEW + 2
 
 
 class Plan(NamedTuple):
@@ -70,7 +75,7 @@ def has_diagonal_edges(polygon: kdb.Polygon) -> bool:
     return any(edge.dx() != 0 and edge.dy() != 0 for edge in polygon.each_edge())
 
 
-# --- junctions ----------------------------------------------------------------
+# --- joining the runs -----------------------------------------------------------
 
 
 def _leftovers(polygon: kdb.Polygon, arms: list[Arm]) -> list[kdb.Polygon]:
@@ -131,107 +136,169 @@ def _nearer_end(arm: Arm, point: Point) -> int:
     return min((0, 1), key=lambda end: math.dist(arm.end_point(end), point))
 
 
-def _meeting_point(joint: _Joint, arms: list[Arm], polygon: kdb.Polygon) -> Point:
-    """Where a joint's node sits. A lone end (a chamfered or slanted cap) is
-    carried on by the cap's area over its width. Otherwise it is the point
-    closest to every adjoining centreline (least squares), which for parallel
-    centrelines (a step or taper) is midway between their ends -- as is the
-    result when that point falls outside the metal."""
-    import klayout.db as kdb
+class _End(NamedTuple):
+    """One end of a run: its node, the turn there in degrees (``None`` at a
+    cap), and the width of the run it joins."""
 
-    points = [arms[i].end_point(end) for i, end in joint.ends]
-    if len(joint.ends) == 1:
-        index, end = joint.ends[0]
-        arm = arms[index]
-        reach = sum(piece.area() for piece in joint.pieces) / arm.width
-        sign = 1.0 if end else -1.0
-        ax, ay = AXES[arm.k]
-        return (points[0][0] + sign * reach * ax, points[0][1] + sign * reach * ay)
-    mx = sum(p[0] for p in points) / len(points)
-    my = sum(p[1] for p in points) / len(points)
-    # A small pull towards the mean settles the direction parallel lines leave
-    # free.
-    a = c = 1e-6
-    b = x = y = 0.0
-    for (index, _), (px, py) in zip(joint.ends, points, strict=True):
-        ax, ay = AXES[arms[index].k]
-        pxx, pxy, pyy = 1 - ax * ax, -ax * ay, 1 - ay * ay
-        a, b, c = a + pxx, b + pxy, c + pyy
-        x += pxx * (px - mx) + pxy * (py - my)
-        y += pxy * (px - mx) + pyy * (py - my)
-    det = a * c - b * b
-    qx, qy = mx + (c * x - b * y) / det, my + (a * y - b * x) / det
-    if polygon.inside(kdb.Point(round(qx), round(qy))):
-        return (qx, qy)
-    return (mx, my)
+    node: int
+    turn: int | None
+    other_width: float
 
 
-def _is_compact(joint: _Joint, arms: list[Arm], node: Point) -> bool:
-    """Whether a joint is small enough to be lumped into one node."""
-    widest = max(arms[i].width for i, _ in joint.ends)
-    centre = arms[joint.ends[0][0]].end_point(joint.ends[0][1])
-    if len(joint.ends) > 1:
-        centre = node
-    reach = [arms[i].end_point(end) for i, end in joint.ends]
-    for piece in joint.pieces:
-        reach.extend(point for ring in rings_of(piece) for point in ring)
-    limit = _MAX_REACH * widest + PROBE
-    return all(math.dist(point, centre) <= limit for point in reach)
+def _turn(a: Arm, end_a: int, b: Arm, end_b: int) -> int:
+    """How far, in degrees, a conductor turns going out of one run's end and
+    into another's."""
+    leaving = a.k * 45 + (0 if end_a else 180)
+    entering = b.k * 45 + (180 if end_b else 0)
+    turn = (entering - leaving) % 360
+    return min(turn, 360 - turn)
 
 
-# --- waists -------------------------------------------------------------------
+def _crossing(a: Arm, b: Arm) -> Point:
+    """Where two runs' centrelines, which are not parallel, cross."""
+    (ax, ay), (bx, by) = AXES[a.k], AXES[b.k]
+    ca, cb = (a.v0 + a.v1) / 2, (b.v0 + b.v1) / 2
+    det = ax * by - ay * bx
+    return ((ca * bx - cb * ax) / det, (ca * by - cb * ay) / det)
 
 
-def _centreline(arm: Arm) -> kdb.Region:
-    import klayout.db as kdb
+def _cap(joint: _Joint, arms: list[Arm]) -> Point:
+    """A run's free end, carried on by any uncovered metal's area over its
+    width (rounding can leave the run a little short of the cap)."""
+    index, end = joint.ends[0]
+    arm = arms[index]
+    reach = sum(piece.area() for piece in joint.pieces) / arm.width
+    sign = 1.0 if end else -1.0
+    (ax, ay), (x, y) = AXES[arm.k], arm.end_point(end)
+    return (x + sign * reach * ax, y + sign * reach * ay)
 
-    middle = (arm.v0 + arm.v1) / 2
-    line = arm._replace(v0=middle - TOL, v1=middle + TOL)
-    return kdb.Region(kdb_polygon(line.corners()))
+
+def _link(joint: _Joint, arms: list[Arm], dbu: float) -> tuple[Point, int | None, str]:
+    """``(node, turn, "")`` for two run ends meeting, or a reason not to."""
+    (i, end_i), (j, end_j) = joint.ends
+    a, b = arms[i], arms[j]
+    turn = _turn(a, end_i, b, end_j)
+    (x0, y0), (x1, y1) = a.end_point(end_i), b.end_point(end_j)
+    node = ((x0 + x1) / 2, (y0 + y1) / 2)
+    where = f"near ({node[0] * dbu:.3f}, {node[1] * dbu:.3f}) um"
+    if turn == 45:
+        if abs(a.width - b.width) > 2 * TOL:
+            return node, turn, f"it changes width at a bend {where}"
+        return _crossing(a, b), turn, ""
+    if turn != 0:
+        return (
+            node,
+            turn,
+            (
+                f"it turns by {turn} degrees {where}, and only 45-degree bends are "
+                "modelled"
+            ),
+        )
+    if abs((a.v0 + a.v1) - (b.v0 + b.v1)) > 2 * _MATCH:
+        return node, turn, f"it has a one-sided step or a jog {where}"
+    return node, turn, ""
 
 
-def _waist_reason(
-    polygon: kdb.Polygon, joint: _Joint, arms: list[Arm], dbu: float
-) -> str | None:
-    """Refuse a junction that necks: for every two segments meeting there, a
-    disc ``_MIN_WAIST`` of the narrower one's width must be able to pass from
-    one to the other (the polygon shrunk by its radius keeps them connected).
-    A narrower way through would be carried by no edge, so neither its
-    resistance nor its EM limit would be seen."""
-    import klayout.db as kdb
-
-    widest = max(arms[i].width for i, _ in joint.ends)
-    spots = [arms[i].end_point(end) for i, end in joint.ends]
-    for piece in joint.pieces:
-        spots.extend(point for ring in rings_of(piece) for point in ring)
-    xs, ys = [x for x, _ in spots], [y for _, y in spots]
-    # Wide enough that shrinking from the window's own edges stays clear.
-    window = kdb.Box(
-        round(min(xs) - 2 * widest),
-        round(min(ys) - 2 * widest),
-        round(max(xs) + 2 * widest),
-        round(max(ys) + 2 * widest),
-    )
-    local = kdb.Region(polygon) & kdb.Region(window)
-    lines = [_centreline(arms[i]) for i, _ in joint.ends]
-    for a, b in itertools.combinations(range(len(joint.ends)), 2):
-        narrower = min(arms[joint.ends[n][0]].width for n in (a, b))
-        radius = int(_MIN_WAIST * narrower / 2 - 2 * TOL)
-        if radius <= 0:
-            continue
-        # Sizing mode 1 cuts corners at 45 degrees, close to a disc's sweep.
-        shrunk = local.sized(-radius, 1).merged()
-        parts = [kdb.Region(part) for part in shrunk.each()]
-        reached = [
-            {n for n, part in enumerate(parts) if not (part & lines[end]).is_empty()}
-            for end in (a, b)
-        ]
-        # A stub too short to survive the shrinking cannot be judged.
-        if all(reached) and not reached[0] & reached[1]:
+def _chain(
+    arms: list[Arm], joints: list[_Joint], dbu: float
+) -> tuple[list[Point], dict[tuple[int, int], _End], str]:
+    """The node of every joint, and what each run end meets there."""
+    nodes: list[Point] = []
+    ends: dict[tuple[int, int], _End] = {}
+    for joint in joints:
+        if not joint.ends:
+            return nodes, ends, "part of it is not reached by any straight run"
+        if len(joint.ends) > 2:
+            x, y = arms[joint.ends[0][0]].end_point(joint.ends[0][1])
             return (
-                f"it necks, at a junction, below {_MIN_WAIST * narrower * dbu:.3f} "
-                f"um between segments at least {narrower * dbu:.3f} um wide, which "
-                "no segment models"
+                nodes,
+                ends,
+                (
+                    f"it branches near ({x * dbu:.3f}, {y * dbu:.3f}) um, and "
+                    "junctions are not modelled"
+                ),
+            )
+        if len(joint.ends) == 1:
+            end = joint.ends[0]
+            ends[end] = _End(len(nodes), None, arms[end[0]].width)
+            nodes.append(_cap(joint, arms))
+            continue
+        node, turn, reason = _link(joint, arms, dbu)
+        if reason:
+            return nodes, ends, reason
+        first, second = joint.ends
+        ends[first] = _End(len(nodes), turn, arms[second[0]].width)
+        ends[second] = _End(len(nodes), turn, arms[first[0]].width)
+        nodes.append(node)
+    return nodes, ends, ""
+
+
+def _is_connected(count: int, ends: dict[tuple[int, int], _End]) -> bool:
+    groups = UnionFind(range(count))
+    for (index, end), link in ends.items():
+        if end == 0:
+            groups.union(link.node, ends[index, 1].node)
+    return len({groups.find(node) for node in range(count)}) == 1
+
+
+def _outline_matches(
+    polygon: kdb.Polygon,
+    arms: list[Arm],
+    nodes: list[Point],
+    ends: dict[tuple[int, int], _End],
+) -> bool:
+    """Whether the conductor the runs describe -- each drawn node to node on its
+    own centreline, with a mitre at each bend -- is the polygon."""
+    import klayout.db as kdb
+
+    built = kdb.Region()
+
+    def draw(points: list[Point], width: float) -> None:
+        line = [kdb.Point(round(x), round(y)) for x, y in points]
+        built.insert(kdb.Path(line, round(width)).polygon())
+
+    halves: dict[int, list[tuple[Point, float]]] = {}
+    for index, arm in enumerate(arms):
+        ax, ay = AXES[arm.k]
+        line = []
+        for end in (0, 1):
+            x, y = nodes[ends[index, end].node]
+            line.append(arm.point(x * ax + y * ay, (arm.v0 + arm.v1) / 2))
+        draw(line, arm.width)
+        middle = ((line[0][0] + line[1][0]) / 2, (line[0][1] + line[1][1]) / 2)
+        for end in (0, 1):
+            if ends[index, end].turn == 45:
+                halves.setdefault(ends[index, end].node, []).append((middle, arm.width))
+    for node, ((before, width), (after, _)) in halves.items():
+        draw([before, nodes[node], after], width)
+    built.merge()
+    metal = kdb.Region(polygon)
+    return (built.sized(-int(_MATCH)) - metal).is_empty() and (
+        metal.sized(-int(_MATCH)) - built
+    ).is_empty()
+
+
+def _short_run_reason(
+    arms: list[Arm],
+    nodes: list[Point],
+    ends: dict[tuple[int, int], _End],
+    dbu: float,
+) -> str | None:
+    for index, arm in enumerate(arms):
+        first, last = ends[index, 0], ends[index, 1]
+        ax, ay = AXES[arm.k]
+        (x0, y0), (x1, y1) = nodes[first.node], nodes[last.node]
+        length = abs((x1 - x0) * ax + (y1 - y0) * ay)
+        bends = [first.turn, last.turn].count(45)
+        needed = arm.width * (_MIN_END_RUN if bends == 1 else _MIN_RUN)
+        for end in (first, last):
+            if end.turn == 0:
+                needed = max(needed, _MIN_STEP_RUN * max(arm.width, end.other_width))
+        if length < needed - _MATCH:
+            return (
+                f"a straight run {length * dbu:.3f} um long and "
+                f"{arm.width * dbu:.3f} um wide is shorter than the "
+                f"{needed * dbu:.3f} um its ends need for the centreline estimate"
             )
     return None
 
@@ -239,15 +306,13 @@ def _waist_reason(
 # --- the plan -----------------------------------------------------------------
 
 
-def _segments(arms: list[Arm], node_of: dict[tuple[int, int], int], plan: Plan) -> None:
+def _segments(arms: list[Arm], ends: dict[tuple[int, int], _End], plan: Plan) -> None:
     """Each arm as two half edges about a centre node (as the Manhattan mesh
     gives every rectangle one, so a pad or a load part-way along can attach
     there). Its length is the node-to-node distance along the arm's own axis --
     the centreline length when the nodes lie on the centreline."""
     for index, arm in enumerate(arms):
-        a, b = node_of[index, 0], node_of[index, 1]
-        if a == b:
-            continue  # both ends at one junction: lumped with it
+        a, b = ends[index, 0].node, ends[index, 1].node
         ax, ay = AXES[arm.k]
         (x0, y0), (x1, y1) = plan.nodes[a], plan.nodes[b]
         length = abs((x1 - x0) * ax + (y1 - y0) * ay)
@@ -263,24 +328,26 @@ def _build(
     arms = find_segments(edges)
     if not arms:
         return None, "it has no straight constant-width segment"
-    plan = Plan([], [])
-    node_of: dict[tuple[int, int], int] = {}
-    for joint in _joints(arms, _leftovers(polygon, arms)):
-        if not joint.ends:
-            return None, "part of it is not reached by any straight segment"
-        node = _meeting_point(joint, arms, polygon)
-        if not _is_compact(joint, arms, node):
-            return None, (
-                f"it has a region near ({node[0] * dbu:.3f}, {node[1] * dbu:.3f}) "
-                "um too large, for the widths meeting there, to lump into one node"
-            )
-        reason = _waist_reason(polygon, joint, arms, dbu)
-        if reason is not None:
-            return None, reason
-        for end in joint.ends:
-            node_of[end] = len(plan.nodes)
-        plan.nodes.append(node)
-    _segments(arms, node_of, plan)
+    joints = _joints(arms, _leftovers(polygon, arms))
+    nodes, ends, reason = _chain(arms, joints, dbu)
+    if reason:
+        return None, reason
+    if not _is_connected(len(nodes), ends):
+        return None, (
+            "its straight runs do not join into one conductor (the metal between "
+            "them is too thin or irregular to model)"
+        )
+    if not _outline_matches(polygon, arms, nodes, ends):
+        return None, (
+            "its outline is not that of its straight runs joined by 45-degree "
+            "mitres and square steps (a taper, notch, tab, or chamfered or "
+            "slanted end)"
+        )
+    short = _short_run_reason(arms, nodes, ends, dbu)
+    if short is not None:
+        return None, short
+    plan = Plan(nodes, [])
+    _segments(arms, ends, plan)
     return plan, None
 
 
