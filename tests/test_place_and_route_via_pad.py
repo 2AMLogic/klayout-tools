@@ -212,9 +212,13 @@ def test_via_placement_cap_counts_array_elements(monkeypatch, cap):
         assert via.shapes(metal).is_empty()
     else:
         assert report["status"] == "skipped"
-        assert report["reason"] == "top-level via placement count 5 exceeds cap 4"
-        assert report["tip_check"]["status"] == "skipped"
-        assert report["tip_check"]["reason"] == report["reason"]
+        assert report["reason"] == (
+            "top-level via placement count 5 exceeds cap 4; raise "
+            "request.via_pad_max_placements to run the trim and M1 repairs"
+        )
+        # The bound stops the edits, not the measurement (issue #11779).
+        assert report["tip_check"]["status"] == "clean"
+        assert report["tip_check"]["reason"] is None
         assert [
             report[key] for key in ("pads_trimmed", "pads_shrunk", "pads_left")
         ] == [0, 0, 0]
