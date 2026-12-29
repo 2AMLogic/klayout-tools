@@ -187,7 +187,11 @@ def _publish(
     if resolution is not None:
         attach_resolve(resolution, result, output, args.accept_member or [])
     problem = write_result(
-        result, output, getattr(args, "records", None), resolution=resolution
+        result,
+        output,
+        getattr(args, "records", None),
+        carry=args.skip_local_only,
+        resolution=resolution,
     )
     if problem is not None:
         raise SignoffError(problem)

@@ -32,7 +32,7 @@ neighbouring pieces of the mesh (:func:`in_plane_resistances`) live here too.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -439,9 +439,36 @@ def boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
     A contact/via with such a side shared by all its roles attaches along it
     (Stage 3.D4's end-edge ports, issue #2982); one with none is attached by
     its full bounding box instead (issue #4061)."""
+    return _sides_on(box, region.merged().edges())
+
+
+def boundary_lookup(
+    regions: Mapping[str, kdb.Region],
+) -> Callable[[kdb.Box, str], list[kdb.Box]]:
+    """:func:`boundary_sides` by role name, with each role's outline indexed
+    once. A side can only lie on outline edges that touch its box, so a cut
+    costs the edges around it, not the whole conductor's (issue #12011)."""
     import klayout.db as kdb
 
-    outline = region.merged().edges()
+    built: dict[str, tuple[kdb.Layout, kdb.Shapes]] = {}
+
+    def sides(box: kdb.Box, role: str) -> list[kdb.Box]:
+        if role not in built:
+            layout = kdb.Layout()
+            shapes = layout.create_cell("OUTLINE").shapes(layout.layer())
+            shapes.insert(regions[role].merged().edges())
+            built[role] = (layout, shapes)
+        near = kdb.Edges()
+        for shape in built[role][1].each_touching(kdb.Shapes.SEdges, box):
+            near.insert(shape.edge)
+        return _sides_on(box, near)
+
+    return sides
+
+
+def _sides_on(box: kdb.Box, outline: kdb.Edges) -> list[kdb.Box]:
+    import klayout.db as kdb
+
     sides = [
         kdb.Box(box.left, box.bottom, box.left, box.top),
         kdb.Box(box.right, box.bottom, box.right, box.top),

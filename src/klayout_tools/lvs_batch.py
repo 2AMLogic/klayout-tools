@@ -67,7 +67,7 @@ import os
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import (
@@ -96,6 +96,7 @@ from .lvs_batch_report import (
     bind_to_caller,
     pinned_members,
     staged_digests,
+    upgrade_legacy_report,
     verify_staged_inputs,
 )
 from .sim_errors import SimError
@@ -332,6 +333,7 @@ def collect_report(
         report = _batch_common.rewrite_runner_paths(
             report, runner_roots, submitted.tree.root
         )
+        report = upgrade_legacy_report(report, submitted.pinned)
         verify_staged_inputs(
             report,
             submitted.pinned,
@@ -452,7 +454,7 @@ def submitted_payload(submitted: Submitted) -> dict[str, Any]:
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
         "job_uri": sim_batch.job_uri(config, job_id),
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": hashlib.sha256(encoded).hexdigest(),
         "job_ceiling": submitted.ceiling,
     }

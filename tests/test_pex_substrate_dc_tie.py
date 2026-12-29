@@ -37,7 +37,9 @@ def test_extract_only_discloses_written_spice_card(
         substrate_tie_ohms=requested,
     )
     tie = result["extraction"]["substrate_dc_tie"]
-    assert tie["nets"] == [{"net": "vsubs", "device": "Rvsubs_dctie"}]
+    assert tie["nets"] == [
+        {"net": "vsubs", "device": "Rvsubs_dctie", "scope": "global"}
+    ]
     assert tie["resistance_ohm"] == resistance and tie["mode"] == mode
     assert tie["reference_node"] == "0"
     entry = tie["nets"][0]

@@ -7,9 +7,10 @@ measures the unedited design, applies the edits inside one
 reroutes in detail, refills the rows and writes ``<top>_eco.odb``,
 ``<top>_eco.def`` and the as-built ``<top>_eco.v`` -- never touching the
 inputs. No floorplan, global placement, CTS or from-scratch global route
-runs; the response reports what moved, what was rerouted, and the
+runs; the response reports what moved, what was rerouted, the
 max-transition / max-capacitance violators before and after, each named
-with the parasitics it was measured against. See
+with the parasitics it was measured against, and the antenna-violating nets
+before and after (no antenna repair runs). See
 ``docs/cli/place-and-route.md``, "Incremental post-route repair (``--eco``)".
 """
 
@@ -21,7 +22,7 @@ from typing import Any
 
 from . import output_lock
 from . import place_and_route_warnings as _pnr_warnings
-from ._digest import content_hash_required
+from ._digest import content_hash, content_hash_required
 from ._openroad_engine import OpenRoadResult, container_runtime_hint, run_openroad
 from ._openroad_io import format_engine_error, write_script
 from ._openroad_mount_hint import mount_namespace_hint
@@ -29,12 +30,14 @@ from ._provenance import INPUT_ROLE_LAYOUT, build_provenance
 from .env_provenance_repo import checkout_roots, repo_relative_path
 from .macros import missing_lef_master_hint
 from .place_and_route import _resolve_lef, _stage_root
+from .place_and_route_antenna import antenna_report_path
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_completeness import parse_routing_completeness
 from .place_and_route_eco_edits import EcoRequest, load_eco_request
 from .place_and_route_eco_report import (
     guide_changes,
     guide_coverage,
+    parse_antenna_checks,
     parse_applied_edits,
     parse_grid,
     parse_measurement,
@@ -176,6 +179,10 @@ def _refuse_output_collisions(session: EcoSession, eco: EcoRequest) -> None:
         session.verilog_path,
         session.guides_before_path,
         session.guides_after_path,
+        *(
+            antenna_report_path(session.output_dir, stem)
+            for stem in session.antenna_stems
+        ),
     }
     for output in sorted(outputs & inputs):
         raise PlaceAndRouteError(
@@ -218,6 +225,12 @@ def _run_sessions(
     report["electrical_checks"]["after"] = parse_measurement(
         after.stdout or "", "AFTER_EST", ESTIMATE_BASIS
     )
+    report["antenna_checks"] = parse_antenna_checks(
+        session.output_dir,
+        session.antenna_stems,
+        repaired.stdout or "",
+        after.stdout or "",
+    )
     engine_version, warnings = _pnr_warnings.resolve_engine_version(
         engine_logs, session.output_dir
     )
@@ -229,7 +242,9 @@ def _run_sessions(
         "corner": fields.corner,
         "status": _status(report),
         "odb_path": session.odb_path,
+        "odb_content_hash": content_hash(session.odb_path),
         "def_path": session.def_path,
+        "def_content_hash": content_hash(session.def_path),
         "verilog_path": session.verilog_path,
         "eco": report,
         "engine_logs": engine_logs,
@@ -367,4 +382,29 @@ def _report_warnings(report: dict[str, Any]) -> list[str]:
     if guides.get("untargeted_changed_net_count"):
         count = guides["untargeted_changed_net_count"]
         warnings.append(f"{count} net(s) outside the edit set changed route guides")
-    return warnings
+    return [*warnings, *_antenna_warnings(report["antenna_checks"])]
+
+
+def _antenna_warnings(checks: dict[str, Any]) -> list[str]:
+    """Antenna violations never change ``status``, as on the route stage, so
+    a nonzero or unmeasured count of the repaired design is a warning. Net
+    names stay out of the text: ``portable_paths`` rewrites messages."""
+    after = checks["after"]
+    count = after["antenna_violation_count"]
+    if count is None:
+        return [
+            "the repaired design's antenna state was not measured (see engine_logs)"
+        ]
+    if count == 0:
+        return []
+    message = f"check_antennas reports {count} violating net(s) on the repaired design"
+    if checks["new_violating_nets"] is not None:
+        message += (
+            f" ({len(checks['new_violating_nets'])} new, "
+            f"{len(checks['persisting_violating_nets'])} already violating "
+            "on the input)"
+        )
+    message += "; --eco does not repair antennas"
+    if after["antenna_report_path"] is not None:
+        message += f" (see {after['antenna_report_path']})"
+    return [message]

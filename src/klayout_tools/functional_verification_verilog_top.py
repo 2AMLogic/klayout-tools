@@ -55,14 +55,14 @@ def _verilog_top_fields(testbench: dict[str, Any], options: Any) -> dict[str, An
     unknown = sorted(
         set(testbench)
         - set(VERILOG_TOP_FIELDS)
-        - {"search_path", "testcase", "plusargs"}
+        - {"search_path", "testcase", "plusargs", "runs"}
     )
     if unknown:
         raise _fv.FunctionalVerificationError(
             "request.testbench has unknown field(s) for verilog_top: "
             + ", ".join(unknown)
         )
-    for cocotb_only in ("search_path", "testcase"):
+    for cocotb_only in ("search_path", "testcase", "runs"):
         if testbench.get(cocotb_only) is not None:
             raise _fv.FunctionalVerificationError(
                 f"request.testbench.{cocotb_only} applies to a cocotb "
@@ -439,6 +439,7 @@ def _run_verilog_top(
                 "source_defines": _source_defines_envelope(source_defines, repo_root),
                 "parameters": {},  # issue #5697; always `{}` -- rejected upstream
                 "plusargs": plusargs,  # issue #5006; `[]` when absent
+                "public": "all",  # issue #11911; "top" is Verilator-only
                 "initial_state": _fv._initial_state_echo(
                     initial_state,
                     initial_state_info or {},
@@ -468,9 +469,7 @@ def _run_verilog_top(
             None if initial_state is None else initial_state["netlist"]
         ),
     }
-    _fv.sdf_timing_checks_verdict(
-        sdf, report, run_specs, bench=top, repo_root=repo_root
-    )
+    _fv.sdf_monitor_verdicts(sdf, report, run_specs, bench=top, repo_root=repo_root)
     return report
 
 

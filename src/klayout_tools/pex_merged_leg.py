@@ -19,7 +19,8 @@ A matched net's series R is written as a star over its runset device
 terminals wherever the terminal join (:mod:`klayout_tools.pex_merged_terminals`)
 can map them -- each mapped terminal moves to its own leg node with the
 curated star's leg resistance back to the net, so extracted R sits in a
-signal path (issue #11528). A net with no mappable terminal keeps the
+signal path (issue #11528); interchangeable parallel units pair as a group and
+share its legs' R evenly (issue #11908). A net with no mappable terminal keeps the
 older form: one lumped R from the node holding every terminal to the hub
 holding the capacitors, which only shields the capacitance.
 ``extraction.net_correspondence.series_resistance[]`` says, per matched
@@ -30,7 +31,6 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,6 +42,7 @@ from .extract_netlist_target import OutputPathError, resolve_netlist_target
 from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
 from .pex_errors import PexError
+from .pex_layer_roles import coincidence_warnings, format_layer
 from .pex_merged_cards import (
     MERGED_MODEL_RESISTANCE,
     _format_number,
@@ -52,6 +53,7 @@ from .pex_merged_cards import (
     shielding_resistance,
     write_legs,
 )
+from .pex_merged_coupling import _coupling_cards, _substrate_references
 from .pex_merged_names import fresh_name, instance_names
 from .pex_merged_pins import bind_declared_ports
 from .pex_merged_terminals import NetResistance
@@ -86,42 +88,6 @@ def _substrate_return(
         else fresh_name(substrate, used),
         "tie_resistance_ohm": tie["resistance_ohm"],
     }
-
-
-def _coupling_cards(
-    parasitic_nets: Sequence[Mapping[str, Any]],
-    hubs: Mapping[int, str],
-    nodes: Mapping[int, str],
-    instances: set[str],
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Coupling rows name labels only. Both ends must resolve uniquely across
-    the full curated report, including islands outside the matched set."""
-    ids: dict[str, list[int]] = defaultdict(list)
-    pairs: dict[tuple[str, str], float] = {}
-    for entry in parasitic_nets:
-        name = entry["net"]
-        ids[name].append(entry["net_id"])
-        for other in entry.get("coupled", []):
-            a, b = sorted((name, other["net"]))
-            pairs[a, b] = float(other["capacitance_ff"])
-
-    cards = []
-    omitted = []
-    for (a, b), capacitance in sorted(pairs.items()):
-        if len(ids[a]) != 1 or len(ids[b]) != 1:
-            reason = "ambiguous_label"
-        elif ids[a][0] not in hubs or ids[b][0] not in hubs:
-            reason = "unmatched_endpoint"
-        else:
-            i, j = ids[a][0], ids[b][0]
-            # Joined node names can repeat: (A, B_C) and (A_B, C).
-            instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
-            cards.append(
-                f"{instance} {hubs[i]} {hubs[j]} {_format_number(capacitance * 1e-15)}"
-            )
-            continue
-        omitted.append({"curated_nets": [a, b], "reason": reason})
-    return cards, omitted
 
 
 def merge_parasitics(
@@ -211,7 +177,12 @@ def merge_parasitics(
     for net in plan.values():
         net.hub = hubs[net.cluster_id]
     report_block["series_resistance"] = [net.report() for net in plan.values()]
-    coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes, instances)
+    references = _substrate_references(
+        curated_nets, parasitic_nets, substrate, nodes, hubs
+    )
+    coupled, omitted = _coupling_cards(
+        parasitic_nets, hubs, nodes, instances, references
+    )
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
     global_node = None
@@ -397,11 +368,15 @@ def merged_runset_extract(
             runset_timeout_s=runset.runset_timeout,
             lvsdb_out=lvsdb_out,
         )
+        ignored = (
+            coefficient_file.correspondence_ignore_layers if coefficient_file else ()
+        )
         probes, incomplete = build_probes(
             lvsdb_out,
             source.top_cell,
             metals=source.deck.metals,
             contact=source.deck.contact,
+            ignored=ignored,
         )
         curated = run_extract(
             layout_path,
@@ -429,6 +404,11 @@ def merged_runset_extract(
             incomplete,
         )
         corr["deck"] = deck_name
+        if ignored:
+            corr["correspondence_ignore_layers"] = [
+                format_layer(pair) for pair in ignored
+            ]
+        report["warnings"].extend(coincidence_warnings(corr["incomplete_geometry"]))
         if "runset_node_renames" in report:
             corr["runset_node_renames"] = report.pop("runset_node_renames")
         runset_nets = [entry["name"] for entry in report["nets"]]
@@ -442,6 +422,7 @@ def merged_runset_extract(
                 corr,
                 report,
                 runset_nets,
+                source,
             )
         else:
             _adopt_written_names(report, renames)

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -59,7 +59,7 @@ CUTOFF = ">=2026-12-08T15:19:00Z"
 
 def _api_job(name: str, seconds: int, conclusion: str | None = "success") -> dict:
     """A completed `/jobs` row that ran for `seconds`."""
-    start = datetime(2026, 12, 22, 13, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 22, 13, 0, tzinfo=UTC)
     return {
         "name": name,
         "started_at": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -247,7 +247,7 @@ def test_job_durations_names_the_jobs_that_failed() -> None:
         _api_job("Retried", 280),
         _api_job("Cancelled", 5, "cancelled"),
     ]
-    now = datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 22, 16, 0, tzinfo=UTC)
     durations, partial, failed = job_durations({"jobs": rows}, now=now)
     assert durations == {"Failed": 26, "Timed out": 5400, "Passed": 300, "Retried": 280}
     assert partial == []
@@ -287,7 +287,7 @@ def test_the_baseline_window_keeps_places_for_successful_runs(
         runs,
         [],
         {**fetcher.DEFAULTS, "baseline_runs": limit},
-        now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 12, 22, 16, 0, tzinfo=UTC),
     )
     assert [run["id"] for run, roles in selected if "baseline" in roles] == expected
 

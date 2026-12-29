@@ -688,6 +688,24 @@ the vendor value, because the output has fully switched inside the threshold
 window. That is why the probe's operating point is pinned to `index_1[0]` /
 `index_2[0]` and stated here rather than left implicit.
 
+### Where a run states the point
+
+Because the value depends on the grid's **first** input transition and first
+output load, every run says which two it used:
+
+- the response's `pin_capacitance_probe` holds `input_transition_ns` (a Liberty
+  index value, in the same terms as `grid.input_transition_ns`, not the applied
+  ramp) and `output_load_pf`;
+- the `.lib` header comment (both the C-style banner and the library's
+  `comment` attribute) ends with `Input pin capacitance measured at input
+  transition <t> ns, output load <c> pF.`, followed, if any pin declares
+  `capacitance_pf`, by `Declared by the request, not measured: <cell>/<pin>, ...`.
+  The sentence is left out when every input pin is declared.
+
+Two runs' measured capacitances are comparable only when these two values
+match. To check a reduced grid against a full-grid library, keep the full
+grid's first transition and first load as the reduced grid's first entries.
+
 ### Declared values still win
 
 A caller-declared `cell.pins[].capacitance_pf` **overrides** the measurement —
@@ -748,6 +766,11 @@ batch shares the request's one `corner`, `grid`, `thresholds`, `models`, and
   single-cell default names the cell).
 - `--cell NAME` (repeatable) characterizes a subset of the declared cells, in
   request order.
+
+To add cells to a library that is already published, characterize only the new
+cells at the same corner and grid, then combine the two files with
+[`klt liberty merge`](liberty.md#klt-liberty-merge). Neither input is
+re-simulated or modified.
 
 ## OSDI (Verilog-A) model preload
 
@@ -914,7 +937,11 @@ shape as the request-level one below). The object's fields:
 | `subckt` | string | Subcircuit name, when it differs from `name`. |
 | `pins` | array, **required** | One entry per **signal** terminal. See below. |
 | `power_pins` | object, **required** | `{"vdd": "<terminal>", "gnd": "<terminal>"}` naming which subcircuit terminals are supply rails. Extra keys are allowed for a multi-rail cell and are bound to `vdd`/`0` by whether the key name contains a `v`. |
-| `area` | number | Emitted as the cell's `area` attribute. Omitted from the `.lib` when absent. |
+| `area` | number | Emitted as the cell's `area` attribute; omitted from the `.lib` when absent. Must be a finite, non-negative number — a string, a boolean, NaN/Infinity or a negative value is refused before any simulation runs, naming `cell.area` (or `cells[i].area`). Give it in **µm²** when it is to match the LEF: that is what [`klt liberty check --check-area`](liberty.md#lef-area-comparison---lef---check-area) compares a `MACRO`'s `SIZE` (width × height) against. No area unit is written to the library header. |
+| `footprint` | string | Emitted as the cell's `cell_footprint` attribute when supplied. Use a printable, non-blank string. Quotes and backslashes are escaped in the emitted Liberty. Invalid values fail before simulation and name `cell.footprint` (or `cells[i].footprint`). |
+
+Omit `area` or `footprint` to leave the corresponding Liberty attribute out.
+An explicit JSON `null` for either field fails validation before simulation.
 
 `pins[]` entries:
 
@@ -1100,6 +1127,7 @@ state it measured so the limitation is visible rather than implied.
     "slew_derate_from_library": 1.0
   },
   "units": { "time": "ns", "capacitance": "pF", "internal_energy": "pJ", "leakage_power": "pW" },
+  "pin_capacitance_probe": { "input_transition_ns": 0.02, "output_load_pf": 0.005 },
   "arcs": [
     {
       "output_pin": "Y",
@@ -1195,6 +1223,7 @@ each a full `len(index_1) x len(index_2)` `values` matrix — and so is
 | `grid` | object | The two index axes plus derived counts, summed over every cell: `points` (`len(index_1) * len(index_2)`), `arc_count`, `measurement_count` (timing cards, `points * arc_count * 4` -- unchanged from #2502), `power_measurement_count` (`INTEG` rail-charge cards, `points * arc_count * 4`), `leakage_measurement_count` (one per input state per cell), `capacitance_measurement_count` (two per input pin per cell, one per edge), and `total_measurement_count` (their sum). |
 | `thresholds` | object | Every resolved Liberty threshold, defaults included — the definitions the tables mean. |
 | `units` | object | The units of every value in this response and the `.lib`: `time` `ns`, `capacitance` `pF`, `internal_energy` `pJ`, `leakage_power` `pW`. |
+| `pin_capacitance_probe` | object | `{input_transition_ns, output_load_pf}`: the grid's first values, where every `measured_*capacitance_pf` in the response was measured, in every cell. It does not describe a declared `capacitance_pf` (`capacitance_source: "declared"`). See "Where a run states the point". |
 | `cells` | array | One entry per characterized cell, in request order: `{cell, arcs, leakage, constraints, simulation}` — plus `async_arcs` for a cell that declares `cell.async_pins` (see "Asynchronous set/reset arcs"). `cell`/`arcs`/`leakage`/`simulation` are shaped exactly like the single-cell top-level fields below. **This is the batch-mode data.** |
 | `cell` | object \| null | Single-cell form: `cells[0].cell`. `null` in batch mode (there is no one cell to describe). |
 | `arcs` | array \| null | Single-cell form: `cells[0].arcs`; `null` in batch mode. One entry per characterized arc: `output_pin`, `related_pin`, `timing_sense`, `measured_sense`, `side_inputs` (the full held state, including inputs the function does not reference), and the six tables `cell_rise`/`cell_fall`/`rise_transition`/`fall_transition`/`rise_power`/`fall_power` as `{index_1, index_2, values}` in the library's own units. Same numbers as the `.lib`, so a consumer need not re-parse Liberty to read them. |
@@ -1247,7 +1276,8 @@ top-level `cell`/`arcs`/`leakage`/`simulation` are `null` only for a batch
 (`cells`) request -- a request shape that did not exist before #2503, so no
 existing consumer meets the nulls unawares. #2512 adds the five
 `*_capacitance*` pin fields beside `capacitance_pf` and the
-`capacitance_measurement_count` grid entry; `capacitance_pf` itself keeps its
+`capacitance_measurement_count` grid entry; #11919 adds the top-level
+`pin_capacitance_probe` object; `capacitance_pf` itself keeps its
 shape (`number | null`) but is now populated from the measurement when the
 request declares nothing, where #2502/#2503 left it `null`.
 

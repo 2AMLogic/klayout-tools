@@ -115,9 +115,10 @@ def test_digest_and_coefficients_come_from_one_read(tmp_path, compress):
 
 
 def test_new_parameters_keep_the_positional_slots():
-    run = list(inspect.signature(run_extract).parameters)
-    assert run[7] == "top_cell_pins_only"  # the last two below are keyword-only
-    assert run[-3:] == ["parasitics_file", "resistance_ports", "resistance_subcircuit"]
+    outer = inspect.signature(run_extract).parameters
+    run = [n for n, p in outer.items() if p.kind != p.KEYWORD_ONLY]
+    assert run[7] == "top_cell_pins_only" and run[-1] == "parasitics_file"
+    assert list(outer)[len(run)] == "parasitics_exclude_mom_cap_metal"  # keyword-only
     inner = inspect.signature(extract_netlist_from_layout).parameters  # by position:
     pos = [n for n, p in inner.items() if p.kind == p.POSITIONAL_OR_KEYWORD]
     assert [pos.index("lvs_net_names"), pos.index("deck"), len(pos)] == [42, 48, 49]
@@ -306,8 +307,7 @@ def test_a_link_no_clone_would_hold_is_external(tmp_path):
         record = load_parasitics_file(str(link), deck=None).report_block(repo_root=root)
         assert record["path"] == {"path": None, "scope": "external"}
 
-    # The file is in the checkout but replaying this spelling needs an
-    # intermediate directory from outside it.
+    # In the checkout, but replaying this spelling needs a directory outside it.
     (repo / "outside").symlink_to(tmp_path)
     through_outside = repo / "outside" / repo.name / target.name
     record = load_parasitics_file(str(through_outside), deck=None).report_block(

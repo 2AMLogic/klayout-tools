@@ -15,7 +15,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -315,7 +315,7 @@ def killed_during_launch(run, fleet, receipt_path):
             run()
         receipt = _read(receipt_path)
         del receipt["launch_ended_at"]
-        started = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+        started = datetime.now(UTC) - timedelta(seconds=age_s)
         receipt["launch_started_at"] = started.isoformat()
         receipt_path.write_text(json.dumps(receipt))
         return receipt["job_id"]

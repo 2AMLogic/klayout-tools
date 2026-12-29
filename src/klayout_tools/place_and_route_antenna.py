@@ -35,6 +35,7 @@ from .place_and_route_base import (
     _ANTENNA_VIOLATIONS_END,
     PlaceAndRouteError,
 )
+from .place_and_route_cell_libraries import _ANTENNA_DIODE_CELLS
 from .place_and_route_detour import reroute_detour_lines
 from .place_and_route_progress import route_operation_lines
 
@@ -74,19 +75,35 @@ def antenna_report_path(output_dir: str, hdl_toplevel: str) -> str:
     return os.path.join(output_dir, f"{hdl_toplevel}_route_antenna.rpt")
 
 
-def antenna_check_lines(output_dir: str, hdl_toplevel: str) -> list[str]:
-    """``"route"`` stage only, run right after `repair_antennas`'s own
+def antenna_check_lines(
+    output_dir: str, hdl_toplevel: str, *, guarded: bool = False
+) -> list[str]:
+    """The ``"route"`` stage runs this right after `repair_antennas`'s own
     reroute -- reports the post-repair antenna-violation count via
     `check_antennas`'s own stdout summary line ("Found N net violations."),
     isolated the same `puts` marker way the setup/hold blocks are.
     `-report_file` writes the per-pin detail to
     :func:`antenna_report_path`, cleared first so a rerun cannot read
-    yesterday's."""
+    yesterday's.
+
+    ``--eco`` (issue #11829) runs it too, ``guarded``: a ``check_antennas``
+    that raises is caught, so it leaves the count unmeasured instead of
+    failing a repair whose artifacts are fine."""
     report = tcl_literal(antenna_report_path(output_dir, hdl_toplevel))
+    check = f"check_antennas -report_file {report}"
+    checked = [check]
+    if guarded:
+        checked = [
+            "if {[catch {",
+            f"  {check}",
+            "} klt_antenna_msg]} {",
+            '  puts "klt: check_antennas failed: $klt_antenna_msg"',
+            "}",
+        ]
     return [
         f"file delete -force {report}",
         f'puts "{_ANTENNA_VIOLATIONS_BEGIN}"',
-        f"check_antennas -report_file {report}",
+        *checked,
         f'puts "{_ANTENNA_VIOLATIONS_END}"',
     ]
 
@@ -145,6 +162,32 @@ def parse_antenna_report(text: str) -> list[dict[str, Any]] | None:
     return entries
 
 
+def _read_entries(
+    path: str, violating_net_count: int | None
+) -> list[dict[str, Any]] | None:
+    """Every entry of the report at ``path``, or ``None`` when the report is
+    unreadable or unparseable, or the nets it names do not number exactly
+    ``violating_net_count`` (an unknown count included)."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            entries = parse_antenna_report(handle.read())
+    except (OSError, UnicodeDecodeError):
+        return None
+    if entries is not None and len({e["net"] for e in entries}) != violating_net_count:
+        return None
+    return entries
+
+
+def violating_nets(
+    output_dir: str, hdl_toplevel: str, violating_net_count: int | None
+) -> list[str] | None:
+    """Every violating net's name, sorted and never capped; ``None`` exactly
+    when :func:`antenna_fields` lists no violations."""
+    path = antenna_report_path(output_dir, hdl_toplevel)
+    entries = _read_entries(path, violating_net_count)
+    return None if entries is None else sorted({e["net"] for e in entries})
+
+
 def antenna_fields(
     output_dir: str, hdl_toplevel: str, violating_net_count: int | None
 ) -> dict[str, Any]:
@@ -157,14 +200,7 @@ def antenna_fields(
     the nets it names do not number exactly that count.
     """
     path = antenna_report_path(output_dir, hdl_toplevel)
-    entries = None
-    try:
-        with open(path, encoding="utf-8") as handle:
-            entries = parse_antenna_report(handle.read())
-    except (OSError, UnicodeDecodeError):
-        pass
-    if entries is not None and len({e["net"] for e in entries}) != violating_net_count:
-        entries = None
+    entries = _read_entries(path, violating_net_count)
     return {
         "antenna_violations": (
             None if entries is None else entries[:ANTENNA_VIOLATION_LIMIT]
@@ -204,6 +240,35 @@ def validate_ratio_margin(value: Any) -> int:
             f"{RATIO_MARGIN_CAP}"
         )
     return value
+
+
+def _antenna_diode_absent(library: dict[str, Any] | None) -> bool:
+    """True when the request states ``library.antenna_diode: null`` (#4274)."""
+    return library is not None and library.get("antenna_diode", ()) is None
+
+
+def _route_diode_cell(cell_library: str, library: dict[str, Any] | None) -> str | None:
+    """The antenna-repair diode master, or ``None`` when the library has none."""
+    if _antenna_diode_absent(library):
+        return None
+    if library is not None and "antenna_diode" in library:
+        return library["antenna_diode"][0]
+
+    return _ANTENNA_DIODE_CELLS[cell_library][0]
+
+
+def _repair_iterations(diode_cell: str | None, requested: int) -> int:
+    """Antenna-repair iterations to emit: 0 when there is no diode to insert."""
+    return 0 if diode_cell is None else requested
+
+
+def final_pass(
+    cell_library: str, library: dict[str, Any] | None, requested: int
+) -> int:
+    """The index of the route stage's last ``detailed_route`` pass: the
+    number of repair reroutes it emits, ``0`` without a diode (issue #11979:
+    what both the script and its checkpoint bookkeeping need)."""
+    return _repair_iterations(_route_diode_cell(cell_library, library), requested)
 
 
 def repair_antennas_call(diode_cell: str, ratio_margin: int) -> str:

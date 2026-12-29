@@ -301,7 +301,7 @@ def test_attach_exit_codes_follow_the_report(
 
 
 def test_attach_honours_the_collect_side_flags(repo, fake, capsys, tmp_path) -> None:
-    """``-o``, ``--markers``, ``--expect-deck-hash``, ``--omit-mismatches``
+    """``-o``, ``--markers``, ``--expect-deck-hash``, both compaction flags
     and ``portable_paths`` apply to an attached report exactly as to a
     blocking run's."""
     deck_hash = _run(capsys, _local(repo))[1]["provenance"]["deck"]["content_hash"]
@@ -311,6 +311,7 @@ def test_attach_honours_the_collect_side_flags(repo, fake, capsys, tmp_path) -> 
         "--backend",
         "batch",
         "--omit-mismatches",
+        "--omit-net-correspondence",
         "--format",
         "json",
     ]
@@ -337,10 +338,51 @@ def test_attach_honours_the_collect_side_flags(repo, fake, capsys, tmp_path) -> 
     assert (blocking_rc, rc) == (0, 0)
     assert _stable(attached) == _stable(blocking)
     assert attached["mismatches_omitted"] is True
+    assert attached["net_correspondence_omitted"] is True
+    assert attached["net_correspondence"] == []
+    assert attached["net_correspondence_count"] == attached["counts"]["nets"]["matched"]
     assert attached["layout"] == {"path": "layout/pads.gds", "scope": "repo"}
     written = json.loads((out / "attached.json").read_text())
     assert written["environment"]["remote"]["job_id"] == payload["job_id"]
     assert (out / "attached.lyrdb").is_file()
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_attach_replays_request_compaction(repo, fake, capsys, omit) -> None:
+    argv = [
+        "lvs",
+        _variant(repo, omit_net_correspondence=omit),
+        "--backend",
+        "batch",
+        "--format",
+        "json",
+    ]
+    rc, payload = _run(capsys, [*argv, "--submit-only"])
+    assert rc == 0
+    assert ("omit_net_correspondence" in fake.runner_requests[-1]) is omit
+
+    rc, report = _run(capsys, [*argv, "--attach", payload["job_id"]])
+    assert rc == 0, report
+    assert report["net_correspondence_omitted"] is omit
+    assert report["net_correspondence_count"] == report["counts"]["nets"]["matched"]
+    assert report["net_correspondence_count"] > 0
+    assert bool(report["net_correspondence"]) is not omit
+
+
+def test_attach_refuses_inconsistent_compacted_report(repo, fake, capsys) -> None:
+    rc, payload = _run(capsys, _submit(repo, "--omit-net-correspondence"))
+    assert rc == 0
+    report = json.loads(fake.outputs["report.json"])
+    report["net_correspondence_count"] = 0
+    fake.outputs["report.json"] = json.dumps(report)
+    out = repo / "lvs-report.json"
+    rc, error = _run(
+        capsys,
+        _attach(repo, payload["job_id"], "--omit-net-correspondence", "-o", str(out)),
+    )
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert not out.exists()
 
 
 def test_attach_refuses_a_wrong_deck_hash_naming_the_job(repo, fake, capsys) -> None:

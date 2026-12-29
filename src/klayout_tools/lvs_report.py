@@ -58,6 +58,7 @@ def assemble_lvs_report(
     *,
     mismatches: Any,
     omit_mismatches: bool = False,
+    omit_net_correspondence: bool = False,
     passive_pairing: dict[str, Any] | None = None,
     status: Any,
     engine: Any,
@@ -114,6 +115,16 @@ def assemble_lvs_report(
     so ``mismatch_count``/``error_count``/``category_counts``/
     ``category_error_counts`` are byte-identical with and without the flag
     -- the compare itself is never skipped, only the per-entry echo.
+
+    ``omit_net_correspondence`` (issue #11147, the ``klt lvs
+    --omit-net-correspondence`` / ``request.omit_net_correspondence``
+    opt-in) is the same compaction for the passing case: ``net_correspondence``
+    is emitted as ``[]`` beside ``net_correspondence_omitted: true`` and
+    ``net_correspondence_count``, the number of rows dropped. Everything
+    read off the list -- the FinFET ``power_connectivity`` derivation below
+    included -- is computed from the full list before the blanking, so
+    ``status``, ``counts`` and ``power_connectivity`` are byte-identical
+    with and without the flag.
     """
     # Deferred: these helpers live in ``lvs`` (which imports this module).
     from . import env_provenance
@@ -473,7 +484,10 @@ def assemble_lvs_report(
         # list, and stays present -- `mismatches` is schema-required); every
         # summary field above was tallied from the full list before this.
         "mismatches": [] if omit_mismatches else mismatches,
-        "net_correspondence": net_correspondence,
+        # Issue #11147: blanked the same way; schema-required, so the key stays.
+        "net_correspondence_omitted": omit_net_correspondence,
+        "net_correspondence_count": len(net_correspondence),
+        "net_correspondence": ([] if omit_net_correspondence else net_correspondence),
         # Issue #10568: `null` (not reported) on the netgen engine.
         "device_correspondence": device_correspondence,
     }

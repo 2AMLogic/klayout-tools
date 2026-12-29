@@ -13,7 +13,9 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
+    sim_batch_launch_receipt,
     sim_batch_launch_record,
+    sim_batch_never_launched,
     sim_batch_observer,
     sim_batch_receipt,
 )
@@ -27,10 +29,9 @@ from .sim_batch_contract import (
     BatchJobInterrupted,
 )
 from .sim_batch_corner_jobs import AttachEvidence
-from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
+from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
-from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from .sim_errors import SimError
 from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
@@ -215,11 +216,15 @@ def _launch_attached_if_unlaunched(
     admit_dispatch: Callable[..., None] | None = None,
     confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
+    launch_receipt: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
-    (issue #9729), or ``(None, None)`` when no launch was needed."""
+    (issue #9729), or ``(None, None)`` when no launch was needed.
+
+    ``launch_receipt`` (issue #11678) is this job's receipt, which a launch that
+    starts it completes in place and writes (``record_launch``)."""
     from .sim_batch import _run_subprocess, launch_single_job
 
     kwargs = dict(launch_kwargs or {})
@@ -249,6 +254,7 @@ def _launch_attached_if_unlaunched(
         notify("launched")  # keep polling the original job; never launch it again
         return None, None
     launched_at = now()
+    sim_batch_launch_receipt.record_launch(record, launch_receipt, observed)
     notify("launched")
     print_diagnostic(
         f"klt sim: batch job {job_id} had been submitted but never "
@@ -291,8 +297,7 @@ def _try_reattach_job(
     except BatchError as exc:
         if isinstance(exc, JobStillAtWork) or exc.code not in (
             BATCH_UNKNOWN_JOB_CODE,
-            BATCH_OUTPUTS_MISSING_CODE,
-            BATCH_REPORT_INVALID_CODE,
+            *UNUSABLE_OUTPUT_CODES,
         ):
             raise
         message = f"cannot re-attach batch job {job_id} ({exc.detail})"
@@ -417,7 +422,7 @@ def _resume_one_job(
             **job_kwargs,
         )
 
-    if sim_batch_launch_record.never_launched(config, resume_job):
+    if sim_batch_never_launched.never_launched(config, resume_job):
         result = sim_batch_launch_record.relaunch(
             os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
             resume_job,

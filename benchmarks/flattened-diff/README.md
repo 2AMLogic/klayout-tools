@@ -44,9 +44,9 @@ Both passes merge and XOR 10,000 boxes.
 
 ## What keeps it
 
-`tests/test_layout_diff_flat_fast_path.py` fails if the per-shape placement
-runs on this fixture at all, and requires the exact placement to take more
-than twice as long as the shipped route -- a ratio, so a slow host still
-passes. The same file checks that the two routes give the same report, and
-that a magnified or finely rotated instance, a path, and bounds that would
-overflow signed 32-bit storage still take the exact route.
+`tests/test_layout_diff_flat_fast_path.py` checks the array in both input
+orders and fails if either file uses per-shape placement. The same file
+checks that the two routes give the same report and that a magnified or finely
+rotated instance, a path, and bounds that would overflow signed 32-bit storage
+still take the exact route. To compare runtimes, use the median timings from
+[`flattened_diff_bench.py`](../../scripts/flattened_diff_bench.py).

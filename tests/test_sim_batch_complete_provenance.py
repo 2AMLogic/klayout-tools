@@ -57,7 +57,8 @@ def test_a_record_reuse_keeps_the_fleet_provenance_and_the_run_history(
 ):
     fleet, path, artifacts, completed = _completed_after_a_resume(tmp_path, monkeypatch)
     remote = completed["environment"]["remote"]
-    assert [entry.get("resumed") for entry in remote["fleet"]] == [True] * 5 + [None]
+    # The lost shard's replacement is a dispatch entry: launched, not re-attached.
+    assert [entry["resumed"] for entry in remote["fleet"]] == [True] * 5 + [False]
     history = _history(artifacts)
     assert history["closed"] is True and history["from_start"] is True
     assert history["observed_rounds"] == 2 and len(history["jobs"]) == 7
@@ -183,7 +184,14 @@ def test_a_record_reuse_is_no_round_and_an_open_history_still_outranks_it(tmp_pa
 
     def begin(directory, record):
         return history.begin(
-            str(tmp_path / directory), "fp", request, 2, True, True, None, record
+            str(tmp_path / directory),
+            "fp",
+            request,
+            2,
+            True,
+            True,
+            None,
+            record,
         )
 
     reused = begin("record", carried)

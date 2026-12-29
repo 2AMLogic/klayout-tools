@@ -53,11 +53,12 @@ from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
+    _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
     _parse_resistance_paths,
 )
-from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request
+from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request, _on_resistance
 from ._parsing import (
     parse_deck_options,
     parse_declared_pins,
@@ -314,21 +315,21 @@ def run(args: argparse.Namespace) -> int:
             # injection time. `None` when the flag was never given,
             # unchanged from every call site that predates it.
             parasitic_variants=args.parasitic_variants,
-            # `--parasitics-top-cell-only` (issue #1704) splits each net's ground
-            # R/C into a top-cell/instance share; `--parasitics-delay` (issue
-            # #9674) adds a report-only Elmore delay. Unset: `False` / `None`.
+            # `--parasitics-top-cell-only` (#1704), `--parasitics-delay` (#9674),
+            # `--parasitics-exclude-mom-cap-metal` (#11794). Unset: `False`/`None`.
             parasitics_top_cell_only=args.parasitics_top_cell_only,
             parasitics_delay=args.parasitics_delay,
+            parasitics_exclude_mom_cap_metal=args.parasitics_exclude_mom_cap_metal,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # The graph's via resistance (#2983), its build caps (#6964), its
-            # declared ports (#10675) and those ports' deck. `None` when not given.
+            # The graph's via resistance (#2983), caps (#6964), ports (#10675).
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
             resistance_graph_caps=parse_resistance_graph_caps(args),
             resistance_ports=args.resistance_ports,
             resistance_subcircuit=args.resistance_subcircuit,
+            on_resistance=_on_resistance(args),
             # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
             # the star/Gamma-shunt R/C model with a distributed ladder for
             # every `--critical-net`-named net. `False` when the flag was
@@ -467,20 +468,6 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
         batch_include=args.batch_include or (),
         batch_exclude=args.batch_exclude or (),
     )
-
-
-def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
-    """The requirement a parasitic-only flag breaks without ``--parasitics``
-    (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
-    ``None``. The runset engine is left to refuse ``--parasitics-file`` by
-    name itself, whichever other flags are given."""
-    if args.parasitics:
-        return None
-    if args.parasitic_variants:
-        return "--parasitic-variant requires --parasitics"
-    if args.parasitics_file and args.engine != RUNSET_ENGINE:
-        return "--parasitics-file requires --parasitics"
-    return None
 
 
 def _refuse_batch_coefficient_file(field: str) -> None:

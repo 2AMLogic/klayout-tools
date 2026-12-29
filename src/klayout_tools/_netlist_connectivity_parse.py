@@ -13,15 +13,31 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
+from ._netlist_connectivity_decl import (
+    _DECLARATION_MODIFIERS,
+    _DECLARATION_SIGN,
+    _TYPE_BOUNDS,
+    _declaration_prefix,
+    _declarator_bounds,
+    _skip_user_type,
+)
 from ._netlist_connectivity_lex import (
+    _BLOCK_CLOSERS,
+    _BLOCK_OPENERS,
     NetRef,
+    _Bounds,
+    _connections,
+    _declared_names,
     _expr_refs,
-    _int_range,
-    _is_attribute,
     _is_name,
-    _skip_attribute,
+    _mark_constants,
+    _skip_label,
     _skip_matched,
+    _skip_statement,
+    _skip_to_keyword,
     _split_top_level,
+    _strip_attributes,
+    _terminal_list,
     _Tok,
     _tokenize,
     _top_level_end,
@@ -29,26 +45,6 @@ from ._netlist_connectivity_lex import (
 
 _DIRECTIONS = frozenset({"input", "output", "inout"})
 _SUPPLY_NETS = frozenset({"supply0", "supply1"})
-#: Keywords that may follow a port direction or introduce a net/variable
-#: declaration and carry no direction of their own (the subset a structural
-#: netlist contains; a type this list lacks is stepped over harmlessly).
-_DECLARATION_MODIFIERS = frozenset(
-    {
-        "wire",
-        "reg",
-        "logic",
-        "var",
-        "bit",
-        "tri",
-        "tri0",
-        "tri1",
-        "wand",
-        "wor",
-        "signed",
-        "unsigned",
-        "integer",
-    }
-)
 _NET_DECLARATIONS = _SUPPLY_NETS | (_DECLARATION_MODIFIERS - {"signed", "unsigned"})
 #: Statement keywords of a structural netlist's scaffolding (``generate``
 #: blocks and their controls) that carry no connection and are stepped over.
@@ -66,11 +62,8 @@ _STRUCTURAL_KEYWORDS = frozenset(
         "default",
     }
 )
-#: The keywords opening and closing a procedural block, each of which may be
-#: followed by ``: label``; the label is a name, never an instance, so it is
-#: stepped over with its block keyword.
-_BLOCK_OPENERS = ("begin", "fork")
-_BLOCK_CLOSERS = ("end", "join", "join_any", "join_none")
+#: Block keywords, each of which may be followed by ``: label``; the label is a
+#: name, never an instance, so it is stepped over with its block keyword.
 _BLOCK_LABEL_KEYWORDS = frozenset(_BLOCK_OPENERS + _BLOCK_CLOSERS)
 _BEHAVIOURAL_KEYWORDS = frozenset(
     {"always", "always_ff", "always_comb", "always_latch"}
@@ -79,13 +72,12 @@ _BEHAVIOURAL_KEYWORDS = frozenset(
 #: each: a module carrying one has drivers this scan cannot see.
 _PROCESS_KEYWORDS = _BEHAVIOURAL_KEYWORDS | {"initial", "final"}
 _PROCESS_BLOCK_END = {"function": "endfunction", "task": "endtask"}
-_SKIPPED_TO_SEMICOLON = frozenset(
-    {"parameter", "localparam", "specparam", "genvar", "defparam", "event", "typedef"}
-)
+_PARAMETERS = frozenset({"parameter", "localparam", "specparam"})
+_SKIPPED_TO_SEMICOLON = _PARAMETERS | {"genvar", "defparam", "event", "typedef"}
 _SKIPPED_BLOCK_END = {"specify": "endspecify", "table": "endtable"}
-#: The Verilog gate primitives: a first positional connection that is the
-#: output and later ones that are inputs (their pin roles are the scan's
-#: gate table).
+#: The Verilog gate and unidirectional switch primitives: a first positional
+#: connection that is the output and later ones that are inputs (their pin
+#: roles are the scan's gate table).
 _GATE_PRIMITIVES = frozenset(
     {
         "and",
@@ -100,10 +92,17 @@ _GATE_PRIMITIVES = frozenset(
         "bufif1",
         "notif0",
         "notif1",
+        "nmos",
+        "pmos",
+        "rnmos",
+        "rpmos",
+        "cmos",
+        "rcmos",
     }
 )
 #: Primitives whose connections are bidirectional or a pull: neither side is
-#: a driver or a load to this scan, so every net they touch is left alone.
+#: a driver or a load to this scan, so every net they touch is left alone. A
+#: ``tranif`` control terminal still loads the assignments that feed it.
 _OPAQUE_PRIMITIVES = frozenset(
     {
         "tran",
@@ -127,12 +126,11 @@ class _Instance:
     cell: str
     name: str
     line: int
-    #: ``{port: nets}`` of each named connection; a constant-only
-    #: connection (``.A(1'b0)``) is an empty list, as distinct from an
-    #: empty one (``.A()``), which :attr:`empty` records by port.
-    named: dict[str, list[NetRef]] = field(default_factory=dict)
-    empty: set[str] = field(default_factory=set)
-    positional: list[list[NetRef]] = field(default_factory=list)
+    #: An instance array spreads a connection's bits over its instances.
+    arrayed: bool = False
+    #: An empty connection has no tokens. Pin directions determine reference roles.
+    named: dict[str, Sequence[_Tok]] = field(default_factory=dict)
+    positional: list[list[_Tok]] = field(default_factory=list)
     wildcard: bool = False
 
 
@@ -141,11 +139,17 @@ class _Module:
     name: str
     line: int
     directions: dict[str, str] = field(default_factory=dict)
-    declared: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    declared: dict[str, _Bounds] = field(default_factory=dict)
+    signed: set[str] = field(default_factory=set)
     port_order: list[str] = field(default_factory=list)
     instances: list[_Instance] = field(default_factory=list)
+    assignments: list[tuple[Sequence[_Tok], Sequence[_Tok]]] = field(
+        default_factory=list
+    )
     driven: set[NetRef] = field(default_factory=set)
     read: dict[NetRef, int] = field(default_factory=dict)
+    #: Nets that may be read by something this scan does not model.
+    observed: set[NetRef] = field(default_factory=set)
     uncertain: set[str] = field(default_factory=set)
     behavioural: bool = False
 
@@ -156,20 +160,37 @@ class _Module:
         for ref in refs:
             self.read.setdefault(ref, line)
 
+    def unmodelled(self, expression: Sequence[_Tok]) -> None:
+        """A connection of unknown direction. Its nets may be driven, so they
+        are never reported undriven, and may be read, so the assignments that
+        feed them stay live. It is not itself a read that can be reported."""
+        self.uncertain.update(base for base, _ in _expr_refs(expression))
+        self.observed.update(_expr_refs(expression, read_selectors=True))
+
+    def assign(self, lhs: Sequence[_Tok], rhs: Sequence[_Tok]) -> None:
+        self.drive(_expr_refs(lhs))
+        self.assignments.append((lhs, rhs))
+
     def declare(
         self,
         keyword: str,
         direction: str | None,
         name: str,
-        rng: tuple[int, int] | None,
+        rng: _Bounds,
+        signed: bool,
     ) -> None:
+        if signed:
+            self.signed.add(name)
         if direction is not None:
             self.directions[name] = direction
             self.declared[name] = rng
             if direction != "output":
                 self.driven.add((name, None))
             return
-        self.declared.setdefault(name, rng)
+        # A non-ANSI output may receive its variable type in a separate
+        # declaration, as in ``output y; integer y;``.
+        if self.declared.get(name) is None:
+            self.declared[name] = rng
         if keyword in _SUPPLY_NETS:
             self.driven.add((name, None))
 
@@ -178,119 +199,56 @@ class _Module:
         ANSI-style list (where a port without its own direction keyword
         inherits the previous one's)."""
         direction: str | None = None
-        rng: tuple[int, int] | None = None
+        rng: _Bounds = None
+        signed = False
         for item in _split_top_level(tokens):
             k = 0
             if item[k].kind == "ident" and item[k].value in _DIRECTIONS:
                 direction = item[k].value
                 rng = None
+                signed = False
                 k += 1
-            while (
-                k < len(item)
-                and item[k].kind == "ident"
-                and item[k].value in _DECLARATION_MODIFIERS
-            ):
-                k += 1
-            if k < len(item) and item[k].value == "[":
-                j = _skip_matched(item, k, "[")
-                rng = _int_range(item[k + 1 : j - 1])
-                k = j
+            k, rng, signed = _declaration_prefix(item, k, rng, signed)
+            k, rng = _skip_user_type(item, k, rng)
             if k >= len(item) or not _is_name(item[k]):
                 continue
             self.port_order.append(item[k].value)
             if direction is not None:
-                self.declare("wire", direction, item[k].value, rng)
+                _, bounds = _declarator_bounds(item, k + 1, rng)
+                self.declare("wire", direction, item[k].value, bounds, signed)
 
 
 def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
-    """One port direction or net declaration statement: ``input a, b;``,
-    ``output reg [3:0] q;``, ``wire [7:0] w = expr;`` (a net initializer is
-    a continuous assignment)."""
+    """Record the nets or ports in a declaration and their initializers."""
     keyword = tokens[i].value
-    i += 1
     direction = keyword if keyword in _DIRECTIONS else None
-    pending: tuple[int, int] | None = None
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok.value == ";":
-            return i + 1
-        if tok.kind == "ident" and tok.value in _DECLARATION_MODIFIERS:
-            i += 1
-        elif tok.value == "(":
-            i = _skip_matched(tokens, i, "(")
-        elif tok.value == "[":
-            j = _skip_matched(tokens, i, "[")
-            pending = _int_range(tokens[i + 1 : j - 1])
-            i = j
-        elif _is_name(tok):
-            name = tok.value
-            i += 1
-            rng = pending
-            if i < len(tokens) and tokens[i].value == "[":
-                j = _skip_matched(tokens, i, "[")
-                rng = _int_range(tokens[i + 1 : j - 1])
-                i = j
-            module.declare(keyword, direction, name, rng)
-            if i < len(tokens) and tokens[i].value == "=":
-                j = _top_level_end(tokens, i + 1, {";", ","})
-                module.load(_expr_refs(tokens[i + 1 : j]), tok.line)
-                module.drive([(name, None)])
-                i = j
-        else:
-            i += 1
-    return i
+    start, bounds, signed = _declaration_prefix(
+        tokens, i + 1, _TYPE_BOUNDS.get(keyword), _DECLARATION_SIGN.get(keyword, False)
+    )
+    start, bounds = _skip_user_type(tokens, start, bounds)
+    end = _top_level_end(tokens, start, {";"})
+    for item in _split_top_level(tokens[start:end]):
+        name = item[0]
+        if not _is_name(name):
+            continue
+        k, shape = _declarator_bounds(item, 1, bounds)
+        module.declare(keyword, direction, name.value, shape, signed)
+        if k < len(item) and item[k].value == "=":
+            module.assign([name], item[k + 1 :])
+    return min(end + 1, len(tokens))
 
 
 def _assign(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     """One ``assign`` statement, each of its comma-separated ``lhs = rhs``
-    items a driver of the ``lhs`` nets and a load of the ``rhs`` nets."""
+    items recorded separately so only a live target loads its sources."""
     i += 1
     end = _top_level_end(tokens, i, {";"})
     for item in _split_top_level(tokens[i:end]):
         for k, tok in enumerate(item):
             if tok.value == "=" and k > 0:
-                module.load(_expr_refs(item[k + 1 :]), item[0].line)
-                module.drive(_expr_refs(item[:k]))
+                module.assign(item[:k], item[k + 1 :])
                 break
     return min(end + 1, len(tokens))
-
-
-def _connections(
-    tokens: Sequence[_Tok],
-) -> tuple[dict[str, list[NetRef]], set[str], list[list[NetRef]], bool]:
-    """An instance's connection list as ``(named, empty, positional,
-    wildcard)``: ``named`` is ``{port: nets}``, ``empty`` the ports written
-    ``.PORT()`` with nothing between the parentheses, and the SystemVerilog
-    shorthand ``.port`` connects the same-named net."""
-    named: dict[str, list[NetRef]] = {}
-    empty: set[str] = set()
-    positional: list[list[NetRef]] = []
-    wildcard = False
-    for item in _split_top_level(tokens, keep_empty=True):
-        if not item:
-            positional.append([])
-            continue
-        if item[0].value != ".":
-            positional.append(_expr_refs(item))
-            continue
-        if len(item) == 2 and item[1].value == "*":
-            wildcard = True
-            continue
-        if len(item) < 2 or not _is_name(item[1]):
-            continue
-        port = item[1].value
-        k = 2
-        if k < len(item) and item[k].value == "[":
-            k = _skip_matched(item, k, "[")
-            port += "".join(tok.value for tok in item[2:k])
-        if k < len(item) and item[k].value == "(":
-            refs = _expr_refs(item[k + 1 : -1])
-            if not refs and k + 1 == len(item) - 1:
-                empty.add(port)
-        else:
-            refs = [(port, None)]
-        named[port] = refs
-    return named, empty, positional, wildcard
 
 
 def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
@@ -303,17 +261,22 @@ def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     n = len(tokens)
     if i + 1 < n and tokens[i].value == "#" and tokens[i + 1].value == "(":
         i = _skip_matched(tokens, i + 1, "(")
+    if i < n and tokens[i].value in {"(", "#"}:
+        # A user-defined primitive instance may omit its name, ``udp (y, a);``.
+        end = _top_level_end(tokens, i, {";"})
+        module.observed.update(_expr_refs(tokens[i:end], read_selectors=True))
     while i < n and _is_name(tokens[i]):
         line, name = tokens[i].line, tokens[i].value
         i += 1
-        if i < n and tokens[i].value == "[":
+        arrayed = i < n and tokens[i].value == "["
+        if arrayed:
             i = _skip_matched(tokens, i, "[")
         if i >= n or tokens[i].value != "(":
             return i
         j = _skip_matched(tokens, i, "(")
-        named, empty, positional, wildcard = _connections(tokens[i + 1 : j - 1])
+        named, positional, wildcard = _connections(tokens[i + 1 : j - 1])
         module.instances.append(
-            _Instance(cell, name, line, named, empty, positional, wildcard)
+            _Instance(cell, name, line, arrayed, named, positional, wildcard)
         )
         i = j
         if i < n and tokens[i].value == ",":
@@ -326,62 +289,30 @@ def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
 
 
 def _primitive(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
-    """One gate primitive, ``and (y, a, b);`` -- an instance with positional
-    connections only -- or an opaque one, whose nets are left alone."""
+    """One gate or switch primitive statement, such as
+    ``and #1 g1 (y, a, b), (z, c, d);``. Each instance ends in its terminal
+    list; the drive strength, delay, name and range before it are optional. A
+    gate is recorded as an instance with positional connections; an opaque
+    primitive's nets are left alone."""
     keyword = tokens[i].value
-    i += 1
-    if i < len(tokens) and tokens[i].value == "#":
-        i += 1
-    if i >= len(tokens) or tokens[i].value != "(":
-        return i
-    j = _skip_matched(tokens, i, "(")
-    connections = [_expr_refs(item) for item in _split_top_level(tokens[i + 1 : j - 1])]
-    if keyword in _GATE_PRIMITIVES:
-        module.instances.append(
-            _Instance(keyword, "", tokens[i].line, positional=connections)
-        )
-    else:
-        for refs in connections:
-            module.uncertain.update(base for base, _ in refs)
-    return j
-
-
-def _skip_statement(tokens: Sequence[_Tok], i: int, *, blocks: bool = False) -> int:
-    """Step over the statement at ``tokens[i]``: past the next ``;`` at depth
-    zero, or -- with ``blocks`` -- over a ``begin``/``fork`` body up to its
-    matching ``end``/``join``, which is left in place for the caller (its
-    ``: label``, if any, is the caller's to step over)."""
-    depth = 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok.kind == "ident" and tok.value in _BLOCK_OPENERS:
-            depth += 1
-        elif tok.kind == "ident" and tok.value in _BLOCK_CLOSERS:
-            depth -= 1
-            if depth <= 0:
-                return i
-        elif tok.value == ";" and depth == 0:
-            return i + 1
-        i += 1
-    return i
-
-
-def _skip_to_keyword(tokens: Sequence[_Tok], i: int, keyword: str) -> int:
-    """Step over a block closed by ``keyword``, past that keyword and its
-    optional ``: label``."""
-    while i < len(tokens) and not (
-        tokens[i].kind == "ident" and tokens[i].value == keyword
-    ):
-        i += 1
-    i = min(i + 1, len(tokens))
-    return _skip_label(tokens, i)
-
-
-def _skip_label(tokens: Sequence[_Tok], i: int) -> int:
-    """Step over a ``: label`` at ``tokens[i]``, if that is what is there."""
-    if i + 1 < len(tokens) and tokens[i].value == ":" and _is_name(tokens[i + 1]):
-        return i + 2
-    return i
+    end = _top_level_end(tokens, i + 1, {";"})
+    for item in _split_top_level(tokens[i + 1 : end]):
+        start = _terminal_list(item)
+        if start is None:
+            continue
+        line = item[start].line
+        connections = _split_top_level(item[start + 1 : -1])
+        if keyword in _GATE_PRIMITIVES:
+            module.instances.append(
+                _Instance(keyword, "", line, positional=connections)
+            )
+            continue
+        for k, connection in enumerate(connections):
+            if k == 2 and keyword.endswith(("if0", "if1")):  # control: a load
+                module.load(_expr_refs(connection, read_selectors=True), line)
+            else:
+                module.unmodelled(connection)
+    return min(end + 1, len(tokens))
 
 
 def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int | None:
@@ -402,6 +333,10 @@ def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int
         return _skip_to_keyword(tokens, i, _SKIPPED_BLOCK_END[value])
     if value in _PRIMITIVES:
         return _primitive(module, tokens, i)
+    if value == "alias":  # ``alias a = b;`` joins nets in both directions
+        end = _top_level_end(tokens, i + 1, {";"})
+        module.observed.update(_expr_refs(tokens[i + 1 : end], read_selectors=True))
+        return min(end + 1, len(tokens))
     if value in _STEPPED_OVER:
         return i + 1
     return None
@@ -413,9 +348,7 @@ def _scan_body(module: _Module, tokens: Sequence[_Tok]) -> None:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok.value == "(" and _is_attribute(tokens, i):
-            i = _skip_attribute(tokens, i)
-        elif tok.kind == "escaped":
+        if tok.kind == "escaped":
             i = _instance(module, tokens, i)
         elif tok.kind != "ident":
             i += 1
@@ -428,9 +361,11 @@ def _scan_body(module: _Module, tokens: Sequence[_Tok]) -> None:
             i = skipped if skipped is not None else _instance(module, tokens, i)
 
 
-def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_Tok]]]:
-    """``(module, body tokens)`` per ``module`` ... ``endmodule`` block, the
-    header (parameter block and port list) consumed into the module."""
+def _split_modules(
+    tokens: Sequence[_Tok],
+) -> Iterator[tuple[_Module, list[str], Sequence[_Tok]]]:
+    """``(module, header parameters, body tokens)`` per ``module`` ...
+    ``endmodule`` block, the port list consumed into the module."""
     i = 0
     n = len(tokens)
     while i < n:
@@ -443,8 +378,12 @@ def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_
         if j < n and _is_name(tokens[j]):
             name, line = tokens[j].value, tokens[j].line
             j += 1
+        module = _Module(name, line)
+        constants: list[str] = []
         if j + 1 < n and tokens[j].value == "#" and tokens[j + 1].value == "(":
-            j = _skip_matched(tokens, j + 1, "(")
+            k = _skip_matched(tokens, j + 1, "(")
+            constants = list(_declared_names(tokens[j + 2 : k - 1]))
+            j = k
         header: Sequence[_Tok] = ()
         if j < n and tokens[j].value == "(":
             k = _skip_matched(tokens, j, "(")
@@ -458,9 +397,8 @@ def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_
             tokens[end].kind == "ident" and tokens[end].value == "endmodule"
         ):
             end += 1
-        module = _Module(name, line)
         module.header_ports(header)
-        yield module, tokens[j:end]
+        yield module, constants, tokens[j:end]
         i = end + 1
 
 
@@ -469,10 +407,10 @@ def parse_modules(netlist_text: str) -> dict[str, _Module]:
     definition wins a duplicate name. Text with no ``module`` keyword
     yields nothing."""
     modules: dict[str, _Module] = {}
-    tokens = _tokenize(netlist_text)
-    for module, body in _split_modules(tokens):
+    tokens = _strip_attributes(_tokenize(netlist_text))
+    for module, constants, body in _split_modules(tokens):
         if module.name not in modules:
-            _scan_body(module, body)
+            _scan_body(module, _mark_constants(body, constants, _NET_DECLARATIONS))
             modules[module.name] = module
     return modules
 

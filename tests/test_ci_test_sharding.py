@@ -21,7 +21,7 @@ import _sharding
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 FILES = sorted(p.relative_to(TESTS).as_posix() for p in TESTS.rglob("test_*.py"))
-VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
 
 
 # --------------------------------------------------------------------------
@@ -187,7 +187,7 @@ def _legs():
 @pytest.mark.parametrize(
     ("event", "shards"),
     [
-        ("pull_request", {"3.10": 2, "3.12": 2}),
+        ("pull_request", {"3.11": 2, "3.12": 2}),
         ("merge_group", {**dict.fromkeys(VERSIONS, 2), "3.12": 4}),
         ("", dict.fromkeys(VERSIONS, 1)),
     ],

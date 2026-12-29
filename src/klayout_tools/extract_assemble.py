@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance, env_provenance_repo
+from . import env_provenance, env_provenance_repo, extract_unread_labels
 from ._digest import content_hash
 from ._provenance import build_provenance, sha256_file
 from .decks import FinFETExtractionDeck
@@ -144,7 +144,7 @@ def assemble_extract_report(
         "device_classes": bound_device_classes(deck),
         "devices": devices,
         "nets": nets,
-        "warnings": warnings,
+        "warnings": extract_unread_labels.reconcile_zero_label_warnings(warnings, nets),
         # Additive field (issue #293): always a list, empty when the layout
         # draws no reserved-annotation-layer geometry -- see run_extract's
         # docstring for the field's full meaning.
@@ -333,22 +333,21 @@ def assemble_extract_report(
     result["provenance"] = deck_provenance_fixup(provenance, deck_name)
     result.update(_user_deck_fields(registered_deck(deck_name), repo_root))
 
-    # Issue #11236: a `--parasitics-file` run identifies its coefficients.
-    # Without `--deck` the file *is* the deck, so `provenance.deck` pins it
-    # (the runset engine's shape for its own runset) in place of the `null`
-    # `build_provenance` gives an unnamed deck; the additive
-    # `parasitics.coefficient_file` names the file either way.
+    # Without --deck the file itself supplies the deck provenance (#11236).
+    # With --deck, sub_metals affects even device-only connectivity (#11529).
     if coefficient_file is not None:
+        target = parasitics_report
         if deck_name is None:
             result["provenance"]["deck"] = coefficient_file.provenance_deck_block(
                 deck_options
             )
         else:
             record_file_corner(result["provenance"]["deck"], deck_name, deck_options)
-        if parasitics_report is not None:
-            parasitics_report["coefficient_file"] = coefficient_file.report_block(
-                repo_root=repo_root
-            )
+            if target is None:
+                target = result["provenance"]["deck"]
+        if target is not None:
+            record = coefficient_file.report_block(repo_root=repo_root)
+            target["coefficient_file"] = record
 
     # Additive, independently-optional field (issue #216 addendum): `null`
     # unless `--parasitics` was given, a `parasitics` summary block otherwise.

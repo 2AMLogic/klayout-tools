@@ -23,6 +23,7 @@ from ._provenance import content_hash
 from ._verilog_params import uses_systemverilog
 from .equiv_coverage import source_hashes_by_side
 from .equiv_errors import EquivError
+from .equiv_opaque_parameters import TWO_STATE_ECHO, TWO_STATE_FIELD
 from .equiv_resume_inputs import stage_resume_refusal
 from .equiv_seq_trace import _parse_module_ports
 
@@ -172,14 +173,19 @@ def _side_fingerprint(
             files = side[key] if isinstance(side[key], list) else [side[key]]
             fields[f"{key}_sha256"] = [content_hash(path) for path in files]
     # Issue #10869: the cut changes what every stage computes, so a record
-    # made without (or with another) selection must not resume.
+    # made without (or with another) selection must not resume. The key is
+    # the instance name, or every name of a list selection (#11639).
     if side.get("opaque_cut"):
         # The design the proof consumes, so that anything it was read from
         # (a header as much as a source) invalidates the record. The cut
         # evidence is versioned so records from builds that could mix
         # artifacts from overlapping runs are discarded.
-        fields["opaque_cut_v2"] = side["opaque_cut"]["instance"]
+        fields["opaque_cut_v2"] = side["opaque_cut"].selection
         fields["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
+        # Issue #12039: the same design is prepared with and without the
+        # assumption, so it needs its own key.
+        if side["opaque_cut"].get(TWO_STATE_ECHO):
+            fields[TWO_STATE_FIELD] = True
     return fields
 
 

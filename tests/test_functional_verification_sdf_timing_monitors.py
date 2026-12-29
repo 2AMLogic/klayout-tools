@@ -290,7 +290,7 @@ def test_unevaluated_kinds_are_reported_not_monitored(tmp_path: Path, entry) -> 
     [
         "(SETUP (COND D==1'b1) (posedge D) (posedge CLK) (1))",  # a condition
         "(HOLD (edge [01 0x] D) (posedge CLK) (1))",  # an edge list
-        "(SETUP D (posedge CLK) (0.1:-0.2:0.3))",  # a negative limit at typ
+        "(WIDTH (posedge CLK) (0.1:-0.2:0.3))",  # a negative width at typ
         "(WIDTH (posedge CLK) (1) (2))",  # min/max width
         "(SETUP D (posedge CLK) (1::3))",  # no typ member
         "(SETUP D (posedge CLK) ()",  # unbalanced: one port only
@@ -377,22 +377,32 @@ def test_unresolvable_instance_or_pin_gets_no_monitor(tmp_path: Path) -> None:
     assert _monitor_text([first, second], "/log").count("always") == 0
 
 
+@pytest.mark.parametrize(
+    ("declared_name", "sdf_name", "spelling"),
+    [
+        (r"\_647_", r"\_647_", r"\_647_ "),
+        # Brackets inside an escaped identifier are part of its name (#11880).
+        (r"\ff[0]", r"ff\[0\]", r"\ff[0] "),
+    ],
+)
 def test_escaped_instance_names_resolve_to_their_verilog_spelling(
-    tmp_path: Path,
+    tmp_path: Path, declared_name: str, sdf_name: str, spelling: str
 ) -> None:
-    escaped_top = _write(tmp_path / "escaped_top.v", _TOP.replace("u1(", "\\_647_ ("))
+    escaped_top = _write(
+        tmp_path / "escaped_top.v", _TOP.replace("u1(", f"{declared_name} (")
+    )
     _stage(tmp_path)
     (resolved,) = _resolve(
         tmp_path,
         _SDF
         % (
             "1ns",
-            '(CELL (CELLTYPE "dfxr") (INSTANCE \\_647_ )\n'
+            f'(CELL (CELLTYPE "dfxr") (INSTANCE {sdf_name} )\n'
             "    (TIMINGCHECK (HOLD (posedge D) (posedge CLK) (0.5))))\n",
         ),
         [str(tmp_path / "dfxr.v"), escaped_top],
     )
-    assert resolved.refs == ("\\_647_ .D", "\\_647_ .CLK")
+    assert resolved.refs == (f"{spelling}.D", f"{spelling}.CLK")
 
 
 @pytest.mark.parametrize(

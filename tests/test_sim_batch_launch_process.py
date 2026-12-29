@@ -10,18 +10,21 @@ means neither is still running.
 from __future__ import annotations
 
 import errno
+import inspect
 import json
 import os
 import signal
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from helpers import batch_launch_harness as harness
 from helpers.batch_launch_harness import (
     GRACE_S,
+    WAIT_S,
     _assert_launchers_end,
     _assert_no_later_launch,
     _Client,
@@ -204,6 +207,52 @@ def test_an_unreadable_client_stream_leaves_the_timeout_as_it_was(fleet):
     _assert_launchers_end(fleet)
 
 
+_NO_PID = 999_999_999  # above any pid_max, so it names no process
+
+
+def _stalled_report(fleet, monkeypatch, readings: list[str]) -> str:
+    """The report on a stalled client with one recorded launcher pid, which
+    reads ``readings`` in turn and ``gone`` from then on."""
+    script, real = iter(readings), harness._proc_state
+    monkeypatch.setattr(
+        harness,
+        "_proc_state",
+        lambda pid: next(script, "gone") if pid == _NO_PID else real(pid),
+    )
+    (fleet.root / "pids.job-1").write_text(str(_NO_PID))
+    client = _Client.__new__(_Client)  # a stand-in: no ``klt sim`` behind it
+    client.fleet = fleet
+    client.stdout = client.stderr = fleet.root / "client.out"
+    client.stdout.touch()
+    client.process = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.0)
+    return str(caught.value)
+
+
+# Wherever among the readings the launcher's exit lands, it is waited for,
+# though the client's own wait was zero, and never listed as left over.
+@pytest.mark.parametrize("alive_readings", range(1, 7))
+def test_an_exiting_launcher_is_waited_for_not_listed_as_left(
+    fleet, monkeypatch, alive_readings
+):
+    readings = ["running (R)"] * alive_readings
+    report = _stalled_report(fleet, monkeypatch, readings)
+
+    assert report.endswith(
+        "client reaped with code -9;\nevery recorded launcher is gone"
+    )
+
+
+def test_a_launcher_outlasting_the_wait_is_named_with_its_state(fleet, monkeypatch):
+    monkeypatch.setattr(harness, "WAIT_S", 0.0)
+    # One reading at the deadline and one after SIGKILL: a second one there to
+    # describe the pid would answer ``gone``.
+    report = _stalled_report(fleet, monkeypatch, ["running (D)"] * 2)
+
+    assert report.endswith(f"client reaped with code -9;\npid {_NO_PID} running (D)")
+
+
 def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
     live = subprocess.Popen(["sleep", "300"])
     dead = subprocess.Popen(["true"])
@@ -220,6 +269,77 @@ def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
     assert fleet.progress() == [
         "launcher state unavailable: invalid literal for int() with base 10: 'half'"
     ]
+
+
+# The launcher was not read as gone, and has exited by the time it is killed.
+def test_fleet_teardown_kills_past_a_pid_gone_at_the_kill(tmp_path, monkeypatch):
+    teardown = inspect.unwrap(harness.fleet)(tmp_path)
+    fake = next(teardown)
+    sleeper = subprocess.Popen(["sleep", "300"])
+    (fake.root / "pids.job-1").write_text(f"{_NO_PID} {sleeper.pid}")
+    monkeypatch.setattr(harness, "_proc_state", lambda pid: "unknown")
+    try:
+        assert next(teardown, None) is None
+        assert sleeper.wait(timeout=WAIT_S) == -signal.SIGKILL
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def test_fleet_teardown_lets_a_permission_error_through(tmp_path, monkeypatch):
+    def refuse(pid, signum):
+        raise PermissionError(errno.EPERM, "not ours")
+
+    teardown = inspect.unwrap(harness.fleet)(tmp_path)
+    (next(teardown).root / "pids.job-1").write_text(str(_NO_PID))
+    monkeypatch.setattr(harness, "os", SimpleNamespace(kill=refuse))
+    with pytest.raises(PermissionError):
+        next(teardown)
+
+
+def _stub_probes(monkeypatch, signal_0: list, stat) -> None:
+    """Make signal 0 raise ``signal_0`` in turn (``None``: it answers) and the
+    ``/proc`` read return ``stat``, or raise it."""
+    answers = iter(signal_0)
+
+    def kill(pid, signum):
+        error = next(answers)
+        if error is not None:
+            raise error
+
+    def read_text():
+        if isinstance(stat, str):
+            return stat
+        raise stat
+
+    monkeypatch.setattr(harness, "os", SimpleNamespace(kill=kill))
+    monkeypatch.setattr(
+        harness, "Path", lambda path: SimpleNamespace(read_text=read_text)
+    )
+
+
+# ``/proc/<pid>/stat`` fails with ENOENT once reaped, ESRCH if opened just before.
+@pytest.mark.parametrize("read_error", [FileNotFoundError, ProcessLookupError])
+@pytest.mark.parametrize(
+    "second_answer, state",
+    [(ProcessLookupError, "gone"), (None, "unknown"), (PermissionError, "unknown")],
+)
+def test_a_failed_stat_read_asks_the_process_again(
+    monkeypatch, read_error, second_answer, state
+):
+    _stub_probes(monkeypatch, [None, second_answer], read_error)
+
+    assert _proc_state(_NO_PID) == state
+
+
+@pytest.mark.parametrize(
+    "kernel_state, state",
+    [("X", "gone"), ("Z", "zombie"), ("S", "running (S)")],
+)
+def test_proc_state_reads_the_kernel_state(monkeypatch, kernel_state, state):
+    _stub_probes(monkeypatch, [None], f"1 (a) b) {kernel_state} 0")
+
+    assert _proc_state(_NO_PID) == state
 
 
 @pytest.mark.parametrize(

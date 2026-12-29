@@ -17,7 +17,11 @@ from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_request import _resolve_lef
 from .synthesize_abc_stages import SynthesizeError
-from .synthesize_preplacement_verify import session_files, verify_repair
+from .synthesize_preplacement_verify import (
+    prepare_repair_input,
+    session_files,
+    verify_repair,
+)
 
 
 def validate_request(request: dict[str, Any], request_path: str) -> None:
@@ -58,6 +62,20 @@ def repair_lefs(
         raise SynthesizeError(str(exc)) from exc
 
 
+# Resolve the name as printed first. In a flat generate-block instance name,
+# OpenSTA sometimes needs the literal brackets escaped for lookup.
+_FIND_PIN = r"""
+proc preplacement_find_pin {name} {
+    set pin [sta::find_pin $name]
+    set cut [string last / $name]
+    if {$pin eq "NULL" && $cut > 0} {
+        set instance [string map {[ \\[ ] \\]} [string range $name 0 $cut-1]]
+        set pin [sta::find_pin $instance[string range $name $cut end]]
+    }
+    return $pin
+}
+"""
+
 # OpenSTA reports both drivers and loads. Resolve exact pin names (including
 # flattened instance paths and bus indices), then deduplicate by net. A top
 # port's internal net is attached to its term, not to the external pin.
@@ -69,7 +87,7 @@ while {[gets $checks row] >= 0} {
     if {![regexp {^\s*(\S.*?)\s+\S+\s+\S+\s+\S+\s+\(VIOLATED\)\s*$} $row -> name]} {
         error "cannot read electrical violation: $row"
     }
-    set pin [sta::find_pin $name]
+    set pin [preplacement_find_pin $name]
     if {$pin eq "NULL"} { error "cannot resolve violating pin: $name" }
     if {[$pin is_top_level_port]} {
         set net [[$pin term] net]
@@ -109,6 +127,7 @@ def _session(
         *(f"read_lef {tcl_literal(path)}" for path in lefs),
         f"read_verilog {tcl_literal(str(netlist))}",
         f"link_design {tcl_literal(top)}",
+        _FIND_PIN,
     ]
     for clock in clocks:
         lines.extend(
@@ -189,7 +208,8 @@ def repair_fields(
 ) -> dict[str, Any]:
     """Repair violating nets and publish the repaired netlist when needed.
 
-    ``dont_use`` is the request's resolved ``cell_exclusions.effective`` list.
+    ``dont_use`` is the run's ``-dont_use`` list: ``cell_exclusions.effective``
+    as it stood before the netlist check of issue #11930.
     The resizer picks its own buffers and drivers, so it must not choose a cell
     the request excludes from mapping. The argument is required so a caller
     cannot forget it.
@@ -216,7 +236,8 @@ def repair_fields(
         clocks=clocks,
         repo_root=repo_root,
     )
-    first = run_session("repair", mapped, repair_commands=commands)
+    repair_input = prepare_repair_input(mapped, hdl_toplevel)
+    first = run_session("repair", repair_input, repair_commands=commands)
     stage: dict[str, Any] = {
         "status": "skipped",
         "repaired_netlist_path": None,
@@ -237,6 +258,7 @@ def repair_fields(
             run_session=run_session,
             repair_commands=partial(_repair_commands, config, dont_use),
             original=mapped,
+            repair_input=repair_input,
             candidate=candidate,
             violators=session_files(mapped.parent, "repair")[1],
             libraries=libraries,
@@ -250,7 +272,7 @@ def repair_fields(
             stage["disclosure"] += (
                 " Equivalence was NOT proven: the export rests on the "
                 "connectivity and scope checks, which compare it with "
-                "OpenROAD's own flat export of the mapped netlist."
+                "the mapped netlist's pins and ports before OpenROAD repair."
             )
         try:
             candidate.replace(repaired)

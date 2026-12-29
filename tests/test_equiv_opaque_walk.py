@@ -8,6 +8,7 @@ regressions are in ``tests/test_equiv_opaque_instances.py``.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -73,7 +74,7 @@ def test_walk_skips_only_one_instance_even_if_an_escaped_name_matches():
         mac=_BLACKBOX_MODULE,
     )
 
-    assert _opaque_instance(design, "t", "sub.u") == ("sub.u", "mac")
+    assert _opaque_instance(design, "t", frozenset({"sub.u"})) == ("sub.u", "mac")
 
 
 def test_walk_keeps_a_literal_module_name_that_mentions_paramod():
@@ -107,7 +108,7 @@ def test_walk_visits_every_prefix_of_the_selected_path():
         mac=_BLACKBOX_MODULE,
     )
 
-    assert _opaque_instance(design, "t", "a.b.c") == ("a.b.b.c", "mac")
+    assert _opaque_instance(design, "t", frozenset({"a.b.c"})) == ("a.b.b.c", "mac")
 
 
 @pytest.mark.parametrize(
@@ -364,8 +365,10 @@ def test_check_needs_two_reads_that_agree(tmp_path, second_times_out):
 
 
 def test_check_retries_a_directory_only_change(tmp_path):
-    """An unrelated sibling can change a directory's identity evidence."""
-    source = tmp_path / "input.v"
+    """A directory moved away and back leaves the files alone: read again."""
+    directory = tmp_path / "rtl"
+    directory.mkdir()
+    source = directory / "input.v"
     source.write_text("module t; endmodule")
     runs = []
 
@@ -378,7 +381,8 @@ def test_check_retries_a_directory_only_change(tmp_path):
             )
             (tmp_path / f"equiv_opaque_{label}.il").write_text("rtlil")
         if len(runs) == 2:
-            (tmp_path / "unrelated").touch()
+            time.sleep(0.02)  # past one tick of a coarse file system clock
+            directory.rename(tmp_path / "parked").rename(directory)
         return _YosysRunResult(False, 0, "", "", 0.1)
 
     side = _declared("t", str(source))

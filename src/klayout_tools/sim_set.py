@@ -39,8 +39,10 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
+from . import _warn
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
+from .sim_batch_errored_retry import refuse_set_member
 from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_set_dry_run import dry_run_report
@@ -124,6 +126,7 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
 
 
 @owns_run
+@_warn.record()
 def _run_one(
     index: int,
     path: str,
@@ -265,6 +268,7 @@ def _preflight_set(
     attaches: list[dict[str, Any]],
     *,
     dry_run: bool,
+    dirs: list[str],
 ) -> dict[int, dict[str, Any]]:
     """Collect built-in dry-run plans in order and report all preflight failures."""
     plans: dict[int, dict[str, Any]] = {}
@@ -279,6 +283,7 @@ def _preflight_set(
                 options["plan_out"] = plans[i]
         try:
             preflight(path, **options)
+            refuse_set_member(path, {**attach, **run_kwargs}, dirs[i])
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
@@ -311,14 +316,14 @@ def _execute_members(
     unfinished member into a ``set_interrupted`` entry instead of exiting
     silently.
 
-    Issue #5849: the replacement is admitted only while no abandoned member
-    still holds a ``pending`` job -- the set then holds no more fleet capacity
-    than it has member threads. A job that never launches cannot starve the
-    set: past one more ``launch_budget`` the unstarted members become
-    ``not_launched`` entries instead of being submitted -- but, once no live
-    member remains to run them (#6278); while another member is still running,
-    its worker keeps draining the unstarted members at the reduced
-    concurrency.
+    Issue #5849: a vacated slot is re-filled only once its abandoned member
+    holds no ``pending`` job, slot by slot (#11334) -- the set then holds no
+    more fleet capacity than it has member threads. A job that never launches
+    cannot starve the set: past one more ``launch_budget`` the unstarted
+    members become ``not_launched`` entries instead of being submitted -- but,
+    once no live member remains to run them (#6278); while another member is
+    still running, its worker keeps draining the unstarted members at the
+    reduced concurrency.
 
     Issue #9993: with ``capacity_retries`` a stalled member whose worker can
     still re-submit it is held live instead of being abandoned, until
@@ -411,7 +416,7 @@ def run_sim_set(
     plans = {}
     if preflight is not None:
         plans = _preflight_set(
-            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run
+            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run, dirs=dirs
         )
 
     if dry_run:

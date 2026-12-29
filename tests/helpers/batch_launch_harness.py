@@ -29,6 +29,8 @@ WAIT_S = 30.0
 GRACE_S = 2.0
 #: Characters at the end of each captured client stream a stall report shows.
 _TAIL_CHARS = 2000
+#: The :func:`_proc_state` readings of a process that has exited.
+_ENDED = ("gone", "zombie")
 
 _LAUNCHER = """#!/usr/bin/env bash
 if [ "$1" = status ]; then cat "$FAKE_DIR/inventory.json"; exit; fi
@@ -161,8 +163,7 @@ def fleet(tmp_path):
     recorded, _ = fake.recorded()
     for pids in recorded.values():  # a failed test must not leak sleepers
         for pid in pids:
-            if not _is_gone(pid):
-                os.kill(pid, signal.SIGKILL)
+            _sigkill(pid)
 
 
 @pytest.fixture
@@ -193,20 +194,30 @@ def _proc_state(pid: int) -> str:
     """``gone``, ``zombie``, ``running (<kernel state>)`` or ``unknown``."""
     try:
         os.kill(pid, 0)
+        try:  # a zombie still answers signal 0, but is not running
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            # Reaped since the probe, or /proc unreadable: asking again tells.
+            os.kill(pid, 0)
+            return "unknown"
     except ProcessLookupError:
         return "gone"
     except OSError:
         return "unknown"
-    try:  # a zombie still answers signal 0, but is not running
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return "unknown"
     state = stat.rsplit(")", 1)[1].split()[0]
+    if state == "X":  # dead: reaped, on its way out of the process table
+        return "gone"
     return "zombie" if state == "Z" else f"running ({state})"
 
 
 def _is_gone(pid: int) -> bool:
-    return _proc_state(pid) in ("gone", "zombie")
+    return _proc_state(pid) in _ENDED
+
+
+def _sigkill(pid: int) -> None:
+    """SIGKILL ``pid``, which may exit at any moment before the signal."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
 
 
 def _assert_launchers_end(fleet: _Fleet) -> None:
@@ -268,7 +279,7 @@ class _Client:
             at_deadline = None
             with contextlib.suppress(OSError):
                 at_deadline = self._at_deadline()
-            left = self._force_exit(timeout_s)
+            left = self._force_exit()
             if at_deadline is None:
                 raise
             raise _ClientStalled(exc, f"{at_deadline}\n{left}") from exc
@@ -290,20 +301,28 @@ class _Client:
             ]
         )
 
-    def _force_exit(self, timeout_s: float) -> str:
+    def _force_exit(self) -> str:
         """SIGKILL the client's group and reap it, then every recorded
-        launcher; what is left once that is done."""
+        launcher; what is left once that is done. The launchers get ``WAIT_S``
+        to exit, however short the wait for the client was."""
         _kill_group(self.process)
         code = self.process.wait()
         recorded, _ = self.fleet.recorded()
         pids = [pid for group in recorded.values() for pid in group]
         for pid in pids:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
-        deadline = time.monotonic() + timeout_s
-        while any(not _is_gone(pid) for pid in pids) and time.monotonic() < deadline:
+            _sigkill(pid)
+        deadline = time.monotonic() + WAIT_S
+        while True:
+            # One reading per pid both filters and describes it: a launcher
+            # can exit between two.
+            left = [
+                f"pid {pid} {state}"
+                for pid in pids
+                if (state := _proc_state(pid)) not in _ENDED
+            ]
+            if not left or time.monotonic() >= deadline:
+                break
             time.sleep(0.05)
-        left = [f"pid {pid} {_proc_state(pid)}" for pid in pids if not _is_gone(pid)]
         return "\n".join(
             [
                 f"after SIGKILL: client reaped with code {code};",

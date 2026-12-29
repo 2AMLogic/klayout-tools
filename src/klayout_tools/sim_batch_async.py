@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_submit_record
@@ -48,10 +48,9 @@ from .sim_batch import (
     resolve_batch_config,
     submit_job,
 )
-from .sim_batch import (
-    refuse_hosts_over_units as refuse_hosts_over_units,
-)
+from .sim_batch import refuse_hosts_over_units as refuse_hosts_over_units
 from .sim_batch_capacity_watch import launch_single_job
+from .sim_batch_job_identity import status_fields
 from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
@@ -69,11 +68,11 @@ from .sim_batch_submit_plan import (
     open_submit_manifest,
     receipt_unit_starts,
     recorded_submit_shards,
-    staged_job,
     submit_batch_shards,
 )
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
+from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
 from .sim_staging import StagedNetlist
@@ -291,7 +290,7 @@ def _submit_sharded(
         "bucket": config.bucket,
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": manifest._location.get("request_sha256")
         or corner_request_sha256(request),
         "unit_count": job_ceiling["unit_count"],
@@ -326,7 +325,6 @@ def launch_prepared_job(
     record = sim_batch_submit_record.write_submit_record(
         artifacts_dir, config, job_id, digest, submit_token
     )
-    stored = sim_batch_submit_record.token_upload_args(submit_token)
     launch = dict(launch_extra or {})
     recorded = None
     if artifacts_dir is not None:
@@ -344,7 +342,8 @@ def launch_prepared_job(
             job_id,
             spec,
             runner=runner,
-            job_json_args=stored,
+            unit_count=unit_count,
+            submit_token=submit_token,
             **(submit_extra or {}),
         )
         if recorded is None:
@@ -353,7 +352,7 @@ def launch_prepared_job(
             recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if recorded is not None:
         recorded.launched()  # never raises: the job is paid for, its id returned
     sim_batch_submit_record.drop_submit_record(record, job_id)
@@ -428,7 +427,8 @@ def read_job_status(
     STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
     job's own submitted timeout when that is longer (one bounded, best-effort
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
-    A job staged with a ``--submit-token`` carries it as ``submit_token``.
+    Return the request digest, unit count, shard position and submit token
+    when present in the staged object metadata.
     ``now`` is for tests.
     """
     _check_job_id(job_id)
@@ -467,9 +467,7 @@ def read_job_status(
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(unstarted_fields(job_id, status, job_head, now))
-    payload.update(
-        sim_batch_submit_record.submit_token_field(config, job_id, job_head, run)
-    )
+    payload.update(status_fields(config, job_id, job_head, run))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance

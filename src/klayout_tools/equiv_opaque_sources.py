@@ -26,6 +26,7 @@ from .equiv_aux import (
     read_at_one_revision,
     read_dependencies,
 )
+from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
 from .equiv_opaque_check import OpaqueStop
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
@@ -52,6 +53,12 @@ _AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n
 _SCRIPT_TOKEN_RE = re.compile(r'"[^"]*"|\S+')
 _MEMBER = re.compile(
     r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
+    re.M,
+)
+# One gate primitive and the more deeply indented lines holding its arguments.
+_PRIMITIVE = re.compile(
+    r"^( +)AST_PRIMITIVE <([^\n]+)> str='(buf|bufif0|bufif1|and|or|xor)'[^\n]*\n"
+    r"((?:\1  [^\n]*\n)*)",
     re.M,
 )
 
@@ -115,6 +122,33 @@ def preprocessed_source(log: Path) -> str:
     except (OSError, UnicodeError) as exc:
         raise EquivError(f"{CUT_FIELD}: cannot read frontend evidence: {exc}") from exc
     return unit.getvalue()
+
+
+def refuse_ambiguous_feedback(logs: list[Path], label: str) -> None:
+    """Require four-state wire evidence before accepting direct macro wiring.
+
+    The frontend can lower a gate primitive to an ordinary connection:
+    ``buf``, ``and``/``or``/``xor`` with one input, and ``bufif0``/``bufif1``
+    with a constant enable. The flattened design then cannot establish
+    whether a path that looks like a wire actually preserves Z.
+    """
+    for log in logs:
+        with log.open(encoding="utf-8") as handle:
+            _capture_unit(handle, None)
+            dump = handle.read()
+        for match in _PRIMITIVE.finditer(dump):
+            indent, where, gate, body = match.groups()
+            # Its own arguments only, not those of a call inside one. Beyond
+            # an output and one input, the gate stays a cell.
+            arguments = re.findall(rf"^{indent}  AST_ARGUMENT ", body, re.M)
+            if gate in ("and", "or", "xor") and len(arguments) > 2:
+                continue
+            raise EquivError(
+                f"{CUT_FIELD}: {label} contains a Verilog {gate} primitive at "
+                f"{where}. Yosys can lower it to a plain wire, although it turns "
+                "a released ('z') value into 'x', so the cut cannot verify "
+                "direct wiring between macro outputs and inputs on this side"
+            )
 
 
 def isolated_cwd(work_dir: str) -> str:
@@ -246,20 +280,21 @@ class PlanningInputs:
             for path in paths
         )
         self.pinned = set(self.declared)
+        self.moves = DirectoryMoves()
         self.revision = self._revision()
 
     def _revision(self) -> DependencyRevision:
-        return input_revision(self.pinned, CUT_FIELD, self.inputs.snapshot.root)
+        root = self.inputs.snapshot.root
+        return input_revision(self.pinned, CUT_FIELD, root, self.moves)
 
     def provenance(self, request_dir: str) -> dict[str, Any]:
         """Pin discovered inputs and the request file selection that led to them."""
         mirror = Path(self.inputs.snapshot.root)
         external = sorted(self.pinned - self.declared)
-
-        def hashes() -> dict[Path, str | None]:
-            return {path: content_hash(str(path)) for path in external}
-
-        digests = read_at_one_revision(external, str(mirror), hashes)
+        digests = read_at_one_revision(
+            external,
+            lambda pinned: {path: pinned.digest(str(path)) for path in external},
+        )
         found = [
             {
                 "path": _lookup_path(
@@ -296,16 +331,14 @@ class PlanningInputs:
     def read(
         self,
         name: str,
-        run: Callable[[float], float],
+        run: Callable[[], None],
         tee_log_tokens: Set[str] = frozenset(),
-    ) -> float:
-        """Repeat ``run`` (given the seconds already spent, returning its own)
-        until a pass read only pinned inputs at one revision."""
-        spent = 0.0
+    ) -> None:
+        """Repeat the budgeted read until it sees only pinned inputs at one revision."""
         for _ in range(REVISION_ATTEMPTS):
-            spent += run(spent)
+            run()
             if self.verify(name, tee_log_tokens):
-                return spent
+                return
         raise EquivError(
             f"{CUT_FIELD}: input directories changed during planning; "
             "rerun with stable inputs"
@@ -321,9 +354,7 @@ class PlanningInputs:
                 f"{min(unknown)}"
             )
         previous, self.revision = self.revision, self.check_revision()
-        return (
-            opened <= self.declared or self.revision.directories == previous.directories
-        )
+        return opened <= self.declared or self.revision.directories_held_since(previous)
 
     def check_revision(self) -> DependencyRevision:
         self.inputs.verified_hashes()

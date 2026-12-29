@@ -118,7 +118,6 @@ indistinguishable from one where the numbers actually agreed.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -148,7 +147,6 @@ from .decks.user_deck import DeckChanged, DeckPin
 from .evidence_canonicalize import rerun_result_for
 from .extract import ExtractError, extract_netlist_from_layout
 from .extract_net_locations import LayoutNetLocations
-from .extract_netlist_write import write_spice_netlist
 from .extract_progress import stage
 from .lvs_abstract_cells import (
     _declared_pins,
@@ -372,12 +370,16 @@ from .lvs_replay import (
     _hints_replay,
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
+    _net_correspondence_rerun_excludes,
     _omit_mismatches_replay,
+    _omit_net_correspondence_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
+    _run_reconstructed_lvs,
     _strict_top_level_pin_count_replay_options,
     _supply_nets_replay_options,
     _validate_omit_mismatches,
+    _validate_omit_net_correspondence,
     rerun_with_conversion_paths,
 )
 from .lvs_report import assemble_lvs_report
@@ -386,7 +388,7 @@ from .lvs_resistor_offset import (
     apply_resistor_fixed_offset_option,
     post_combine_resistor_offset,
 )
-from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
+from .lvs_runset import RUNSET_ENGINE, runset_lvs_response
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
 from .lvs_same_nets import declare_same_nets_hints
@@ -396,11 +398,8 @@ from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
 from .lvs_source_cards import SourceCard, prepare_reference_text
 from .lvs_spice_reader import deck_spice_reader
 from .lvs_stack_normalise import stack_disclosures, stack_replay_options
-from .lvs_timeout import (
-    COMPARE_TIMEOUT_CODE,
-    CompareTimeout,
-    _compare_netlists,
-)
+from .lvs_timeout import COMPARE_TIMEOUT_CODE, CompareTimeout, _compare_netlists
+from .lvs_unmatched_terminals import unmatched_terminal_rerun_excludes
 from .netlist_card_log import CardLog
 from .netlist_normalize_scan import (
     read_spice_text,
@@ -628,7 +627,7 @@ def _aggregate_lvs_findings(
     supply_findings: Any,
     unresolved_subckt_call_findings: Any,
     abstract_cell_pin_findings: Any,
-    open_pin_findings: Any,
+    pin_net_findings: Any,
 ) -> tuple[Any, ...]:
     """Strict-pin check, warning aggregation and status downgrade (issue #5161).
 
@@ -868,14 +867,12 @@ def _aggregate_lvs_findings(
     # `NetlistComparer` event (it tolerates the pin), so it is applied to
     # `status` after the combine downgrade: combining cannot change a stub's pins.
     mismatches.extend(abstract_cell_pin_findings)
-    # Issue #9194: same rationale -- a top-level pin name both sides declare
-    # whose layout net touches nothing while the reference pin's net is wired
-    # is a determination about the two compared circuits, not a
-    # `NetlistComparer` event (the comparer leaves that net unmatched without
-    # a finding), so it is appended here and applied to `status` below, after
-    # the combine downgrade: combining devices cannot wire an open pin. `[]`
-    # on the netgen engine and after a `compare.timeout`.
-    mismatches.extend(open_pin_findings)
+    # Issues #9194/#11759: same rationale -- an open layout pin, or reference
+    # ports shorted on one layout net, is a determination about the compared
+    # circuits, not a `NetlistComparer` event, so it is appended here and
+    # applied to `status` below, after the combine downgrade: combining devices
+    # cannot change drawn wiring. `[]` on the netgen engine.
+    mismatches.extend(pin_net_findings)
     mismatches.sort(key=_sort_key)
 
     # Issue #2845: a strict `pin.count` error is exempt from the downgrade
@@ -905,7 +902,7 @@ def _aggregate_lvs_findings(
         status = STATUS_INCONCLUSIVE
     status = _force_mismatch_on(status, unresolved_subckt_call_findings)
     status = _force_mismatch_on(status, abstract_cell_pin_findings)
-    status = _force_mismatch_on(status, open_pin_findings)
+    status = _force_mismatch_on(status, pin_net_findings)
     return status, mismatches, strict_pin_findings, device_classes, body_verification
 
 
@@ -917,6 +914,7 @@ def run_lvs(
     deck_vars: dict[str, str] | None = None,
     progress: bool | str = False,
     omit_mismatches: bool = False,
+    omit_net_correspondence: bool = False,
     supervise: bool = False,
     _deck_pin: DeckPin | None = None,
 ) -> dict[str, Any]:
@@ -961,6 +959,16 @@ def run_lvs(
     ``mismatches[]``), and ``--check --rerun`` replays the omission from
     the report's own echo (see :func:`_reconstruct_lvs_request` /
     :func:`_reconstruct_runset_request`).
+
+    ``omit_net_correspondence`` (issue #11147) is the same knob for the
+    *passing* case -- ``klt lvs --omit-net-correspondence``, or the request
+    document's top-level boolean ``omit_net_correspondence`` (the flag wins
+    when both name it): the response's ``net_correspondence[]`` is emitted as
+    ``[]`` beside ``net_correspondence_omitted: true`` and
+    ``net_correspondence_count``, the number of rows dropped, while
+    ``status``, ``counts`` and ``power_connectivity`` keep their full-run
+    values. See :func:`klayout_tools.lvs_report.assemble_lvs_report` and
+    ``docs/cli/lvs.md`` for the readers of a saved report and the replay.
 
     ``request`` accepts the same three forms every ``klt lvs`` request
     argument does (see :func:`load_request_arg` / docs/cli/lvs.md): a path
@@ -1253,9 +1261,15 @@ def run_lvs(
     if supervise and engine == "klayout":
         from .lvs_supervisor import supervised_report
 
-        return supervised_report(loaded, request_dir, progress, omit_mismatches)
+        return supervised_report(
+            loaded, request_dir, progress, omit_mismatches, omit_net_correspondence
+        )
     return _run_loaded_lvs(
-        loaded, request_dir, progress=progress, omit_mismatches=omit_mismatches
+        loaded,
+        request_dir,
+        progress=progress,
+        omit_mismatches=omit_mismatches,
+        omit_net_correspondence=omit_net_correspondence,
     )
 
 
@@ -1268,6 +1282,7 @@ def _run_loaded_lvs(
     deck_scope: ExitStack,
     progress: bool | str,
     omit_mismatches: bool,
+    omit_net_correspondence: bool,
     on_stage: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run a loaded request, keeping all native state with its report builder."""
@@ -1278,6 +1293,13 @@ def _run_loaded_lvs(
     # Issue #5610: validate the request value even when the CLI flag wins.
     request_omit_mismatches = _validate_omit_mismatches(request.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
+    # Issue #11147: same discipline for the net-correspondence compaction.
+    request_omit_net_correspondence = _validate_omit_net_correspondence(
+        request.get("omit_net_correspondence", False)
+    )
+    omit_net_correspondence = (
+        bool(omit_net_correspondence) or request_omit_net_correspondence
+    )
 
     layout_spec = request["layout"]
     if not isinstance(layout_spec, dict):
@@ -1289,8 +1311,12 @@ def _run_loaded_lvs(
     register_deck_module(deck_scope, request, layout_spec, engine, request_dir)
     require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
-        return _run_runset_response(
-            request, request_dir, portable_paths, omit_mismatches
+        return runset_lvs_response(
+            request,
+            request_dir,
+            portable_paths,
+            omit_mismatches,
+            omit_net_correspondence,
         )
 
     # `layout.deck_options` (issue #600) mirrors `klt extract --deck-option`'s
@@ -1307,6 +1333,7 @@ def _run_loaded_lvs(
 
     from .lvs_klayout_compare import _CompareResult, _run_klayout_compare
     from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
+    from .lvs_port_short import port_short_findings
 
     # Validate the gate-level reference before starting layout extraction.
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
@@ -1349,6 +1376,7 @@ def _run_loaded_lvs(
         layout_deck_missing_warnings,
         extraction_deck,
         layout_checkpoint,
+        port_label_nets,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1455,14 +1483,14 @@ def _run_loaded_lvs(
         layout_abstracted_cells,
         pre_flatten=(layout_declared_cell_pins, ref_stage.declared_cell_pins),
     )
-    # Issue #9194: an open top-level layout pin, read off the same circuits
-    # and before the aggregation appends anything to `comparison.mismatches`
-    # (the deduplication reads the comparer's own `hints.rejected` entries).
-    # `"engine": "klayout"` only; `[]` after a `compare.timeout`, which the
-    # helper reads off the engine's own `status`. Issue #9246: a pin a layout
-    # flatten bared is spared by the names read before it.
-    open_pin_findings = _open_pin_findings(
+    # Issues #9194/#9246: open layout pins, read before the aggregation extends
+    # `comparison.mismatches` (the helper reads its `hints.rejected` entries);
+    # #11759: reference ports the drawn layout shorts. `"klayout"` engine only.
+    pin_net_findings = _open_pin_findings(
         engine, comparison, layout_circuit, reference_circuit, subcircuit_wired_pins
+    )
+    pin_net_findings += port_short_findings(
+        port_label_nets, reference_circuit, comparison.status
     )
     (
         status,
@@ -1511,7 +1539,7 @@ def _run_loaded_lvs(
         supply_findings=supply_findings,
         unresolved_subckt_call_findings=ref_stage.forced_mismatch_findings,
         abstract_cell_pin_findings=abstract_cell_pin_findings,
-        open_pin_findings=open_pin_findings,
+        pin_net_findings=pin_net_findings,
     )
     note_known_limit(
         mismatches,
@@ -1529,6 +1557,7 @@ def _run_loaded_lvs(
         passive_pairing=comparison.passive_pairing,
         mismatches=mismatches,
         omit_mismatches=omit_mismatches,
+        omit_net_correspondence=omit_net_correspondence,
         status=status,
         engine=engine,
         engine_version=comparison.engine_version,
@@ -1571,20 +1600,6 @@ def _run_loaded_lvs(
         request_dir=request_dir,
         opts=opts,
     )
-
-
-def _run_runset_response(
-    request: dict[str, Any],
-    request_dir: str,
-    portable_paths: bool,
-    omit_mismatches: bool,
-) -> dict[str, Any]:
-    """Apply compact output after the runset has tallied all findings."""
-    report = run_lvs_klayout_runset(request, request_dir)
-    report["mismatches_omitted"] = omit_mismatches
-    if omit_mismatches:
-        report["mismatches"] = []
-    return _finish_response(report, portable=portable_paths, request_dir=request_dir)
 
 
 def _finish_response(
@@ -1707,7 +1722,9 @@ def _reconstruct_runset_request(
     # (same helper as `_reconstruct_lvs_request`; the runset's `options`
     # echo carries no compaction knob, so without this a flagged runset
     # report reruns uncompacted and reports its own blanked list as drift).
+    # Issue #11147: the `net_correspondence` compaction replays the same way.
     request.update(_omit_mismatches_replay(committed) | _hints_replay(committed))
+    request.update(_omit_net_correspondence_replay(committed))
     return request
 
 
@@ -1927,8 +1944,10 @@ def _reconstruct_lvs_request(
     # compare-shaping inputs), so it deliberately does not go through the
     # `_strict_top_level_pin_count_replay_options` helpers, which re-assert
     # entries of the `options` block. A report without the echo replays
-    # uncompacted, exactly as it was produced.
+    # uncompacted, exactly as it was produced. Issue #11147: the
+    # `net_correspondence` compaction replays from its own echo the same way.
     request.update(_omit_mismatches_replay(committed))
+    request.update(_omit_net_correspondence_replay(committed))
     return request
 
 
@@ -1978,39 +1997,6 @@ _LVS_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS
 }
 
 
-def _run_reconstructed_lvs(
-    request: dict[str, Any], *, deck_pin: DeckPin | None = None
-) -> dict[str, Any]:
-    """:func:`run_lvs` on a :func:`_reconstruct_lvs_request` result, adding
-    ``--rerun`` context to a reference-netlist parse failure (issue #2250).
-
-    A report without a ``reference_conversion`` echo (committed before issues
-    #2673/#4353) reconstructs without ``reference.form``, so the reference is
-    re-read as the default ``"plain-element"`` SPICE. When the original
-    request used a non-default form (e.g. a
-    ``"gate-level-verilog"`` ``.v`` reference), that read fails with the
-    generic "could not parse reference netlist" error, which on its own does
-    not point at the cause. The original form is unknowable from the report
-    -- the reference's extension is only a hint -- so the added context says
-    it *may* have been non-default, and names cheap ``--check`` (without
-    ``--rerun``) as the workaround. The underlying message is kept verbatim
-    and chained via ``raise ... from``. Every other failure (layout, deck,
-    engine, or any other reference error) propagates unchanged.
-    """
-    try:
-        return run_lvs(json.dumps(request), supervise=True, _deck_pin=deck_pin)
-    except _ReferenceNetlistParseError as exc:
-        raise LvsError(
-            f"{exc}. Note: --rerun reconstructs the request from the committed "
-            "report, which never records reference.form, so the reference "
-            'netlist was re-read as the default "plain-element" SPICE form; the '
-            "original request may have used a non-default reference.form "
-            '(e.g. "gate-level-verilog" or "subckt-call"). If so, verify this '
-            "report with cheap mode instead: klt lvs --check <report> (without "
-            '--rerun) -- see docs/cli/lvs.md, "Full mode (--rerun)".'
-        ) from exc
-
-
 def rerun_lvs_report(
     report_path: str,
     *,
@@ -2044,9 +2030,10 @@ def rerun_lvs_report(
     a field a report never carried cannot itself have drifted, so such a
     report re-runs as before rather than reporting the current build's
     richer echo as drift (still only best-effort reconstructible -- use
-    cheap ``--check`` on such reports). The same rule covers the fold-lineage
-    ``details`` issue #9208 added to ``mismatches[]``
-    (:func:`~klayout_tools.lvs_replay._combine_lineage_rerun_excludes`).
+    cheap ``--check`` on such reports). The same rule covers the ``details``
+    issues #9208 and #11889 added to ``mismatches[]``; see
+    ``lvs_replay._combine_lineage_rerun_excludes`` and
+    ``lvs_unmatched_terminals.unmatched_terminal_rerun_excludes``.
 
     ``layout_path`` (#2699, ``--layout``) / ``reference_path`` (#5845, ``--reference``)
     override the recorded inputs unconditionally -- for an external or mis-anchored one.
@@ -2146,7 +2133,9 @@ def rerun_lvs_report(
             exclude.add(("options", option))
     exclude.update(
         _combine_lineage_rerun_excludes(committed, fresh),
+        _net_correspondence_rerun_excludes(committed),
         net_location_rerun_excludes(committed, fresh),
+        unmatched_terminal_rerun_excludes(committed, fresh),
     )
     result = rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
@@ -2194,6 +2183,7 @@ def _resolve_layout(
     hierarchical: bool = False,
     resume_extract: bool = False,
     checkpoint_out: dict[str, Any] | None = None,
+    port_labels_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2476,43 +2466,43 @@ def _resolve_layout(
         finally:
             progress_scope.close()
         stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
+        # Issue #11759: read before a transform joins nets or a checkpoint exists.
+        from .lvs_port_short import stage_port_label_nets
+
+        port_labels = stage_port_label_nets(
+            extractor_out,
+            top_cell_name,
+            _net_label_positions,
+            layout_file,
+            engine,
+            deck_name,
+            deck_options,
+            label_layers,
+        )
+        if port_labels_out is not None:
+            port_labels_out.extend(port_labels)
 
         extracted_netlist_path: str | None = None
         if keep_extracted:
             extracted_netlist_path = os.path.join(
                 lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
-            os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
-            from ._digest import sha256_file_required
-            from .decks import deck_content_hash
-            from .lvs_checkpoint import checkpoint_destination, write_checkpoint
+            from .lvs_checkpoint import publish_checkpoint
 
-            writer = kdb.NetlistSpiceWriter()
-            writer.use_net_names = True
-            description = f"extracted by klt lvs (deck {deck_name})"
-
-            with checkpoint_destination(extracted_netlist_path) as staged:
-                try:
-                    write_spice_netlist(netlist, staged, writer, description)
-                except Exception as exc:
-                    raise LvsError(
-                        f"could not write extracted netlist "
-                        f"'{extracted_netlist_path}': {exc}"
-                    ) from exc
-                write_checkpoint(
-                    staged,
-                    top=top_cell_name,
-                    layout_path=layout_file,
-                    layout_sha256=sha256_file_required(layout_file),
-                    deck=deck_name,
-                    deck_hash=deck_content_hash(deck_name),
-                    extraction=identity,
-                    state={
-                        "abstracted_cells": list(_abstracted_cells),
-                        "pin_renames": _pin_renames,
-                        "coverage": dict(coverage or {}),
-                    },
-                )
+            publish_checkpoint(
+                netlist,
+                extracted_netlist_path,
+                top=top_cell_name,
+                layout_path=layout_file,
+                deck=deck_name,
+                extraction=identity,
+                state={
+                    "abstracted_cells": list(_abstracted_cells),
+                    "pin_renames": _pin_renames,
+                    "coverage": dict(coverage or {}),
+                },
+                port_labels=port_labels,
+            )
 
         return (
             netlist,

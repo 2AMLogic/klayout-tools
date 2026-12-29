@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -187,8 +188,6 @@ def test_wheel_force_includes_the_schema_directory():
     """Mechanical drift guard: `pyproject.toml` must force-include
     `docs/schemas` at exactly the package-relative path `_PACKAGED_SCHEMA_DIR`
     resolves to, so packaging config and resolution cannot diverge."""
-    # `tomllib` is stdlib only from 3.11 (PEP 680); this project supports 3.10.
-    tomllib = pytest.importorskip("tomllib")
     from klayout_tools import mcp_resources
 
     cfg = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))

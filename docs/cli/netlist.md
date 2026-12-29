@@ -9,7 +9,7 @@ draws the schematic to an SVG image, also with no display
 ([Draw the schematic to an image](#draw-the-schematic-to-an-image---render)).
 
 ```
-klt netlist <schematic> (-o <netlist> | --output-dir <dir> | --render <image.svg>) [--check] [--block] [--subckt <name>] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
+klt netlist <schematic> (-o <netlist> | --output-dir <dir> | --render <image.svg>) [--check] [--block] [--black-box <name>]... [--subckt <name>] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
 ```
 
 - `<schematic>` — path to the xschem schematic to netlist (`.sch`). Checked
@@ -20,7 +20,7 @@ klt netlist <schematic> (-o <netlist> | --output-dir <dir> | --render <image.svg
   any fresh per-symbol `.spice` files under their xschem basenames. Choose one
   destination. Directory export requires local generation and accepts
   `--no-provenance-header`. It rejects `--check`, `--block`,
-  `--relative-paths`, and `--canonical-wrap`.
+  `--black-box`, `--relative-paths`, and `--canonical-wrap`.
 - `--render PATH` — draw the schematic to `PATH` as an SVG image instead of
   netlisting it, with no display. The same xschem, `--rcfile`, `--symbol-path`
   and PDK resolution as the export; the same `--timeout-s` escalation. Success
@@ -35,6 +35,11 @@ klt netlist <schematic> (-o <netlist> | --output-dir <dir> | --render <image.svg
   testbench deck: uncomment xschem's commented top-level `**.subckt`/
   `**.ends` pair and drop the trailing `.end` it always appends. Off by
   default. See [Block mode](#block-mode-an-includable-subckt).
+- `--black-box NAME` — keep the X calls to an externally supplied subcircuit
+  and omit its deck-level definition. Repeat for each child. Each name must
+  match a subcircuit called in the exported deck, case-insensitively. Use the
+  same flags to generate and check a local single-file export. See
+  [Missing child schematics](#a-symbol-that-loads-empty-or-a-missing-child-schematic-is-a-failure).
 - `--subckt <name>` — with `--block --check`: compare only the top-level
   `.subckt <name>` definition of the committed deck at `--output` against the
   regenerated block, for a deck that concatenates several exported cells.
@@ -731,12 +736,31 @@ writes or compares the export.
   This also covers nested children and split-file exports. A valid
   `schematic=` redirect can leave an unused empty definition under the
   default name. That export still succeeds. A missing child called with
-  `spice_stop=true` still fails. Intentional black boxes such as
-  `type=primitive` and `spice_sym_def` work as usual.
+  `spice_stop=true` still fails. To declare a black box in xschem, set
+  `type=primitive` or `spice_sym_def` on the **symbol**. Setting these
+  attributes on the instance does not declare the child external.
 
 Both errors exit `1`. Under `--check` the committed file stays intact.
 Under `--output-dir` the error occurs before publication. The client of
 `--backend batch` relies on the runner's local export checks.
+
+When the symbol belongs to another project and a pinned SPICE file supplies
+the child, pass its exported subcircuit name to both commands.
+
+```bash
+klt netlist top.sch --symbol-path ../symbols --block --black-box child -o top.spice
+klt netlist top.sch --symbol-path ../symbols --block --black-box child -o top.spice --check
+```
+
+For example, both commands keep `x1 na nb child` and omit the exported
+`.subckt child` body, including the empty placeholder xschem emits for a
+missing schematic. Include the pinned child netlist alongside `top.spice`.
+The call follows the symbol's pin order. The caller must verify that the
+external definition declares its ports in that order.
+
+Repeat `--black-box` for multiple children. An unmatched name fails before
+writing. An undeclared missing child that the deck still calls raises
+`missing_schematic`. The option requires `-o` and the local backend.
 
 ## An include xschem could not open is a warning, not a failure
 
@@ -796,11 +820,15 @@ directory is not on `XSCHEM_LIBRARY_PATH`: the entry names the directory
 xschem fell back to. `klt netlist` does not change how xschem resolves an
 include, and does not recover an order from the file.
 
-Two cases get no entry. xschem prints `has_included_subcircuit: <symbol>: no
-matching .subckt found in spice_sym_def. Ignore` when the file opens but holds
-no `.subckt` of the symbol's name; it keeps the symbol's pin order there too,
-and that report is not read. Under `--backend batch` the client's payload
-carries no `warnings`, so the entry does not reach the caller.
+If xschem opens the file and finds no `.subckt` matching the symbol's name,
+it prints `has_included_subcircuit: <symbol>: no matching .subckt found in
+spice_sym_def. Ignore` and keeps the symbol's pin order. This case produces
+no `include_not_opened` warning.
+
+Under `--backend batch`, the client forwards the runner's `warnings` unchanged
+in generate and `--check` modes. If the runner reports `include_not_opened`,
+the client prints its message on stderr. Its `file` field names the path xschem
+tried to open on the runner.
 
 ## `diagnostics` and `--erc`
 
@@ -1448,8 +1476,9 @@ outside the tree, such as PDK symbols, are left as the runner wrote them.
 Then it is written to `-o`, or under `--check` compared **on this host** with
 the committed file, path-independently as described in
 [`--check`](#--check-the-staleness-gate). The payload is the same
-`schema_version: 1` shape as a local run. `xschem`, `block` and `pdk` are the
-runner's own, and there is one additional `environment.remote` object (below).
+`schema_version: 1` shape as a local run. `xschem`, `block`, `pdk` and
+`warnings` are the runner's own, and there is one additional
+`environment.remote` object (below).
 
 ## Not in this slice
 

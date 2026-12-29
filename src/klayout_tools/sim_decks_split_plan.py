@@ -168,7 +168,12 @@ class DeckJob:
             return
         self.submitted_at = timestamps.client_submitted_at = sim_batch._utc_now()
         sim_batch.submit_job(
-            self.config, self.job_id, self.spec, staged_inputs_root=self.upload_root
+            self.config,
+            self.job_id,
+            self.spec,
+            staged_inputs_root=self.upload_root,
+            unit_count=len(self.ids),
+            shard=(self.index, manifest.hosts),
         )
         manifest.mark(self.index, "submitted")
         self.upload_root = None

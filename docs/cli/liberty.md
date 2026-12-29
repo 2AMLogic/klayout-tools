@@ -1,15 +1,16 @@
 # `klt liberty`
 
-Check Liberty (`.lib`) files on their own -- no netlist, no PDK, no design and
-no OpenROAD. Everything else in `klt` that reads a Liberty file needs more
-than the file: `klt sta` wants a placed design and a resolved PDK, `klt
+Check (`klt liberty check`) or combine ([`klt liberty merge`](#klt-liberty-merge))
+Liberty (`.lib`) files on their own -- no netlist, no PDK, no design and no
+OpenROAD. Everything else in `klt` that reads a Liberty file needs more than
+the file: `klt sta` wants a placed design and a resolved PDK, `klt
 characterize` writes rather than reads, and `klt synthesize` / `klt techmap`
 read a library only to map with it. A repo that generates a Liberty view
 therefore had nothing to check it with, and ended up hand-writing a parser or
 starting OpenROAD only to `read_liberty` (issue #9384).
 
 ```
-klt liberty check FILE... [--lef MACRO.lef] [--format text|json]
+klt liberty check FILE... [--lef MACRO.lef] [--check-area [--area-tolerance REL]] [--format text|json]
 ```
 
 - `FILE...` -- one or more paths to Liberty files, checked in argument order.
@@ -19,6 +20,12 @@ klt liberty check FILE... [--lef MACRO.lef] [--format text|json]
   Liberty cell of the same name in every file, and the two pin sets are
   compared (see [LEF pin comparison](#lef-pin-comparison---lef)). A LEF that
   cannot be read is an error (exit `1`, no report).
+- `--check-area` -- optional, needs `--lef`. Also compares each cell's `area`
+  with its `MACRO`'s `SIZE` (see [LEF area comparison](#lef-area-comparison---lef---check-area)).
+  Without `--lef` it is an error (exit `1`, no report).
+- `--area-tolerance` -- optional, needs `--check-area`. The relative
+  tolerance the area comparison allows, as a fraction of the LEF area
+  (default `0.01`, i.e. 1%). The tolerance must be finite and non-negative.
 - `--format` -- `text` (default, one line per finding) or `json` (the
   contract below).
 
@@ -144,6 +151,43 @@ beside it, and the verdict is reported as `macro_views.lib.liberty_check` and
 `macro_views.timing_models[].liberty_check` (issue #11290; see
 [place-and-route.md](place-and-route.md#per-corner-timing-models-timing_models-issue-11290)).
 
+### LEF area comparison (`--lef --check-area`)
+
+Synthesis maps area-blind against a library whose cells carry no `area`, or a
+wrong one, and nothing else in `klt` reads the number back. `--check-area`
+compares each cell's `area` with its `MACRO`'s `SIZE`: width × height, as
+`lef_header.read_lef_header` reads them. Liberty states no area unit, so the
+comparison holds when `area` is in **µm²** -- which is what a LEF `SIZE` is
+in, and what `klt characterize`'s `cell.area` should be given in.
+
+- `lef_area_mismatch` -- the two differ by more than the tolerance, as a
+  fraction of the LEF area. The message names the cell, the Liberty `area`,
+  the `SIZE` and its product, the difference and the tolerance; the finding
+  carries `liberty_area`, `lef_area` and `lef` (the LEF path). The comparison
+  is recorded on the cell either way (`lef.area` in the cell record below).
+
+The check compares the source decimal area and dimensions. The tolerance
+includes both endpoints. With `SIZE 1 BY 1`, the default accepts areas
+from `0.99` through `1.01` inclusive. The JSON area fields are floating-point
+numbers, so the text message can show distinct values that round to the
+same number in those fields.
+
+The report records `null` for a missing or non-finite Liberty `area` and
+for a missing LEF `SIZE` or a product that is zero or non-finite in the
+report's floating-point representation. A `null` skips the comparison.
+The check is opt-in because a stock PDK library can disagree with its own
+LEF. On its own, `--lef` compares pins only.
+
+```console
+$ klt liberty check inv.lib --lef cells.lef --check-area
+1 file(s) checked: fail
+  lef_area_mismatch  inv.lib: library(inv)/cell(inv): area 1 differs from LEF MACRO 'inv' SIZE 1.38 x 2.72 = 3.7536 um^2 by -73.36% (tolerance 1.00%)
+```
+
+Tighten `--area-tolerance` to catch a hand-rounded `area` (`--area-tolerance
+0.001` is a tenth of a percent); the default 1% absorbs rounding and still
+catches a neighbouring drive strength's area.
+
 ## `--format json`
 
 One report on stdout, on pass and on fail alike. It is deterministic for the
@@ -155,6 +199,7 @@ can be committed as evidence and diffed against a later run.
   "schema_version": 1,
   "status": "fail",
   "lef": "inv.lef",
+  "area_tolerance": null,
   "file_count": 2,
   "finding_count": 1,
   "files": [
@@ -218,6 +263,9 @@ can be committed as evidence and diffed against a later run.
 - `status` -- `pass` when `findings` is empty, otherwise `fail`. The verdict
   of record; the exit code is derived from it.
 - `lef` -- the `--lef` path as given, or `null`.
+- `area_tolerance` -- the relative tolerance the LEF area comparison used, as
+  a fraction of the LEF area (`0.01` for the default); `null` when `--lef`
+  was given without `--check-area`, or not at all.
 - `file_count`, `finding_count` -- number of files checked and of findings.
 - `files` -- one record per input, in argument order.
 - `findings` -- every finding, in file order, each carrying its own `path`.
@@ -250,7 +298,10 @@ A file that could not be read or parsed has only `path`, `status` and
   `members`.
 - `lef` -- present only with `--lef`, on a cell the LEF names: the `macro`
   compared and the `liberty_only` / `lef_only` name lists (both empty on a
-  match).
+  match). With `--check-area` it also carries `area`: the cell's `area`
+  (`liberty`) and the `MACRO`'s `SIZE` width × height (`lef`), each `null`
+  when that side has no usable area. See [LEF area comparison](#lef-area-comparison---lef---check-area)
+  for the cases that skip the comparison.
 - `timing` -- one entry per `timing()` group under a `pin`, `bus` or
   `bundle`, or under a `pin` nested in a `bus` or `bundle`: the owning `pin`
   (the member's name for a nested arc), `timing_type`, `timing_sense`, `related_pin`,
@@ -271,8 +322,8 @@ A file that could not be read or parsed has only `path`, `status` and
   belongs to, each `null` where none applies.
 - Further fields name what the finding is about: `attribute` (syntax),
   `values` (the offending entries), `template` (the table's template),
-  `pins` (the mismatched names), `lef` (the LEF path), `library` and
-  `file_stem`.
+  `pins` (the mismatched names), `lef` (the LEF path), `liberty_area` and
+  `lef_area` (the two areas compared), `library` and `file_stem`.
 
 | `code` | Meaning |
 | --- | --- |
@@ -289,6 +340,7 @@ A file that could not be read or parsed has only `path`, `status` and
 | `lef_cell_missing` | A LEF `MACRO` has no Liberty cell of that name. |
 | `liberty_only_pins` | Pins the Liberty cell has and the LEF `MACRO` does not (`pins`). |
 | `lef_only_pins` | Pins the LEF `MACRO` declares and the Liberty cell does not (`pins`). |
+| `lef_area_mismatch` | With `--check-area`: the cell's `area` and the `MACRO`'s `SIZE` (width × height) differ by more than `area_tolerance` of the LEF area (`liberty_area`, `lef_area`, `lef`). |
 
 ## `--format text`
 
@@ -308,7 +360,7 @@ The exact layout of the text rendering is not part of the contract.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The report was emitted and contains no finding. |
-| `1` | The report was emitted and contains at least one finding -- or, when `--lef` cannot be read, the command failed before there was a report, and the usual [error envelope](../json-contract.md#error-shape) is on stderr with nothing on stdout. |
+| `1` | The report contains at least one finding. An unreadable LEF, missing required options or a negative or non-finite tolerance also exits `1` with the usual [error envelope](../json-contract.md#error-shape) on stderr and empty stdout. |
 | `2` | Usage error: no `FILE`, or `klt liberty` without a subcommand. |
 
 Unlike most verbs, where exit `1` means no report was written, a `1` here
@@ -316,11 +368,110 @@ normally does come with the full report on stdout: the report *is* the
 finding. A consumer that needs to tell the two apart reads `status` from the
 parsed JSON, or checks whether stdout is empty.
 
+## `klt liberty merge`
+
+Write a new, standalone `.lib` holding the cells of existing NLDM libraries,
+without re-simulating any cell (issue #11916). Use it to add separately
+characterized cells to a library that is already published and must not
+change.
+
+```
+klt liberty merge FILE FILE... -o OUT.lib [--format text|json]
+```
+
+```bash
+klt characterize examples/characterize/request-batch.json --cell inv_demo --lib inv_demo.lib
+klt characterize examples/characterize/request-batch.json --cell nand2_demo --lib nand2_demo.lib
+klt liberty merge inv_demo.lib nand2_demo.lib -o combined.lib
+```
+
+- `FILE FILE...` -- two or more libraries of one corner and one grid. They
+  are only read. Each must be UTF-8 and self-contained: a byte that does not
+  decode, or an `include_file (...)` statement, is refused.
+- `-o` / `--output` -- where to write. The library is named after the file
+  stem (the convention `klt liberty check` enforces). Missing parent
+  directories are created and an existing file is replaced, keeping its
+  permission bits, but the output may not be one of the inputs.
+
+It reads nothing but the files it is given and launches no process.
+
+### What must agree
+
+The compatibility rules are those of the
+[PDK descriptor's list form](pdk.md#4-descriptor-declared-tree-klt-pdkjson-issue-3782), with
+two differences.
+
+- **Header fields** -- units, `nom_*`, operating-condition values, thresholds,
+  `default_*` and every other library-level attribute and group -- must be the
+  same in every input. A field one input has and another lacks is a conflict.
+  The library name, comments and the `date`, `revision` and `comment`
+  attributes are not compared. The descriptor rules' two documented
+  allowances apply unchanged: a single default operating condition may differ
+  in *name* only, and an `input_voltage` / `output_voltage` group some inputs
+  lack is carried from the ones that declare it.
+- **Quoted names and values** are compared as written, spacing included, here
+  and in the descriptor form. Only a quoted, comma-separated list of numbers
+  may differ in spacing.
+- **Table templates** are unioned by name. Unlike the descriptor form, a name
+  two inputs share must have an **identical definition, index values
+  included**, even when every table carries its own axes. Outside quoted
+  strings, comments, line continuations and the spacing between tokens are
+  ignored; the tokens are otherwise compared as text. A template whose
+  spelling hides that two inputs share its name (a trailing comma in its
+  argument list, say) is refused rather than written twice, and so is any
+  input template the output would not define.
+- **Cell names** must be unique across the inputs.
+- Each input must hold **exactly one `library` group**: anything but comments
+  and `;` after it would be dropped from the output, so it is refused.
+- Each input must parse in the [strict reader](#strict-parsing), and, unlike
+  the descriptor form, must have **no library-level statement after its first
+  cell**: it would be copied into the output without having been compared.
+
+### What is written
+
+The first input's header (its `date` and `revision` included), then the
+templates and voltage groups only later inputs declare, then every input's
+cell groups in argument order, their text unchanged.
+
+The inputs' `comment` attributes and the banners `klt characterize` or an
+earlier merge wrote list only their own cells, so they are replaced by one
+banner and one `comment` attribute that describe the output, naming the input
+files (base names only) and every cell. Other comments above an input's
+`library` group, such as licence notices, are kept, each once.
+
+A refusal exits `1` with the [error envelope](../json-contract.md#error-shape)
+on stderr, naming the conflicting field, template or cell and the files. It
+writes nothing: the output is neither created nor replaced.
+
+### `merge --format json`
+
+```json
+{
+  "schema_version": 1,
+  "status": "merged",
+  "output": "combined.lib",
+  "output_sha256": "8b958243...",
+  "library": "combined",
+  "cell_count": 2,
+  "cells": ["inv_demo", "nand2_demo"],
+  "inputs": [
+    {"path": "inv_demo.lib", "sha256": "dc963e3b...", "cell_count": 1},
+    {"path": "nand2_demo.lib", "sha256": "3158b48f...", "cell_count": 1}
+  ]
+}
+```
+
+`output` and each `path` are echoed as given; `sha256` values are of the file
+bytes. `cells` is in output order.
+
 ## Out of scope
+
+The following apply to `klt liberty check`, except where `merge` is named.
 
 - Full Liberty specification conformance. A construct the shared reader does
   not know is not reported, and is never a finding by itself.
 - Evaluation of advanced timing models such as CCS or ECSM.
-- PDK resolution, STA or OpenROAD integration, rewriting a Liberty file, and
-  any change to how `klt synthesize` or `klt characterize` read one: they
-  keep the reader's default mode, and their behaviour is unchanged.
+- PDK resolution, STA or OpenROAD integration, rewriting a Liberty file in
+  place (`merge` writes a new one), and any change to how `klt synthesize` or
+  `klt characterize` read one: they keep the reader's default mode, and their
+  behaviour is unchanged.

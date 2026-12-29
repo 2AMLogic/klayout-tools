@@ -15,6 +15,7 @@ from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
@@ -162,6 +163,7 @@ def corner_receipt_identity(
         identity["unit_count"] = len(corner_points)
         if (digest := units_digest(corner_points)) is not None:
             identity["units_sha256"] = digest
+            identity["corner_ids"] = [point.corner_id for point in corner_points]
     return identity
 
 
@@ -260,13 +262,11 @@ def bind_allocation_record(
         return
     if shard is None:
         persist = partial(_confirm_receipt, path, job_id)
+        after_run = partial(confirm_finished_allocation, path, job_id, sharded=False)
     else:
         manifest, index = shard
         persist = partial(manifest.mark, index, "allocated", job_id=job_id)
-    record_path = shard[0].path if shard is not None else path
-    after_run = partial(
-        confirm_finished_allocation, record_path, job_id, sharded=shard is not None
-    )
+        after_run = partial(manifest.confirm_finished_allocation, job_id)
     observer.on_allocation_record(config, job_id, AllocationRecord(persist, after_run))
 
 
@@ -320,6 +320,7 @@ def check_attach_receipt(
     """Refuse ``--attach`` with a request other than the one the job was
     submitted from, when the local submit receipt says so. No receipt, an
     unreadable one, or one for a different job id -> proceed, nothing verified.
+    Settings a ``--batch-set`` flag writes may differ (issue #11816).
 
     Returns what the receipt vouched for; ``closure_verified`` is ``False``
     whenever it records nothing this run can vouch for. A recorded closure
@@ -330,7 +331,7 @@ def check_attach_receipt(
     recorded an ``unresolved`` closure still refuses: that nonce can never be
     satisfied."""
     from . import sim_batch
-    from .sim_batch_resume_receipt import _accepted_digests
+    from .sim_batch_resume_receipt import _accepted_digests, attach_request_sha256
 
     receipt = _read_receipt(artifacts_dir)
     if receipt is None or receipt.get("job_id") != job_id:
@@ -338,8 +339,10 @@ def check_attach_receipt(
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
-    if isinstance(recorded, str) and recorded not in _accepted_digests(
-        receipt, request
+    if (
+        isinstance(recorded, str)
+        and recorded not in _accepted_digests(receipt, request)
+        and receipt.get("attach_request_sha256") != attach_request_sha256(request)
     ):
         raise SimError(
             f"--attach {job_id}: the supplied request (sha256 {supplied}) is not "
@@ -441,7 +444,8 @@ def resumable_job(
         os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
         for_resume=batch_netlist is not None,
     )
-    if receipt is None:
+    # Skip a receipt a retry replaced (#11689) or whose job orphaned every unit.
+    if receipt is None or any(map(receipt.get, (SUPERSEDED_FIELD, "units_orphaned"))):
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):

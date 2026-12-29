@@ -1977,8 +1977,7 @@ EXTRACTION_DECK = ExtractionDeck(
     # `rfcmim_code.py` PyCell draws that ring at `Box(-3, -3, lu+3, wu+3)`,
     # covering both plates, so intersecting with it reproduces upstream's
     # `.and(rfmim_area)` narrowing on any real instance). That makes the two
-    # entries mutually exclusive by construction -- the same
-    # disambiguation-by-drawn-mask discipline `rppd`/`rhigh` above use.
+    # entries mutually exclusive, as `rppd`/`rhigh` above are, by drawn mask.
     #
     # Capacitance coefficients come from the PDK's own SPICE model cards,
     # not from the LVS deck (which carries none -- `MIMCAPExtractor` reports
@@ -1989,13 +1988,12 @@ EXTRACTION_DECK = ExtractionDeck(
     # (`.LIB cap_typ`; the `cap_wc`/`cap_bc` corners scale it by 0.9/1.1 --
     # the same "nominal/typical corner" convention `PARASITICS` (in
     # `sg13g2_parasitics.py`) and the `rsil`/`rppd`/`rhigh` sheet rhos
-    # above already follow). Both
-    # flavours instantiate the *same* `cmim_core` device (`C1 1 MINUS
-    # cmim_core l=l/sf w=w/sf` in `cap_cmim`; `Cmim 4 5 cmim_core ...` in
-    # `cap_rfcmim`), so they share both coefficients. Cross-checked against
-    # the PDK's own worked example in `custom_reader.lvs` (`C1 PLUS MINUS
-    # cap_cmim w=6.99u l=6.99u m=1 C=74.620f`): a 7x7um plate gives
-    # `49 um^2 * 1.5e-15 + 28 um * 40e-18 = 74.62 fF` exactly.
+    # above already follow). Both flavours instantiate the *same* `cmim_core`
+    # device (`C1 1 MINUS cmim_core l=l/sf w=w/sf` in `cap_cmim`; `Cmim 4 5
+    # cmim_core ...` in `cap_rfcmim`), so they share both coefficients.
+    # Cross-checked against the PDK's worked example in `custom_reader.lvs`
+    # (`C1 PLUS MINUS cap_cmim w=6.99u l=6.99u m=1 C=74.620f`): a 7x7um plate
+    # gives `49 um^2 * 1.5e-15 + 28 um * 40e-18 = 74.62 fF` exactly.
     #
     # Documented approximations, in this deck's usual "known-unmodelled
     # beats silently wrong" style:
@@ -2049,6 +2047,7 @@ EXTRACTION_DECK = ExtractionDeck(
             top_plate_via=(129, 0),  # Vmim.drawing (MIM <-> TopMetal1)
             top_plate_via_metal=(126, 0),  # TopMetal1.drawing
             provenance=_sg13g2_lvs_provenance("cap_extraction.lvs", "cap_cmim"),
+            bottom_plate_shields_landing=True,  # parasitic ground C (#11781)
         ),
         CapacitorDevice(
             name="rfcmim",  # upstream LVS device-class name
@@ -2074,6 +2073,7 @@ EXTRACTION_DECK = ExtractionDeck(
             top_plate_via=(129, 0),  # Vmim.drawing (MIM <-> TopMetal1)
             top_plate_via_metal=(126, 0),  # TopMetal1.drawing
             provenance=_sg13g2_lvs_provenance("cap_extraction.lvs", "rfcmim"),
+            bottom_plate_shields_landing=True,  # as `cap_cmim` above (#11781)
         ),
     ),
     # Drawn MoM (Metal-oxide-Metal) capacitors (issue #1466, found while
@@ -2269,6 +2269,9 @@ EXTRACTION_DECK = ExtractionDeck(
             end_term_ohm_um=9.0,
             width_offset_um=0.01,
             bend_kappa=1.85,  # `rsil_kappa` (sg13g2_tech.json), issue #9428
+            # Issue #11970: v0.3.0's `resistors_mod.lib` puts the offset in the
+            # bend term too; revisit when the PDK pin moves past v0.3.0.
+            bend_width_offset_um=0.01,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rsil"),
         ),
         ResistorDevice(
@@ -2294,14 +2297,12 @@ EXTRACTION_DECK = ExtractionDeck(
             # Issue #2652: pinned IHP-Open-PDK v0.3.0's device symbol
             # `libs.tech/xschem/sg13g2_pr/rppd.sym`'s `value=` attribute
             # (`b=0 m=1`): `70.0e-6/w + 260.0*l/(w + 6.0e-9)` (SI units, w/l
-            # in metres). `end_term_ohm_um` is the `70.0e-6` ohm*m
-            # end/contact coefficient converted to ohm*um (`* 1e6`, since
-            # this engine's `W` device parameter is in micrometres);
-            # `width_offset_um` is the `6.0e-9` m line-width delta converted
-            # the same way.
+            # in metres). `end_term_ohm_um` (`70.0e-6` ohm*m) and
+            # `width_offset_um` (`6.0e-9` m) are converted as for `rsil`.
             end_term_ohm_um=70.0,
             width_offset_um=0.006,
             bend_kappa=1.85,  # `rppd_kappa` (sg13g2_tech.json), issue #9428
+            bend_width_offset_um=0.006,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rppd"),
         ),
         ResistorDevice(
@@ -2337,14 +2338,13 @@ EXTRACTION_DECK = ExtractionDeck(
             # `libs.tech/xschem/sg13g2_pr/rhigh.sym`'s `value=` attribute
             # (`b=0 m=1`): `1.6e-4/w + 1360.0*l/(w - 0.04e-6)` (SI units,
             # w/l in metres -- note the *subtracted* line-width delta,
-            # unlike rsil/rppd's added one). `end_term_ohm_um` is the
-            # `1.6e-4` ohm*m end/contact coefficient converted to ohm*um
-            # (`* 1e6`, since this engine's `W` device parameter is in
-            # micrometres); `width_offset_um` is the `-0.04e-6` m
-            # (negative) line-width delta converted the same way.
+            # unlike rsil/rppd's added one). `end_term_ohm_um` (`1.6e-4`
+            # ohm*m) and `width_offset_um` (`-0.04e-6` m, negative) are
+            # converted as for `rsil`.
             end_term_ohm_um=160.0,
             width_offset_um=-0.04,
             bend_kappa=1.85,  # `rhigh_kappa` (sg13g2_tech.json), issue #9428
+            bend_width_offset_um=-0.04,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rhigh"),
         ),
         # Drawn metal resistors (issue #1235), transcribed from

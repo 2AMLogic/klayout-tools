@@ -69,7 +69,11 @@ from .extract_base import (
 from .extract_base import SPICE_HIERARCHY_SEPARATOR as SPICE_HIERARCHY_SEPARATOR
 from .extract_base import SPICE_SAFE_HIERARCHY_JOIN as SPICE_SAFE_HIERARCHY_JOIN
 from .extract_base import spice_safe_net_name as spice_safe_net_name
-from .extract_cut_landings import CutLandingInventory, _net_port_regions
+from .extract_cut_landings import (
+    CutLandingInventory,
+    _metal_port_regions,
+    _net_port_regions,
+)
 from .extract_declared_ports import DeclaredPortCollector, ResistancePort
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
@@ -96,6 +100,10 @@ from .extract_parasitic_body import (
     star_hub_only_indices as star_hub_only_indices,
 )
 from .extract_parasitics_coupling import compute_coupling
+from .extract_parasitics_coupling_report import (
+    coupled_by_net,
+    coupling_reference_rows,
+)
 from .extract_parasitics_cross import add_cross_layer_coupling
 from .extract_parasitics_drawn import _role_drawn_regions
 from .extract_parasitics_emit import (
@@ -111,7 +119,15 @@ from .extract_parasitics_emit import (
     emit_star_topology,
 )
 from .extract_parasitics_ground_c import _finalize_net_ground_c
-from .extract_parasitics_roles import _build_non_metal_roles, _instance_drawn_mask
+from .extract_parasitics_mom_cap import MomCapMetal, mom_cap_metal_treatment
+from .extract_parasitics_roles import (
+    _build_non_metal_roles,
+    _build_top_cell_masks,
+    gate_reference_nets,
+    gate_reference_regions,
+    measure_coupling_regions,
+    role_ports,
+)
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
     empty_unmodelled_overlap_fields,
@@ -120,6 +136,8 @@ from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
+from .extract_sub_metals import sub_metal_landings
+from .extract_substrate_global import substrate_net_scope, substrate_node_scope
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -157,43 +175,15 @@ if TYPE_CHECKING:
     from .extract_resistance_graph_caps import ResistanceGraphCaps
 
 
-#: Integer revision of the ``--parasitics`` R/C extraction model (issue #2957).
-#: Emitted as ``parasitics.model_revision``. Bump it whenever a change alters
-#: the R or C values extracted from identical input, so a consumer comparing
-#: two klt versions can tell "tool bumped, model unchanged" from "model
-#: changed". ``1`` is the 0.6.0-and-earlier model (series-R squares counted
-#: per merged net); ``2`` is 0.7.0's (squares counted per conductor fragment,
-#: #2392); ``3`` keys coupling by net id, so overlap between two nets that
-#: share a label is a coupling capacitor rather than ground capacitance
-#: (#9516); ``4`` gives a mixed net's dead-end gate poly to its MOS gate legs (#9918).
-PARASITICS_MODEL_REVISION = 4
-
-
-def _metal_port_regions(
-    contacts: kdb.Region | None, vias: list[kdb.Region], level: int
-) -> list[kdb.Region]:
-    """One net's inter-layer landings on metal ``level`` (issue #2359): the
-    contacts underneath level ``0``, plus the via layers immediately below
-    and above it (``vias[level - 1]`` and ``vias[level]``, index-aligned with
-    ``deck.vias``).
-
-    These are the points a lumped series current can actually enter or leave
-    this net's conductor on this level through -- everything else on the
-    fragment is a stub, not a terminal. Returned **one region per landing
-    layer**, never pre-merged (issue #7028): a li1 pad joining a licon row
-    to an mcon row has two distinct interfaces, and combining them into one
-    point cloud lets the rows' own span pick the current axis. Returns an
-    empty list when the caller supplied no contact/via geometry, which
-    simply leaves every fragment on the whole-fragment fit.
-    """
-    ports: list[kdb.Region] = []
-    if level == 0 and contacts is not None:
-        ports.append(contacts)
-    if 0 <= level - 1 < len(vias):
-        ports.append(vias[level - 1])
-    if 0 <= level < len(vias):
-        ports.append(vias[level])
-    return ports
+#: Integer revision of the ``--parasitics`` R/C extraction model (issue #2957),
+#: emitted as ``parasitics.model_revision``. Bump it whenever a change alters
+#: the R or C values extracted from identical input, so a consumer can tell
+#: "tool bumped, model unchanged" from "model changed". ``1``: 0.6.0 and earlier
+#: (series-R squares per merged net); ``2``: squares per conductor fragment
+#: (#2392); ``3``: coupling keyed by net id, so same-labelled nets couple
+#: (#9516); ``4``: a mixed net's dead-end gate poly on its gate legs (#9918);
+#: ``5``: SG13G2 MiM bottom plate shields the landing above it (#11781).
+PARASITICS_MODEL_REVISION = 5
 
 
 def _net_area_perim_um(
@@ -275,20 +265,18 @@ class _GroundMeasurements:
     base_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
     # Physical plates used for coupling, including levels without ground R/C.
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
-    # role_regions[role]: {net: Region} for every non-metal role with
-    # non-empty geometry -- the counterpart of `metal_regions` that the
-    # cross-layer coupling pass (`extract_parasitics_cross`) reads for poly.
+    # role_regions[role]: {net: Region} per non-empty non-metal role, plus the
+    # gate and contact-cut regions of gate-sidewall rows (issue #11529), read
+    # by the cross-layer coupling pass (`extract_parasitics_cross`).
     role_regions: dict[str, dict[kdb.Net, kdb.Region]] = field(default_factory=dict)
+    gate_edges: dict[kdb.Net, kdb.Edges] = field(default_factory=dict)
+    sub_ports: dict = field(default_factory=dict)  # current net's `sub_metals` cuts
     net_metal_area_um2: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     net_metal_perim_um: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
-    # Per-(net, role-name)/(net, metal-index) R/C, retained past the
-    # summation into `base_c_ff`/`base_r_ohm` purely to populate each net's
-    # `by_layer[]` breakdown (issue #1701) -- these are the exact
-    # per-role/per-level terms already folded into the scalar totals, not a
-    # second computation. Metal capacitance is *not* cached here: it still
-    # needs the coupling deduction (Pass 2/3) applied first, so its
-    # `by_layer` counterpart is captured where that deduction is known
-    # (`_finalize_net_ground_c`).
+    # Per-(net, role-name)/(net, metal-index) R/C, the exact terms folded into
+    # `base_c_ff`/`base_r_ohm`, kept for each net's `by_layer[]` breakdown
+    # (issue #1701). Metal capacitance is not cached here: it needs the
+    # coupling deduction first (`_finalize_net_ground_c`).
     net_role_r_ohm: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_role_c_ff: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_metal_r_ohm: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
@@ -301,6 +289,8 @@ class _GroundMeasurements:
     # lookup misses rather than reporting a computed `0.0`.
     top_cell_c_ff: dict[kdb.Net, float] = field(default_factory=dict)
     top_cell_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
+    # (net_id, level) -> MoM capacitor metal to leave out of R/C (issue #11794).
+    excluded_metal: Mapping[tuple[int, int], kdb.Region] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.metal_regions = [dict() for _ in range(self.num_metals)]
@@ -326,7 +316,7 @@ def _select_parasitic_nets(
         # ordinary signal net whose own ground capacitance should be
         # measured. No-op when the deck declares no `substrate_isolation`
         # (no net is ever named this way).
-        if name == deck.substrate_net or name.startswith(f"{deck.substrate_net}_iso"):
+        if is_synthesized_substrate_net_name(name, deck.substrate_net):
             continue
         if net.cluster_id == 0:
             # Belt-and-braces (issue #563): `cluster_id` is the key
@@ -355,40 +345,6 @@ def _select_parasitic_nets(
             continue
         nets.append(net)
     return nets
-
-
-def _build_top_cell_masks(
-    deck: ExtractionDeck,
-    parasitics_deck: ParasiticsDeck,
-    layout: kdb.Layout | None,
-    top_cell: kdb.Cell | None,
-    non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
-) -> tuple[dict[str, kdb.Region], list[kdb.Region | None]]:
-    """The ``--parasitics-top-cell-only`` (issue #1704) instance masks: one
-    :func:`_instance_drawn_mask` per curated layer, built once per curated
-    layer -- not once per net or per instance -- as
-    ``{role_name: Region}`` for the non-metal roles and ``[Region | None]``
-    per metal level (``None`` for a level with no curated coefficient).
-
-    ``deck`` (not ``parasitics_deck``) is the source of each role's *drawn*
-    (layer, datatype) pair; ``layer_index``/``metal_index`` are deliberately
-    never consulted here (see ``_instance_drawn_mask``'s docstring)."""
-    assert layout is not None and top_cell is not None, (
-        "parasitics_top_cell_only requires layout/top_cell"
-    )
-    non_metal_masks: dict[str, kdb.Region] = {}
-    metal_masks: list[kdb.Region | None] = [None] * len(parasitics_deck.metals)
-    role_drawn_layer = {"diffusion": deck.active, "poly": deck.poly}
-    for role_name, _layer_rc, _indices, _subtract in non_metal_roles:
-        non_metal_masks[role_name] = _instance_drawn_mask(
-            layout, top_cell, role_drawn_layer.get(role_name)
-        )
-    for i in range(len(parasitics_deck.metals)):
-        if parasitics_deck.metals[i] is None:
-            continue
-        drawn_layer = deck.metals[i] if i < len(deck.metals) else None
-        metal_masks[i] = _instance_drawn_mask(layout, top_cell, drawn_layer)
-    return non_metal_masks, metal_masks
 
 
 def _measure_non_metal_roles(
@@ -454,14 +410,16 @@ def _measure_non_metal_roles(
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
         frag_sq: list[float] = []
+        ports = role_ports(role_name, net_contacts, state.sub_ports)
         role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             role_region,
             dbu,
-            port_region=net_contacts,
+            port_region=ports,
             drawn_region=role_drawn,
             fragment_squares=frag_sq,
         )
-        if role_name == "poly" and subtract:  # dead-end gate poly, issue #9918
+        # Dead-end gate poly, issue #9918; its path search knows no `sub_metals`.
+        if role_name == "poly" and subtract and "poly" not in state.sub_ports:
             dead_ohm = poly_dead_end_ohm(
                 l2n, net, dbu, layer_rc.sheet_res_ohm_sq, role_region, role_r_ohm,
                 frag_sq, subtract, net_contacts, role_drawn,
@@ -481,7 +439,7 @@ def _measure_non_metal_roles(
             top_r_ohm += layer_rc.sheet_res_ohm_sq * _region_n_squares(
                 top_role_region,
                 dbu,
-                port_region=net_contacts,
+                port_region=ports,
                 drawn_region=role_drawn,
             )
     return c_ff, r_ohm, top_c_ff, top_r_ohm
@@ -526,8 +484,13 @@ def _measure_metal_roles(
             continue
         role = f"metal{i}"
         metal_drawn = drawn.get(role)
+        landing_inventory.add_role(role, region)  # every cut, device-owned too
+        owned = state.excluded_metal.get((net.cluster_id, i))
+        if owned is not None:
+            region = region - owned  # a copy: the inventory keeps the whole one
+            if region.is_empty():
+                continue
         state.metal_regions[i][net] = region
-        landing_inventory.add_role(role, region)
         graph_collector.add_role(
             net,
             role,
@@ -544,6 +507,7 @@ def _measure_metal_roles(
         state.net_metal_area_um2[(net, i)] = area_um2
         state.net_metal_perim_um[(net, i)] = perim_um
         metal_ports = _metal_port_regions(net_contacts, net_vias, i)
+        metal_ports += state.sub_ports.get(i, [])
         metal_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             region, dbu, port_region=metal_ports, drawn_region=metal_drawn
         )
@@ -592,6 +556,7 @@ def _measure_ground_roles(
     *,
     resistance_ports: Sequence[ResistancePort],
     resistor_bodies: Mapping[str, kdb.Region] | None,
+    excluded_metal: Mapping[tuple[int, int], kdb.Region],
 ) -> tuple[_GroundMeasurements, DeclaredPortCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
@@ -602,7 +567,9 @@ def _measure_ground_roles(
     With ``parasitics_top_cell_only`` off, the instance masks stay empty /
     ``None`` and no extra ``Region`` work runs at all -- byte-identical to
     the pre-#1704 behaviour."""
-    state = _GroundMeasurements(num_metals=len(parasitics_deck.metals))
+    state = _GroundMeasurements(
+        num_metals=len(parasitics_deck.metals), excluded_metal=excluded_metal
+    )
     non_metal_masks: dict[str, kdb.Region] = {}
     metal_masks: list[kdb.Region | None] = [None] * state.num_metals
     if parasitics_top_cell_only:
@@ -614,6 +581,7 @@ def _measure_ground_roles(
         layout, top_cell, deck, {name for name, _rc, _idx, _sub in non_metal_roles}
     )
     contact_layer_index = layer_index.get("contact")
+    gate_rows = bool(parasitics_deck.gate_sidewalls)
     graph_collector = DeclaredPortCollector(
         l2n,
         resistance_graph,
@@ -630,15 +598,15 @@ def _measure_ground_roles(
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
 
     for net in nets:
-        # This net's own inter-layer landings, fetched at most once each per
-        # net and shared by every role they can bound: contacts join
-        # poly/diffusion to `metals[0]`, and `vias[i]` joins `metals[i]` to
-        # `metals[i + 1]`.
+        # This net's inter-layer landings, fetched once and shared by every role
+        # they bound: contacts, `vias[i]` and the `sub_metals` cuts.
         net_contacts, net_vias = _net_port_regions(
             l2n, net, contact_layer_index, via_index
         )
-        graph_collector.begin_net(net, net_contacts, net_vias)
-        landing_inventory.begin_net(net, net_contacts, net_vias)
+        sub_landings = sub_metal_landings(l2n, net, deck, layer_index)
+        graph_collector.begin_net(net, net_contacts, net_vias, sub_landings)
+        landing_inventory.begin_net(net, net_contacts, net_vias, sub_landings)
+        state.sub_ports = landing_inventory.sub_metal_ports(metal_index)
         c_ff, r_ohm, top_c_ff, top_r_ohm = _measure_non_metal_roles(
             l2n,
             net,
@@ -651,6 +619,8 @@ def _measure_ground_roles(
             state,
             parasitics_top_cell_only,
         )
+        if gate_rows:  # gate edge / contact geometry, issue #11529
+            measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
         state.base_c_ff[net] = c_ff
         state.base_r_ohm[net] = r_ohm
         top_c_ff, top_r_ohm = _measure_metal_roles(
@@ -699,6 +669,7 @@ def _compute_parasitics(
     *,
     resistance_ports: Sequence[ResistancePort] = (),
     resistor_bodies: Mapping[str, kdb.Region] | None = None,
+    mom_caps: MomCapMetal | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -839,6 +810,9 @@ def _compute_parasitics(
     ``klt pex --resistance-network``, nets with multiple admitted pin labels
     also get a solve with a port per position (#10720).
 
+    ``mom_caps`` (issue #11794) names the recognised MoM capacitors' markers
+    and whether their own metal is left out: ``extract_parasitics_mom_cap``.
+
     Returns a 3-tuple:
 
     - Ground list (sorted by ``(net name, net_id)`` for deterministic
@@ -928,8 +902,22 @@ def _compute_parasitics(
     if circuit is None:
         return [], [], empty_unmodelled_overlap_fields()
 
-    non_metal_roles = _build_non_metal_roles(deck, layer_index, parasitics_deck)
+    non_metal_roles = _build_non_metal_roles(
+        deck, layer_index, parasitics_deck, resistance_graph=resistance_graph
+    )
     nets = _select_parasitic_nets(circuit, deck, parasitics_nets)
+    net_ids = {net: net.cluster_id for net in nets}
+    net_names = {net: _net_identity_name(net) for net in nets}
+    references = gate_reference_nets(
+        circuit, deck, parasitics_deck, parasitics_nets, _net_identity_name
+    )
+    excluded_metal, mom_cap_report = mom_cap_metal_treatment(
+        l2n,
+        circuit,
+        mom_caps,
+        {net_ids[net]: net_names[net] for net in nets},
+        {net.cluster_id for net in references},
+    )
     state, graph_collector, drawn = _measure_ground_roles(
         l2n,
         nets,
@@ -949,9 +937,8 @@ def _compute_parasitics(
         resistor_bodies=resistor_bodies,
         pin_labels=pin_labels,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        excluded_metal=excluded_metal,
     )
-    net_ids = {net: net.cluster_id for net in nets}
-    net_names = {net: _net_identity_name(net) for net in nets}
     deduction_um2, coupled_pairs = compute_coupling(
         circuit,
         parasitics_deck,
@@ -961,16 +948,30 @@ def _compute_parasitics(
         net_ids=net_ids,
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
+        deck=deck,
     )
+    for net in references:
+        measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
     coupled_pairs = add_cross_layer_coupling(
         coupled_pairs,
         state.metal_regions,
         state.role_regions.get("poly", {}),
-        net_ids,
-        net_names,
+        net_ids | {net: net.cluster_id for net in references},
+        net_names | {net: _net_identity_name(net) for net in references},
         parasitics_deck,
         dbu,
         critical_nets,
+        state.role_regions,
+        gate_edges=state.gate_edges,
+        reference_regions=gate_reference_regions(
+            l2n,
+            references,
+            deck,
+            parasitics_deck,
+            layer_index,
+            metal_index,
+            excluded_metal,
+        ),
     )
     results = _build_ground_entries(
         nets,
@@ -984,6 +985,8 @@ def _compute_parasitics(
     unmodelled_overlaps = compute_unmodelled_overlaps(
         state.metal_regions, net_ids, net_names, deck, dbu, drawn
     )
+    if mom_cap_report is not None:  # report-only, like the overlap fields
+        unmodelled_overlaps["mom_capacitor_metal"] = mom_cap_report
     return results, coupled_pairs, unmodelled_overlaps
 
 
@@ -1396,19 +1399,10 @@ def _inject_parasitics(
     distributed ladder is left untouched by ``drop-r``/``drop-r-body``/
     ``drop-c-ground``.
 
-    After every ``parasitic_nets`` entry has its hub established, one
-    two-terminal ``C`` card is created per ``coupled_pairs`` entry, directly
-    between the two nets' **hub** nodes (not the raw net objects -- a net
-    with device terminals moved its own connectivity onto leg nets, so the
-    hub is the correct attachment point for anything that used to sit on the
-    net itself). Each side's hub is looked up by the pair's ``net_a_id`` /
-    ``net_b_id`` (issue #9516), and a pair whose ``cc_<a>_<b>`` name an
-    earlier pair of same-named nets took gets ``_dup<n>`` appended. A pair
-    naming a ``net_id`` absent from ``parasitic_nets`` (should not happen in
-    practice: any net with coupling geometry has non-zero raw
-    ground-eligible area by construction, see :func:`_compute_parasitics`)
-    is silently skipped rather than raising, matching this function's
-    existing tolerance for an unresolvable net name.
+    After the per-net hubs are built, emit one two-terminal ``C`` card per
+    coupled pair. Its endpoints are the hubs looked up by net ID (issue
+    #9516), or the original substrate reference if a gate row reaches it.
+    Duplicate card names receive a ``_dup<n>`` suffix.
 
     This is purely additive from the perspective of the schematic-equivalent
     view built *before* this call (`devices[]`/`nets[]`, see `run_extract`):
@@ -1500,7 +1494,7 @@ def _inject_parasitics(
         emit_selected_resistance,
         emit_resistance_network,
     )
-    acc = _InjectionTotals(coupled_by_net=_build_coupled_by_net(coupled_pairs))
+    acc = _InjectionTotals(coupled_by_net=coupled_by_net(coupled_pairs))
     instance_name_counts: dict[str, int] = {}
     for entry in parasitic_nets:
         net = nets_by_id.get(entry["net_id"])
@@ -1514,14 +1508,16 @@ def _inject_parasitics(
             *_emit_single_net_parasitics(ctx, entry, net, instance_name, options),
         )
 
-    # One two-terminal `C` card per coupled net pair, between the two nets'
-    # **hub** nodes -- built only after every entry above has established its
-    # hub, since a pair can name either side in either order (issue #760).
+    # Report the reference hubs before coupling emission adds them to the map.
+    acc.report_nets.extend(
+        coupling_reference_rows(ctx, acc.hub_by_net, nets_by_id, acc.coupled_by_net)
+    )
     total_cc_ff, cc_count = emit_coupling_capacitors(
         ctx,
         () if variants is not None and variants.drop_c_coupling else coupled_pairs,
         acc.hub_by_net,
         acc.hub_uid_by_net,
+        nets_by_id=nets_by_id,
     )
 
     # DC reference for the deck's synthesized substrate identities (issue
@@ -1595,47 +1591,6 @@ class _InjectionTotals:
     c_count: int = 0
     l_count: int = 0
     total_l_nh: float = 0.0
-
-
-def _build_coupled_by_net(
-    coupled_pairs: list[dict[str, Any]],
-) -> dict[int, list[dict[str, Any]]]:
-    """The per-net ``coupled[]`` view of ``coupled_pairs`` (issue #760). Each
-    pair is listed under both of its nets, keyed by ``net_id`` so that two
-    nets sharing a label each list only their own pairs (issue #9516), and
-    each net's counterparts are sorted by ``(name, net_id)``. Names stay in
-    the unescaped identity spelling (issue #1162) and are escaped only when
-    the report entry is built. A pair the cross-layer pass fed (issue #11237)
-    also carries its ``cross_layer_pairs``; no other entry does."""
-    coupled_by_net: dict[int, list[dict[str, Any]]] = {}
-    for pair in coupled_pairs:
-        for this_id, other_id, other_name in (
-            (pair["net_a_id"], pair["net_b_id"], pair["net_b"]),
-            (pair["net_b_id"], pair["net_a_id"], pair["net_a"]),
-        ):
-            coupled_by_net.setdefault(this_id, []).append(
-                {
-                    "net": other_name,
-                    # Additive field (issue #9516): the counterpart's own
-                    # `net_id`, which tells same-labelled islands apart.
-                    "net_id": other_id,
-                    "capacitance_ff": pair["capacitance_ff"],
-                    "levels": pair["levels"],
-                    # Additive field (issue #976): same-layer levels that
-                    # contributed lateral coupling to this pair. Always `[]`
-                    # unless `--critical-net` named one side of the pair.
-                    "lateral_levels": pair["lateral_levels"],
-                    # Additive field (issue #11237): only where this pass fed.
-                    **(
-                        {"cross_layer_pairs": pair["cross_layer_pairs"]}
-                        if "cross_layer_pairs" in pair
-                        else {}
-                    ),
-                }
-            )
-    for entries in coupled_by_net.values():
-        entries.sort(key=lambda entry: (entry["net"], entry["net_id"]))
-    return coupled_by_net
 
 
 def _emit_single_net_parasitics(
@@ -1797,10 +1752,7 @@ def _record_injected_net(
             # Additive field (issue #3937): the `order` of the ladder's
             # middle node (the subcircuit pin), `None` off the ladder.
             "pin_order": emission.pin_order,
-            "coupled": [
-                {**c, "net": spice_safe_net_name(c["net"])}
-                for c in acc.coupled_by_net.get(origin_id, [])
-            ],
+            "coupled": acc.coupled_by_net.get(origin_id, []),
         }
     )
     copy_resistance_graph(entry, acc.report_nets[-1])
@@ -1818,11 +1770,10 @@ def _tie_substrate_nets_to_ground(
     #3089, overrides the value -- ``0`` is a hard tie, written as the 1 mohm
     floor because SPICE has no zero-ohm resistor), and report what was
     written (issue
-    #1263). The tied net names are also declared SPICE-global by the caller
-    (``run_extract``, via ``create_model_binding_delegate``'s ``global_nets``
-    -- see issue #1503 below): this function only builds the *name list* and
-    the shunt devices; the ``.GLOBAL`` card itself is written later, once per
-    netlist, by the SPICE writer delegate's ``write_header`` hook.
+    #1263). A tied net the circuit does not expose as a pin is also declared
+    SPICE-global, by the deck writer
+    (:mod:`~klayout_tools.extract_substrate_global`); this function writes no
+    card for that.
 
     **Why this is needed.** ``--parasitics`` hangs each net's lumped ground
     capacitance off the deck's ``substrate_net`` (``vsubs`` for sky130 and
@@ -1850,44 +1801,18 @@ def _tie_substrate_nets_to_ground(
     caller's testbench would float just the same regardless -- the missing
     DC path, not the pin-exposure status, is the defect this function fixes.
 
-    **Why a shunt resistor to node ``0``, plus ``.GLOBAL`` (issue #1503).**
-    Node ``0`` is SPICE's *global* ground: it means the same node inside a
-    subcircuit body as at the top level, needing no cooperation from the
-    instantiating testbench. That much was true before issue #1503 and still
-    holds -- the shunt itself needs nothing from the caller. What issue
-    #1503 fixes is the *other* end of the resistor: pre-#1503, the tied net
-    itself (``vsubs``, or a ``_iso<n>`` variant) was neither a pin nor
-    ``.global`` -- purely local to the ``.SUBCKT`` body -- so an
-    ``X``-instantiated testbench's own same-named node was a *different*,
-    electrically disconnected SPICE node from the instance's internal one
-    (``vsubs`` at the top level vs. ``x1.vsubs`` once flattened). The DC tie
-    kept the *instance's own* node from floating (no more singular-matrix
-    error), but the parasitic ground-capacitance model it anchors was then
-    silently computed against a node the testbench could not reach or drive.
-    Declaring the net ``.GLOBAL`` (written once, before the first
-    ``.SUBCKT``, by the SPICE writer's ``write_header`` hook -- see
-    ``create_model_binding_delegate``) makes every occurrence of that literal
-    net name, in every scope, refer to the *same* physical node: the
-    top-level testbench's own ``vsubs``, this ``.SUBCKT``'s internal
-    reference, and every other ``X``-instantiation of it, are now all one
-    node -- exactly the property a caller driving or measuring the substrate
-    reference at the top level needs. A ``.global`` card was previously
-    treated as conventionally top-level-only and rejected inside a
-    ``.SUBCKT`` body; per ngspice's own ``.global`` semantics (it may appear
-    anywhere and applies netlist-wide regardless of position) writing it once
-    at the top of the file -- not inside the body -- satisfies both: the
-    written file keeps a conventional top-level ``.global`` card, and the
-    coverage is netlist-wide.
+    **Why a shunt resistor to node ``0``.** Node ``0`` is SPICE's *global*
+    ground: it means the same node inside a subcircuit body as at the top
+    level, so the shunt needs no cooperation from the instantiating testbench.
 
-    **A declared pin's local formal-argument binding still wins.** Where a
-    synthesized substrate net *is* also a declared ``.SUBCKT`` pin (the MOS
-    body-terminal case above), each instantiation's own call-site argument
-    already gives that pin's local name a specific bound node distinct from
-    a global declaration -- SPICE resolves an occurrence against a
-    subcircuit's own formal pin list before falling back to a ``.global``
-    name, so declaring the same literal name ``.global`` alongside it is
-    inert for that one subcircuit (no conflict) while still applying to any
-    other scope that references the same name without binding it as a pin.
+    **Port or global, never both (issues #1503, #11838).** A tied net that is
+    no ``.SUBCKT`` pin is local to the body, so an ``X``-instantiating
+    testbench's own ``vsubs`` would be a different node; ``.GLOBAL`` (written
+    once, before the first ``.SUBCKT``) joins them. A tied net that *is* a pin
+    (a MOS body terminal strapped it before pin promotion) gets no card:
+    ngspice resolves a ``.global`` name ahead of a subcircuit's formal pin
+    list, so the card would silently override whatever the instance line
+    connects the port to. Each ``nets[]`` entry says which it is (``scope``).
 
     **Idempotent with a hand-authored tie.** A testbench that already
     supplies its own ``.global vsubs`` + ``Vsubs vsubs 0 DC 0`` (or
@@ -1895,8 +1820,9 @@ def _tie_substrate_nets_to_ground(
     parallel with an ideal 0 V source draws ~0 A and moves no node voltage;
     a duplicate ``.global vsubs`` declaration (this function's own, plus the
     testbench's) is itself idempotent -- ngspice tolerates re-declaring the
-    same name global. Existing fixtures that hand-author the workaround are
-    left in place for exactly that reason.
+    same name global. Such a testbench ``.global`` also overrides a ``vsubs``
+    port, by the precedence above. Existing fixtures that hand-author the
+    workaround are left in place.
 
     **Harmless where nothing floats.** On a net that already has a real DC
     path, adding a 1 Tohm leakage path to ground is below every simulator
@@ -1909,19 +1835,13 @@ def _tie_substrate_nets_to_ground(
     top_pins`` have already run, so it stays internal and the written
     ``.SUBCKT``'s declared pin count is unchanged -- which is what keeps
     ``klt pex``'s ``pin_count_mismatch``/``flat_dut_mismatch`` diagnostics
-    (issue #1258) reading the same interface they did before. The new
-    ``.GLOBAL`` card (issue #1503) does not change this either: it is a
-    top-of-file directive, not a pin declaration.
+    (issue #1258) reading the same interface they did before.
 
     Returns the additive ``parasitics.substrate_dc_tie`` report block:
-    ``{"resistance_ohm": float, "nets": [{"net": str, "device": str}, ...],
-    "node_scope": "global"}`` -- ``nets`` empty (and no card written, no
-    ``.GLOBAL`` line emitted) when this circuit carries no synthesized
-    substrate identity at all. ``node_scope`` is additive (issue #1503): a
-    constant ``"global"`` describing that every ``nets[].net`` identity is
-    declared SPICE-global (not merely tied to ground), so a caller can
-    detect the node-scoping guarantee programmatically instead of reading
-    the generated SPICE for a ``.GLOBAL`` card.
+    ``{"resistance_ohm": float, "mode": str, "nets": [{"net": str, "device":
+    str, "scope": "port" | "global"}, ...], "node_scope": "port" | "global" |
+    "mixed"}``. ``nets`` is empty (no card written) when this circuit carries
+    no synthesized substrate identity, and ``node_scope`` is then ``"global"``.
     """
     requested_ohms = (
         SUBSTRATE_DC_TIE_RESISTANCE_OHM
@@ -1958,6 +1878,8 @@ def _tie_substrate_nets_to_ground(
                     # spelling -- same convention as `nets[].net` above.
                     "net": spice_safe_net_name(identity),
                     "device": f"R{instance_name}",
+                    # Additive field (issue #11838): how the deck binds it.
+                    "scope": substrate_net_scope(net),
                 }
             )
     return {
@@ -1967,12 +1889,9 @@ def _tie_substrate_nets_to_ground(
         # 1 mohm floor actually written).
         "mode": substrate_tie_mode(requested_ohms),
         "nets": entries,
-        # Additive field (issue #1503): constant `"global"` -- every
-        # `nets[].net` identity above is also declared SPICE-global (see
-        # this function's own docstring), not merely tied to ground. Present
-        # even when `nets` is `[]` (nothing to scope, but the policy is
-        # still accurately described as "global" for this build).
-        "node_scope": "global",
+        # Additive field (issue #1503): the scope every `nets[]` entry
+        # shares, or `"mixed"` (issue #11838).
+        "node_scope": substrate_node_scope(entries),
     }
 
 
