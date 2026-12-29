@@ -368,6 +368,7 @@ from .sim_batch_job_timeout import (
     resolve_job_timeout_s,
     resolve_poll_interval_s,
     resolve_poll_timeout_s,
+    serial_ceiling_remedy,
 )
 from .sim_batch_knobs import (
     DEFAULT_CAPACITY_RETRIES,
@@ -1027,19 +1028,9 @@ def assess_job_ceiling(
             "ceiling is killed and units without completion records are reported "
             "batch_job_timeout. "
         )
-        if recommended is not None:
-            message += (
-                f"Set request.remote.hosts to at least {recommended} to run one "
-                f"job per shard of at most {per_job} units, each within the "
-                "ceiling"
-            )
-        else:
-            message += (
-                "No remote.hosts value fits: a single unit's bound exceeds the "
-                "ceiling -- lower options.timeout_s to at most "
-                f"{ceiling - _BATCH_JOB_OVERHEAD_S:g}s"
-            )
-        assessment["warning"] = message
+        assessment["warning"] = message + serial_ceiling_remedy(
+            recommended, per_job, ceiling, config.job_ceiling_check
+        )
     return assessment
 
 

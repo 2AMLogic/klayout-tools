@@ -260,7 +260,7 @@ from .sim_corner_axes import CORNER_OPTION_NAMES as CORNER_OPTION_NAMES
 from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS as NGSPICE_SOLVER_OPTIONS
 from .sim_corner_axes import _parse_process_entry as _parse_process_entry
 from .sim_corner_axes import validate_ngspice_options as _validate_ngspice_options
-from .sim_corner_keys import unknown_key_warnings
+from .sim_corner_keys import unknown_key_warnings, warn_unknown_remote_keys
 from .sim_corner_point import (
     CornerPoint,
     _format_param_value,
@@ -1491,6 +1491,7 @@ def run_sim(
         request, pdk_root, timeout_s, collect_partial, adopt_legacy_fingerprint
     )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
+    warn_unknown_remote_keys(request)  # issue #12019, every mode, pre-submit
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
             request,
@@ -3569,9 +3570,8 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 
 
-#: Top-level request keys ``klt sim`` reads (or documents). A dry run
-#: reports anything else as a warning (issue #3064) -- never an error, so no
-#: existing request starts failing.
+#: Top-level request keys ``klt sim`` reads (or documents). A dry run warns
+#: about anything else (issue #3064), never refuses it.
 _KNOWN_REQUEST_KEYS = frozenset(
     (
         "adapt analysis analysis_steps analysis_overrides backend batch commands"
