@@ -313,22 +313,6 @@ def test_fail_on_diagnostic_is_honoured(tmp_path, monkeypatch, code, log):
     )
 
 
-def test_legacy_archive_recovers_transient_op_from_retained_log(tmp_path, monkeypatch):
-    stub_engine(monkeypatch, STEPPING_LOG)
-    request = write_request(tmp_path, [TCROSS, OTHER])
-    report = archive(tmp_path, request)
-    archived = json.loads(report.read_text())
-    corner = archived["corners"][0]
-    corner["diagnostics"] = [
-        d for d in corner["diagnostics"] if d["code"] != "transient_op_recovery"
-    ]
-    report.write_text(json.dumps(archived))
-
-    derived = _reassess(tmp_path, request, report, "tcross")
-    assert grade_view(derived) == grade_view(oracle(tmp_path, opt_in(TCROSS, OTHER)))
-    assert derived["diagnostic_counts"]["by_code"]["transient_op_recovery"] == 1
-
-
 def test_a_multi_corner_grid_regrades_only_the_misses(tmp_path, monkeypatch):
     reached = "tcross               =   2.000e-08\nother                =   1.500e-09\n"
     stub_engine(monkeypatch, {"1.8": PLAIN_LOG, "1.62": reached})

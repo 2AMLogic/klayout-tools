@@ -85,14 +85,18 @@ A confirmed miss becomes what the live grader writes for an opted-in card:
   used to grade it, including any CLI override applied to that run. Older reports supply the policy
   from the request and any codes named in the archive's inconclusive diagnostics.
   An override that never appeared in those diagnostics is unavailable in older
-  reports. When re-grading a corner from an older report, reassessment also
-  checks its retained log for a successful `transient_op_recovery`.
-  Warnings appended after grading, including DC `AT=` lint, stay
+  reports. Warnings appended after grading, including DC `AT=` lint, stay
   outside that policy. A second measurement that still errored keeps the corner
   `error` even when the selected miss qualifies.
 - An informational diagnostic that explains why a convergence retry was skipped
   is updated for the derived grade. Diagnostics about attempts that ran record
   the archived execution history.
+
+For older reports, reassessment restores a missing `transient_op_recovery`
+diagnostic from each retained log that matches its archived digest, including
+corners where the selected measurement already has a value. If the report
+lacks a log digest, a confirmed window miss also qualifies that corner's log.
+The corner's effective `fail_on_diagnostic` policy applies to the restored diagnostic.
 
 Every aggregate the source report carries is then recomputed over the
 re-graded corners with the helpers `klt sim` itself uses, so they agree with

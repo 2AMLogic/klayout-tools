@@ -169,7 +169,7 @@ def test_scalar_transient_op_cli(
     assert "step" not in fallback
 
 
-def test_steps_report_each_fallback_before_grading(tmp_path, monkeypatch):
+def test_steps_report_each_fallback_before_grading(tmp_path, monkeypatch, capsys):
     _write_body(tmp_path)
     steps = [
         {"name": "bias", "analysis": {"kind": "op", "args": ""}},
@@ -195,7 +195,17 @@ def test_steps_report_each_fallback_before_grading(tmp_path, monkeypatch):
         "bias_again__vout = 1\n"
     )
     _stub_subprocess_run(monkeypatch, log_text=log)
-    report = sim.run_sim(str(path))
+    outdir = tmp_path / "out"
+    assert main(["sim", str(path), "-o", str(outdir)]) == 4
+    lines = capsys.readouterr().out.splitlines()
+    assert [
+        line.strip() for line in lines if f"diagnostic: {_FALLBACK_CODE}" in line
+    ] == [
+        f"diagnostic: {_FALLBACK_CODE} [step={step}] - "
+        "ngspice reported a successful transient operating-point fallback"
+        for step in ("bias", "response")
+    ]
+    report = json.loads((outdir / "report.json").read_text())
     (corner,) = report["corners"]
     assert corner["status"] == "inconclusive"
     assert [s["status"] for s in corner["steps"]] == ["ok", "ok", "ok"]
