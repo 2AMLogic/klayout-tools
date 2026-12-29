@@ -1,0 +1,25 @@
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 10000 10000 ) ;
+COMPONENTS 2 ;
+  - ff_plain sky130_fd_sc_hd__dfxtp_1 ;
+  - ff_pad sky130_fd_sc_hd__dfxtp_1 ;
+END COMPONENTS
+PINS 5 ;
+  - clk[0] + NET plain + DIRECTION INPUT + USE SIGNAL ;
+  - clk\[00\] + NET pad + DIRECTION INPUT + USE SIGNAL ;
+  - d + NET d + DIRECTION INPUT + USE SIGNAL ;
+  - q_plain + NET q_plain + DIRECTION OUTPUT + USE SIGNAL ;
+  - q_pad + NET q_pad + DIRECTION OUTPUT + USE SIGNAL ;
+END PINS
+NETS 5 ;
+  - plain ( PIN clk[0] ) ( ff_plain CLK ) + USE SIGNAL ;
+  - pad ( PIN clk\[00\] ) ( ff_pad CLK ) + USE SIGNAL ;
+  - d ( PIN d ) ( ff_plain D ) ( ff_pad D ) + USE SIGNAL ;
+  - q_plain ( ff_plain Q ) ( PIN q_plain ) + USE SIGNAL ;
+  - q_pad ( ff_pad Q ) ( PIN q_pad ) + USE SIGNAL ;
+END NETS
+END DESIGN

@@ -44,6 +44,7 @@ from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
+from .sim_batch_errored_retry import SUPERSEDED_FIELD, require_resolved
 from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -123,10 +124,9 @@ def _collect_resume_entry(
     and unusable-output jobs for grouped replacement; hold the units of any other
     shard that could not be probed or collected. A shard that came back with no
     remote block is neither: it is left for the dispatch."""
-    if entry.get("state") in {"pending", "submitted"}:
-        # Never launched: nothing to read or harvest (a `pending` shard has not
-        # even uploaded its job, #8441). Launching is the dispatch's decision
-        # (`launch_if_unlaunched`): same partition, same submitted job id.
+    # Leave never-launched jobs to dispatch (#8441) and skip jobs whose results
+    # an explicit retry superseded (#11689).
+    if entry.get("state") in {"pending", "submitted"} or entry.get(SUPERSEDED_FIELD):
         return None
     unit_ids = sim_batch_shard_map.recorded_units(entry)
     if unit_ids is None or any(unit not in by_id for unit in unit_ids):
@@ -406,6 +406,7 @@ def harvest_resume_shards(
     run: Any = None,
     on_collected: Callable[[_EntryResult, dict[str, Any] | None], None] | None = None,
     max_concurrent: int | None = None,
+    contested: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
@@ -414,6 +415,7 @@ def harvest_resume_shards(
     intact (#10613) and persist observed launches before collection (#10670).
     Attach to terminal jobs without waiting or launching. A failed lookup or
     collection adds loss reports to ``held`` for this invocation only.
+    Refuse a retry if an uncollected job may still own a contested unit.
 
     Return corners, engine version and fleet provenance in map order. Only
     shards with executed corners contribute provenance, possibly ``None``; a
@@ -466,7 +468,9 @@ def harvest_resume_shards(
             held=held_here,
             replacement_jobs=replacements,
         )
-        if result is not None:
+        if result is None:
+            require_resolved(scratch, contested, replacements)
+        else:
             # Both before `_persist`: under a legacy adoption only corners with
             # worker evidence may reach the checkpoint (#11555), and a skip whose
             # limit was raised is dropped for the dispatch (#10610). Verify

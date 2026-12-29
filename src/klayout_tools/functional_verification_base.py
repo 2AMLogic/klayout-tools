@@ -194,6 +194,46 @@ SDF_BENIGN_DIAGNOSTIC_CLASSES: dict[str, str] = {
     "CONDELSE not supported.": SDF_COND_UNSUPPORTED_DROPPED_CLASS,
 }
 
+#: The options ``klt`` gives ``vvp`` itself, ahead of the compiled design, on
+#: every Icarus run: ``-i``, unbuffered stdout (issue #11810). The simulator's
+#: stdout and stderr share one transcript file. Redirected, stdout is
+#: block-buffered and stderr is not, so a stderr record such as ``VPI error:
+#: Could not insert intermodpath!`` landed inside whichever stdout line
+#: straddled a buffer boundary -- and a split head line is one the SDF gate
+#: does not read. Unbuffered, each ``vvp`` print reaches the file as it is
+#: made, in program order. The flag is ``vvp``'s own, so no external tool
+#: (``stdbuf``) is involved.
+_VVP_UNBUFFERED_OPTIONS = ("-i",)
+
+
+def _unbuffered_test_kwargs(
+    engine: str, extra_env: dict[str, str] | None
+) -> dict[str, Any]:
+    """The ``test_args``/``extra_env`` keywords of cocotb's ``Runner.test()``
+    that keep an Icarus transcript's lines whole (issue #11810).
+
+    :data:`_VVP_UNBUFFERED_OPTIONS` covers the simulator's own stdout. cocotb
+    runs Python inside that process, writing to the same file through Python's
+    separate buffer: a test's unflushed ``print`` output written out mid-line
+    leaves the next ``vvp`` line glued to the partial one. So Python is
+    unbuffered too; a ``PYTHONUNBUFFERED`` in ``extra_env`` (``request.env``)
+    replaces that default (cocotb then applies the caller's own environment
+    over ``extra_env``). Other engines get ``extra_env`` as given and no
+    ``test_args``.
+
+    A line a writer leaves open (``print(end="")``) is now in the file at
+    once, so the SDF scan reads ``klt``'s own diagnostics behind it
+    (``functional_verification_sdf_diagnostics._own_diagnostic_head_re``).
+    """
+    env = dict(extra_env or {})
+    if engine != "icarus":
+        return {"test_args": [], "extra_env": env}
+    return {
+        "test_args": list(_VVP_UNBUFFERED_OPTIONS),
+        "extra_env": {"PYTHONUNBUFFERED": "1", **env},
+    }
+
+
 #: The shape Icarus gives *every* SDF diagnostic it emits: the marker, then
 #: a ``<file>:<line-number>:`` locator, then the message -- true of all four
 #: failure modes the spike captured live (§3.3) and of the ``$sdf_annotate``

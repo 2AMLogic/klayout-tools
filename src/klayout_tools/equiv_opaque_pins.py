@@ -16,7 +16,7 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_opaque_decode import deciding_ports, is_register, mux_defined
-from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_opaque_parameters import CUT_FIELD, TWO_STATE_HINT
 
 #: Cells that drive their output only while enabled.
 _TRISTATE_CELLS = ("$tribuf", "$_TBUF_")
@@ -401,7 +401,7 @@ def check_released(
                     f"input '{name}' bit {index} through logic. The macro may "
                     "observe a released ('z') or unknown value there, which "
                     "the two-state proof cannot compare. Use matching direct "
-                    "feedback wiring or remove the cut"
+                    f"feedback wiring or remove the cut{TWO_STATE_HINT}"
                 )
     return feedback
 
@@ -424,6 +424,7 @@ def _check_released_decisions(
                 "unknown macro output can decide it differently from any 0 or "
                 "1, which the two-state proof cannot model. Use logic "
                 "operators, '==' or '?:' on the macro's outputs instead"
+                f"{TWO_STATE_HINT}"
             )
 
 

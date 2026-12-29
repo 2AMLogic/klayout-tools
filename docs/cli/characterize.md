@@ -767,6 +767,11 @@ batch shares the request's one `corner`, `grid`, `thresholds`, `models`, and
 - `--cell NAME` (repeatable) characterizes a subset of the declared cells, in
   request order.
 
+To add cells to a library that is already published, characterize only the new
+cells at the same corner and grid, then combine the two files with
+[`klt liberty merge`](liberty.md#klt-liberty-merge). Neither input is
+re-simulated or modified.
+
 ## OSDI (Verilog-A) model preload
 
 ngspice can only instantiate a Verilog-A compact model through an OSDI shared

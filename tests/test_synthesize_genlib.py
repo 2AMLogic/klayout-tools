@@ -8,7 +8,8 @@ liberty fragments: the Liberty-function-to-formula translation, which cells
 become gates and why every other one is skipped, the placeholder gates ABC's
 mapper needs, the written file's disclosure, the constraint staging the path
 reduces to nothing, and the exclusion list it applies by omission.
-`run_synthesize` on this path is `test_synthesize_genlib_run.py`.
+`run_synthesize` on this path is `test_synthesize_genlib_run.py`; what fails
+a finished run is `test_synthesize_genlib_checks.py`.
 """
 
 from __future__ import annotations
@@ -135,6 +136,36 @@ def test_genlib_text_emits_placeholders_then_every_usable_cell():
     assert report == {"cells": ["INV", "NAND2", "NOR2"], "skipped_cells": {}}
 
 
+#: The issue's library shape: no cell's output is named `Y` (sky130's are
+#: mostly `X`, 181 of its 324 gates).
+_INV_ZN = _cell("INV", 1.0, "A'", output="ZN")
+_AND2_X = _cell("AND2", 2.0, "(A&B)", ("A", "B"), output="X")
+_NOR2_LO = _cell("NOR2", 2.0, "(A+B)'", ("A", "B"), output="LO")
+
+
+def test_gate_output_pin_is_the_liberty_cells_own_pin_name():
+    text, report = genlib.genlib_text(_parsed(_INV_ZN, _AND2_X, _NOR2_LO))
+    assert "GATE INV 1 ZN=!(A);\n" in text
+    assert "GATE AND2 2 X=(A*B);\n" in text
+    assert "GATE NOR2 2 LO=!((A+B));\n" in text
+    assert report == {"cells": ["INV", "AND2", "NOR2"], "skipped_cells": {}}
+    # Only the three placeholders, which are not Liberty cells, keep `Y=`.
+    assert [line for line in text.splitlines() if " Y=" in line] == [
+        "GATE klt_abc_const0 1000000 Y=CONST0;",
+        "GATE klt_abc_const1 1000000 Y=CONST1;",
+        "GATE klt_abc_buf 1000000 Y=A;",
+    ]
+
+
+@pytest.mark.parametrize("output", ["Q[0]", "1Q", "A.B"])
+def test_output_pin_a_genlib_cannot_spell_skips_the_cell(output):
+    _, report = genlib.genlib_text(
+        _parsed(_INV, _cell("ODD", 1.0, "A'", output=output), _AND2_X)
+    )
+    assert report["cells"] == ["INV", "AND2"]
+    assert report["skipped_cells"] == {"ODD": "unexpressible_output_pin"}
+
+
 def test_tie_cell_is_a_constant_gate_with_no_pin_line():
     tie = _cell("TIELO", 0.5, "0", ())
     text, report = genlib.genlib_text(_parsed(_INV, tie))
@@ -234,26 +265,6 @@ def test_write_genlib_reports_a_write_failure(tmp_path):
         genlib.write_genlib(
             str(liberty), str(tmp_path / "no" / "such" / "dir" / "x.genlib")
         )
-
-
-def test_placeholder_cells_check_fails_naming_the_gates():
-    assert genlib.placeholder_cells(
-        {"INV": 2, "klt_abc_buf": 1, "klt_abc_const1": 1}
-    ) == [
-        "klt_abc_buf",
-        "klt_abc_const1",
-    ]
-    assert genlib.placeholder_cells({"INV": 2}) == []
-    genlib.check_placeholders(None, {"klt_abc_buf": 1}, SynthesizeError)  # liberty path
-    genlib.check_placeholders({"cells": []}, {"INV": 1}, SynthesizeError)
-    with pytest.raises(SynthesizeError) as info:
-        genlib.check_placeholders(
-            {"cells": ["INV"]}, {"klt_abc_buf": 1, "klt_abc_const0": 1}, SynthesizeError
-        )
-    message = str(info.value)
-    assert "placeholder gate(s)" in message
-    assert "klt_abc_buf, klt_abc_const0" in message
-    assert "not implementable" in message
 
 
 # --------------------------------------------------------------------------- #

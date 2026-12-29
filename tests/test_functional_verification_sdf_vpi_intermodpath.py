@@ -163,6 +163,34 @@ def test_scan_leaves_output_that_merely_quotes_the_rejection_alone(tmp_path, lin
     assert fv._scan_sdf_diagnostics(log) == ([], {})
 
 
+#: Captured from a real run with a helper process printing during annotation:
+#: its newline lands after the head, and its next text before ``port2``.
+_INTERLEAVED_RECORD = (
+    f"progress 1152{_VPI_HEAD}\n\n\t{_PORT1}\nprogress 1153\t{_PORT2}\n"
+)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _INTERLEAVED_RECORD,
+        _INTERLEAVED_RECORD.replace(f"\t{_PORT1}", f"progress 1154\t{_PORT1}"),
+        f"progress {_VPI_HEAD}\na\nb\nc\n\t{_PORT1}\n",
+    ],
+)
+def test_scan_counts_records_split_by_concurrent_output(tmp_path, record):
+    log = _write(tmp_path / "test_icarus.log", record * 3)
+
+    assert fv._scan_sdf_diagnostics(log) == ([_record()] * 3, {})
+
+
+def test_scan_gives_a_port1_line_to_the_nearest_head_only(tmp_path):
+    text = f"saw {_VPI_HEAD}\n{_INTERLEAVED_RECORD}"
+    log = _write(tmp_path / "test_icarus.log", text)
+
+    assert fv._scan_sdf_diagnostics(log) == ([_record()], {})
+
+
 def test_scan_reports_each_rejection_once_with_its_own_ports(tmp_path):
     """Two rejections in a row (the shape of a fanout-N net): two
     diagnostics, each carrying the detail lines that follow its own head."""
