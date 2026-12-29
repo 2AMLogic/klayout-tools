@@ -20,7 +20,13 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
-from test_asap7_finfet import _draw_device, _write
+from test_asap7_finfet import M1, M1_PIN, _draw_device, _write
+from test_lvs_flatten_reference_abstracted_stubs import (
+    _KEPT_NOTE,
+    _LAYOUT,
+    _flattened,
+    _lvs,
+)
 
 #: The synthetic device-free masters a routed stream places beside the logic.
 FILLER, TAP = "FILLER_ASAP7_75t_R", "TAPCELL_ASAP7_75t_R"
@@ -79,11 +85,19 @@ def _sha256(path: Path) -> str:
 
 
 def _layout(
-    tmp_path: Path, *, placed: bool = True, filler_holds_device: bool = False
+    tmp_path: Path,
+    *,
+    placed: bool = True,
+    filler_holds_device: bool = False,
+    rail_text: bool = False,
+    instances: int = 1,
 ) -> str:
     """The synthetic nFET beside both placed physical masters, or with none
     placed. With ``filler_holds_device`` the filler is a master that *does*
-    draw a device: a copy of the nFET's own shapes."""
+    draw a device: a copy of the nFET's own shapes. With ``rail_text`` each
+    master also draws an M1 rail labelled ``VSS``, as the library cells do,
+    so the extraction keeps a circuit for it that nothing instantiates.
+    ``instances`` places each master that many times."""
     layout = _draw_device(polarity="n", fins=3)
     top = layout.top_cell()
     for index, name in enumerate(_PHYSICAL_ONLY_CELLS if placed else ()):
@@ -93,9 +107,18 @@ def _layout(
                 cell.shapes(layer).insert(top.shapes(layer))
         else:
             cell.shapes(layout.layer(100, 0)).insert(kdb.Box(0, 0, 648, 2720))
-        top.insert(
-            kdb.CellInstArray(cell.cell_index(), kdb.Trans(3000 + 1000 * index, 0))
-        )
+        if rail_text:
+            cell.shapes(layout.layer(*M1)).insert(kdb.Box(0, 2000, 648, 2070))
+            cell.shapes(layout.layer(*M1_PIN)).insert(
+                kdb.Text("VSS", kdb.Trans(100, 2035))
+            )
+        for copy in range(instances):
+            top.insert(
+                kdb.CellInstArray(
+                    cell.cell_index(),
+                    kdb.Trans(3000 + 1000 * index, 4000 * copy),
+                )
+            )
     return _write(layout, tmp_path)
 
 
@@ -109,6 +132,8 @@ def _request(
     placed: bool = True,
     filler_holds_device: bool = False,
     flatten: bool = True,
+    rail_text: bool = False,
+    instances: int = 1,
 ) -> str:
     """A request against the synthetic nFET beside both placed physical
     masters. ``declared`` names the masters the supplemental
@@ -128,7 +153,11 @@ def _request(
         {
             "layout": {
                 "file": _layout(
-                    tmp_path, placed=placed, filler_holds_device=filler_holds_device
+                    tmp_path,
+                    placed=placed,
+                    filler_holds_device=filler_holds_device,
+                    rail_text=rail_text,
+                    instances=instances,
                 ),
                 "deck": "asap7",
                 "top": "TOP",
@@ -268,6 +297,97 @@ def test_documented_recipe_matches_with_the_requested_supply_pairing(tmp_path):
     ]
 
 
+def test_recipe_matches_when_the_masters_carry_rail_text(tmp_path):
+    """Issue #11937: a master that draws a labelled rail extracts as a
+    device-less circuit nothing instantiates. That is no black box, so the
+    declared-empty reference stub is still flattened away and every placed
+    filler and tap leaves no unmatched instance behind."""
+    report = run_lvs(
+        _request(
+            tmp_path,
+            _verilog(*_CONNECTIONLESS, f"{FILLER} fill1 ();", f"{TAP} tap1 ();"),
+            declared=_PHYSICAL_ONLY_CELLS,
+            rail_text=True,
+            instances=2,
+        )
+    )
+    assert report["status"] == "match", report["mismatches"]
+    assert report["error_count"] == 0
+    assert report["category_counts"] == _RECIPE_CATEGORY_COUNTS
+    assert report["power_connectivity"]["status"] == "match"
+    (reference_flatten,) = [
+        entry
+        for entry in report["mismatches"]
+        if entry["category"] == "topology.flattened"
+    ]
+    assert "kept un-flattened" not in reference_flatten["description"]
+
+
+@pytest.mark.parametrize(
+    "rails, supply_nets",
+    [(("VDD", "VSS"), None), (("VDDG", "VSSG"), ["S", "VDDG", "VSSG"])],
+    ids=["rail-names", "supply-nets"],
+)
+def test_recipe_matches_a_tap_the_library_declares_with_rail_pins(
+    tmp_path, rails, supply_nets
+):
+    """Issue #11937: the public ASAP7 CDL declares its tap cell with rail pins
+    and no devices. Rail names and ``supply_nets`` entries are not signal
+    pins, so that stub too is spared only for a tap the layout instantiates."""
+    request = json.loads(
+        _request(
+            tmp_path,
+            _verilog(*_CONNECTIONLESS),
+            declared=(FILLER,),
+            library_extra=f".SUBCKT {TAP} {' '.join(rails)}\n.ENDS\n",
+            rail_text=True,
+        )
+    )
+    if supply_nets is not None:
+        request["options"]["supply_nets"] = supply_nets
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "match", report["mismatches"]
+    assert report["error_count"] == 0
+
+
+@pytest.mark.parametrize("uncalled", [True, False], ids=["uncalled", "called"])
+def test_a_logic_stub_the_layout_never_instantiates_is_still_reported(
+    tmp_path, uncalled
+):
+    """Issue #11937: only a stub with no signal pin needs a layout instance to
+    be spared. A logic cell the layout declares and never calls is a missing
+    instance, so its stub is kept and the compare still says so."""
+    call = "X2 mid out VGND VPWR mylib__buf_1\n"
+    layout = _LAYOUT.replace(call, "") if uncalled else _LAYOUT
+    report = _lvs(tmp_path, layout=layout, flatten_reference=True)
+    assert report["status"] == ("mismatch" if uncalled else "match")
+    (entry,) = _flattened(report)
+    assert _KEPT_NOTE in entry["description"]
+
+
+def test_an_explicit_keep_list_still_keeps_the_empty_masters(tmp_path):
+    """A keep-list is honoured as given (issue #11937 changes only what a
+    boolean ``flatten_reference`` spares): the named stubs survive and, having
+    no layout instance to pair with, are reported."""
+    request = json.loads(
+        _request(
+            tmp_path,
+            _verilog(*_CONNECTIONLESS),
+            declared=_PHYSICAL_ONLY_CELLS,
+            rail_text=True,
+        )
+    )
+    request["options"]["flatten_reference"] = [FILLER, TAP]
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "mismatch"
+    (reference_flatten,) = [
+        entry
+        for entry in report["mismatches"]
+        if entry["category"] == "topology.flattened"
+    ]
+    assert "kept un-flattened" in reference_flatten["description"]
+
+
 def test_recipe_keeps_a_library_device_difference_a_mismatch(tmp_path):
     """The declaration empties only the two physical masters: a real logical
     difference in the modelled cell is still graded, here the ``nfin`` of its
@@ -292,8 +412,11 @@ def test_recipe_keeps_a_library_device_difference_a_mismatch(tmp_path):
     assert report["power_connectivity"]["status"] == "unchecked"
 
 
+@pytest.mark.parametrize("rail_text", [False, True], ids=["bare", "rail-text"])
 @pytest.mark.parametrize("flatten", [True, False], ids=["flattened", "as-a-cell"])
-def test_recipe_does_not_hide_devices_inside_a_declared_empty_master(tmp_path, flatten):
+def test_recipe_does_not_hide_devices_inside_a_declared_empty_master(
+    tmp_path, flatten, rail_text
+):
     """Declaring a master empty does not erase what the layout extracts in
     it: a filler that draws a device reports it -- flattened as an unmatched
     device, compared as a cell as a circuit/instance mismatch."""
@@ -304,6 +427,7 @@ def test_recipe_does_not_hide_devices_inside_a_declared_empty_master(tmp_path, f
             declared=_PHYSICAL_ONLY_CELLS,
             filler_holds_device=True,
             flatten=flatten,
+            rail_text=rail_text,
         )
     )
     assert report["status"] == "mismatch"

@@ -9,6 +9,8 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
+from .verilog_netlist import _RAIL_PIN_NAMES
+
 
 def root_selected_circuit(netlist: Any, top: str | None) -> None:
     """Keep the selected interior circuit and its descendants before flattening."""
@@ -33,6 +35,7 @@ def resolved_keep(
     reference_netlist: Any,
     layout_netlist: Any,
     gate_level: bool,
+    supply_nets: list[str],
 ) -> list[str] | None:
     """The keep-list ``options.flatten_reference`` resolves to on the reference
     side (issue #9935).
@@ -43,6 +46,15 @@ def resolved_keep(
     -- so they still pair after the design's own module hierarchy is
     flattened. Flattening such a stub merges nothing: it only deletes the
     instance, after which nothing on the layout side has a counterpart.
+
+    A stub with no signal pin (no pins, or only rail names and
+    ``supply_nets`` entries: fill, tap) is spared only when the layout also
+    *instantiates* its namesake (issue #11937). Extraction keeps a circuit
+    nothing instantiates for such a cell when it draws rail text; it offers no
+    instance to pair with and is pruned before the compare. A stub with a
+    signal pin is spared either way, so a cell the layout declares and never
+    instantiates is still reported.
+
     Scoped to a ``gate-level-verilog`` reference, whose conversion writes
     every library cell as exactly that stub (a pre-extracted
     ``layout.netlist`` carries no abstraction metadata, so the pairing is
@@ -54,15 +66,24 @@ def resolved_keep(
         return flatten
     if not flatten or not gate_level:
         return None
-    black_boxes = {
-        circuit.name.upper()
-        for circuit in layout_netlist.each_circuit()
-        if _is_pin_only(circuit)
-    }
+    declared: set[str] = set()
+    instantiated: set[str] = set()
+    for circuit in layout_netlist.each_circuit():
+        if _is_pin_only(circuit):
+            declared.add(circuit.name.upper())
+            if any(True for _ in circuit.each_ref()):
+                instantiated.add(circuit.name.upper())
+    rails = _RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
     keep = [
         circuit.name
         for circuit in reference_netlist.each_circuit()
-        if _is_pin_only(circuit) and circuit.name.upper() in black_boxes
+        if _is_pin_only(circuit)
+        and circuit.name.upper()
+        in (
+            declared
+            if any(pin.name().upper() not in rails for pin in circuit.each_pin())
+            else instantiated
+        )
     ]
     return keep or None
 

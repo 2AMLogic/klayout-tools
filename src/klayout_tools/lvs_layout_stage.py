@@ -466,6 +466,7 @@ def _stack_normalise(
                 reference_netlist,
                 layout_netlist,
                 reference_spec.get("form") == "gate-level-verilog",
+                opts.supply_nets,
             ),
             top=reference_top,
         )

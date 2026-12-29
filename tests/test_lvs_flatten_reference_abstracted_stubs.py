@@ -257,6 +257,7 @@ def _opts(**overrides: Any) -> SimpleNamespace:
         "flatten_layout": False,
         "flatten_reference": True,
         "finfet_layout": False,
+        "supply_nets": [],
     }
     return SimpleNamespace(**{**settings, **overrides})
 
