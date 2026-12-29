@@ -217,6 +217,7 @@ from .gen_compose_base import (
 )
 from .gen_compose_base import (
     _nearest_grid_point_within,
+    _orient_bbox_um,
     _port_probe_position_um,
     parse_direction_deg,
     report_ports,
@@ -923,26 +924,6 @@ def _require_navigable_regions(value: Any, where: str) -> list[dict[str, float]]
                 "x0_um/y0_um/x1_um/y1_um fields"
             ) from exc
     return regions
-
-
-def _orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, float]:
-    """``bbox_um``, transformed by a block's own ``orientation`` (#1166),
-    still pre-translation (in the block's own local frame).
-
-    Every supported orientation is an axis-aligned flip (never a diagonal
-    rotation), so transforming the two opposite corners
-    ``(x0, y0)``/``(x1, y1)`` and re-sorting into ``min``/``max`` is enough
-    to get the new axis-aligned bbox -- e.g. ``"mirror_x"`` negates both
-    corners' ``x``, which swaps which one is now the smaller (``x0``).
-    """
-    x0, y0 = _apply_orientation_um(bbox_um["x0"], bbox_um["y0"], orientation)
-    x1, y1 = _apply_orientation_um(bbox_um["x1"], bbox_um["y1"], orientation)
-    return {
-        "x0": min(x0, x1),
-        "y0": min(y0, y1),
-        "x1": max(x0, x1),
-        "y1": max(y0, y1),
-    }
 
 
 def _block_cell_name_source(block: dict[str, Any]) -> str:

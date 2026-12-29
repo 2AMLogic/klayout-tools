@@ -78,6 +78,34 @@ def _apply_orientation_um(x: float, y: float, orientation: str) -> tuple[float, 
     return x, y
 
 
+def orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, float]:
+    """``bbox_um``, transformed by a block's own ``orientation`` (#1166),
+    still pre-translation (in the block's own local frame).
+
+    Every supported orientation is an axis-aligned flip (never a diagonal
+    rotation), so transforming the two opposite corners
+    ``(x0, y0)``/``(x1, y1)`` and re-sorting into ``min``/``max`` is enough
+    to get the new axis-aligned bbox -- e.g. ``"mirror_x"`` negates both
+    corners' ``x``, which swaps which one is now the smaller (``x0``).
+
+    Every consumer that measures a block's edges before ``offset_um`` is
+    known -- ``compose()``'s own block parsing, and a caller deciding that
+    offset from the block's footprint (issue #11844) -- reads this oriented
+    bbox, never the generator report's own, so the two never disagree.
+    """
+    x0, y0 = _apply_orientation_um(bbox_um["x0"], bbox_um["y0"], orientation)
+    x1, y1 = _apply_orientation_um(bbox_um["x1"], bbox_um["y1"], orientation)
+    return {
+        "x0": min(x0, x1),
+        "y0": min(y0, y1),
+        "x1": max(x0, x1),
+        "y1": max(y0, y1),
+    }
+
+
+_orient_bbox_um = orient_bbox_um
+
+
 #: Via-drop square side (um, issue #454) -- the same generic contact/via
 #: budget every `klt gen` generator's own unit devices already use
 #: (`gen.CONTACT_SIZE_UM`), so a via-drop's via is never a second, unvalidated

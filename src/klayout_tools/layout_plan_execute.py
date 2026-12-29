@@ -195,7 +195,7 @@ from .gen import GenError, generate, pdk_family, resolve_expected_device_class
 from .gen_compose import translate_bbox
 from .layout_plan_clearance import group_clearance_um
 from .layout_plan_compaction import compaction_inputs
-from .layout_plan_composed_frame import device_groups_response
+from .layout_plan_composed_frame import device_groups_response, placement_bboxes_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_flavors import _resolve_family
@@ -747,7 +747,9 @@ def _resolve_placement(
     """Row-of-rows placement (the ``gen_compose.compute_row_offsets``
     recurrence per row, then stacked vertically by each preceding row's tallest group),
     followed by ``abutment[]`` applied as a final constraint pass -- see the
-    module docstring's "core idea" and scope decision 4.
+    module docstring's "core idea" and scope decision 4 -- laid out from the
+    groups' *oriented* local bboxes (issue #11844,
+    :func:`klayout_tools.layout_plan_composed_frame.placement_bboxes_um`).
 
     **Inter-row margin (issue #1170).** Before stacking a row on top of the
     previous one, an inter-row margin is added to ``cumulative_y``: a row's
@@ -945,9 +947,7 @@ def execute_layout_plan(
             family = pdk_family(generated[group["id"]]["pdk"]["variant"])
             warnings.extend(_device_class_mismatch_warnings(group, params, family))
 
-        bboxes_um = {
-            group["id"]: generated[group["id"]]["bbox_um"] for group in device_groups
-        }
+        bboxes_um = placement_bboxes_um(device_groups, generated)
         group_ids = {group["id"] for group in device_groups}
         min_spacing_um_by_group = {
             group_id: group_clearance_um(generated[group_id]) for group_id in group_ids
