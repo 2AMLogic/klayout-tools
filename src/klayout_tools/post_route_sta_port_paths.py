@@ -27,6 +27,10 @@ Engine facts behind the #11786 values, measured on OpenROAD 26Q3-1510
   inverter, which the report spells ``clock clk' (rise edge)``.
 - Every value is read before the next ``find_timing_paths``, which frees the
   previous path ends; reading a freed one crashes the engine.
+
+The clock name and the tag are free text that may spell a block marker, and
+some block readers find their markers anywhere in stdout. Both therefore cross
+stdout as hex-encoded UTF-8.
 """
 
 from __future__ import annotations
@@ -48,8 +52,8 @@ from .post_route_sta_path_groups import (
 #: (:func:`_port_path_lines`) a ``constraints.report_ports`` request emits.
 #: Per requested port: one ``DIR\t<port>\t<direction>`` row, then
 #: ``PATH\t<port>\t<max|min>\t<check_role>\t<slack_s>\t<startpoint>\t
-#: <endpoint>\t<arrival_s>\t<end_transition>\t<slew_s>\t<launch_clock>\t
-#: <path_tag>`` rows (an ``inout`` port contributes its ``-from`` and its
+#: <endpoint>\t<arrival_s>\t<end_transition>\t<slew_s>\t<launch_clock_hex>\t
+#: <path_tag_hex>`` rows (an ``inout`` port contributes its ``-from`` and its
 #: ``-to`` paths; a value the engine cannot give is an empty column), or a
 #: single ``ERROR\t<port>\t<message>`` row when that port's query failed.
 _PORT_PATHS_BEGIN = "===KLT_STA_PORT_PATHS_BEGIN==="
@@ -71,10 +75,14 @@ _EDGES = {"^": "rise", "v": "fall", "rise": "rise", "fall": "fall"}
 #: A time (s) this large is the engine's "no value" sentinel (``1e30``).
 _ENGINE_INFINITY_S = 1e20
 
-#: Tcl proc returning the five #11786 columns of one path end, tab-joined.
-#: Each value has its own ``catch`` and stays empty when it fails, so none of
-#: them can cost the port its slack rows.
+#: Tcl proc ``klt_port_arrival`` returns the five #11786 columns of one path
+#: end, tab-joined, with its free-text ones through ``klt_port_hex``. A value
+#: that fails stays empty under its ``catch`` (the clock name and tag share
+#: one, the name first), so none of them can cost the port its slack rows.
 _ARRIVAL_PROC = (
+    "proc klt_port_hex {text} {",
+    "    return [binary encode hex [encoding convertto utf-8 $text]]",
+    "}",
     "proc klt_port_arrival {pe side} {",
     '    set arrival ""',
     '    set edge ""',
@@ -90,8 +98,8 @@ _ARRIVAL_PROC = (
     "    catch {",
     "        set launch [get_property $pe startpoint_clock]",
     '        if {$launch ne "NULL"} {',
-    "            set clock [get_full_name $launch]",
-    "            set tag [string map [list \\n { } \\t { }] [[$pe path] tag]]",
+    "            set clock [klt_port_hex [get_full_name $launch]]",
+    "            set tag [klt_port_hex [[$pe path] tag]]",
     "        }",
     "    }",
     "    return [join [list $arrival $edge $slew $clock $tag] \\t]",
@@ -185,6 +193,15 @@ def _time_ns(seconds: str, digits: int) -> float | None:
     return round(value * 1e9, digits) if abs(value) < _ENGINE_INFINITY_S else None
 
 
+def _decoded(column: str) -> str:
+    """The text of a ``klt_port_hex`` column, or ``""`` when it is empty or
+    does not decode."""
+    try:
+        return bytes.fromhex(column).decode("utf-8")
+    except ValueError:  # includes UnicodeDecodeError
+        return ""
+
+
 def _launch_clock_edge(tag: str, clock: str) -> str | None:
     """``rise``/``fall`` of ``clock``'s own waveform as the path tag states
     it, or ``None`` when the tag does not read as expected. The match is
@@ -193,9 +210,7 @@ def _launch_clock_edge(tag: str, clock: str) -> str | None:
     if not clock:
         return None
     match = re.match(
-        r"\s*(?:\d+ +)?\S+ +[\^v](?:max|min) +"
-        + re.escape(clock)
-        + r" +([\^v])(?= |$)",
+        r"\s*(?:\d+ +)?\S+ +[\^v](?:max|min) +" + re.escape(clock) + r" +([\^v])(?!\S)",
         tag,
     )
     return _EDGES[match.group(1)] if match else None
@@ -205,13 +220,14 @@ def _arrival_fields(columns: list[str]) -> dict[str, Any]:
     """:data:`PORT_ARRIVAL_FIELDS` of one ``PATH`` row from its five
     :data:`_ARRIVAL_PROC` columns. ``arrival_ns`` is rounded like
     ``slack_ns``, ``slew_ns`` like a stage table's."""
-    arrival, edge, slew, clock, tag = columns
+    arrival, edge, slew, clock_hex, tag_hex = columns
+    clock = _decoded(clock_hex)
     return {
         "arrival_ns": _time_ns(arrival, 5),
         "arrival_edge": _EDGES.get(edge),
         "slew_ns": _time_ns(slew, 6),
         "launch_clock": clock or None,
-        "launch_clock_edge": _launch_clock_edge(tag, clock),
+        "launch_clock_edge": _launch_clock_edge(_decoded(tag_hex), clock),
     }
 
 
@@ -251,8 +267,7 @@ def _parse_port_path_rows(
     (``None`` with a ``reason`` when the port's query failed, its record was
     malformed, or the block/port is absent). Lines that are neither ``DIR``,
     ``PATH`` nor ``ERROR`` rows (stray engine warnings) are ignored."""
-    # A launch clock name and its path tag can contain either marker.
-    block = _extract_block(stdout, _PORT_PATHS_BEGIN, _PORT_PATHS_END, whole_lines=True)
+    block = _extract_block(stdout, _PORT_PATHS_BEGIN, _PORT_PATHS_END)
     if block is None:
         reason = "per-port path records absent from engine output"
         return {port: (None, None, reason) for port in ports}

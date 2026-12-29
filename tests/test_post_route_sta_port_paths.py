@@ -148,8 +148,14 @@ def _block(*rows: str) -> str:
     )
 
 
+def _hex(text: str) -> str:
+    return text.encode().hex()
+
+
 def _row(side: str, slack_s: str, *arrival: str, start: str = "p", end: str = "ff/D"):
-    return "\t".join(["PATH", "p", side, "setup", slack_s, start, end, *arrival])
+    """One ``PATH`` row; the clock and tag columns are given as plain text."""
+    columns = [*arrival[:3], *map(_hex, arrival[3:])]
+    return "\t".join(["PATH", "p", side, "setup", slack_s, start, end, *columns])
 
 
 def _values(record: dict) -> tuple:
@@ -174,22 +180,6 @@ def test_arrival_fields_come_from_the_minimum_slack_path_end():
     assert _values(entry["setup"]) == (2.0, "fall", 0.02, "b", "fall")
     assert entry["hold"]["slack_ns"] == 0.5
     assert _values(entry["hold"]) == (4.0, "rise", 0.04, "d", "fall")
-
-
-def test_clock_name_with_marker_text_preserves_both_ports():
-    clock = f"ext{port_paths._PORT_PATHS_END}"
-    stdout = _block(
-        "DIR\tp\tinput",
-        _row("max", "1e-9", "2e-9", "v", "2e-11", clock, f"2 s vmax {clock} ^ x"),
-        "DIR\tq\toutput",
-        "PATH\tq\tmax\tsetup\t3e-9\tff/Q\tq\t1e-9\t^\t0\tclk\t3 s ^max clk ^ x",
-    )
-
-    result = post_route_sta._port_paths(stdout, ["p", "q"])
-
-    assert result["p"]["setup"]["slack_ns"] == 1.0
-    assert _values(result["p"]["setup"]) == (2.0, "fall", 0.02, clock, "rise")
-    assert result["q"]["setup"]["slack_ns"] == 3.0
 
 
 def test_values_the_engine_cannot_give_are_null_and_keep_the_slack():
@@ -308,13 +298,13 @@ proc vertex {method rf side} {
 }
 proc path {method} {
     fail $method
-    return "1 default vmax clk ^\tclk_src"
+    return "1 default vmax $::launch ^\tclk_src"
 }
 """
 
 
-def _run_port_tcl(tmp_path, broken: str, launch: str = "clk") -> dict:
-    """The generated port block under a real ``tclsh``, parsed."""
+def _run_port_tcl(tmp_path, broken: str, launch: str = "clk") -> str:
+    """Stdout of the generated port block under a real ``tclsh``."""
     tclsh = shutil.which("tclsh")
     if tclsh is None:
         pytest.skip("needs tclsh")
@@ -326,7 +316,7 @@ def _run_port_tcl(tmp_path, broken: str, launch: str = "clk") -> dict:
     )
     done = subprocess.run([tclsh, str(script)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    return post_route_sta._port_paths(done.stdout, ["p"])["p"]["setup"]
+    return done.stdout
 
 
 @pytest.mark.parametrize(
@@ -346,10 +336,22 @@ def _run_port_tcl(tmp_path, broken: str, launch: str = "clk") -> dict:
 def test_one_failing_engine_call_nulls_only_its_own_values(
     tmp_path, broken, launch, expected
 ):
-    record = _run_port_tcl(tmp_path, broken, launch)
+    stdout = _run_port_tcl(tmp_path, broken, launch)
+    record = post_route_sta._port_paths(stdout, ["p"])["p"]["setup"]
 
     assert (record["status"], record["slack_ns"]) == ("ok", 1.0)
     assert _values(record) == expected
+
+
+@pytest.mark.parametrize("column", ["zz", "ff", "abc"])
+def test_undecodable_clock_column_is_null(column):
+    row = f"PATH\tp\tmax\tsetup\t1e-9\tp\tff/D\t1e-9\t^\t0\t{column}\t{column}"
+    stdout = _block("DIR\tp\tinput", row)
+
+    record = post_route_sta._port_paths(stdout, ["p"])["p"]["setup"]
+
+    assert record["status"] == "ok"
+    assert (record["launch_clock"], record["launch_clock_edge"]) == (None, None)
 
 
 # -- live engine -------------------------------------------------------------- #
