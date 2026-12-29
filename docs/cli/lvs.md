@@ -3969,7 +3969,9 @@ difference inside one tile (below 0.89 µm in `w`, 0.84 µm in `l`), which no
 drawn geometry records. A matched device whose values differ is disclosed as
 [`device.parameter_tile_matched`](#deviceparameter_tile_matched-a-cap_cmomi-size-was-compared-by-tile-count).
 A value one or more tiles off is a `device.property` mismatch, on that axis
-only.
+only. `options.parameter_tolerance`, when given, still applies to such an axis
+as a tolerance between the two numbers (marker extent and stated value), so a
+wide enough one absorbs a tile of difference.
 
 A value that could be read both ways is taken as a marker extent when some
 layout marker has exactly that extent. An omitted or zero `W`/`L` draws no
