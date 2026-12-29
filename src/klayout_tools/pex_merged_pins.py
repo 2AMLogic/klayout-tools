@@ -7,21 +7,89 @@ import textwrap
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .pex_errors import PexError
 from .pex_net_correspondence import preferred_renames
 from .pex_netlist_text import _logical_lines
+
+if TYPE_CHECKING:
+    from .extract_preflight import LayoutPreflight
 
 
 def _unresolved(name: str, reason: str) -> PexError:
     return PexError(f"merged PEX pin {name!r}: {reason}", code="merged_pin_unresolved")
 
 
+def _missing_reason(
+    name: str,
+    curated_nets: Sequence[Mapping[str, Any]],
+    source: LayoutPreflight,
+) -> str:
+    """Explain why the curated label data could not identify a declared pin."""
+    import klayout.db as kdb
+
+    from .extract_finfet import is_finfet_deck
+
+    if is_finfet_deck(source.deck):
+        return (
+            "cannot bind the declared port: label positions are unavailable "
+            "from curated FinFET extraction"
+        )
+    reason = "missing from the promoted curated nets"
+    if any(
+        point["text"] == name
+        for net in curated_nets
+        for point in net["label_positions_um"]
+    ):
+        return reason  # The label was read, so its layer is not the problem.
+    # The deck has any --label-layer overrides applied; a cleared role is None.
+    deck, layout = source.deck, source.layout
+    slots = {"well": deck.well_label, "poly": deck.poly_label}
+    slots.update((f"metal{i}", layer) for i, layer in enumerate(deck.metal_labels))
+    read = {role: layer for role, layer in slots.items() if layer is not None}
+    listed = ", ".join(f"{role}={a}/{b}" for role, (a, b) in read.items())
+    drawn = []
+    for index in layout.layer_indexes():
+        texts = source.top_cell.begin_shapes_rec(index)
+        texts.shape_flags = kdb.Shapes.STexts
+        while not texts.at_end():
+            if texts.shape().text_string == name:
+                drawn.append(index)
+                break
+            texts.next()
+    read_indexes = {layout.find_layer(*layer) for layer in read.values()}
+    unread = [index for index in drawn if index not in read_indexes]
+    spelled = ", ".join(
+        f"{info.layer}/{info.datatype}" if info.layer >= 0 else repr(info.name)
+        for info in map(layout.get_info, unread or drawn)
+    )
+    reason += (
+        f": no label {name!r} was found on a net. "
+        f"Label layers read: {listed or 'none'}. "
+    )
+    if drawn and not unread:
+        return reason + (
+            f"The layout draws the text {name!r} on {spelled}, which is read, "
+            "but it names no net there: check that it sits on that layer's "
+            "conductor."
+        )
+    if unread:
+        reason += f"The layout draws the text {name!r} on {spelled}, which is not read."
+    else:
+        reason += f"The layout draws no text {name!r} on any layer."
+    return reason + (
+        " Label the pin's conductor on a layer that is read, or pass "
+        "--label-layer <role>=<layer>/<datatype> to read the layer its label is "
+        "on; this replaces that role's label layer, it does not add one."
+    )
+
+
 def _resolve_ports(
     declared: frozenset[str],
     curated_nets: Sequence[Mapping[str, Any]],
     matches: Sequence[Mapping[str, Any]],
+    source: LayoutPreflight,
 ) -> list[dict[str, Any]]:
     """Bind each drawn pin to one curated cluster and one matched runset net."""
     drawn: dict[str, list[int]] = defaultdict(list)
@@ -37,7 +105,7 @@ def _resolve_ports(
     for name in sorted(declared):
         ids = drawn[name]
         if not ids:
-            raise _unresolved(name, "missing from the promoted curated nets")
+            raise _unresolved(name, _missing_reason(name, curated_nets, source))
         if len(ids) != 1 or ids[0] in ports:
             raise _unresolved(name, "ambiguous declared interface")
         if ids[0] not in matched:
@@ -102,9 +170,10 @@ def bind_declared_ports(
     corr: dict[str, Any],
     report: dict[str, Any],
     runset_nets: Sequence[str],
+    source: LayoutPreflight,
 ) -> dict[str, str]:
     """Validate top-port mappings before publishing any netlist bytes."""
-    ports = _resolve_ports(declared, curated_nets, corr["matched"])
+    ports = _resolve_ports(declared, curated_nets, corr["matched"], source)
     renames = preferred_renames(corr["matched"], runset_nets)
     global_nodes = {"0"}
     for line in _logical_lines(path.read_text(encoding="utf-8")):

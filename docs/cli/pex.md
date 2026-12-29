@@ -2491,6 +2491,20 @@ A missing pin, a split net, an unresolved correspondence or a conflicting
 node name produces `merged_pin_unresolved` before simulation. Omitting
 `--pins` uses the top interface written by the runset.
 
+On a planar extraction deck, if no net carries a missing pin's name, the
+error lists the label layers the curated leg read, by role, and where the
+layout draws that text.
+Put the label on the pin's conductor on a listed layer, or read its layer
+with `--label-layer <role>=<layer>/<datatype>` (role `poly` for a text on a
+gate line, e.g. `--label-layer poly=5/25`). The flag **replaces** that role's
+label layer rather than adding to it, so names drawn only on the replaced
+layer are no longer read. A label does not make a net with no metal (a bare
+poly gate line) a port on a merged leg: the correspondence has nothing to
+probe there, and the leg refuses it with `no unique runset correspondence`.
+
+Merged port binding requires per-net label positions. With a FinFET deck
+such as ASAP7, the error reports that these positions are unavailable.
+
 **Refused by name, never silently ignored.** Every option that only makes sense
 with a richer curated parasitic model is refused with the flag spelled out
 (`engine 'klayout-runset' cannot honour --critical-net, --distributed-rc …`),
