@@ -121,7 +121,7 @@ def _deck(tmp_path: Path, passes) -> list[str]:
         ),
         (
             [{"name": "a", "alter": [{"target": "R1", "value": 1}]}],
-            "no AC magnitude",
+            '"field" is required',  # issue #11994: a resistor must state it
         ),
         (
             [{"name": "a", "alter": [*_alter(1, 0), {"target": "va", "value": 2}]}],
