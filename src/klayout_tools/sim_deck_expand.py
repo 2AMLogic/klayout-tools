@@ -28,6 +28,7 @@ from .sim_staging_directives import _continuation
 _PRE_OSDI_RE = re.compile(r"^\s*pre_osdi\s+(?P<target>\S.*?)\s*$", re.IGNORECASE)
 
 _EXPANDED_DECK_PREFIX = ".klt-expanded-"
+_PDK_ROOT_RE = re.compile(r"\$(?:PDK_ROOT(?!\w)|\{PDK_ROOT\})", re.ASCII)
 
 
 def pre_osdi_target(line: str) -> str | None:
@@ -175,7 +176,7 @@ def closure_directive_target(
     return card.kind, card.target
 
 
-def expand_directive_line(line: str) -> str:
+def expand_directive_line(line: str, *, pdk_root: str | None = None) -> str:
     """Expand ``$VAR``/``~`` in one ``.include``/``.inc``/``.lib <file>
     <section>``/``pre_osdi`` target on the executing host. Only the target
     is replaced: a trailing ``;``/``$`` comment stays on the line, where
@@ -193,7 +194,7 @@ def expand_directive_line(line: str) -> str:
     target = found[1]
     if "$" not in target and not target.startswith("~"):
         return line
-    expanded = expand_target(target)
+    expanded = expand_target(target, pdk_root=pdk_root)
     if "$" in expanded or not expanded.strip():
         return line
     index = body.find(target)
@@ -208,14 +209,19 @@ def expand_directive_line(line: str) -> str:
     return body[:index] + expanded + body[index + len(target) :] + ending
 
 
-def expand_target(target: str) -> str:
+def expand_target(target: str, *, pdk_root: str | None = None) -> str:
     """A directive target with ``$VAR`` and ``~`` expanded on this host: the
     form :func:`expand_directive_line` writes for the engine. One naming an
-    unset variable keeps its ``$``."""
+    unset variable keeps its ``$``. ``pdk_root``, when the request pins one,
+    is what ``$PDK_ROOT`` stands for, whatever this process has set."""
+    if pdk_root is not None:
+        target = _PDK_ROOT_RE.sub(lambda _: pdk_root, target)
     return os.path.expanduser(os.path.expandvars(target))
 
 
-def host_target_path(target: str, *, origin_dir: str) -> str | None:
+def host_target_path(
+    target: str, *, origin_dir: str, pdk_root: str | None = None
+) -> str | None:
     """The file a host-resolved target (``$VAR``-bearing, or under the PDK
     root) names on *this* host -- what the engine reads in place, never a
     staged copy -- or ``None`` when it names none here, as an unset
@@ -223,7 +229,7 @@ def host_target_path(target: str, *, origin_dir: str) -> str | None:
     (``sim_decks_closure._Closure``): an absolute path as written, a
     relative one against ``origin_dir``, the directory of the file carrying
     the directive."""
-    expanded = expand_target(target)
+    expanded = expand_target(target, pdk_root=pdk_root)
     if "$" in expanded or not expanded.strip():
         return None
     if os.path.isabs(expanded):
@@ -231,10 +237,13 @@ def host_target_path(target: str, *, origin_dir: str) -> str | None:
     return os.path.normpath(os.path.join(origin_dir, expanded))
 
 
-def expand_text(text: str) -> str:
+def expand_text(text: str, *, pdk_root: str | None = None) -> str:
     if "$" not in text and "~" not in text:
         return text
-    return "".join(expand_directive_line(ln) for ln in text.splitlines(keepends=True))
+    return "".join(
+        expand_directive_line(ln, pdk_root=pdk_root)
+        for ln in text.splitlines(keepends=True)
+    )
 
 
 def prepare_run_deck(unit: dict[str, Any], *, unit_dir: str) -> str:
@@ -244,27 +253,29 @@ def prepare_run_deck(unit: dict[str, Any], *, unit_dir: str) -> str:
     key hashes the staging root, not these bytes) and the deck itself into
     a sidecar copy, so the shipped deck -- and its recorded ``deck_sha256``
     -- stay byte-for-byte as submitted."""
+    pdk_root = unit.get("pdk_root")
     for ref in unit["includes"]:
         path = os.path.join(unit_dir, ref["name"])
         if not ref["name"].lower().endswith(".osdi"):
-            rewrite_if_expanded(path, path)
+            rewrite_if_expanded(path, path, pdk_root=pdk_root)
     deck_name = unit["deck"]["name"]
     deck_path = os.path.join(unit_dir, deck_name)
     head, tail = os.path.split(deck_name)
     run_name = os.path.join(head, _EXPANDED_DECK_PREFIX + tail)
-    if rewrite_if_expanded(deck_path, os.path.join(unit_dir, run_name)):
+    run_path = os.path.join(unit_dir, run_name)
+    if rewrite_if_expanded(deck_path, run_path, pdk_root=pdk_root):
         return run_name
     return deck_name
 
 
-def rewrite_if_expanded(source: str, dest: str) -> bool:
+def rewrite_if_expanded(source: str, dest: str, *, pdk_root: str | None = None) -> bool:
     try:
         with open(source, "rb") as handle:
             raw = handle.read()
         text = raw.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    expanded = expand_text(text)
+    expanded = expand_text(text, pdk_root=pdk_root)
     if expanded == text:
         return False
     with open(dest, "wb") as handle:

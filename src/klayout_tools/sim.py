@@ -116,11 +116,11 @@ from . import (
     sim_homotopy,
     sim_injected,
     sim_list_report,
-    sim_mc_frozen_stat,
     sim_mismatch_declarations,
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
+    sim_model_warnings,
     sim_noise,
     sim_noise_mechanism,
     sim_noise_spectrum,
@@ -133,6 +133,7 @@ from . import (
     sim_probit_sigma,
     sim_report_destination,
     sim_search,
+    sim_search_progress,
     sim_settled,
     sim_slope_band_meas,
     sim_snm_meas,
@@ -166,6 +167,7 @@ from . import (
 from . import remote_fleet as remote_fleet
 from . import remote_transport as remote_transport
 from . import sim_adapt as sim_adapt
+from . import sim_alter_rejection as sim_alter_rejection
 from . import sim_analysis_overrides as _sao
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_bin_range as sim_bin_range
@@ -174,6 +176,7 @@ from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
 from . import sim_memory_kill as sim_memory_kill
 from . import sim_netlist_identity as sim_netlist_identity
+from . import sim_on_absent as sim_on_absent
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
 from . import sim_post_commands as sim_post_commands
@@ -200,6 +203,7 @@ from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
+from .sim_alter_rejection import alterparam_failures as _alterparam_failures
 from .sim_alter_scan import (
     AlterNetlistScan,
     _included_elements,
@@ -224,6 +228,7 @@ from .sim_batch_features import (
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
+from .sim_batch_job_identity import submission_scope, submitting
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
@@ -300,6 +305,7 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     _require_params_echo,
     _require_supply_echo,
     check_ngspice_options_echo,
+    require_on_absent_grade,
 )
 from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
 from .sim_engine_version import (
@@ -321,6 +327,9 @@ from .sim_environment_report import (
 )
 from .sim_expr_hint import unsupported_function_hint
 from .sim_expr_log import expr_control_lines
+from .sim_fail_on_diagnostic import (
+    INCONCLUSIVE_DIAGNOSTIC_CODE as INCONCLUSIVE_DIAGNOSTIC_CODE,
+)
 from .sim_memory_cap import MAX_WORKERS_ENV as MAX_WORKERS_ENV
 
 #: Moved to ``sim_mismatch_activity`` (issue #8020) so this module stays
@@ -518,9 +527,11 @@ from .sim_request_overrides import (
     _with_capacity_wait_override,
     _with_forwarded_budget,
     refuse_corner_only_flags,
+    refuse_deck_flag_conflicts,
     refuse_sharded_deck_submit,
     refuse_unsupported_submit_only,
     with_forwarded_max_workers,
+    with_report_notes,
 )
 from .sim_request_overrides import (
     _with_max_concurrent_override as _with_max_concurrent_override,
@@ -667,7 +678,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "mismatch_scale_unreached_family",
         # Report-level (top-level `diagnostics[]`, #9441 and #9655); warnings.
         "mc_no_spread",
-        sim_mc_frozen_stat.FROZEN_STAT_CODE,
+        *sim_model_warnings.CODES,
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
         # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
@@ -678,11 +689,6 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     }
 )
 
-#: The marker diagnostic :func:`_grade_corner` attaches to a corner it graded
-#: ``inconclusive``, naming the ``options.fail_on_diagnostic`` code(s) that
-#: disqualified it (issue #2492) -- so the report says *why* a corner that
-#: produced perfectly good-looking numbers is not being reported as a pass.
-INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 INCONCLUSIVE_DIAGNOSTIC_PREFIX = (
     "graded inconclusive: options.fail_on_diagnostic lists "
 )
@@ -701,6 +707,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         INCONCLUSIVE_DIAGNOSTIC_CODE,
         IMPLAUSIBLE_DIAGNOSTIC_CODE,
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
+        sim_on_absent.UNEVALUATED_DIAGNOSTIC_CODE,  # issue #11903
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
         WAVEFORM_TOO_LARGE_CODE,
         *sim_waveform_artifact.POST_GRADING_CODES,
@@ -775,6 +782,16 @@ def resolve_backend(backend: str | None, request: dict[str, Any]) -> tuple[str, 
     if env_value:
         return env_value, True
     return "local", False
+
+
+def _refuse_unknown_backend(backend: str, from_host_default: bool) -> None:
+    """Refuse an unsupported backend, naming ``$KLT_SIM_BACKEND`` as source."""
+    if backend not in SUPPORTED_BACKENDS:
+        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
+        raise SimError(
+            f"unsupported backend '{backend}'{source} "
+            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
+        )
 
 
 def _backend_source(backend: str | None, request: dict[str, Any]) -> str:
@@ -1318,6 +1335,7 @@ def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
 
 
 @output_lock.owns_run
+@submission_scope()
 def run_sim(
     request_path: str,
     *,
@@ -1363,7 +1381,7 @@ def run_sim(
       or graded -- to the selected backend. Same arguments minus the
       corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
       ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
-      than 1, and ``resume`` on ``remote`` or with ``require_pdk_match``:
+      than 1, and ``resume`` on ``remote``:
       all refused by name. See
       :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
@@ -1476,12 +1494,11 @@ def run_sim(
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
-        load_request(request_path), require_pdk_match
+        submitting(load_request(request_path)), require_pdk_match
     )
     if attach_decks is not None:
         request = _select_attach_decks(request, attach_job_id, attach_decks)
-    # Deck dispatch resolves its output root separately so it also has the
-    # original -o spelling the CLI uses for the implicit attach report.
+    # Decks resolve their own root, from the -o spelling an implicit attach uses.
     absolute_artifacts_dir = (
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
@@ -1604,12 +1621,7 @@ def _dispatch_command_request(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
     resolved_backend, from_host_default = resolve_backend(backend, request)
-    if resolved_backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{resolved_backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
+    _refuse_unknown_backend(resolved_backend, from_host_default)
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         from_host_default,
@@ -1664,22 +1676,12 @@ def _dispatch_deck_request(
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
     resolving the backend as for corners (flag > request > host default)
     and refusing corner-only flags by name."""
-    resolved_backend, from_host_default = resolve_backend(backend, request)
-    if resolved_backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{resolved_backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
-    # Deck engines are always ngspice (plan_deck_units enforces it). A single
-    # deck is one unit: like a one-corner request it stays local under a host
-    # default rather than waiting on a Spot instance -- unless a required PDK
-    # match (issue #9399) keeps it on batch, or is refused.
+    host_backend, from_host_default = resolve_backend(backend, request)
+    _refuse_unknown_backend(host_backend, from_host_default)
+    # One deck stays local under a host default unless PDK matching needs batch.
     resolved_backend = yield_host_default_backend(
-        resolved_backend,
-        sim_batch_pdk.allow_backend_fallback(
-            request, resolved_backend, from_host_default
-        ),
+        host_backend,
+        sim_batch_pdk.allow_backend_fallback(request, host_backend, from_host_default),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
     # Validate detached deck submissions before dispatching a job or shard map.
@@ -1698,22 +1700,17 @@ def _dispatch_deck_request(
     # Issue #5378: the split knobs fold into `request.batch` for a deck list.
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
-    _check_capacity_wait_applies(capacity_wait_s, resolved_backend, attach_job_id)
+    notes = _check_capacity_wait_applies(
+        capacity_wait_s, resolved_backend, attach_job_id, host_backend
+    )
     # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
     request = _with_capacity_wait_override(request, capacity_wait_s)
-    if dry_run and (submit_only or attach_job_id is not None):
-        raise SimError("--dry-run cannot be combined with --submit-only or --attach")
-    if hosts is not None and hosts != 1:
-        raise SimError(
-            "--hosts/remote.hosts sharding is not supported for "
-            "deck-list requests -- one off-host job runs the whole deck "
-            "list across its own worker pool (options.max_workers)"
-        )
+    refuse_deck_flag_conflicts(dry_run, submit_only, attach_job_id, hosts)
     if resume is None:
         resume = attach_job_id is None and bool(
             sim_errors.request_options(request).get("resume")
         )
-    sim_decks_resume.refuse(request, resume, resolved_backend)
+    sim_decks_resume.refuse(resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
@@ -1765,7 +1762,9 @@ def _dispatch_deck_request(
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
-    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
+    return with_report_notes(
+        sim_list_report.scope_list_outdir(report, outdir, request_dir), notes
+    )
 
 
 @dataclass(frozen=True)
@@ -1808,6 +1807,7 @@ class _ResolvedSimRequest:
     mismatch_sensitivity: Any
     netlist_path: Any
     netlist_source: Any
+    pre_yield: Any
     ngspice_binary: Any
     ngspice_init_lines: Any
     ngspice_options: Any
@@ -1907,12 +1907,7 @@ def _prepare_sim_request(
     backend_from_host_default = sim_batch_pdk.allow_backend_fallback(
         request, backend, backend_from_host_default
     )
-    if backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if backend_from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
+    _refuse_unknown_backend(backend, backend_from_host_default)
     # Off-host workers use ngspice. Keep a valid Xyce request local when
     # the host default selects an off-host backend.
     backend = yield_host_default_backend(
@@ -2372,8 +2367,8 @@ def _prepare_sim_request(
         netlist_path, corner_points, library_context
     )
     report_warnings = _validate_supply_override_targets(*checked)
-    # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
-    report_warnings += sim_mc_frozen_stat.warnings_for(
+    # Issues #9655 and #11914: static model-library checks ride the same list.
+    report_warnings += sim_model_warnings.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root, netlist_path
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
@@ -2477,6 +2472,7 @@ def _prepare_sim_request(
     # so it stays rejected, mirroring the existing `hosts > 1` + `remote`
     # restriction above rather than inventing a new error shape.
     offhost_before_yield = backend in OFFHOST_BACKENDS
+    pre_yield = None if netlist_overrides_report else backend
     backend = sim_batch_complete.resume_yield(
         backend, backend_from_host_default, resume, artifacts_dir, len(corner_points)
     )
@@ -2551,6 +2547,7 @@ def _prepare_sim_request(
         mismatch_sensitivity=sensitivity_plan,
         netlist_path=netlist_path,
         netlist_source=netlist_source,
+        pre_yield=pre_yield,
         ngspice_binary=ngspice_binary,
         ngspice_init_lines=ngspice_init_lines,
         ngspice_options=ngspice_options,
@@ -2986,7 +2983,14 @@ def _run_sim_corners(
         resume,
         adopt_legacy_fingerprint,
     )
-    _check_capacity_wait_applies(capacity_wait_s, backend, attach_job_id)
+    report_warnings += _check_capacity_wait_applies(
+        capacity_wait_s,
+        backend,
+        attach_job_id,
+        resolved.pre_yield,
+        len(corner_points),
+        recovered=not dispatch_points,
+    )
 
     # Issue #2668: stage the complete job closure once, before any backend
     # runs; see `_preflight_staged_model_inputs` for the rationale.
@@ -3191,6 +3195,7 @@ def _run_sim_corners(
     corners = sim_batch_resume.reassemble_corners(
         bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
+    require_on_absent_grade(per_corner_specs, corners, backend)
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
         backend_engine_version
@@ -4627,56 +4632,26 @@ def _classify_engine_diagnostics(
     return classify_diagnostics(log_text, netlist_path, analysis=analysis)
 
 
-#: ngspice's reply to an ``alterparam`` whose target is not a ``.param`` it
-#: knows: ``Error: parameter 'bogus' not found,`` / ``command 'alterparam'
-#: skipped`` -- printed, but the run continues and exits 0 (issue #3035).
-_ALTERPARAM_FAILURE_RE = re.compile(
-    r"parameter '(?P<name>[^']+)' not found|command 'alterparam' skipped",
-    re.IGNORECASE,
-)
-
-
-def _alterparam_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]:
-    """An error diagnostic when the engine refused an ``alterparam`` target,
-    so a corner that simulated the nominal value can never grade ``pass``.
-    A no-op for a corner with no ``params`` axis."""
-    if not point.params:
-        return []
-    match = _ALTERPARAM_FAILURE_RE.search(log_text)
-    if match is None:
-        return []
-    named = match.group("name")
-    return [
-        {
-            "severity": "error",
-            "code": "netlist",
-            "message": (
-                "corners.params could not be applied: the engine rejected "
-                "`alterparam`"
-                + (f" for {named!r}" if named else "")
-                + " (no such top-level .param), so this corner would have "
-                "simulated the netlist's own default"
-            ),
-        }
-    ]
-
-
 def _grade_corner(
     diagnostics: list[dict[str, str]],
     measurement_results: list[dict[str, Any]],
     disqualifying: list[str],
+    absent: Sequence[str] = (),
 ) -> str:
     """One corner's aggregate ``status``: ``error > inconclusive > fail > pass``.
 
-    Engine or measurement errors outrank diagnostic policy. A policy match
-    appends an inconclusive marker, while implausible values already carry an
-    inconclusive measurement status. Both outrank a limit failure. The caller
-    samples ``disqualifying`` before downgrading recovered stepping messages.
+    Engine or measurement errors outrank diagnostic policy. A policy match or
+    an absent ``on_absent: "inconclusive"`` measurement (``absent``, issue
+    #11903) appends an inconclusive marker, while implausible values already
+    carry an inconclusive measurement status. All outrank a limit failure; the
+    caller samples ``disqualifying`` before downgrading recovered stepping.
     """
     if any(d["severity"] == "error" for d in diagnostics) or any(
         m["status"] == "error" for m in measurement_results
     ):
         return "error"
+    if absent:
+        diagnostics.append(sim_on_absent.unevaluated_diagnostic(absent))
     if disqualifying:
         diagnostics.append(
             {
@@ -4686,7 +4661,7 @@ def _grade_corner(
             }
         )
         return _INCONCLUSIVE_STATUS
-    if any(m["status"] == _INCONCLUSIVE_STATUS for m in measurement_results):
+    if absent or any(m["status"] == _INCONCLUSIVE_STATUS for m in measurement_results):
         return _INCONCLUSIVE_STATUS
     if any(m["status"] == "fail" for m in measurement_results):
         return "fail"
@@ -4957,6 +4932,8 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
+                phase = sim_search_progress.killed_clause(measurements_spec, log_text)
+                tail_suffix = phase + tail_suffix  # issue #11980
                 diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
             classified = _classify_engine_diagnostics(
@@ -4971,6 +4948,15 @@ def _run_corner(
                 _alterparam_failures(point, log_text + "\n" + stdout_text)
             )
             diagnostics.extend(_nodeset_failures(point, log_text + "\n" + stdout_text))
+            # Issue #12014: an `alter` the deck issued that ngspice rejected
+            # (`no such device or model name`) leaves every later solve at the
+            # netlist's own value, yet ngspice exits 0 -- so the corner itself
+            # must fail. Attributed by name against the deck's own targets.
+            diagnostics.extend(
+                sim_alter_rejection.corner_diagnostics(
+                    deck_path, log_text + "\n" + stdout_text
+                )
+            )
             if engine_exit_code and not log_text and not os.path.exists(log_path):
                 diagnostics.append(
                     {
@@ -4996,16 +4982,12 @@ def _run_corner(
                 engine_aborted = True
 
         # Both engines fold a `.meas`/`.measure` card's name to lower-case in
-        # their own report output (Xyce actually upper-cases, but
-        # `_parse_xyce_measurements` lower-cases its keys to normalize that);
-        # `_parse_engine_measurements` -> `_parse_measurements` for ngspice does
-        # the same, storing keys exactly as the (already lower-cased) log
-        # printed them. `_harvest_measurement_value` folds the requested `name`
-        # to lower-case on a miss for both engines and both measurement forms
-        # (#2546) -- an upper/mixed-case `spice`-form name (e.g. `Vout`) still
-        # harvests even though ngspice's own report prints `vout = ...`. The
-        # *response* below still echoes the caller's original `name` spelling --
-        # only the internal lookup is case-folded.
+        # their own report output (Xyce upper-cases, but
+        # `_parse_xyce_measurements` lower-cases its keys to normalize that).
+        # `_harvest_measurement_value` folds the requested `name` to lower-case
+        # on a miss for both engines and both measurement forms (#2546), so a
+        # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
+        # below still echoes the caller's original `name` spelling.
         measurement_values = _parse_engine_measurements(log_text, engine)
         # Issue #2868: crossings series are read from this corner's own working
         # directory now, before it is cleaned up below -- so the reduced array is
@@ -5161,7 +5143,8 @@ def _run_corner(
                 diagnostics, bool(measurements_spec), analysis["kind"]
             )
 
-        status = _grade_corner(diagnostics, measurement_results, disqualifying)
+        absent = sim_on_absent.unevaluated(measurements_spec, measurement_results)
+        status = _grade_corner(diagnostics, measurement_results, disqualifying, absent)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
         diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
             sim_waveform_artifact.post_grading_diagnostics(
@@ -5457,19 +5440,12 @@ def _ac_sweep_too_few_points(log_text: str) -> bool:
     return bool(rows) and int(rows[-1]) < 2
 
 
-def _is_legitimately_absent(cause: str | None) -> bool:
-    """Whether a value-less ``optional`` measurement is absent data rather than
-    an engine failure: no ngspice ``Error: measure`` reason at all, or the
-    "out of interval" (never crossed) reason."""
-    return cause is None or sim_cause._MEAS_ABSENT_CAUSE_RE.search(cause) is not None
-
-
 def _absent_measurement(
     spec: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """``(result, diagnostic)`` for an ``optional: true`` measurement with no
-    value: ``value``/``margin`` null, ``status: "absent"``, and an
-    info-severity diagnostic. ``limits`` are not evaluated (no pass/fail claim)."""
+    """``(result, diagnostic)`` for an ``optional: true`` measurement with no value:
+    ``value``/``margin`` null, ``status: "absent"``, an info diagnostic; ``limits``
+    are not evaluated. ``on_absent`` decides what that does to the corner (#11903)."""
     name = spec["name"]
     result = {
         "name": name,
@@ -5501,7 +5477,7 @@ def _no_value_measurement(
     ``.meas`` error was tied to this measurement by name (issue #2826)."""
     name = spec["name"]
     cause = meas_errors.get(str(name).lower()) if spec.get("spice") else None
-    if spec.get("optional") is True and _is_legitimately_absent(cause):
+    if spec.get("optional") is True and sim_on_absent.is_legitimately_absent(cause):
         result, diagnostic = _absent_measurement(spec)
         return result, diagnostic, cause is not None
     message = _no_value_message(spec, save_mode=save_mode)

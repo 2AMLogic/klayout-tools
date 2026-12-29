@@ -109,6 +109,7 @@ KNOB_ROWS = [
     ("capacity_backoff_cap_s", 0),
     ("interrupted_grace_s", -5),
     ("job_timeout_s", -1),
+    ("launch_timeout_s", 0),
     ("capacity_retries", -1),
     ("image_pointer_timeout_s", 0),
 ]

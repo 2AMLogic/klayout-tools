@@ -204,6 +204,52 @@ def test_an_unreadable_client_stream_leaves_the_timeout_as_it_was(fleet):
     _assert_launchers_end(fleet)
 
 
+_NO_PID = 999_999_999  # above any pid_max, so it names no process
+
+
+def _stalled_report(fleet, monkeypatch, readings: list[str]) -> str:
+    """The report on a stalled client with one recorded launcher pid, which
+    reads ``readings`` in turn and ``gone`` from then on."""
+    script, real = iter(readings), harness._proc_state
+    monkeypatch.setattr(
+        harness,
+        "_proc_state",
+        lambda pid: next(script, "gone") if pid == _NO_PID else real(pid),
+    )
+    (fleet.root / "pids.job-1").write_text(str(_NO_PID))
+    client = _Client.__new__(_Client)  # a stand-in: no ``klt sim`` behind it
+    client.fleet = fleet
+    client.stdout = client.stderr = fleet.root / "client.out"
+    client.stdout.touch()
+    client.process = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.0)
+    return str(caught.value)
+
+
+# Wherever among the readings the launcher's exit lands, it is waited for,
+# though the client's own wait was zero, and never listed as left over.
+@pytest.mark.parametrize("alive_readings", range(1, 7))
+def test_an_exiting_launcher_is_waited_for_not_listed_as_left(
+    fleet, monkeypatch, alive_readings
+):
+    readings = ["running (R)"] * alive_readings
+    report = _stalled_report(fleet, monkeypatch, readings)
+
+    assert report.endswith(
+        "client reaped with code -9;\nevery recorded launcher is gone"
+    )
+
+
+def test_a_launcher_outlasting_the_wait_is_named_with_its_state(fleet, monkeypatch):
+    monkeypatch.setattr(harness, "WAIT_S", 0.0)
+    # One reading at the deadline and one after SIGKILL: a second one there to
+    # describe the pid would answer ``gone``.
+    report = _stalled_report(fleet, monkeypatch, ["running (D)"] * 2)
+
+    assert report.endswith(f"client reaped with code -9;\npid {_NO_PID} running (D)")
+
+
 def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
     live = subprocess.Popen(["sleep", "300"])
     dead = subprocess.Popen(["true"])

@@ -54,6 +54,7 @@ from .sim_batch_job_timeout import (
     _resolve_job_ceiling_check,
     _resolve_max_units_per_job,
     resolve_job_timeout_s,
+    resolve_launch_timeout_s,
 )
 from .sim_errors import SimError
 
@@ -110,15 +111,24 @@ def _resolve_image_profile(
     return value
 
 
+def _positive_job_seconds(raw: Any) -> float | None:
+    if isinstance(raw, str):
+        try:
+            raw = float(raw)
+        except ValueError:
+            return None
+    return float(raw) if is_finite_number(raw) and raw > 0 else None
+
+
 def _refuse_budget_above_profile_ceiling(
     source: str,
     label: str,
     budget_s: float,
-    fleet: dict[str, str],
+    ceiling_s: float | None,
     fleet_key: str,
     image_profile: str | None,
 ) -> None:
-    """Refuse a caller's budget above the selected ``klt sim`` image
+    """Refuse a caller's budget above the selected image
     profile's configured ceiling, before any S3 write: a
     ``request.batch.max_job_seconds`` (issue #10328) or the
     ``$KLT_BATCH_MAX_JOB_SECONDS`` fallback (issue #10357) -- ``source`` is
@@ -133,20 +143,11 @@ def _refuse_budget_above_profile_ceiling(
     as the submit path's own refusal.
 
     Nothing is compared, and nothing is guessed, unless the fleet config
-    states the limit: a verb whose job names no profile or a profile outside
-    :data:`SIM_IMAGE_PROFILES` (other batch verbs keep their behaviour), an
-    absent key, or one that is not a positive number all pass.
+    states the limit for a sim or heavylong profile.
     """
-    if image_profile not in SIM_IMAGE_PROFILES:
+    if image_profile not in SIM_IMAGE_PROFILES and image_profile != "heavylong":
         return
-    raw = fleet.get(fleet_key)
-    if raw is None or not raw.strip():
-        return
-    try:
-        ceiling_s = float(raw.strip())
-    except ValueError:
-        return
-    if not is_finite_number(ceiling_s) or ceiling_s <= 0 or budget_s <= ceiling_s:
+    if ceiling_s is None or budget_s <= ceiling_s:
         return
     budget_text = str(budget_s).removesuffix(".0")
     ceiling_text = str(ceiling_s).removesuffix(".0")
@@ -193,45 +194,47 @@ def _resolve_max_job_seconds(
     :func:`~klayout_tools._jsonnum.is_finite_number` (issue #6115) rather
     than the pre-#6115 four-clause ``math.isfinite`` test.
     """
-    fleet_key = FLEET_MAX_JOB_SECONDS_KEY
-    if image_profile == "simlong":
-        fleet_key = f"BATCH_{image_profile.upper()}_MAX_JOB_SECONDS"
-        if not fleet.get(fleet_key, "").strip():
-            raise SimError(
-                f"request.batch.image_profile {image_profile!r} requires {fleet_key} "
-                f"in {FLEET_CONFIG_FILENAME} beside the provision script",
-                code=BATCH_IMAGE_PROFILE_CODE,
-            )
+    fleet_key = (
+        f"BATCH_{image_profile.upper()}_MAX_JOB_SECONDS"
+        if image_profile in ("simlong", "heavylong")
+        else FLEET_MAX_JOB_SECONDS_KEY
+    )
+    raw_ceiling = fleet.get(fleet_key, "").strip()
+    fleet_ceiling = _positive_job_seconds(raw_ceiling)
+    if (image_profile == "simlong" and not raw_ceiling) or (
+        image_profile == "heavylong" and fleet_ceiling is None
+    ):
+        raise SimError(
+            f"request.batch.image_profile {image_profile!r} requires {fleet_key} "
+            f"in {FLEET_CONFIG_FILENAME} beside the provision script "
+            "to be a positive number of seconds",
+            code=BATCH_IMAGE_PROFILE_CODE,
+        )
     candidates: tuple[tuple[str, str, Any], ...] = (
         ("request", "request.batch.max_job_seconds", batch_spec.get("max_job_seconds")),
         ("env", f"${MAX_JOB_SECONDS_ENV}", os.environ.get(MAX_JOB_SECONDS_ENV)),
         (
             "fleet_config",
             f"{fleet_key} in {FLEET_CONFIG_FILENAME}",
-            fleet.get(fleet_key),
+            raw_ceiling,
         ),
     )
     for source, label, raw in candidates:
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             continue
-        value: Any = raw
-        if isinstance(raw, str):
-            try:
-                value = float(raw.strip())
-            except ValueError:
-                value = None
-        if not is_finite_number(value) or value <= 0:
+        value = _positive_job_seconds(raw)
+        if value is None:
             raise SimError(
                 f"{label} must be a positive number of seconds (got {raw!r})",
                 code=BATCH_IMAGE_PROFILE_CODE
-                if source == "fleet_config" and image_profile == "simlong"
+                if source == "fleet_config" and fleet_key != FLEET_MAX_JOB_SECONDS_KEY
                 else None,
             )
         if check_ceiling and source != "fleet_config":
             _refuse_budget_above_profile_ceiling(
-                source, label, float(value), fleet, fleet_key, image_profile
+                source, label, value, fleet_ceiling, fleet_key, image_profile
             )
-        return float(value), source
+        return value, source
     return DEFAULT_BATCH_MAX_JOB_SECONDS, "default"
 
 
@@ -475,6 +478,7 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     _resolve_max_units_per_job(batch_spec, job_ceiling_check)
     _resolve_max_concurrent_jobs(batch_spec)
     resolve_job_timeout_s(batch_spec)
+    resolve_launch_timeout_s(batch_spec)
     resolve_capacity_retries(batch_spec)
     _resolve_interrupted_grace_s(batch_spec)
     raw_pointer_timeout = batch_spec.get("image_pointer_timeout_s")

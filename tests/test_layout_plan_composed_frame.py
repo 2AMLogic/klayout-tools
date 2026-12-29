@@ -19,8 +19,8 @@ import pytest
 import test_layout_plan_execute_placement_only
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import generate
-from klayout_tools.gen_compose_base import orient_port
-from klayout_tools.layout_plan_composed_frame import composed_ports
+from klayout_tools.gen_compose_base import orient_bbox_um, orient_port
+from klayout_tools.layout_plan_composed_frame import composed_ports, placement_bboxes_um
 from test_layout_plan_execute_placement_only import (
     _PLACEMENT_ONLY,
     _execute,
@@ -127,3 +127,75 @@ def test_reported_ports_follow_the_requested_orientation(
             assert placed.contains(
                 kdb.Point(round(port["x_um"] / dbu), round(port["y_um"] / dbu))
             )
+
+
+def _regenerate(tmp_path, pdk_root, group_id: str, group: dict) -> dict:
+    """``klt gen``'s own report for the group's resolved params, in the
+    group's own cell -- before orientation and offset."""
+    return generate(
+        {
+            "generator": group["generator"],
+            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+            "params": group["resolved_params"],
+            "options": {
+                "cell_name": f"raw_{group_id}_0",
+                "output": str(tmp_path / f"raw_{group_id}.gds"),
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize("p_orientation", [None, "mirror_x", "mirror_y", "rotate_180"])
+def test_reported_bbox_is_the_oriented_report_translated(
+    tmp_path, pdk_root, p_orientation
+):
+    # Issue #11844: the group's bbox in the composed frame is its report's
+    # own bbox oriented about the group's origin, then translated -- the
+    # same footprint rows[]/abutment[] were laid out from.
+    request = _inverter_request(
+        tmp_path, pdk_root, _PLACEMENT_ONLY, p_orientation=p_orientation
+    )
+    response = _execute(tmp_path, request)
+    orientations = _orientations(request)
+    for group_id, group in _groups(response).items():
+        raw = _regenerate(tmp_path, pdk_root, group_id, group)["bbox_um"]
+        oriented = orient_bbox_um(raw, orientations[group_id])
+        offset = group["offset_um"]
+        assert group["bbox_um"] == {
+            axis + side: pytest.approx(value + offset[axis])
+            for axis in ("x", "y")
+            for side, value in (
+                ("0", oriented[axis + "0"]),
+                ("1", oriented[axis + "1"]),
+            )
+        }
+
+
+@pytest.mark.parametrize(
+    "orientation, expected",
+    [
+        ("none", {"x0": -0.125, "y0": 0.0, "x1": 1.215, "y1": 1.54}),
+        ("mirror_x", {"x0": -1.215, "y0": 0.0, "x1": 0.125, "y1": 1.54}),
+        ("mirror_y", {"x0": -0.125, "y0": -1.54, "x1": 1.215, "y1": 0.0}),
+        ("rotate_180", {"x0": -1.215, "y0": -1.54, "x1": 0.125, "y1": 0.0}),
+    ],
+)
+def test_placement_bboxes_um_orients_each_group_about_its_own_origin(
+    orientation, expected
+):
+    report = {"bbox_um": {"x0": -0.125, "y0": 0.0, "x1": 1.215, "y1": 1.54}}
+    groups = [{"id": "a", "orientation": orientation}, {"id": "b"}]
+
+    bboxes = placement_bboxes_um(groups, {"a": report, "b": report})
+
+    assert bboxes["a"] == expected
+    # A group that declares no orientation keeps its report's own bbox.
+    assert bboxes["b"] == report["bbox_um"]
+    # The report itself is never mutated.
+    assert report["bbox_um"]["x0"] == -0.125
+
+
+def test_placement_bboxes_um_is_the_transform_compose_applies():
+    from klayout_tools import gen_compose
+
+    assert gen_compose._orient_bbox_um is orient_bbox_um

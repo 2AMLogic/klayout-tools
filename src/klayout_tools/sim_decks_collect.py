@@ -76,6 +76,7 @@ from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_batch_launch_fields import annotate as _annotate_capacity
 from .sim_decks_batch import ClientTimestamps
+from .sim_decks_collect_outputs import read_deck_report, read_job_identity
 from .sim_errors import request_options
 from .sim_exit_reason import failed_job_detail
 
@@ -88,22 +89,6 @@ _UNKNOWN_WORKER: dict[str, Any] = {
         "reason": "worker_stamp_unavailable",
     },
 }
-
-
-def read_deck_report(local_dir: str) -> dict[str, Any]:
-    """Read a collected ``report.json`` and require it to be a deck-list
-    report (a corner report in this slot would mean the runner ran
-    something else entirely -- refuse rather than misreport)."""
-    report = sim_batch.read_collected_report(local_dir)
-    if report.get("mode") != sim_decks.DECK_MODE or not isinstance(
-        report.get("units"), list
-    ):
-        raise sim_batch.BatchError(
-            f"collected {sim_batch.BATCH_REPORT_FILENAME} is not a deck-list "
-            "report -- is the fleet runner's klt new enough to know "
-            "deck-list requests?"
-        )
-    return report
 
 
 def grading_request(
@@ -256,6 +241,7 @@ def recover_failed(
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             sim_batch.collect_outputs(config, job_id, collected)
+            sim_decks_resume.stamp_units(units, collected, worker_request)
             report: dict[str, Any] | None = None
             try:
                 report = read_report(collected)
@@ -271,18 +257,14 @@ def recover_failed(
                     kind = "unusable"
                 if kind != "error":
                     runner_error = None
-            # The worker's launch configuration is read from its deck report
-            # (issue #9908); a job that left none keeps it unknown.
+            # A pin marker can survive a job that left no deck report.
+            # Its pool record below may still describe the worker's launch.
             environment.update(
-                sim_batch._read_job_identity(collected, worker_request, report=report)
+                read_job_identity(collected, worker_request, report=report)
             )
             if report is not None:
-                sim_decks._install_unit_trees(
-                    units,
-                    outdir=outdir,
-                    source_root=os.path.join(
-                        collected, sim_batch.BATCH_ARTIFACTS_DIRNAME
-                    ),
+                sim_decks_recovery.install_report_trees(
+                    report, units, collected=collected, outdir=outdir
                 )
                 report.setdefault("environment", {})["remote"] = environment
                 return grade(report, worker_request)
@@ -474,15 +456,14 @@ def collect(
                 sim_batch.collect_outputs(config, job_id, collected)
             timestamps.client_collected_at = sim_batch._utc_now()
             report = read_report(collected)
+            sim_decks_resume.stamp_units(units, collected, grading)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
-                **sim_batch._read_job_identity(collected, grading, report=report),
+                **read_job_identity(collected, grading, report=report),
                 **sim_batch.capacity_wait_field(config, capacity_wait),
             }
-            sim_decks._install_unit_trees(
-                units,
-                outdir=outdir,
-                source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
+            sim_decks_recovery.install_report_trees(
+                report, units, collected=collected, outdir=outdir
             )
         report["backend"] = "batch"
         report.setdefault("environment", {})["remote"] = environment

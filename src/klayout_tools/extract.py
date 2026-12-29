@@ -298,6 +298,10 @@ from .extract_hierarchical_account import (
 from .extract_hierarchical_preflight import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
+from .extract_labelled_mos_capacitor import (
+    extract_labelled_mos_capacitors,
+    resolve_labelled_mos_capacitors,
+)
 from .extract_layer_coverage import _unread_stream_layers
 from .extract_mom_capacitor import register_mom_capacitors
 from .extract_mom_crosscheck import (
@@ -470,6 +474,11 @@ from .extract_sub_metals import connect_sub_metals, read_sub_metals, register_su
 from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
+)
+from .extract_substrate_global import (
+    global_substrate_nets,
+    resolve_substrate_scopes,
+    unshadow_global_ports_in_file,
 )
 from .extract_substrate_nets import (
     _read_substrate_taps,
@@ -2490,19 +2499,14 @@ def run_extract(
         warnings=warnings,
     )
 
-    # Issue #1503: every synthesized substrate identity `_tie_substrate_nets_
-    # to_ground` just tied to ground (`substrate_dc_tie["nets"]`, already
-    # computed above as part of `parasitics_report`) is declared SPICE-global
-    # via `.GLOBAL` -- see `create_model_binding_delegate`'s `global_nets`
-    # docstring paragraph and `_tie_substrate_nets_to_ground`'s own docstring
-    # for why. `[]` (the pre-#1503 default) whenever `--parasitics` was not
-    # given or synthesized no substrate identity at all (then
-    # `create_model_binding_delegate`'s `write_header` emits nothing).
-    substrate_global_nets: list[str] = []
+    # Every synthesized substrate identity `--parasitics` tied to ground (none
+    # without it). Each deck writer declares `.GLOBAL` the ones that are not
+    # ports of the circuit it writes (issues #1503, #11838).
+    substrate_tied_nets: list[str] = []
     if parasitics_report is not None:
-        substrate_global_nets = [
-            entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
-        ]
+        substrate_tied_nets = resolve_substrate_scopes(
+            parasitics_report["substrate_dc_tie"], circuit, pin_renames
+        )
     # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
     # after every flat-view field above (devices[], nets[], counts) was computed and
     # before the writer runs -- so the ordinary writer, model bindings and digest path
@@ -2512,13 +2516,13 @@ def run_extract(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
 
-    reported_netlist_path, netlist_sha256, pin_ties, safe_names = write_flat_netlist(
+    written = write_flat_netlist(
         kdb=kdb,
         netlist=netlist,
         circuit=circuit,
         deck_name=deck_name,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics_report=parasitics_report,
         substrate_tie_requested=substrate_tie_requested,
         fixed_value_capacitor_note=fixed_value_capacitor_note,
@@ -2532,6 +2536,7 @@ def run_extract(
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
         safe_spice_names=safe_spice_names,
     )
+    reported_netlist_path, netlist_sha256, pin_ties, safe_names, port_renames = written
 
     # Write and hash the flat result before --subcircuit slices the live
     # circuit. The separate deck contains the selected cell's devices (#2245).
@@ -2547,7 +2552,7 @@ def run_extract(
         device_instance_paths=device_instance_paths,
         pre_parasitic_device_ids=pre_parasitic_device_ids,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics=parasitics_report is not None,
         substrate_tie_ohms=substrate_tie_requested,
         coefficient_file=coefficient_file,
@@ -2615,6 +2620,8 @@ def run_extract(
 
     result.update(device_census)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
+    if port_renames and reported_netlist_path is not None:
+        result["global_port_renames"] = port_renames
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
     return result
@@ -2770,7 +2777,7 @@ def _write_subcircuit_deck(
     device_instance_paths: dict[int, list[dict[str, Any]]],
     pre_parasitic_device_ids: frozenset[int],
     model_bindings: Mapping[str, Any] | None,
-    substrate_global_nets: list[str],
+    substrate_tied_nets: list[str],
     parasitics: bool,
     substrate_tie_ohms: float = SUBSTRATE_DC_TIE_RESISTANCE_OHM,
     coefficient_file: ParasiticsFile | None = None,
@@ -2827,17 +2834,12 @@ def _write_subcircuit_deck(
         raise ExtractError(str(exc)) from exc
 
     # Same writer configuration as the flat deck (so device cards, net
-    # spellings and `--pdk` model bindings are identical), with the `.GLOBAL`
-    # substrate declarations narrowed to the nets that survived the slice.
-    surviving_nets = {
-        spice_safe_net_name(net.expanded_name()) for net in circuit.each_net()
-    }
+    # spellings and `--pdk` model bindings are identical), with `.GLOBAL` cards
+    # decided by the slice's own nets and pins (issue #11838).
     writer = kdb.NetlistSpiceWriter(
         create_model_binding_delegate(
             model_bindings if model_bindings is not None else {},
-            global_nets=[
-                name for name in substrate_global_nets if name in surviving_nets
-            ],
+            global_nets=global_substrate_nets(substrate_tied_nets, circuit),
         )
     )
     writer.use_net_names = True
@@ -2864,6 +2866,7 @@ def _write_subcircuit_deck(
             subcircuit_path,
             str(exc),
         ) from exc
+    unshadow_global_ports_in_file(subcircuit_path)
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report
@@ -4591,18 +4594,6 @@ def _resolve_black_box_regions(
 # --------------------------------------------------------------------------- #
 
 
-def _mos_capacitor_gates(
-    mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
-) -> kdb.Region:
-    """Union of every recognised MOS-capacitor gate region."""
-    import klayout.db as kdb
-
-    gates = kdb.Region()
-    for _cap, gate, _sd in mos_capacitors:
-        gates += gate
-    return gates
-
-
 def _register_mos_capacitors(
     l2n: kdb.LayoutToNetlist,
     mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
@@ -5201,16 +5192,14 @@ def _extract_netlist(
     # geometry remains erased, so the black boxes still contain no devices.
     nwell = nwell_body_cover
 
-    # Dummy-device marker layer (issue #295, extended to resistors/bipolars
-    # in #462): resolved *before* `_resolve_resistors` below so a resistor
-    # recognition pass can subtract it from a candidate body the same way
-    # the MOS gate-suppression block (further down) already does for
-    # `nfet_gate`/`pfet_gate` -- see `_resolve_resistors`'s docstring for the
-    # exact contract. `dummy_devices_dropped` accumulates across all three
-    # recognition passes (resistor here, MOS and bipolar further below) into
-    # a single JSON-response counter.
+    # All device families share this dummy marker and suppression count.
+    # Reserve text-labelled cores before any resistor, tap or MOS derivation.
     dummy = _region(layout, top_cell, deck.dummy)
-    dummy_devices_dropped = 0
+    labelled_caps, labelled_gates, moscap_warnings, dummy_devices_dropped = (
+        resolve_labelled_mos_capacitors(
+            layout, top_cell, deck, active, poly, nwell, dummy
+        )
+    )
 
     # Drawn precision resistors (#222), resolved *before* the MOS split
     # below: a recognised resistor body is cut out of its own conductor
@@ -5252,11 +5241,7 @@ def _extract_netlist(
         pre_erasure_exclusions=abstract_capacitor_top_via_exclusions,
     )
 
-    # Marker-scoped MOS capacitors (issue #2919), resolved before the tap
-    # derivation and the MOS split below: a recognised capacitor island must
-    # reach neither -- an Nplus gate inside Nwell would otherwise be read as a
-    # well tie (leaving a gate "touching no diffusion"), and a plain
-    # NMOS-style capacitor would extract as a transistor.
+    # The GF180 marker claims a whole island before the tap and MOS splits.
     (
         mos_capacitors,
         active,
@@ -5329,6 +5314,11 @@ def _extract_netlist(
         # recognition runs.
         active = active - tap
         tap_declared = True
+
+    # Keep the drawn active intact while deriving taps: the well-tie
+    # complement uses gate adjacency to distinguish a tap from diffusion.
+    if not labelled_gates.is_empty():
+        active = active - labelled_gates
 
     # Per-flavour MOS marker split (issue #1111, option 2 of #552): a deck
     # may declare one or more `mos_flavours` entries (e.g. gf180mcu's
@@ -5502,19 +5492,15 @@ def _extract_netlist(
     # when the deck declares no such layer (or the stream has no shapes on
     # it), matching this function's behaviour before #1425.
     poly_interconnect_markers = _region(layout, top_cell, deck.poly_interconnect)
-    # Combine the default nfet/pfet gates with every declared flavour's own
-    # (issue #1111): a flavoured transistor's gate is a real, recognised MOS
-    # gate just like the default split's, and must not be misflagged as
-    # unmodelled poly merely because it is not part of `nfet_gate`/
-    # `pfet_gate` specifically.
-    all_nfet_gate = nfet_gate
+    # Every device gate excludes its poly from the unmodelled-body diagnostic.
+    all_nfet_gate = nfet_gate + labelled_gates
     for gate in flavour_nfet_gate:
         all_nfet_gate = all_nfet_gate + gate
     all_pfet_gate = pfet_gate
     for gate in flavour_pfet_gate:
         all_pfet_gate = all_pfet_gate + gate
-    # A recognised MOS-capacitor gate (issue #2919) is likewise a real device.
-    all_nfet_gate = all_nfet_gate + _mos_capacitor_gates(mos_capacitors)
+    for _cap, gate, _sd in mos_capacitors:
+        all_nfet_gate += gate
     unmodelled_device_warnings, unmodelled_poly = _detect_unmodelled_poly_bodies(
         poly,
         contact,
@@ -5621,8 +5607,6 @@ def _extract_netlist(
             body_region = _region(layout, top_cell, flavour.body)
             l2n.register(body_region, f"mos_body_{flavour.flavour}")
             flavour_body[flavour.flavour] = body_region
-    # MOS-capacitor gate/diffusion regions (issue #2919), one pair per entry
-    # that claimed an island, registered under the entry's own name.
     _register_mos_capacitors(l2n, mos_capacitors, layer_index)
     metal_index: list[int] = []
     for index, region in enumerate(metals):
@@ -5747,6 +5731,20 @@ def _extract_netlist(
     l2n.extract_devices(pfet_extractor, {"SD": pfet_sd, "G": pfet_gate, "W": nwell})
 
     _extract_mos_capacitors(l2n, mos_capacitors)
+    if labelled_caps:
+        extract_labelled_mos_capacitors(
+            l2n,
+            labelled_caps,
+            poly,
+            nwell,
+            nfet_body,
+            tap,
+            contact,
+            metals[0],
+            layout,
+            top_cell,
+            moscap_warnings,
+        )
 
     # One additional `nfet` extraction pass per isolated region (issue
     # #1128), mirroring the `mos_flavours` "additional pass, same device
@@ -6110,6 +6108,7 @@ def _extract_netlist(
         + diode_near_miss_warnings
         + bipolar_size_warnings
         + capacitor_variant_warnings
+        + moscap_warnings
     )
 
     # Connectivity. Deliberately no blanket `nwell`/`tap` -> `contact`

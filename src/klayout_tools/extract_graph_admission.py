@@ -16,7 +16,7 @@ conductor through several patches. Unowned landings and pins keep counting
 individually. A contested port prevents grouping. A card whose ports
 reach separate conductors retains those individual ports.
 :func:`build_admitted_graph` runs the whole admission and names both counts
-on a terminal-cap refusal.
+on a terminal-cap refusal, and why when the adjusted count is unknown.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from ._unionfind import UnionFind
 from .extract_graph_budget import note_graph_size
+from .extract_graph_mesh import MeshLines, exceeded_caps
 from .extract_resistance_graph_caps import ResistanceGraphCaps, size_caps
 
 if TYPE_CHECKING:
@@ -49,12 +50,15 @@ class PortGrouping:
 
     ``owners`` is the card ownership of every owned port, or ``None`` when a
     safe grouping cannot be verified. ``cards`` maps each merged port to
-    its original contacts and faces."""
+    its original contacts and faces. Without ``owners``, ``unverified_reason``
+    says why and ``unverified_limits`` names the caps of a ``build_limit``."""
 
     ports: tuple[PortInput, ...]
     owners: tuple[PortOwner, ...] | None
     raw_terminals: int
     cards: tuple[tuple[str, tuple[PortInput, ...]], ...]
+    unverified_reason: str | None = None
+    unverified_limits: tuple[str, ...] = ()
 
     @property
     def adjusted_terminals(self) -> int | None:
@@ -100,7 +104,7 @@ def group_owned_ports(
     contacts as individually owned ports."""
     claimed = _single_owners(owners)
     if claimed is None:
-        return PortGrouping(tuple(ports), None, len(ports), ())
+        return PortGrouping(tuple(ports), None, len(ports), (), "conflicting_owners")
     by_name = {port.name: port for port in ports}
     by_card: dict[_Card, list[PortInput]] = {}
     for name, card in sorted(claimed.items()):
@@ -197,21 +201,80 @@ def split_card_ports(graph: ResistanceGraph, grouping: PortGrouping) -> PortGrou
     )
 
 
+def _unverified(ports: Sequence[PortInput], probe: ResistanceGraph) -> PortGrouping:
+    """The raw ports, kept because the connectivity check ``probe`` was
+    refused: by the named caps, or by geometry with no exact decomposition."""
+    refusal = probe.diagnostics[0]
+    reason = refusal.code
+    limits: tuple[str, ...] = ()
+    if reason == "graph_too_large":
+        reason = "build_limit"
+        # The cell cap's detail names the polygon, not the cap.
+        limits = tuple(sorted(exceeded_caps(refusal.detail))) or ("max_cells",)
+    return PortGrouping(tuple(ports), None, len(ports), (), reason, limits)
+
+
+def build_connectivity_graph(
+    roles: Sequence[RoleInput],
+    ports: Sequence[PortInput],
+    landings: Sequence[LandingInput],
+    dbu: float,
+    caps: ResistanceGraphCaps | None = None,
+) -> ResistanceGraph:
+    """Which conductor each port and landing of one net reaches, on the
+    coarsest mesh that says so (issue #11991). **Never solve it**: its
+    resistances mean nothing.
+
+    Each polygon is cut on its own vertex grid only, without the port, landing
+    and grading lines of ``build_resistance_graph``. A patch that overlaps or
+    abuts a piece of either mesh reaches the same conductor, so the components
+    are the same with far fewer pieces. Coefficients are not needed. The
+    terminal cap of ``caps`` does not apply, since nothing here is sized by
+    the terminal count; the cell, node and edge caps do."""
+    from .extract_resistance_graph import (
+        DEFAULT_MAX_DECOMPOSITION_CELLS,
+        MAX_GRAPH_EDGES,
+        MAX_GRAPH_NODES,
+        _build,
+        _GraphBuilder,
+    )
+
+    given = size_caps(caps)
+    builder = _GraphBuilder(
+        list(roles),
+        list(ports),
+        list(landings),
+        dbu,
+        given.get("max_cells", DEFAULT_MAX_DECOMPOSITION_CELLS),
+    )
+    builder.merge_polygons()
+    meshes = [MeshLines([], []) for role in roles for _ in builder.polygons[role.name]]
+    return _build(
+        builder,
+        meshes,
+        given.get("max_nodes", MAX_GRAPH_NODES),
+        given.get("max_edges", MAX_GRAPH_EDGES),
+    )
+
+
 def _with_counts(
     diagnostic: GraphDiagnostic, grouping: PortGrouping
 ) -> GraphDiagnostic:
     """The terminal-cap diagnostic with the raw and the ownership-adjusted
-    port count beside the count the cap compared."""
+    port count beside the count the cap compared, and why when the adjusted
+    count is unknown."""
     if diagnostic.code != "graph_too_large" or "max_terminals" not in diagnostic.detail:
         return diagnostic
-    return replace(
-        diagnostic,
-        detail={
-            **diagnostic.detail,
-            "raw_terminals": grouping.raw_terminals,
-            "adjusted_terminals": grouping.adjusted_terminals,
-        },
-    )
+    detail = {
+        **diagnostic.detail,
+        "raw_terminals": grouping.raw_terminals,
+        "adjusted_terminals": grouping.adjusted_terminals,
+    }
+    if grouping.unverified_reason is not None:
+        detail["adjusted_terminals_reason"] = grouping.unverified_reason
+    if grouping.unverified_limits:
+        detail["adjusted_terminals_limits"] = list(grouping.unverified_limits)
+    return replace(diagnostic, detail=detail)
 
 
 def build_admitted_graph(
@@ -242,15 +305,17 @@ def build_admitted_graph(
         return build(ports), None
     grouping = group_owned_ports(ports, owners)
     if grouping.cards and len(grouping.ports) > max_terminals:
-        # Only the proposed ties need named terminals for the connectivity
-        # check. Keep every other port as an internal node, with its patches
-        # intact. All four caps apply and this graph never reaches the solver.
+        # The net is refused below whatever this finds: the check settles the
+        # count the refusal names, so the terminal cap does not apply to it
+        # (issue #11991). Only the proposed ties need named terminals. Keep
+        # every other port as an internal node, with its patches intact.
         tied = {name for name, _ in grouping.cards}
-        probe = build([replace(p, terminal=p.name in tied) for p in grouping.ports])
+        named = [replace(p, terminal=p.name in tied) for p in grouping.ports]
+        probe = build_connectivity_graph(roles, named, landings, dbu, caps)
         if probe.status == "ok":
             grouping = split_card_ports(probe, grouping)
         else:
-            grouping = PortGrouping(tuple(ports), None, len(ports), ())
+            grouping = _unverified(ports, probe)
         graph = build(grouping.ports)
     else:
         graph = build(grouping.ports)

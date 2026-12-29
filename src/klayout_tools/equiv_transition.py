@@ -71,6 +71,7 @@ from typing import Any
 from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import yosys_path_token
 from .equiv_elaboration import paired_design_lines
+from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
 from .equiv_transition_map import duplicate_groups, plan
@@ -442,17 +443,11 @@ def run_transition_check(
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
     elaborated_path: str | None = None,
     stored_path: str | None = None,
+    reset: dict[str, Any] | None = None,
 ) -> TransitionOutcome:
-    """Run the register-transition correspondence proof for one pair; never
-    raises, since every failure is an outcome the caller falls back from.
-    ``timeout_s`` is the stage's own budget (#10996): each Yosys run is
-    bounded by what is left of it, and the post-processing between the runs
-    -- the design JSON load, the register map, the duplicate-proof and
-    comparison circuit builds and writes -- is charged against it too, so a
-    large design ends ``inconclusive`` with a report instead of running past
-    the budget. The budget is checked between phases, so one uninterruptible
-    phase can overshoot it. Once a map is established, its block records
-    whether it came from separator normalisation (issue #11218)."""
+    """Try the register-transition proof within its own wall-clock budget.
+    When this check runs first, validate the requested reset against the
+    analyzed ports before a proof can skip stage 1's netlist validation."""
 
     paths: dict[str, str | None] = {
         "miter_path": None,
@@ -486,6 +481,12 @@ def run_transition_check(
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)
+    if reset is not None:
+        decls = {
+            name: (port["direction"], len(port["bits"]))
+            for name, port in mapped.gold["ports"].items()
+        }
+        check_reset_port(decls, reset)
     outcome = _prove(
         mapped,
         output_dir=output_dir,

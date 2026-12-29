@@ -273,11 +273,16 @@ with one error that names nothing:
 - the failed clone is named by repository and clone path with its cause —
   `alice: clone <repository> at <path> could not be recovered: <error>` — and
   the command exits non-zero (`N clone(s) could not be recovered`). `--json`
-  prints the whole report with a `failed` array beside `clones` (except for
-  a refused `--discard --worktree` check, below);
+  prints the whole report with a `failed` array beside `clones` and the form
+  that ran as `request` (except for a refused `--discard --worktree` check,
+  below);
 - a failed clone is never taken for clean or done: a scoped action that acted
   nowhere in the clones that answered is reported as that failure, not as
-  "no clone has unpublished commits on the named branches".
+  "no clone has unpublished commits on the named branches";
+- the closing line's retry advice names the form that ran (#17918). A listing
+  asks to inspect each failed clone and retry the listing; a publish or a
+  branch-scoped discard asks to list again and retry that action, naming any
+  withheld branch action. Only `--discard --worktree` advises naming paths.
 
 `--discard --worktree <path>` keeps its guarantee: when any clone cannot say
 what it owns, nothing is removed. Every clone is still asked, so one run names
@@ -539,7 +544,36 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   reason in the reclaim pass's preserved list. Each freed target is one
   `reaper.removal` span (`kind = "target"`, path `<checkout>/target`) and is
   counted with scratch. Other target names, `target/<triple>/`, and the shared
-  `/workspace/cache/target` are left alone.
+  `/workspace/cache/target` are left alone. The shared target is bounded at
+  each step's end instead (#18035): see "Per-step scratch and step-end
+  removal" in [`daemon-reference.md`](daemon-reference.md).
+- **Step scratch under `work/`, `pytest` trees, and the `uv` cache** (#17445).
+  After the volume inventory succeeds, the scratch sweep also removes idle
+  `<role>-<n>.<rand>` directories directly under `work/` (matching a known Loom
+  role and a 6- or 8-character alphanumeric scratch suffix containing a letter)
+  when every descendant is past `maxAgeHours` and the directory neither
+  overlaps a registered checkout nor carries Git metadata. Idle
+  `pytest-of-<user>/` trees under `cache/`, `work/` and `/tmp` (up to depth 3,
+  with pytest's numbered-run layout and outside every registered checkout) are
+  removed whole (`kind = "pytest"`), standalone fixture `.git` directories
+  included; a `.git` serving an external checkout, a bare repository, a
+  gitfile, or an unreadable repository keeps the tree, and bytes freed on `/tmp`
+  are reported in `tmp_pytest_bytes` so tmpfs cleanup alone never signals
+  seat-volume disk relief. When `uv` resolves on `PATH` and `cache/uv` is a
+  real non-checkout directory carrying a valid `CACHEDIR.TAG`, unlocked `.lock`,
+  and only `uv`'s own root files and known versioned bucket families, the pass
+  runs `uv cache prune --offline --cache-dir <cache/uv>` under a bounded
+  timeout (`uv_cache_bytes`); missing `uv`, missing `cache/uv`, lock
+  contention, or a failed prune is a quiet no-op.
+- **Unrecorded checkouts** (#17848). A checkout a session left under `work/`
+  with no identity record, or under a name that cannot have one, is left in
+  place with every worktree it registers, and the rest of the seat is still
+  reclaimed. It is reported with the kept checkouts as `clone identity record
+  missing; left in place, and no clone is removed whole`. It may borrow a
+  recorded clone's object store, so while one exists the pass removes no clone
+  whole and sweeps no abandoned removal. Working trees are still evicted: `.git`
+  stays. One that Git cannot list completely, that Git resolves to another
+  directory, or whose path is not UTF-8, still stops the pass.
 - **Whole idle clone removal** (#16145). An additional clone whose tree an
   earlier pass evicted (`.git/info/loom-tree-evicted` still present) and whose
   last preparation is older still — at least
