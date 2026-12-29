@@ -38,6 +38,18 @@ def test_current_runner_row_gains_no_diagnostic(tmp_path, monkeypatch):
     assert _UNAVAILABLE not in [d["code"] for d in row["diagnostics"]]
 
 
+def test_failed_job_with_a_report_completes_rows_from_its_download(
+    tmp_path, monkeypatch
+):
+    install_fake_batch(
+        monkeypatch, _OldRunnerFleet({"state": "failed", "exit_code": "1"})
+    )
+    row = run_local(tmp_path, batch_deck_request(tmp_path))["units"][0]
+    record = _read_record(tmp_path, row)
+    assert row["input_sha256"] == record["key"]["inputs"]
+    assert row["output_sha256"] == record["output_sha256"]
+
+
 def test_row_of_a_unit_the_request_does_not_declare_keeps_null_hashes(tmp_path):
     report = {
         "units": [
