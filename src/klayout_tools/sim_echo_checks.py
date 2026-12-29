@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from .sim_corner_point import _supply_value_needs_full_precision
 from .sim_echo_messages import echo_unsupported_message
 from .sim_errors import SimError
+from .sim_on_absent import UNEVALUATED_DIAGNOSTIC_CODE, opted, unevaluated
 from .sim_transient_noise import check_transient_noise_seed_echo
 
 if TYPE_CHECKING:
@@ -29,6 +30,35 @@ if TYPE_CHECKING:
 #: deadline, or a calibration probe of *this* host's hardware. Both
 #: ``options.resume`` and the fail-fast probe are refused/skipped for these.
 OFFHOST_BACKENDS = ("remote", "batch")
+
+
+def require_on_absent_grade(
+    measurements_spec: list[dict[str, Any]],
+    corners: list[dict[str, Any]],
+    backend: str,
+) -> None:
+    """Refuse an off-host grade that ignored an opted-in absence."""
+    if backend not in OFFHOST_BACKENDS:
+        return
+    opted_specs = [spec for spec in measurements_spec if opted(spec)]
+    if not opted_specs:
+        return
+    for corner in corners:
+        if corner["status"] == "error":
+            continue
+        names = unevaluated(opted_specs, corner["measurements"])
+        if names and (
+            corner["status"] != "inconclusive"
+            or not any(
+                d["code"] == UNEVALUATED_DIAGNOSTIC_CODE for d in corner["diagnostics"]
+            )
+        ):
+            raise SimError(
+                f"the {backend} worker returned corner {corner['corner_id']!r} "
+                f"without grading on_absent for {', '.join(map(repr, names))}. "
+                "Update the worker's klt or use a local backend.",
+                code="on_absent_unsupported_worker",
+            )
 
 
 def _first_corner_echo_mismatch(

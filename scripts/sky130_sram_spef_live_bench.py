@@ -41,7 +41,7 @@ import os
 import sys
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -323,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     record: dict[str, Any] = {
         "schema": SCHEMA,
         "issue": ISSUE,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "route_only": args.route_only,
         "job": {
             "rs_commit": os.environ.get("RS_COMMIT") or None,

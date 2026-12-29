@@ -8,6 +8,7 @@ from typing import Any
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
+from .equiv_opaque_buffers import TAG_BUFFERS_LINE
 from .equiv_opaque_check import declaration_marker_lines
 from .equiv_opaque_interface import PROBE_MODULE, Interface, probe_source
 from .equiv_yosys import OPAQUE_CUT_READY, _port_rename_lines
@@ -46,6 +47,7 @@ def inspect_lines(
         "proc -noopt -norom",  # Keep each 'case' recognisable as one.
         # Flatten can erase a declared stub with blackbox=0.
         f"write_json {yosys_path_token(hierarchy_json)}",
+        TAG_BUFFERS_LINE,  # A flattened Liberty buffer looks like an assignment.
         flatten_command(side),
         "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
         "memory_collect",

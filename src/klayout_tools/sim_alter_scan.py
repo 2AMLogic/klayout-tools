@@ -275,6 +275,14 @@ def _classify_declared_targets(
     return param_only, unknown
 
 
+def has_ac_value(target: str) -> bool:
+    """True when the element ``target`` names has an AC value to ``alter``: an
+    independent source (V/I) or a resistor. ngspice's capacitors and inductors
+    have no ``ac`` parameter (``alter`` logs an error and solves on at the old
+    value), so they are refused before launch."""
+    return target[:1].lower() in ("v", "i", "r")
+
+
 class AlterNetlistScan:
     """The root netlist text and what the alter checks derive from it.
 
@@ -338,9 +346,9 @@ class AlterNetlistScan:
         return _classify_declared_targets(decl, self._included, targets)[0]
 
     def check_ac_targets_exist(self, targets: list[tuple[str, str]]) -> None:
-        """Reject a missing AC source only when the whole include tree was
-        readable. Each pair gives the source name and its request location for
-        diagnostics."""
+        """Reject a missing AC target (a source or a resistor) only when the
+        whole include tree was readable. Each pair gives the element name and
+        its request location for diagnostics."""
         if not targets:
             return
         decl = self._declarations
@@ -353,5 +361,5 @@ class AlterNetlistScan:
                 raise SimError(
                     f"{location} names no element in "
                     "the netlist -- ngspice would ignore it and solve at the "
-                    "nominal AC magnitude"
+                    "nominal AC value"
                 )

@@ -229,7 +229,7 @@ def test_drc_checkpoint_note_keeps_the_exit_code_without_a_stderr_reader(tmp_pat
             b"(retry 1 of 3) in 5s\n",
         ),
         (
-            "sim_batch_resume._skip_notice({'index': 2, 'job_id': 'j1'}, 'no status')",
+            "sim_batch_harvest._skip_notice({'index': 2, 'job_id': 'j1'}, 'no status')",
             b"klt sim: notice: --resume did not harvest shard 2 (job j1): no status\n",
         ),
     ],

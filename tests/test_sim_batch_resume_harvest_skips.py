@@ -18,7 +18,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_resume as sbr
+from klayout_tools import sim_batch_harvest as sbh
 from test_sim_batch import _corner_points, _split_runner, job_id_of
 from test_sim_batch_async import _submit_shards
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture, _report_ids
@@ -70,7 +70,7 @@ def test_transiently_unreadable_status_is_reread_and_harvested(
         shard.get("state") == "launched" and not shard.get("collected_at")
         for shard in before["shards"]
     )
-    monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0.0)
+    monkeypatch.setattr(sbh, "_STATUS_READ_BACKOFF_S", 0.0)
     failures = _failing_status(monkeypatch, [jobs[0]], failures=1)
     launches = len(runner.argvs_matching("launch"))
 
@@ -94,13 +94,13 @@ def test_permanently_unreadable_status_skips_with_a_notice(
     harvested."""
     runner, request, payload = _harvest_fixture(tmp_path, monkeypatch)
     jobs = [s["job_id"] for s in payload["shards"]]
-    monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0.0)
+    monkeypatch.setattr(sbh, "_STATUS_READ_BACKOFF_S", 0.0)
     failures = _failing_status(monkeypatch, [jobs[0]], failures=99)
     launches = len(runner.argvs_matching("launch"))
 
     corners, _, _ = _harvest(tmp_path, request)
 
-    assert failures[jobs[0]] == sbr._STATUS_READ_ATTEMPTS  # bounded retries
+    assert failures[jobs[0]] == sbh._STATUS_READ_ATTEMPTS  # bounded retries
     assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(4, 10)}
     assert len(runner.argvs_matching("launch")) == launches
     assert (
@@ -207,7 +207,7 @@ def test_pending_shards_are_not_probed_before_dispatch(tmp_path, monkeypatch, ca
             collected_at=None,
         )
     open(path, "w").write(json.dumps(document))
-    monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0.0)
+    monkeypatch.setattr(sbh, "_STATUS_READ_BACKOFF_S", 0.0)
     failures = _failing_status(
         monkeypatch, [entry["job_id"] for entry in pending], failures=99
     )
@@ -291,13 +291,13 @@ def test_launching_and_collected_shards_are_still_probed(
         entry["state"] = state
         entry["collected_at"] = "2026-12-01T00:00:00+00:00"
     open(payload["manifest_path"], "w").write(json.dumps(document))
-    monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0.0)
+    monkeypatch.setattr(sbh, "_STATUS_READ_BACKOFF_S", 0.0)
     failures = _failing_status(monkeypatch, [jobs[0]], failures=99)
     launches = len(runner.argvs_matching("launch"))
 
     corners, _, _ = _harvest(tmp_path, request)
 
-    assert failures[jobs[0]] == sbr._STATUS_READ_ATTEMPTS
+    assert failures[jobs[0]] == sbh._STATUS_READ_ATTEMPTS
     assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(4, 10)}
     assert _status_read_jobs(runner) == set(jobs[1:])  # shard 0 never read OK
     assert len(runner.argvs_matching("launch")) == launches

@@ -5,7 +5,7 @@ runner from `test_sim_batch.py`; nothing here reaches `aws` or S3."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -523,7 +523,7 @@ def test_attach_pending_job_emits_the_note_end_to_end(tmp_path, monkeypatch, cap
 
 # --- issue #4616: staleness verdict on a frozen non-terminal status ---
 
-_UPDATED_AT = datetime(2026, 9, 18, 0, 5, 0, tzinfo=timezone.utc)
+_UPDATED_AT = datetime(2026, 9, 18, 0, 5, 0, tzinfo=UTC)
 
 
 def _read_at(tmp_path, monkeypatch, status_text, age_s):
