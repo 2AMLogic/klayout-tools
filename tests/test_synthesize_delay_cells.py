@@ -87,8 +87,75 @@ def test_place_and_route_keeps_delay_cells_for_hold_repair(library):
     assert _dont_use_lines(library, None) == []
 
 
-def _installed_gf180(library: str) -> tuple[str, str] | None:
-    """(pdk root, variant) of an install shipping ``library``, preferring D."""
+@pytest.mark.parametrize("library", _LIBRARIES)
+@pytest.mark.parametrize(
+    "mode, supports_dont_use, reason",
+    [
+        ("additive", False, "does not support -dont_use"),
+        ("additive", True, "instantiates them by name"),
+        ("replace", False, None),
+        ("none", False, None),
+    ],
+)
+def test_delay_cell_in_netlist_is_named_in_a_warning(
+    tmp_path, monkeypatch, library, mode, supports_dont_use, reason
+):
+    isolate_pdk_search_space(monkeypatch, tmp_path)
+    root = tmp_path / "install"
+    _make_pdk_install(
+        root,
+        "gf180mcuD",
+        cell_library=library,
+        corners=(("tt_025C_5v00", 1.0, 25.0, 5.0),),
+    )
+    monkeypatch.setenv("PDK_ROOT", str(root))
+    _stub_yosys_success(
+        monkeypatch,
+        supports_dont_use=supports_dont_use,
+        module_stats={
+            "num_cells": 8,
+            "num_cells_by_type": {
+                f"{library}__dlyc_2": 1,
+                f"{library}__buf_1": 4,
+                f"{library}__dlya_1": 3,
+            },
+        },
+    )
+    (tmp_path / ".git").mkdir()
+    _write(tmp_path / "gcd.v", "module gcd; endmodule\n")
+    constraints = {"dont_use_mode": mode}
+    if mode == "replace":
+        constraints["dont_use"] = ["*__buf_8"]
+        liberty = next(root.rglob("*.lib"))
+        head, _, tail = liberty.read_text().rpartition("}")
+        liberty.write_text(f"{head} cell ({library}__buf_8) {{ }}\n}}{tail}")
+    request = _write_request(
+        tmp_path / "request.json",
+        _base_request(
+            pdk={"cell_library": library, "corner": "tt_025C_5v00"},
+            constraints=constraints,
+        ),
+    )
+
+    warnings = synthesize.run_synthesize(request)["warnings"]
+
+    if reason is None:
+        assert "delay_cell_mapped" not in warnings["by_category"]
+        return
+    assert warnings["by_category"]["delay_cell_mapped"] == 1
+    (text,) = [
+        entry["text"]
+        for entry in warnings["representatives"]
+        if entry["category"] == "delay_cell_mapped"
+    ]
+    assert f"{library}__dlya_1 (3), {library}__dlyc_2 (1)" in text
+    assert f"{library}__buf_1" not in text
+    assert reason in text
+
+
+def _installed_gf180(library: str, corner: str) -> tuple[str, str] | None:
+    """(pdk root, variant) of an install shipping ``library`` at ``corner``,
+    preferring D."""
     found = []
     for install in pdk.list_pdks()["installs"]:
         for variant in install["variants"]:
@@ -98,7 +165,10 @@ def _installed_gf180(library: str) -> tuple[str, str] | None:
                 )["libraries"]
             except pdk.PdkNotFoundError:
                 continue
-            if any(entry["name"] == library for entry in libraries):
+            if any(
+                entry["name"] == library and corner in entry["corners"]
+                for entry in libraries
+            ):
                 found.append((install["root"], variant["name"]))
     return min(found, key=lambda rv: rv[1] != "gf180mcuD", default=None)
 
@@ -117,14 +187,28 @@ endmodule
 """
 
 
-@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not installed")
-@pytest.mark.parametrize("library", _LIBRARIES)
-def test_reproduction_maps_no_delay_cell_real_yosys(
-    tmp_path: Path, monkeypatch, library
-):
-    located = _installed_gf180(library)
+def test_installed_gf180_requires_the_requested_corner(tmp_path, monkeypatch):
+    library = "gf180mcu_fd_sc_mcu9t5v0"
+    isolate_pdk_search_space(monkeypatch, tmp_path)
+    root = tmp_path / "install"
+    _make_pdk_install(
+        root,
+        "gf180mcuD",
+        cell_library=library,
+        corners=(("tt_025C_5v00", 1.0, 25.0, 5.0),),
+    )
+    monkeypatch.setenv("PDK_ROOT", str(root))
+
+    assert _installed_gf180(library, "tt_025C_5v00") == (str(root), "gf180mcuD")
+    assert _installed_gf180(library, "ss_125C_4v50") is None
+
+
+def _run_reproduction(tmp_path: Path, monkeypatch, library: str) -> dict:
+    """Map the issue's reproduction with real Yosys, or skip."""
+    corner = "ss_125C_4v50"
+    located = _installed_gf180(library, corner)
     if located is None:
-        pytest.skip(f"no PDK install ships {library}")
+        pytest.skip(f"no PDK install ships {library} at {corner}")
     monkeypatch.setenv("PDK_ROOT", located[0])
     monkeypatch.setenv("PDK", located[1])
     (tmp_path / ".git").mkdir()
@@ -134,18 +218,51 @@ def test_reproduction_maps_no_delay_cell_real_yosys(
         _base_request(
             sources=["d64.v"],
             hdl_toplevel="d64",
-            pdk={"cell_library": library, "corner": "ss_125C_4v50"},
+            pdk={"cell_library": library, "corner": corner},
             constraints={
                 "clock_period_ns": 5,
                 "abc_constr": {"driving_cell": f"{library}__buf_2", "load_ff": 13.43},
             },
         ),
     )
+    return synthesize.run_synthesize(request)
 
-    report = synthesize.run_synthesize(request)
+
+_needs_yosys = pytest.mark.skipif(
+    shutil.which("yosys") is None, reason="yosys is not installed"
+)
+
+
+@_needs_yosys
+@pytest.mark.parametrize("library", _LIBRARIES)
+def test_reproduction_maps_no_delay_cell_real_yosys(
+    tmp_path: Path, monkeypatch, library
+):
+    report = _run_reproduction(tmp_path, monkeypatch, library)
 
     if report["cell_exclusions"]["engine_supports_dont_use"] is False:
         pytest.skip("this Yosys build's abc has no -dont_use")
     mapped = report["instance_counts_by_type"]
     assert mapped
     assert not [cell for cell in mapped if "__dly" in cell]
+    assert "delay_cell_mapped" not in report["warnings"]["by_category"]
+
+
+@_needs_yosys
+def test_reproduction_without_dont_use_support_warns_real_yosys(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(synthesize, "_abc_supports_dont_use", lambda: False)
+
+    report = _run_reproduction(tmp_path, monkeypatch, "gf180mcu_fd_sc_mcu9t5v0")
+
+    delay_cells = [c for c in report["instance_counts_by_type"] if "__dly" in c]
+    if not delay_cells:
+        pytest.skip("this Yosys build maps no delay cell from the reproduction")
+    assert report["cell_exclusions"]["effective"] == []
+    (text,) = [
+        entry["text"]
+        for entry in report["warnings"]["representatives"]
+        if entry["category"] == "delay_cell_mapped"
+    ]
+    assert all(cell in text for cell in delay_cells)

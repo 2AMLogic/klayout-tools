@@ -310,8 +310,8 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_cell_exclusions import (
+    check_exclusions_against_netlist,
     dfflibmap_dont_use_globs,
-    report_sequential_exclusions,
     synthesis_library_defaults,
     unmappable_register_hint,
 )
@@ -1231,8 +1231,8 @@ def run_synthesize(
     }
     macro_instance_count = sum(macro_instance_counts_by_type.values())
     cells_without_area = _cells_without_area(cell_facts, instance_counts_by_type)
-    # Issue #11930: corrects `cell_exclusions` against what was written.
-    sequential_exclusion_warning = report_sequential_exclusions(
+    # Issues #11930, #12036: checks `cell_exclusions` against what was written.
+    netlist_exclusion_warnings = check_exclusions_against_netlist(
         cell_exclusions,
         liberty_path=liberty_path,
         instance_counts=instance_counts_by_type,
@@ -1296,7 +1296,7 @@ def run_synthesize(
                 else {}
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
-            **sequential_exclusion_warning,
+            **netlist_exclusion_warnings,
             **_macro_area_warning(
                 cells_without_area,
                 macro_cells,
