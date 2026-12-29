@@ -76,15 +76,11 @@ one — and therefore worth a regression gate. Fixing the queue starvation in th
 other repos is separate work in *those* repos; nothing on this page addresses
 it.
 
-The per-job `timeout-minutes` values `ci.yml` already had are **not** this
-gate. They are hard ceilings sized for pathological hangs — the `test` matrix
-allows 90 minutes (raised from 45 by #6281, sized 2026-11-17) for a job whose
-warm-cache `pytest` step has a ~25-minute median (18.7-35.2 min across the 25
-`Tests (Python 3.1x)` legs of 5 recent `main` runs) — so a leg can triple in
-cost and stay green. Those are 2026-11 hosted-runner timings; the 253 s
-medians quoted below are an older sample from the retired Blacksmith pool, so
-do not read the two against each other. The budget check fires in the band
-where a real regression actually lives.
+The `test` job's `timeout-minutes` in `ci.yml` allows for cold setup, the
+pytest deadline and final validation. Sharded jobs get 90 minutes and
+unsharded push and schedule jobs get 160 minutes (#11928). A slowdown can
+finish inside either limit. The wall-clock budget checks for regressions
+against the job's timing history.
 
 ## Measured baseline (2026-09-17, historical)
 

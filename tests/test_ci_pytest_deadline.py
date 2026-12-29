@@ -92,6 +92,8 @@ def pytest_under(path, *options, deadline):
         "_running_tests",
         "-p",
         "no:cacheprovider",
+        "--rootdir",
+        path,
         "-q",
         *options,
         path,
@@ -170,11 +172,24 @@ def test_progress_lines_carry_the_figures_while_the_command_runs(tmp_path):
     assert PEAK.fullmatch(lines[-1])
 
 
-def test_the_matrix_deadline_is_below_the_jobs_timeout_and_sized_per_shape():
+def test_the_matrix_deadlines_allow_for_the_full_suite_and_cold_setup():
     text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     job = yaml.safe_load(text)["jobs"]["test"]
     (step,) = [step for step in job["steps"] if step.get("name") == "pytest"]
-    _, sharded, unsharded = map(
-        int, re.findall(r"\d+", step["env"]["CI_PYTEST_DEADLINE"])
-    )
-    assert sharded < unsharded < job["timeout-minutes"] * 60
+
+    def per_shape(expression):
+        match = re.fullmatch(
+            r"\$\{\{ matrix\.shards > 1 && (\d+) \|\| (\d+) \}\}", expression
+        )
+        assert match, expression
+        return tuple(map(int, match.groups()))
+
+    sharded, unsharded = per_shape(step["env"]["CI_PYTEST_DEADLINE"])
+    assert sharded < unsharded
+    # Run 52445055641 reached 88% in 80 minutes, or about 91 minutes in full.
+    assert 91 * 60 <= 0.75 * unsharded
+
+    sharded_job, unsharded_job = per_shape(job["timeout-minutes"])
+    cold_setup_seconds = 26 * 60  # run 44079621959
+    assert cold_setup_seconds + sharded < sharded_job * 60
+    assert cold_setup_seconds + unsharded < unsharded_job * 60
