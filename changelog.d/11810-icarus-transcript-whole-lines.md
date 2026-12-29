@@ -10,5 +10,6 @@
   external tool (`stdbuf`) is needed. A bench that prints a very large volume
   pays one write call per print. Output another writer leaves open (`$write`,
   `print(end="")`, a helper process) can share a line with a diagnostic; the
-  SDF gate now reads diagnostics naming `klt`'s own annotation files wherever
-  they sit in a line.
+  SDF gate now reads diagnostics naming `klt`'s own annotation files (matched
+  by exact path) wherever they sit in a line, and counts a `VPI error:` record
+  whose lines another process's output got between.

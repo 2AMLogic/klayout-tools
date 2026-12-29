@@ -1388,11 +1388,13 @@ as if it were annotated.
 ```
 
 Only the simulator's own line counts: a whole transcript line equal to
-`VPI error: Could not insert intermodpath!`, or one that ends with it and has
-Icarus's `port1` detail line directly below (the record written after output
-that left its line open). A test's own output that quotes the string is
-ordinary output and does not fail the run; a missing detail line under a
-whole head line still fails it. When Icarus prints both lines,
+`VPI error: Could not insert intermodpath!`, or one that ends with it and is
+followed, before any other line ending that way, by a line ending with Icarus's
+tab-indented `port1` detail (the record written among other output, including
+output from a process still writing while the SDF is annotated). The details are
+quoted only when they are directly below the head. A test's own output that
+quotes the string is ordinary output and does not fail the run; a missing detail
+line under a whole head line still fails it. When Icarus prints both lines,
 each is one diagnostic, and the message quotes the `<file>:<line>:` ones
 first: they are what finds the entry in a large SDF, where thousands of pins
 share a bare port name.
@@ -1408,8 +1410,9 @@ An `SDF`-marked line counts only when it is **well-formed** — shaped
 `SDF WARNING:`/`SDF ERROR:` followed by Icarus's own `<file>:<line>:`
 locator. A marker-bearing line without that shape is a *corrupted* line, not
 a diagnostic, and is ignored. A diagnostic whose `<file>` is one `klt` gave
-`$sdf_annotate`, or the annotation module `klt` generates, is the exception:
-it counts wherever it sits in a line.
+`$sdf_annotate`, or the annotation module `klt` generated for this run, is the
+exception: it counts wherever it sits in a line. The match is on the exact
+path, so a quoted file of the same name in another directory does not.
 
 **Icarus transcripts are written unbuffered, so lines stay whole (issue
 #11810).** `vvp`'s stdout, its stderr and, on the cocotb path, cocotb's
@@ -1426,8 +1429,9 @@ notice.
 
 Other writers can still leave a line open in front of a diagnostic: `$write`,
 `print(end="")`, or a helper process the testbench starts, whose `print` writes
-its text and newline separately. Icarus writes the `SDF ...: <file>:<line>:`
-head in one call, so the gate reads `klt`'s own diagnostics from that head
+its text and newline separately. Such a process can also write while the SDF is
+annotated. Icarus writes the `SDF ...: <file>:<line>:` head, the `VPI error:`
+head and the `port1` line in one call each, so the gate reads `klt`'s own diagnostics from that head
 (from the last one, if a line holds several). `klt` adds no output of its own
 to the transcript, so a bench's `pass_marker`/`fail_marker` text is not split
 by an annotation that reports nothing.

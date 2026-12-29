@@ -45,6 +45,7 @@ from test_functional_verification import (
 from test_functional_verification_sdf_ifnone_edge import _request as _edge_request
 from test_functional_verification_sdf_ifnone_edge import _stage as _stage_edge
 from test_functional_verification_sdf_internal_bit_select import _DUT_V, _sdf_text
+from test_functional_verification_sdf_vpi_intermodpath import _INTERLEAVED_RECORD
 
 _VPI_HEAD = "VPI error: Could not insert intermodpath!"
 
@@ -124,9 +125,12 @@ _PORT1 = "port1 = Y, port1_has_index = 0, port1_bit_index = 0"
 _PORT2 = "port2 = A, port2_has_index = 0, port2_bit_index = 0"
 
 
+_OWN_SHIM = "/runs/a b/klt_sdf_annotate.v"
+
+
 def _scan_own(tmp_path, text):
     log = _write(tmp_path / "test.log", text)
-    return fv._scan_sdf_diagnostics(log, annotate_paths=[_OWN_SDF])
+    return fv._scan_sdf_diagnostics(log, own_paths=[_OWN_SDF, _OWN_SHIM])
 
 
 @pytest.mark.parametrize("before", ["progress 249", "5.00ns INFO     cocotb "])
@@ -144,17 +148,24 @@ def test_scan_reads_the_last_own_diagnostic_on_a_line(tmp_path):
 
 def test_scan_reads_an_annotation_call_warning_split_after_its_head(tmp_path):
     """Icarus writes this one in two calls, head first."""
-    head = "SDF WARNING: /runs/a b/klt_sdf_annotate.v:7:"
+    head = f"SDF WARNING: {_OWN_SHIM}:7:"
 
     text = f'progress{head} \nUnable to open SDF file "x". Skipping this annotation.\n'
 
     assert _scan_own(tmp_path, text) == ([head], {})
 
 
-def test_scan_ignores_quoted_text_naming_another_file(tmp_path):
-    text = "saw SDF ERROR: route.sdf:7: Unable to match ModPath B -> Z\n"
-
-    assert _scan_own(tmp_path, text) == ([], {})
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        "SDF ERROR: route.sdf:7: Unable to match ModPath B -> Z",
+        "SDF WARNING: /archive/klt_sdf_annotate.v:7: Unable to open SDF file",
+        "SDF ERROR: /archive/klt_sdf_safe.sdf:7: Unable to match ModPath B -> Z",
+    ],
+)
+def test_scan_ignores_quoted_text_naming_another_file(tmp_path, quoted):
+    """Only this run's exact paths count, not a file of the same name."""
+    assert _scan_own(tmp_path, f"previous run reported {quoted}\n") == ([], {})
 
 
 def test_scan_reads_a_record_behind_unterminated_output(tmp_path):
@@ -169,6 +180,31 @@ def test_scan_reads_a_record_behind_unterminated_output(tmp_path):
 @pytest.mark.parametrize("following", ["", "PASS\n", f"\t{_PORT2}\n"])
 def test_scan_ignores_a_quoted_head_without_the_port1_line(tmp_path, following):
     assert _scan_own(tmp_path, f"saw {_VPI_HEAD}\n{following}") == ([], {})
+
+
+@pytest.mark.parametrize("shim_warning", [False, True])
+def test_gate_refuses_a_lone_diagnostic_among_concurrent_output(
+    tmp_path, monkeypatch, shim_warning
+):
+    """Public entry point: one VPI-only record, or one warning naming the
+    generated module, between benign warnings."""
+    _stage_edge(tmp_path)
+    _write(tmp_path / "route.sdf", _UNMATCHED_IOPATH_SDF)
+    out = tmp_path / ".klt" / "functional-verification"
+    record = _INTERLEAVED_RECORD
+    if shim_warning:
+        record = f"progress SDF WARNING: {out / 'klt_sdf_annotate.v'}:7: bad call\n"
+    benign = "SDF WARNING: route.sdf:3: TIMINGCHECK not supported.\n" * 200
+    log = benign + record + benign
+    runner = _FakeRunner(_RESULTS_XML_WITH_SKIP, extra_test_log=log)
+    _stub_runner(monkeypatch, runner)
+
+    with pytest.raises(FunctionalVerificationError) as refused:
+        run_functional_verification(
+            _edge_request(tmp_path, "request.json", {"file": "route.sdf"})
+        )
+
+    assert "1 diagnostic(s)" in str(refused.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -423,6 +459,7 @@ module tb;
   initial begin
     $write("self check: ");
     #5 $display("FAIL");
+    $display("saw SDF WARNING: /archive/klt_sdf_annotate.v:7: Unable to open");
     $display("DONE");
     $finish;
   end
@@ -433,7 +470,8 @@ endmodule
 @SKIP_NO_ICARUS
 def test_real_icarus_silent_annotation_keeps_a_bench_marker_whole(tmp_path):
     """An annotation with nothing to report adds nothing between the two
-    halves of ``fail_marker``."""
+    halves of ``fail_marker``, and a quoted warning from another run's module
+    is not this run's."""
     request = _edge_bench_request(
         tmp_path,
         _FAILING_CHECK_V,

@@ -21,7 +21,6 @@ import re
 from collections.abc import Sequence
 
 from .functional_verification_base import (
-    SDF_ANNOTATE_MODULE,
     SDF_BENIGN_DIAGNOSTIC_CLASSES,
     SDF_DIAGNOSTIC_LINE_RE,
     SDF_DIAGNOSTIC_MARKERS,
@@ -42,7 +41,7 @@ from .functional_verification_base import (
 #: ~310k-entry ``INTERCONNECT`` annotation, reported ``annotated: true`` with
 #: no ``dropped`` class. The scan treats this line as an actionable
 #: diagnostic by itself. It is matched as a whole stripped line, or at the end
-#: of one that Icarus's ``port1`` detail line follows
+#: of one when Icarus's ``port1`` detail line comes later
 #: (:func:`_is_vpi_intermodpath_head`): a test's own output that quotes the
 #: string is not the simulator's line and stays ordinary output.
 SDF_VPI_INTERMODPATH_REJECTED_LINE = "VPI error: Could not insert intermodpath!"
@@ -60,41 +59,53 @@ SDF_VPI_INTERMODPATH_PORT_DETAIL_RE = re.compile(
 )
 
 
+#: The first of those detail lines at the end of whatever line it is on. Icarus
+#: writes it, tab included, in one call, so another writer can only get in front.
+SDF_VPI_INTERMODPATH_PORT1_TAIL_RE = re.compile(
+    r"\tport1 = \S+, port1_has_index = \d+, port1_bit_index = \d+$"
+)
+
+
 def _is_vpi_intermodpath_head(lines: list[str], index: int) -> bool:
     """Whether ``lines[index]`` heads one of Icarus's rejection records.
 
-    The record normally has its line to itself. Output another writer has left
-    open (``$write``, ``print(end="")``, a helper process) puts its text in
-    front of it, and then the ``port1`` detail line directly below is what says
-    the head is the simulator's and not a quotation.
+    Icarus writes the head and its newline in one call, so a real head always
+    ends its line. It normally has the line to itself. Another writer (``$write``,
+    ``print(end="")``, a helper process) can put text in front of it, and then
+    the ``port1`` line Icarus writes next is what says the head is not a
+    quotation. A concurrent writer can put any amount of output between the two,
+    its own newline included (issue #11810), so that line is looked for at the
+    end of every later line, up to the next head.
     """
     stripped = lines[index].strip()
+    if not stripped.endswith(SDF_VPI_INTERMODPATH_REJECTED_LINE):
+        return False
     if stripped == SDF_VPI_INTERMODPATH_REJECTED_LINE:
         return True
-    following = lines[index + 1].strip() if index + 1 < len(lines) else ""
-    detail = SDF_VPI_INTERMODPATH_PORT_DETAIL_RE.match(following)
-    return (
-        stripped.endswith(SDF_VPI_INTERMODPATH_REJECTED_LINE)
-        and detail is not None
-        and detail.group(1) == "1"
-    )
+    for later in range(index + 1, len(lines)):
+        following = lines[later].rstrip()
+        if following.endswith(SDF_VPI_INTERMODPATH_REJECTED_LINE):
+            break
+        if SDF_VPI_INTERMODPATH_PORT1_TAIL_RE.search(following):
+            return True
+    return False
 
 
-def _own_diagnostic_head_re(annotate_paths: Sequence[str]) -> re.Pattern[str]:
+def _own_diagnostic_head_re(own_paths: Sequence[str]) -> re.Pattern[str]:
     """The head (``SDF WARNING|ERROR: <file>:<line>:``) of a diagnostic that
-    names one of ``klt``'s own files: one handed to ``$sdf_annotate``, or the
-    generated module that calls it (its argument warnings).
+    names one of this run's own files, ``own_paths``: what ``$sdf_annotate`` was
+    given, and the generated module that calls it (its argument warnings).
 
     Such a head is read wherever it sits in a line (issue #11810). Every writer
     of the transcript can leave a line open in front of it: ``$write``,
     ``print(end="")``, a helper process the bench started, whose ``print``
     writes its text and newline separately. Icarus writes the head in one call,
-    so nothing lands inside it. SDF-like text a bench quotes mid-line names
-    some other file and stays ordinary output.
+    so nothing lands inside it. Only the exact paths count: SDF-like text a bench
+    quotes mid-line names another file, if perhaps one of the same name, and
+    stays ordinary output. With no ``own_paths`` nothing matches.
     """
-    files = [re.escape(path) for path in annotate_paths]
-    files.append(rf"[^:]*{SDF_ANNOTATE_MODULE}\.v")
-    return re.compile(rf"SDF (?:WARNING|ERROR): (?:{'|'.join(files)}):\d+:")
+    files = "|".join(re.escape(path) for path in own_paths) or "(?!)"
+    return re.compile(rf"SDF (?:WARNING|ERROR): (?:{files}):\d+:")
 
 
 def _diagnostic_on(line: str, own_head: re.Pattern[str]) -> str | None:
@@ -162,7 +173,7 @@ def _sdf_located_first(diagnostics: list[str]) -> list[str]:
 
 
 def _scan_sdf_diagnostics(
-    *log_paths: str, annotate_paths: Sequence[str] = ()
+    *log_paths: str, own_paths: Sequence[str] = ()
 ) -> tuple[list[str], dict[str, int]]:
     """Every *actionable* SDF diagnostic Icarus emitted across ``log_paths``,
     plus a per-class count of the *benign* diagnostics filtered out alongside
@@ -197,10 +208,10 @@ def _scan_sdf_diagnostics(
     ``port1``/``port2`` detail lines Icarus writes after it
     (:func:`_vpi_intermodpath_record`).
 
-    A diagnostic naming a file in ``annotate_paths`` (what ``$sdf_annotate``
-    was given) or the generated annotation module is read from its head, the
-    last one on the line, whatever precedes it
-    (:func:`_own_diagnostic_head_re`), and then classified as below.
+    A diagnostic naming a file in ``own_paths`` (what ``$sdf_annotate`` was
+    given, and the generated annotation module) is read from its head, the last
+    one on the line, whatever precedes it (:func:`_own_diagnostic_head_re`), and
+    then classified as below.
 
     Any other marker-bearing line is classified at all only once it matches
     :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
@@ -239,7 +250,7 @@ def _scan_sdf_diagnostics(
     read log contains no observed diagnostic; it is not proof of complete
     annotation coverage.
     """
-    own_head = _own_diagnostic_head_re(annotate_paths)
+    own_head = _own_diagnostic_head_re(own_paths)
     actionable: list[str] = []
     dropped: dict[str, int] = {}
     for log_path in log_paths:

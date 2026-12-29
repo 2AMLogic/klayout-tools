@@ -302,9 +302,8 @@ def _write_annotation_shim(
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
     so those entries are deferred to their own, later call
     (:func:`_split_sdf_bus_port_interconnects`; the scalar-ports-only no-op
-    of #1069 keeps ``sdf_paths`` single-element). The files are frozen and
-    their net delays counted before the run (#11383), then stashed into
-    ``sdf``, so a later refusal resolves against what Icarus reads (#5769)."""
+    of #1069 keeps ``sdf_paths`` single-element). Net delays are counted from
+    the frozen files (#11383); ``sdf`` keeps their paths for refusals (#5769)."""
     vector_ports = {name for _, width, name in ports if width}
     split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
     if split is None:
@@ -321,6 +320,7 @@ def _write_annotation_shim(
     sdf.update(_sdf_refusal_attribution(sdf_paths, ports))
     sdf["interconnect_delays"] = interconnect_delays(sdf_paths)
     shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
+    sdf["own_paths"] = [*sdf_paths, shim_path, os.path.realpath(shim_path)]  # cocotb
     _write_sdf_annotate_shim(
         shim_path,
         sdf_paths=sdf_paths,
@@ -488,7 +488,7 @@ def verify_sdf_diagnostics(
     """
     if sdf is None:
         return {}
-    scan = partial(_scan_sdf_diagnostics, annotate_paths=sdf.get("annotate_paths", ()))
+    scan = partial(_scan_sdf_diagnostics, own_paths=sdf.get("own_paths", ()))
     diagnostics, scanned = scan(build_log, *test_logs[:1])
     for test_log in test_logs[1:]:
         diagnostics.extend(scan(test_log)[0])
