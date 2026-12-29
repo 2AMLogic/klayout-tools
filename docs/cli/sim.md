@@ -14945,6 +14945,20 @@ match or mismatch.
 The gate applies to batch corner and deck-list requests. Other backends
 and command-list requests cannot grade a worker revision.
 
+**Refused before launch.** A gated run needs an expected stamp: a
+`models.pdk_expect.stamp_sha256` pin, or a stamp klt can compute on the
+submitting host from a local install of `models.pdk` with a readable
+`SOURCES` or `.pdk-store.json`. With neither (a PDK installed from a source
+tarball, for example), every unit could only end as
+`pdk_stamp_not_comparable` (`client_stamp_unavailable`), so klt refuses the
+run before anything is uploaded or submitted and names both remedies (issue
+[#11852](https://github.com/2AMLogic/klayout-tools/issues/11852)). This covers
+corner and deck-list requests, including under `--dry-run`, `--resume` and
+`--batch-set`, whose preflight refuses the whole set. Two invocations are not
+refused: `--submit-only`, which grades nothing and leaves the expected stamp to
+the collecting invocation, and `--attach`, which collects an already-submitted
+job and fails closed in grading.
+
 **Deck-list requests.** The policy is the submitter's: it is never sent to
 the worker, and `--submit-only` grades nothing — the check runs when the job
 is collected, by a blocking run or by `--attach`. The collected report's
