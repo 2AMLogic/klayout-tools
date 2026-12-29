@@ -90,8 +90,8 @@ as a named database layer is evidence, because derived layers lose that
 identity. The nets stay withheld, and the report names every fitting pair
 (`coincident_layers`). The one way to set a copy aside is the user's explicit
 `correspondence_ignore_layers` declaration in the parasitics file. It is
-refused for a pair the deck reads or the database itself connects, and it is
-echoed in the report.
+refused for a pair the deck reads or the database itself connects (shapes or
+text labels), and it is echoed in the report.
 The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact

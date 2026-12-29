@@ -35,6 +35,17 @@ def union_of_net_regions(lvs: Any, nets: Sequence[Any], layer_index: int) -> Any
     return kdb.Region() if region is None else region
 
 
+def _connects_layer(lvs: Any, nets: Sequence[Any], layer_index: int) -> bool:
+    """Whether the database connects anything on this layer to a net of the
+    selected circuit. A label layer holds texts and no polygons, so both are
+    asked for."""
+    return any(
+        (found := of_net(net, layer_index, True)) is not None and not found.is_empty()
+        for net in nets
+        for of_net in (lvs.polygons_of_net, lvs.texts_of_net)
+    )
+
+
 def _anonymous_role(
     region: Any,
     metal_masks: Mapping[str, Any],
@@ -109,8 +120,8 @@ def layer_roles(
     """``(roles, uncertain, coincident)`` by database layer index. Use the
     stream layer/datatype first, then compare anonymous layers.
 
-    A database that itself connects a declared-ignored layer/datatype
-    contradicts the declaration, which is then an error."""
+    A database that itself connects a declared-ignored layer/datatype, as
+    shapes or as labels, contradicts the declaration, which is then an error."""
     role_by_gds = {pair: f"metal{i}" for i, pair in enumerate(metals)}
     nets = list(circuit.each_net())
     roles = {}
@@ -120,7 +131,7 @@ def layer_roles(
         pair = (info.layer, info.datatype)
         if info.layer < 0:
             anonymous.append(layer)
-        elif pair in ignored and not union_of_net_regions(lvs, nets, layer).is_empty():
+        elif pair in ignored and _connects_layer(lvs, nets, layer):
             raise PexError(
                 "net correspondence: the parasitics file lists "
                 f"{format_layer(pair)} in correspondence_ignore_layers, but the "

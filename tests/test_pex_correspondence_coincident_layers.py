@@ -44,9 +44,12 @@ from test_parasitics_file_pex import (
 IGNORE = "correspondence_ignore_layers"
 
 
-def _runset(*, join_metal0: bool = False, read_copy: bool = False):
+def _runset(
+    *, join_metal0: bool = False, read_copy: bool = False, metal0_labels: int = LABEL
+):
     """A stand-in runset saving metal0 on an unnamed layer. ``join_metal0``
-    wrongly shorts every metal0 pad; ``read_copy`` connects ``102/7`` too."""
+    wrongly shorts every metal0 pad; ``read_copy`` connects ``102/7`` too, and
+    ``metal0_labels`` is the datatype metal0 is named from."""
 
     def write_lvsdb(gds, schem, out, extract=True, extra_circuit=False):
         ly = kdb.Layout()
@@ -71,8 +74,11 @@ def _runset(*, join_metal0: bool = False, read_copy: bool = False):
             lvs.connect(region)
         for lower, upper in ((sd, contact), (contact, m0), (m0, v1), (v1, m1)):
             lvs.connect(lower, upper)
-        for conductor, number in ((m0, METAL0), (m1, METAL1)):
-            text = lvs.make_text_layer(ly.layer(number, LABEL), f"text{number}")
+        for conductor, number, datatype in (
+            (m0, METAL0, metal0_labels),
+            (m1, METAL1, LABEL),
+        ):
+            text = lvs.make_text_layer(ly.layer(number, datatype), f"text{number}")
             lvs.connect(conductor, text)
         if read_copy:
             copy = layer(METAL0, "copy", 7)
@@ -93,13 +99,18 @@ def _runset(*, join_metal0: bool = False, read_copy: bool = False):
     return write_lvsdb
 
 
-def _layout(*copies: int) -> kdb.Layout:
-    """The NMOS fixture with both metal0 pads repeated on ``102/<datatype>``."""
+def _layout(*copies: int, copy_label: int | None = None) -> kdb.Layout:
+    """The NMOS fixture with both metal0 pads repeated on ``102/<datatype>``,
+    and optionally ``FROM_COPY`` labelling the drain pad on
+    ``102/<copy_label>``."""
     layout = make_nmos_layout()
     top = layout.top_cell()
     drawn = top.shapes(layout.layer(METAL0, 0))
     for datatype in copies:
         top.shapes(layout.layer(METAL0, datatype)).insert(drawn)
+    if copy_label is not None:
+        text = kdb.Text("FROM_COPY", kdb.Trans(800, 500))
+        top.shapes(layout.layer(METAL0, copy_label)).insert(text)
     return layout
 
 
@@ -107,7 +118,12 @@ def _layout(*copies: int) -> kdb.Layout:
 def merged(tmp_path, fake_klayout, monkeypatch):
     """Run the file-backed merged route; return the report and the netlist."""
 
-    def run(*copies: int, ignore: list[str] | None = None, **runset):
+    def run(
+        *copies: int,
+        ignore: list[str] | None = None,
+        copy_label: int | None = None,
+        **runset,
+    ):
         monkeypatch.setattr(test_extract_runset, "_write_lvsdb", _runset(**runset))
         work = tmp_path / f"run{len(list(tmp_path.glob('run*')))}"
         work.mkdir()
@@ -117,7 +133,7 @@ def merged(tmp_path, fake_klayout, monkeypatch):
         if ignore is not None:
             document[IGNORE] = ignore
         report = run_pex(
-            _write_gds(_layout(*copies), work / "nmos.gds"),
+            _write_gds(_layout(*copies, copy_label=copy_label), work / "nmos.gds"),
             [],
             None,
             output=str(work / "out.spice"),
@@ -218,6 +234,21 @@ def test_a_declaration_the_runset_database_contradicts_is_refused(tmp_path):
     assert probes
     with pytest.raises(PexError, match="102/7 .* connects that layer"):
         build_probes(db, layout.top_cell(), metals=metals, ignored=[(METAL0, 7)])
+
+
+def test_a_declared_layer_the_runset_only_reads_labels_from_is_refused(
+    merged, tmp_path
+):
+    """A label layer holds no polygons, yet naming a net from it reads it."""
+    with pytest.raises(PexError, match="102/7 .* connects that layer"):
+        merged(7, ignore=["102/7"], copy_label=7, metal0_labels=7)
+    (work,) = tmp_path.glob("run*")
+    assert not (work / "out.spice").exists()
+
+
+def test_a_label_the_runset_does_not_read_leaves_the_declaration_valid(merged):
+    report, netlist = merged(7, ignore=["102/7"], copy_label=7)
+    _assert_control_parasitics(report, netlist)
 
 
 @pytest.mark.parametrize(

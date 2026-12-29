@@ -2453,11 +2453,11 @@ The declaration is your statement about the runset, which `klt` cannot check
 from unnamed layers, so list only pairs you know it never reads. It changes
 nothing else: split, merge and probe-coverage checks still withhold unsafe
 pairings. A pair the extraction deck reads cannot be listed, and a run whose
-runset database connects a listed pair to the circuit's nets is refused. An
-absent layer name or a layer nobody mentioned is never taken as such a
-statement. Without the declaration, the other way out is a runset that keeps
-the conductor's stream layer/datatype (connect the `input(...)` layer
-itself, not a layer derived from it).
+runset database connects a listed pair to the circuit's nets, as shapes or as
+text labels, is refused. An absent layer name or a layer nobody mentioned is
+never taken as such a statement. Without the declaration, the other way out is
+a runset that keeps the conductor's stream layer/datatype (connect the
+`input(...)` layer itself, not a layer derived from it).
 
 **`--parasitics-file` without `--deck`** (issue #11236) is the same merged
 route with the coefficient file as the parasitic leg's deck: its `layers`
