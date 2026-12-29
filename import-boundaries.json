@@ -2221,6 +2221,7 @@
       "modules": [
         "klayout_tools.cli.sta_cmd",
         "klayout_tools.cli.sta_group_stages_text",
+        "klayout_tools.cli.sta_net_electrical_text",
         "klayout_tools._sta_artifact_inputs",
         "klayout_tools._sta_boundary",
         "klayout_tools._sta_clock_domains",
@@ -2235,6 +2236,7 @@
         "klayout_tools._sta_register_ends",
         "klayout_tools._sta_selection_errors",
         "klayout_tools.post_route_sta_multicycle",
+        "klayout_tools.post_route_sta_net_electrical",
         "klayout_tools._sta_period_maps",
         "klayout_tools._sta_power_report",
         "klayout_tools._sta_request_diag",

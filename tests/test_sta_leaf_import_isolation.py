@@ -18,6 +18,7 @@ LEAVES = {
     "post_route_sta_verify",
     "cli.sta_cmd",
     "cli.sta_group_stages_text",
+    "cli.sta_net_electrical_text",
 }
 
 # None marks leaves with no validation call in this guard.
@@ -103,6 +104,10 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
+    "post_route_sta_net_electrical": (
+        "validate_report_nets",
+        [{"report_nets": False}, False],
+    ),
     "post_route_sta_path_class_rows": None,
     "post_route_sta_path_classes": (
         "_validate_path_classes",
