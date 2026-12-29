@@ -41,7 +41,11 @@ from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_label_layers import _label_layers_echo
 from .lvs_options_echo import options_echo
 from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
-from .lvs_replay import _reference_conversion_echo, _validate_omit_mismatches
+from .lvs_replay import (
+    _reference_conversion_echo,
+    _validate_omit_mismatches,
+    _validate_omit_net_correspondence,
+)
 from .lvs_run_options import _parse_lvs_run_options
 
 #: ``(section, key)`` request fields a collected report cannot be bound to,
@@ -133,6 +137,12 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         "mismatches_omitted": _validate_omit_mismatches(
             runner_request.get("omit_mismatches")
         ),
+        # Issue #11147: the response echo of the staged compaction request,
+        # bound the same way -- a collected report that was not compacted
+        # (or was compacted unrequested) does not answer the staged request.
+        "net_correspondence_omitted": _validate_omit_net_correspondence(
+            runner_request.get("omit_net_correspondence", False)
+        ),
     }
     files = [
         os.path.realpath(os.path.join(root, rel))
@@ -171,6 +181,50 @@ def _differences(where: str, recorded: Any, expected: Mapping[str, Any]) -> list
     ]
 
 
+def net_correspondence_rows(report: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The correspondence array with its required row fields, if well-formed."""
+    rows = report.get("net_correspondence")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict)
+        and {"layout", "reference", "pin"} <= row.keys()
+        and isinstance(row["layout"], (str, type(None)))
+        and isinstance(row["reference"], (str, type(None)))
+        and isinstance(row["pin"], bool)
+        for row in rows
+    ):
+        return None
+    return rows
+
+
+def _correspondence_problems(report: dict[str, Any], omitted: bool) -> list[str]:
+    """Check the collected rows and count against the staged omission mode.
+
+    Batch supports only the klayout engine. Its matched-net tally counts every
+    pairing, while the report builder keeps one row per (circuit scope, layout
+    name, reference name), so the row count is at most that tally, and zero
+    only when the tally is. Upgraded legacy reports are held to the same.
+    """
+    rows = net_correspondence_rows(report)
+    if rows is None:
+        return ["net_correspondence must be an array of well-formed rows"]
+    count = report.get("net_correspondence_count")
+    if type(count) is not int or count < 0:
+        return [
+            f"net_correspondence_count is {count!r}, expected a nonnegative integer"
+        ]
+    if omitted and rows:
+        return ["net_correspondence must be empty when compaction was requested"]
+    if not omitted and count != len(rows):
+        return [f"net_correspondence_count is {count}, but there are {len(rows)} rows"]
+    matched = get_path(report, ("counts", "nets", "matched"))
+    if type(matched) is not int or count > matched or (matched > 0 and count == 0):
+        return [
+            f"net_correspondence_count is {count}, "
+            f"but counts.nets.matched is {matched!r}"
+        ]
+    return []
+
+
 def echo_problems(
     report: dict[str, Any], expected: Mapping[str, Any], root: str
 ) -> list[str]:
@@ -181,7 +235,11 @@ def echo_problems(
         f"{key} is {report.get(key)!r}, not the staged request's {value!r}"
         for key, value in expected["fields"].items()
         if report.get(key) != value
+        or (key == "net_correspondence_omitted" and report.get(key) is not value)
     ]
+    problems += _correspondence_problems(
+        report, expected["fields"]["net_correspondence_omitted"]
+    )
     # A reference reader may fold the case of names (`TOP` for `top`); the
     # comparer looks circuits up case-insensitively, so case is no difference.
     top = report.get("reference_top")
@@ -211,5 +269,6 @@ __all__ = [
     "UNBOUND_FIELDS",
     "echo_problems",
     "expected_echo",
+    "net_correspondence_rows",
     "unbound_fields",
 ]
