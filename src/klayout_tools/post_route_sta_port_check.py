@@ -43,11 +43,15 @@ _ANY_PORT_DIRECTIONS = ("input", "output", "inout", "bidirect")
 def clock_port_check_lines(clock_ports: Sequence[str]) -> list[str]:
     """Verify every port-clock source before the first ``create_clock``
     (issue #11853): each of ``clock_ports`` must match **exactly one** input
-    or inout port whose full name equals it literally.
+    or inout port whose full name equals it literally. Two port objects may
+    report one full name (DEF ``bus[0]`` and ``bus\\[0\\]``), so the objects
+    are kept apart; an inout both enumerations return counts once.
 
     OpenSTA answers ``create_clock ... [get_ports <typo>]`` with a warning
     and a clock that has no source, which leaves every register unclocked in
-    a run that still succeeds; a wildcard it expands. A failure is printed as
+    a run that still succeeds; a wildcard it expands (names ``get_ports``
+    would not read literally are already rejected by
+    ``checked_clock_port_fields``). A failure is printed as
     a ``clock`` row between
     :data:`_CLOCK_PORT_CHECK_BEGIN`/:data:`_CLOCK_PORT_CHECK_END` and the
     session exits with :data:`_PORT_CHECK_EXIT_CODE`; a clean check prints
@@ -59,17 +63,21 @@ def clock_port_check_lines(clock_ports: Sequence[str]) -> list[str]:
     return [
         # Exact full names as dict keys, never a `get_ports` pattern (see
         # `port_check_lines`).
-        "set klt_clock_dirs [dict create]",
+        "set klt_clock_ports [dict create]",
         "foreach klt_port [concat [all_inputs] [all_outputs]] {",
-        "    dict set klt_clock_dirs [get_full_name $klt_port] "
-        "[get_property $klt_port direction]",
+        "    dict set klt_clock_ports [get_full_name $klt_port] $klt_port 1",
         "}",
         "set klt_clock_errors {}",
         f"foreach klt_name [list {names}] {{",
-        "    if {![dict exists $klt_clock_dirs $klt_name]} {",
+        "    if {![dict exists $klt_clock_ports $klt_name]} {",
         '        lappend klt_clock_errors "$klt_name\\tnot_found"',
+        "    } elseif {[dict size [dict get $klt_clock_ports $klt_name]] > 1} {",
+        "        set klt_count [dict size [dict get $klt_clock_ports $klt_name]]",
+        '        lappend klt_clock_errors "$klt_name\\tmatches_$klt_count"',
         "    } else {",
-        "        set klt_dir [dict get $klt_clock_dirs $klt_name]",
+        "        set klt_port [lindex [dict keys "
+        "[dict get $klt_clock_ports $klt_name]] 0]",
+        "        set klt_dir [get_property $klt_port direction]",
         f"        if {{[lsearch -exact {{{allowed}}} $klt_dir] < 0}} {{",
         '            lappend klt_clock_errors "$klt_name\\tdirection_$klt_dir"',
         "        }",
@@ -228,6 +236,11 @@ def _clock_port_detail(field: str, port: str, problem: str) -> str:
         reason = (
             "no port with exactly this name in the design (the name is "
             "literal, never a wildcard or a whole bus)"
+        )
+    elif problem.startswith("matches_"):
+        reason = (
+            f"{problem.removeprefix('matches_')} distinct ports of the design "
+            "report this name, so the clock source is ambiguous"
         )
     else:
         reason = (

@@ -805,7 +805,7 @@ def run_sta(
         hdl_toplevel=hdl_toplevel,
         geometry_source=geometry_source,
         clock_port=clock_port,
-        clock_port_fields=_domains.clock_port_fields(request["constraints"]),
+        clock_port_fields=_domains.checked_clock_port_fields(request["constraints"]),
         constraints=constraints,
         wire_load_model=wire_load_model,
         wire_load_mode=wire_load_mode,

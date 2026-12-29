@@ -65,6 +65,12 @@ _NAME_RULE = (
 )
 
 
+#: What a later lookup of a port-clock name would re-interpret: an option
+#: dash, a Tcl-list separator or quoting character, or a wildcard. Narrower
+#: than :data:`_NAME`, since ``$``, ``;`` and any bracket are read literally.
+_REINTERPRETED_PORT = re.compile(r'^-|[\s\x00-\x1f\x7f\\{}"*?]')
+
+
 def _name(entry: Any, where: str) -> str:
     """One entry's validated ``name``; the entry's keys are checked here."""
     if not isinstance(entry, dict):
@@ -177,17 +183,37 @@ def validate_clocks_list(constraints: dict[str, Any]) -> list[dict[str, Any]]:
     return clocks
 
 
-def clock_port_fields(constraints: dict[str, Any]) -> dict[str, str]:
+def checked_clock_port_fields(constraints: dict[str, Any]) -> dict[str, str]:
     """``{port: request field}`` for every port clock a validated
     ``constraints`` block declares, so a rejected clock port is reported under
-    the field that named it (issue #11853)."""
+    the field that named it (issue #11853).
+
+    A port clock's name is looked up again after the engine-side check, by
+    ``get_ports`` (a Tcl list of glob patterns) and, as the clock name, by
+    ``get_clocks``. So a name those would read as anything but itself is a
+    request error here: a port literally named ``clk*`` would pass the
+    exact-name check and then also clock ``clk_aux``."""
     clocks = validate_clocks_list(constraints)
     if not clocks:
-        return {constraints["clock_port"]: "constraints.clock_port"}
-    return {
-        clock["port"]: f"constraints.clocks[{index}].port"
-        for index, clock in enumerate(clocks)
-    }
+        fields = {constraints["clock_port"]: "constraints.clock_port"}
+    else:
+        fields = {
+            clock["port"]: f"constraints.clocks[{index}].port"
+            for index, clock in enumerate(clocks)
+        }
+    rejected = [
+        f"{field} {port!r}"
+        for port, field in fields.items()
+        if _REINTERPRETED_PORT.search(port)
+    ]
+    if rejected:
+        raise PostRouteStaError(
+            f"clock port rejected: {'; '.join(rejected)}: a clock port name may "
+            "not contain whitespace, control characters, a leading dash or any "
+            'of \\ { } " * ? (the name is literal, and the engine would read '
+            "these as something else)"
+        )
+    return fields
 
 
 def _port_clock_entry(entry: Any, where: str) -> dict[str, Any]:

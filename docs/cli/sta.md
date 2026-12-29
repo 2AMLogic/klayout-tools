@@ -202,6 +202,13 @@ primary clock’s ideal slew during analysis.
 
 - The name is literal. A wildcard (`clk*`) is not expanded, and a whole bus
   name does not stand for its bits: name one bit, such as `clk[0]`.
+- A name may not contain whitespace, control characters, a leading dash or any
+  of `\ { } " * ?`, even if a port is literally called that (an escaped
+  identifier such as `\clk* `). The engine looks the name up again as a
+  pattern, so `clk*` would also clock `clk_aux`. This is rejected before the
+  engine runs.
+- A name that two distinct ports report (DEF `bus[0]` and `bus\[0\]`) is a
+  request error.
 - A name that matches no port, or names an output port, is a request error:
   exit 1 with the standard error envelope and no timing result, in both `def`
   and `verilog` mode. The message names the field and the value, for example
@@ -211,8 +218,8 @@ primary clock’s ideal slew during analysis.
   `constraints.generated_clocks`. A clock that never enters the block is
   declared in `constraints.virtual_clocks`, which names no port.
 
-The check runs in the engine session, after the design is loaded and before
-the first `create_clock`. Without it OpenSTA accepts a name that matches
+The port lookup runs in the engine session, after the design is loaded and
+before the first `create_clock`. Without it OpenSTA accepts a name that matches
 nothing and leaves a clock with no source, so the run succeeds with every
 register unclocked.
 
