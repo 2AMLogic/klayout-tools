@@ -154,8 +154,9 @@ def _drivers(by_bit: dict[int | None, list[int]], bit: int | None) -> Iterable[i
 
 
 def live_reads(module: _Module) -> dict[NetRef, int]:
-    """The first live read of each net reference. Output and inout ports
-    activate their assignments without becoming findings just by existing."""
+    """The first live read of each net reference. Output and inout ports, and
+    nets on connections of unknown direction, activate their assignments
+    without becoming findings just by being there."""
     drivers: dict[str, dict[int | None, list[int]]] = {}
     groups: dict[int, tuple[Sequence[NetRef], int]] = {}
     for lhs, rhs in module.assignments:
@@ -167,6 +168,7 @@ def live_reads(module: _Module) -> dict[NetRef, int]:
 
     reads = module.read.copy()
     pending = deque(reads)
+    pending.extend(module.observed)
     pending.extend(
         (name, None)
         for name, role in module.directions.items()

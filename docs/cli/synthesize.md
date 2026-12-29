@@ -2595,8 +2595,9 @@ every reader of that net is `x`.
 - **`undriven_nets`** counts nets with a live read of an undriven bit.
   Drivers include cell outputs, continuous assignments, module input/inout
   ports and `supply0`/`supply1` declarations. An `assign` or net initializer
-  counts as a reader only when its target reaches a cell input or a module
-  output/inout port, directly or through other assignments. For example,
+  counts as a reader only when its target reaches a cell input, a module
+  output/inout port or a connection of unknown direction (below), directly or
+  through other assignments. For example,
   `assign unused_x = x[1];` produces no finding when nothing reads
   `unused_x`. If the alias feeds an output, the finding names `x`, lists
   bit `1` in `bits`, and points to the first live read of `x`. An escaped
@@ -2604,6 +2605,12 @@ every reader of that net is `x`.
   A live variable select also reads the nets in its index expression.
   For expressions with operators or unresolved widths, including array
   words, a live target conservatively counts the expression's source reads.
+  A connection of unknown direction is an instance `inout` pin, a pin of an
+  unchecked cell, a library cell pin that is neither an input nor an output,
+  or a bidirectional switch or pull terminal. It may drive or read its nets,
+  so it does not report them, but the assignments that feed them stay live.
+  Assignments that feed an `alias` or a primitive instance with no name stay
+  live too.
 
 Either count above zero sets `has_critical` — exit `3`, like a latch or a
 loop — because an open input is a design error in every flow. Every finding

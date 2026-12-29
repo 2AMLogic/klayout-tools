@@ -385,7 +385,7 @@ endmodule
     assert _kinds(_scan(text)) == ([], [("top", "source", [1])], [])
 
 
-def test_unknown_pin_roles_do_not_make_aliases_live():
+def test_unknown_pin_roles_keep_their_aliases_live():
     text = """\
 module top();
   wire g, alias1, alias2;
@@ -394,7 +394,7 @@ module top();
   inv v (.I(1'b0), .O(), .EXTRA(alias2));
 endmodule
 """
-    assert _kinds(_scan(text)) == ([], [], ["mystery"])
+    assert _kinds(_scan(text)) == ([], [("top", "g", [])], ["mystery"])
 
 
 def test_only_modules_under_the_top_are_scanned():

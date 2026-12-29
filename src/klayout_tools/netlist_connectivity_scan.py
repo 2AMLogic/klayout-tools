@@ -34,14 +34,18 @@ What makes a finding, and what deliberately does not:
 - **Undriven net** (``undriven_nets``): a live read of a bit with no driver
   from a cell output, assignment, module input/inout or supply declaration.
   An ``assign`` or net initializer reads its sources only when its target
-  reaches a cell input or module output/inout, possibly through other
-  assignments. Unused aliases and cycles with no such load are silent.
+  reaches a cell input, a module output/inout or a connection of unknown
+  direction, possibly through other assignments. Unused aliases and cycles
+  with no such load are silent.
 - Never an unconnected *output*, an ``inout``, or a supply pin (Liberty
   ``pg_pin`` groups and LEF pins whose ``USE`` is ``POWER``/``GROUND`` are
   not inputs to this scan): gate-level netlists omit all three routinely.
 - Never a net a cell of *unknown* pin directions touches: with no way to
   tell its drivers from its loads, such a net could be driven, so it is left
-  alone and the cell type is named in ``unchecked_cells`` instead.
+  alone and the cell type is named in ``unchecked_cells`` instead. It could
+  as well be read, so the assignments feeding it stay live; the same holds for
+  an ``inout`` pin, a bidirectional switch, an ``alias`` and a primitive
+  instance with no name.
 
 The scan never raises on netlist text it does not understand; it simply
 knows less. An unreadable pin source (``pin_directions`` missing an entry)
@@ -143,8 +147,8 @@ def _bind(
     module: _Module, instance: _Instance, cell: CellPins, widths: dict[str, int]
 ) -> None:
     """Record what ``instance`` reads and drives through its connections. A
-    connection whose pin role is unknown makes its nets uncertain: they may
-    be driven, so they are never reported undriven."""
+    connection whose pin role is unknown is unmodelled: its nets may be
+    driven or read (see :meth:`_Module.unmodelled`)."""
     order = cell.order or ()
     positional = (
         (order[k] if k < len(order) else None, expression)
@@ -157,11 +161,14 @@ def _bind(
         elif pin in cell.outputs:
             module.drive(_expr_refs(expression))
         else:
-            module.uncertain.update(base for base, _ in _expr_refs(expression))
+            module.unmodelled(expression)
     if instance.wildcard:
         explicit = set(instance.named)
         module.load(((pin, None) for pin in cell.inputs - explicit), instance.line)
         module.drive((pin, None) for pin in cell.outputs - explicit)
+        inouts = set(order) - explicit - cell.inputs - cell.outputs
+        module.uncertain.update(inouts)
+        module.observed.update((pin, None) for pin in inouts)
 
 
 def _open_pins(
@@ -282,7 +289,9 @@ def scan_open_inputs(
             if cell is None:
                 unchecked.add(instance.cell)
                 for expression in chain(instance.named.values(), instance.positional):
-                    module.uncertain.update(base for base, _ in _expr_refs(expression))
+                    module.unmodelled(expression)
+                if instance.wildcard:  # any net may be connected
+                    module.observed.update(module.driven)
                 continue
             _bind(module, instance, cell, widths.get(instance.cell, {}))
             open_pins.extend(_open_pins(module, instance, cell))

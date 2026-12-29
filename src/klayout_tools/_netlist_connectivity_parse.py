@@ -13,6 +13,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
+from ._netlist_connectivity_decl import (
+    _DECLARATION_MODIFIERS,
+    _DECLARATION_SIGN,
+    _TYPE_BOUNDS,
+    _declaration_prefix,
+    _declarator_bounds,
+    _skip_user_type,
+)
 from ._netlist_connectivity_lex import (
     _BLOCK_CLOSERS,
     _BLOCK_OPENERS,
@@ -20,13 +28,11 @@ from ._netlist_connectivity_lex import (
     _Bounds,
     _connections,
     _declared_names,
-    _dimensions,
     _expr_refs,
     _is_name,
     _mark_constants,
     _skip_label,
     _skip_matched,
-    _skip_selects,
     _skip_statement,
     _skip_to_keyword,
     _split_top_level,
@@ -39,35 +45,6 @@ from ._netlist_connectivity_lex import (
 
 _DIRECTIONS = frozenset({"input", "output", "inout"})
 _SUPPLY_NETS = frozenset({"supply0", "supply1"})
-#: Keywords that may follow a port direction or introduce a net/variable
-#: declaration and carry no direction of their own (the subset a structural
-#: netlist contains; a type this list lacks is stepped over harmlessly).
-_DECLARATION_MODIFIERS = frozenset(
-    {
-        "wire",
-        "reg",
-        "logic",
-        "var",
-        "bit",
-        "tri",
-        "tri0",
-        "tri1",
-        "wand",
-        "wor",
-        "triand",
-        "trior",
-        "trireg",
-        "uwire",
-        "signed",
-        "unsigned",
-        "integer",
-        "int",
-        "byte",
-        "shortint",
-        "longint",
-        "time",
-    }
-)
 _NET_DECLARATIONS = _SUPPLY_NETS | (_DECLARATION_MODIFIERS - {"signed", "unsigned"})
 #: Statement keywords of a structural netlist's scaffolding (``generate``
 #: blocks and their controls) that carry no connection and are stepped over.
@@ -143,19 +120,6 @@ _OPAQUE_PRIMITIVES = frozenset(
 _STEPPED_OVER = _STRUCTURAL_KEYWORDS | _DECLARATION_MODIFIERS
 _PRIMITIVES = _GATE_PRIMITIVES | _OPAQUE_PRIMITIVES
 
-#: The types that carry their own packed width, and their signedness.
-_TYPE_BOUNDS = {
-    "integer": (31, 0),
-    "int": (31, 0),
-    "byte": (7, 0),
-    "shortint": (15, 0),
-    "longint": (63, 0),
-    "time": (63, 0),
-}
-_DECLARATION_SIGN = {"signed": True, "unsigned": False} | {
-    keyword: keyword != "time" for keyword in _TYPE_BOUNDS
-}
-
 
 @dataclass
 class _Instance:
@@ -184,6 +148,8 @@ class _Module:
     )
     driven: set[NetRef] = field(default_factory=set)
     read: dict[NetRef, int] = field(default_factory=dict)
+    #: Nets that may be read by something this scan does not model.
+    observed: set[NetRef] = field(default_factory=set)
     uncertain: set[str] = field(default_factory=set)
     behavioural: bool = False
 
@@ -193,6 +159,13 @@ class _Module:
     def load(self, refs: Iterable[NetRef], line: int) -> None:
         for ref in refs:
             self.read.setdefault(ref, line)
+
+    def unmodelled(self, expression: Sequence[_Tok]) -> None:
+        """A connection of unknown direction. Its nets may be driven, so they
+        are never reported undriven, and may be read, so the assignments that
+        feed them stay live. It is not itself a read that can be reported."""
+        self.uncertain.update(base for base, _ in _expr_refs(expression))
+        self.observed.update(_expr_refs(expression, read_selectors=True))
 
     def assign(self, lhs: Sequence[_Tok], rhs: Sequence[_Tok]) -> None:
         self.drive(_expr_refs(lhs))
@@ -245,53 +218,6 @@ class _Module:
                 self.declare("wire", direction, item[k].value, bounds, signed)
 
 
-def _declaration_prefix(
-    tokens: Sequence[_Tok], i: int, bounds: _Bounds, signed: bool
-) -> tuple[int, _Bounds, bool]:
-    """Consume the type, packed dimensions and optional net strength/delay."""
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok.kind == "ident" and tok.value in _DECLARATION_MODIFIERS:
-            # Verilog-2005 lets ``int`` or ``byte`` name the net itself.
-            if i + 1 >= len(tokens) or tokens[i + 1].value in {",", ";", "=", ")"}:
-                break
-            signed = _DECLARATION_SIGN.get(tok.value, signed)
-            bounds = _TYPE_BOUNDS.get(tok.value, bounds)
-        elif tok.value == "[":
-            i, bounds = _dimensions(tokens, i)
-            continue
-        elif tok.value == "(":
-            i = _skip_matched(tokens, i, "(")
-            continue
-        elif tok.kind != "number" and (
-            tok.kind != "punct" or tok.value not in {"#", "."}
-        ):
-            break
-        i += 1
-    return i, bounds, signed
-
-
-def _skip_user_type(
-    tokens: Sequence[_Tok], i: int, bounds: _Bounds
-) -> tuple[int, _Bounds]:
-    """Step over a user-defined type before a declarator's name. Its width is
-    unknown."""
-    while i < len(tokens) and _is_name(tokens[i]):
-        j = _skip_selects(tokens, i + 1)
-        if j >= len(tokens) or not _is_name(tokens[j]):
-            break
-        i, bounds = j, ()
-    return i, bounds
-
-
-def _declarator_bounds(
-    tokens: Sequence[_Tok], i: int, packed: _Bounds
-) -> tuple[int, _Bounds]:
-    if i < len(tokens) and tokens[i].value == "[":
-        return _dimensions(tokens, i, unpacked=True)
-    return i, packed
-
-
 def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     """Record the nets or ports in a declaration and their initializers."""
     keyword = tokens[i].value
@@ -335,6 +261,10 @@ def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     n = len(tokens)
     if i + 1 < n and tokens[i].value == "#" and tokens[i + 1].value == "(":
         i = _skip_matched(tokens, i + 1, "(")
+    if i < n and tokens[i].value in {"(", "#"}:
+        # A user-defined primitive instance may omit its name, ``udp (y, a);``.
+        end = _top_level_end(tokens, i, {";"})
+        module.observed.update(_expr_refs(tokens[i:end], read_selectors=True))
     while i < n and _is_name(tokens[i]):
         line, name = tokens[i].line, tokens[i].value
         i += 1
@@ -381,7 +311,7 @@ def _primitive(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
             if k == 2 and keyword.endswith(("if0", "if1")):  # control: a load
                 module.load(_expr_refs(connection, read_selectors=True), line)
             else:
-                module.uncertain.update(base for base, _ in _expr_refs(connection))
+                module.unmodelled(connection)
     return min(end + 1, len(tokens))
 
 
@@ -403,6 +333,10 @@ def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int
         return _skip_to_keyword(tokens, i, _SKIPPED_BLOCK_END[value])
     if value in _PRIMITIVES:
         return _primitive(module, tokens, i)
+    if value == "alias":  # ``alias a = b;`` joins nets in both directions
+        end = _top_level_end(tokens, i + 1, {";"})
+        module.observed.update(_expr_refs(tokens[i + 1 : end], read_selectors=True))
+        return min(end + 1, len(tokens))
     if value in _STEPPED_OVER:
         return i + 1
     return None

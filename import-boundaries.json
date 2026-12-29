@@ -1687,6 +1687,7 @@
         "klayout_tools.lef_blocks",
         "klayout_tools.lef_header",
         "klayout_tools.liberty_parse",
+        "klayout_tools._netlist_connectivity_decl",
         "klayout_tools._netlist_connectivity_lex",
         "klayout_tools._netlist_connectivity_live",
         "klayout_tools._netlist_connectivity_parse",
