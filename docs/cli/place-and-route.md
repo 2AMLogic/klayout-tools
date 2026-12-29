@@ -6910,6 +6910,7 @@ uncapped.
 | `via_pad_trim.m1_v1_enclosures_remaining` | integer | On ASAP7, number of inspected placements that still lack a complete 5 nm side and a 2 nm opposite side after repair. Both enclosure counts cover top-level placements of via masters with one rectangular V1 cut enclosed by one rectangular M1 pad. A refused landing stays a deck marker; see [ASAP7: deck violations that remain after a successful route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122) for the v0.10.0 measurement and the guards that refuse an edit. A cut-flush landing the router's pin access chose is one documented source (issue #10349); see [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). A tip marker already in the window no longer refuses an addition that creates no pair (issue #11085); see [ASAP7: deck violations that remain after a successful route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122). |
 | `via_pad_trim.m1_landing_pairs_extended` | integer | On ASAP7, the number of pairs of placed V1 landing pads extended along their facing M1 edges to resolve `M1.S.4`. The pass adds top-level metal only where the complete narrow edges belong to these pads and the edit preserves nearby conductor isolation and M1 spacing. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_pad_wire_pairs_extended` | integer | Counts repaired ASAP7 M1 spacing pairs between a placed V1 landing and a wire. For `M1.S.2`, the pass grows a cut-flush short landing face opposite a long wire. A via elsewhere along the wire is clear of the edit when it lies outside the facing span. For `M1.S.4` and `M1.S.5`, the pass tries growing a cut-flush landing and then both faces if needed. An `M1.S.5` notch in one conductor can also be repaired by extending the routed edge when it faces an exposed segment of a recessed pad side and the full 18 nm wire strip is already metal. Each edit adds only top-level M1, preserves conductor isolation, clears the local M1 width and spacing checks, and avoids V0/V1 cuts, passive markers and M1 labels. Unresolved pairs remain in `tip_check`. |
+| `via_pad_trim.m1_landing_cut_edges_extended` | integer | Additive field (issue #12102); no `schema_version` bump. On ASAP7, the number of M1 edges a placed `VIA_*` pad had cut to a tip (`M1.S.3`) that the merge lengthened past 36 nm again, by adding top-level M1 at the edge's free end. An edit count; a pair it could not safely repair remains in `tip_check`. See [A landing that cuts a library pin edge to a tip](#asap7-cut-edge-tip-issue-12102). |
 | `via_pad_trim.m1_landing_wire_tips_retracted` | integer | Additive field (issue #9335); no `schema_version` bump. On ASAP7, the number of routed wire tips cut back to resolve a landing refused by both M1 repairs at once: a placed V1 landing whose `V1.M1.EN.1` addition the local spacing refused because a tip pair (`M1.S.2`–`M1.S.5`) sits in its window, and whose tip repair also refused because the landing's face cannot grow alone and the facing wire's end cannot widen. Once the two add-only repairs settle, the short end (36 nm or less) of a top-level wire facing such a landing is retracted by the smallest amount that leaves the local M1 width and spacing clear (from the deck's own threshold for the pair, in 1 nm steps, at most 36 nm further), and the enclosure repair then runs again. The end is cut only when the removed strip is a dangling tip: entirely within that one conductor, meeting no cut (V0 or V1), passive marker, M1 label, library-cell M1 or other conductor, and leaving one polygon above the deck's 504 nm² minimum M1 area, so every extracted net is unchanged. A long facing edge (a wire's side), via metal, a library-cell wire and a bare pad are never touched; such landings stay in `m1_v1_enclosures_remaining` and `tip_check` as before. Unlike the other `m1_*` counters' repairs it removes metal, never adding any. See [the paired case](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122). |
 | `via_pad_trim.tip_check` | object | Additive sub-object (issue #4495), always present whenever `via_pad_trim` is. The **deck-vs-router disagreement, reported**: a count of the packaged ASAP7 deck's length-conditioned tip rules (`M1`–`M3` `S.2`–`S.5`, Table 3.12.1) in the merged GDS, and of how many of those hits touch router-inserted `VIA_*` landing geometry. `route_drc_violation_count` cannot report them — it is TritonRoute's own count, and TritonRoute's ASAP7 rule set does not carry those rules — so a routed block can read `route_drc_violation_count: 0` while the deck flags hundreds of tip violations against the geometry the router inserted. Measured inside `trim_via_pads` — **after** the trim, **before** `_refine_dbu` — i.e. on the in-memory layout at its native dbu rather than on the written `gds_path` at `gds_dbu_um` (the dbu refinement is a lossless integer scale whose class bounds land in the same inter-multiple gaps, so no count changes), and it writes no geometry: the merged GDS is byte-identical whether this pass runs or not, on every PDK. `status` — `"violations"`, `"clean"` (ran, none) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"`). `violations` / `via_pad_violations` / `router_fill_violations` (issue #5740, additive) — totals over every rule: all hits, the `VIA_*`-attributed subset, and the subset attributable to the router's own `SHAPE DRCFILL` patch metal — the min-area patches OpenROAD's PDN builder inserts on via-stack intermediate layers (`pdn/src/via.cpp`), which KLayout's reader draws into the merged GDS without preserving the SHAPE annotation. The patch region is reconstructed from the routed DEF's own text (`place_and_route_def_drcfill.scan_def_drcfill`, the same targeted-text-scan convention as the die-area parse) whenever the merge runs on ASAP7; a pair touching both a landing pad and a patch counts in both subsets, and the total is unchanged by the attribution. A DEF whose router wrote no DRCFILL, a scan that could not run, and a run with no DEF at all all read `router_fill` 0 — `router_fill_scan` (issue #6100, additive; no `schema_version` bump) is what tells them apart: the DEF scan's own `status` (`"scanned"`, or `"skipped"` with `reason` saying why — unreadable file, no `UNITS DISTANCE MICRONS` statement), `reason` and `unresolved` (items the scan saw but could not reconstruct into geometry — e.g. a width-less `NETS`-section item, which this pass never supplies tech-LEF widths for) whenever the scan was attempted, and `null` when it was not — no DEF was handed in, or the PDK family is not ASAP7 (`status`/`reason` above then say so), so "measured, zero patches" stays distinguishable from "never measured" the way `min_area_repair` keeps a `"skipped"` pass from reading as clean. `rules` — one entry per deck rule id with a non-zero count: `rule`, `layer`, `threshold_nm`, `violations`, the `via_pads`/`router_fill` subsets, and `markers`/`markers_truncated` (issue #7405, additive; no `schema_version` bump, the same additive-field precedent as `router_fill`/`router_fill_scan`): one marker per hit — `box_um` (`[left, bottom, right, top]`: the edge pair's bounding box, clipped by the check's own projection metric to the fragments that face each other, in **microns** in top-cell coordinates and therefore independent of the layout dbu) plus that pair's own `via_pad`/`router_fill` flags, evaluated by the same interacting predicates as the subset counts so per-marker flags and counts cannot disagree — sorted by box for determinism and capped at 200 per rule entry, with `markers_truncated: true` when the cap cut the list; `violations` and the subset counts stay full and uncapped, so a hit-heavy report carries a bounded, attributable sample instead of a bare count. This is a **targeted measurement, not a deck run** (it loads no `.drc` script and needs no `klayout` binary): only `M1`–`M3` and only the tip family — not `S.1` (side-to-side), `S.6` (corner-to-corner), widths, areas or enclosures — and attribution is geometric, so it cannot tell a pad's own tip edge from a routed wire edge abutting that pad. The packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) stays the signoff verdict; the two agree rule-for-rule on the tip family (`tests/test_place_and_route_via_tip.py` runs the real deck as the oracle). Cost is a few edge checks per layer: 2.1 s on the in-repo ASAP7 canary block (`blocks/asap7-ucie-phy`, 23 x 44 um, 52,747 instances), where it counts 142 tip violations, 135 of them on `VIA_*` landing pads — the same counts the real deck reports for those four rules on that layout. Because the rules are conditioned on a 36.25 nm edge length, a layout coarser than the deck's own 0.25 nm dbu cannot express the bound exactly — request `output_dbu_um: 0.00025` (issue #4482) for counts that match a deck run exactly. |
 | `pin_conductor` | object \| null | Additive field (issue #5700); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports whether the DEF→GDS merge drew each top-level DEF `PINS` rectangle on its routing layer's **conductor** `(layer, datatype)` as well as its pin purpose — see "Top-level pins on the conductor layer" below. `status` — `"staged"` (a derived layer map was applied; `layers[]` lists each affected layer as `layer_name`, `layer`, `datatype` — the conductor pair the pin is now also drawn on), `"unchanged"` (no layer declares `NET` and `PIN` purposes on separate lines, so the PDK map was applied as-is) or `"skipped"` (`reason` says why, e.g. no layer map resolved). The derived map is a throwaway file: `layer_map.path`/`resolution` keep naming the PDK's own map, byte-identical to before, and no host path is added to the response, so `--portable-paths` needs no rewriting for this field. |
@@ -6972,6 +6973,9 @@ So the deck's 269 `V1.M1.EN.1` hits are exactly
 located the 47 `M1.S.3` hits on one tie-cell master, with zero pad-attributed
 hits: the same master and count as on the 0.9.2 stream, so cell geometry
 rather than a placed `VIA_*` landing, which the repairs here do not address.
+(A landing can cause an `M1.S.3` hit on a tie cell whose marker touches no pad,
+[issue #12102](#asap7-cut-edge-tip-issue-12102), so a zero pad-attributed count
+does not rule one out. Those 47 hits were not re-measured.)
 
 **A second data point: a `--from-def` re-merge at v0.10.9
 ([#11080](https://github.com/2AMLogic/klayout-tools/issues/11080), reported
@@ -7020,6 +7024,34 @@ No `route_pin_access` value
 has been measured to prevent either family. Those controls act at route time
 only, and `--from-def` runs no OpenROAD, so they cannot change what a
 re-merge reports.
+
+<a id="asap7-cut-edge-tip-issue-12102"></a>
+**A landing that cuts a library pin edge to a tip (`M1.S.3`, issue
+[#12102](https://github.com/2AMLogic/klayout-tools/issues/12102)), repaired at
+the merge.** On `TIEHIx1_ASAP7_75t_R` the output pin's lower edge passes 1 nm
+over the end of the cell's own obstruction arm, 25 nm above it. That is legal
+tip-to-side, because the pin edge is 77 nm long. A `VIA12` M1 pad at x
+99–117 nm, y 61–83 nm (cell coordinates) sticks 9 nm past the edge and leaves
+32 nm of it: a tip facing the arm's 32 nm tip, which needs 27 nm.
+`TIELOx1_ASAP7_75t_R` mirrors it. The router does not see the pair, and the
+marker touches no pad (`via_pads` 0, `via_pad: false`).
+
+The merge lengthens the cut edge's free end past 36 nm with a 4.25 × 18 nm
+top-level M1 stub, counted in `via_pad_trim.m1_landing_cut_edges_extended`. It
+takes an `M1.S.3` pair only when a pad protrudes past one end of one of the two
+edges, and adds the stub only when it meets no other conductor, V0/V1 cut,
+passive marker or M1 label and leaves the local `M1.W.1` and `M1.S.1`–`S.6`
+checks clear. Otherwise the hit stays in `tip_check`. No request field controls
+it, and `--from-def` applies it to a committed routed DEF. A pad on the west
+end of the same pin faces the obstruction itself (`M1.S.5`, `M1.S.6`); that is
+a different shape, which this repair does not change.
+
+Running the via-pad pass over the committed `blocks/asap7-riscv-core`
+`cve2_top.gds`, before and after this change on the same input (2026-12-29):
+`M1.S.3` went from 77 hits to 0 with `m1_landing_cut_edges_extended` 77, every
+other `tip_check` rule count and repair counter was unchanged, only M1 differed
+and no M1 polygon was joined or split. Packaged-deck runs on windows reaching
+400 nm past each of the 77 stubs differed in `M1.S.3` alone.
 
 **A landing pad's overhang on a library pin: the pin-flange tip class (issue
 [#11090](https://github.com/2AMLogic/klayout-tools/issues/11090)), an accepted
@@ -7242,12 +7274,13 @@ can have no eligible repair at all. The public wire-only fixture
 its one `M1.S.4` hit with `via_pads` 0 and `m1_landing_pairs_extended` 0,
 because no placed `VIA_*` landing sits on it. In the pin-flange case above,
 20 of the 23 reported markers read `via_pad: false` even though a placed
-landing caused them. The repair loop considers only
-`M1.S.2`, `M1.S.4` and `M1.S.5`, so the reported 47 `M1.S.3` hits are not
-rejected edit attempts either. For tips, report how many hits remain
-(`violations`) and how many touch pads (`via_pads`, the per-rule subset that
-touches a placed `VIA_*` landing): attribution, not a repair or refusal count.
-None of the three is a deck run. `tip_check` covers only the tip family on
+landing caused them. When those 47 `M1.S.3` hits were
+reported the repair loop considered only `M1.S.2`, `M1.S.4` and `M1.S.5`, so
+they were not rejected edit attempts either; it now also takes an `M1.S.3` pair
+whose edge a pad cut ([issue #12102](#asap7-cut-edge-tip-issue-12102)). For
+tips, report how many hits remain (`violations`) and how many touch pads
+(`via_pads`, the per-rule subset that touches a placed `VIA_*` landing):
+attribution, not a repair or refusal count. None of the three is a deck run. `tip_check` covers only the tip family on
 `M1`–`M3` and the enclosure counters only eligible placements, so `klt drc` on
 `gds_path` is the verdict.
 
