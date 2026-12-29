@@ -1,27 +1,18 @@
-"""Per-net electrical measurements for ``klt sta``: the
-``constraints.report_nets`` request field (issue #11998), the
-``net_electrical`` response key it produces, and the Tcl both sides need.
+"""``constraints.report_nets`` -> ``net_electrical`` for ``klt sta`` (issue #11998).
 
-A timing path reports fanout, capacitance and slew only for the pins it goes
-through, and ``electrical_checks`` keeps one worst pin per limit class, so the
-branch of a buffered net with the largest load or transition can be in
-neither. An entry here selects one electrical net, by its driver pin or by its
-name, and gets that net's load count, capacitance, worst rise and fall slew and
-every maximum-capacitance / maximum-transition violator.
+A timing path reports capacitance and slew only for the pins it goes through,
+and ``electrical_checks`` keeps one worst pin per limit class. An entry here
+selects one electrical net, by driver pin or by name, and gets its load count,
+capacitance, worst slews and every max-capacitance / max-transition violator.
 
-The session emits facts and this module decides. Per selection the Tcl prints
-the net, its capacitance, one row per pin (direction, ideal-clock, constant,
-slews) and the engine's own ``report_check_types -net`` table for each limit
-class, listing every compared pin whether it passes or not. A pin the engine
-did not list is then either skipped (ideal clock, constant driver) or has no
-limit; nothing is inferred from an empty violator table.
+The session emits facts and this module decides: per selection the net, one
+row per pin, and the engine's own ``report_check_types -net`` table for each
+limit class. That table lists every compared pin whether it passes or not, so
+nothing is inferred from an empty violator list. Names are looked up in dicts
+keyed by ``get_full_name``, never re-parsed as glob patterns (issue #3050).
 
-Names are looked up in dicts keyed by ``get_full_name``, never re-parsed by
-``get_pins`` / ``get_nets`` as glob patterns (issue #3050).
-
-``verilog`` mode only. Without ``report_nets`` (or with ``[]``) there is no
-Tcl and no response key. Nothing here imports ``post_route_sta``, so there is
-no import cycle.
+``verilog`` mode only; no Tcl and no response key without selections. Nothing
+here imports ``post_route_sta``, so there is no import cycle.
 """
 
 from __future__ import annotations
@@ -286,12 +277,13 @@ def _worst_slew(pins: list[_Pin], edge: str) -> dict[str, Any]:
     status, value, pin = "unavailable", None, None
     eligible = [p for p in pins if not (p.ideal or p.constant)]
     slews = [(p.rise_ns if edge == "rise" else p.fall_ns, p.name) for p in eligible]
+    known = [(slew, name) for slew, name in slews if slew is not None]
     if not eligible:
         status = "ideal_clock" if any(p.ideal for p in pins) else "constant"
-    elif all(slew is not None for slew, _ in slews):
+    elif len(known) == len(eligible):
         # `max` keeps the first of a tie, and `pins` is sorted by name.
-        worst = max(slews, key=lambda item: item[0] or 0.0)
-        status, value, pin = "measured", round(worst[0] or 0.0, 5), worst[1]
+        worst, pin = max(known, key=lambda item: item[0])
+        status, value = "measured", round(worst, 5)
     return {"status": status, "value_ns": value, "pin": pin}
 
 

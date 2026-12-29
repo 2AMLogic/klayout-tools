@@ -917,11 +917,12 @@ Names are literal, as `get_full_name` spells them: no wildcards or patterns.
 One entry is one electrical net. A buffered tree is covered by listing each
 branch driver; nothing is traversed through a buffer.
 
-The key is accepted only with `request.verilog`; a `def` request that carries
-it is a request error. A value that is not a list of such objects, or repeats
-one, is a request error naming the field. Omitting it (or `null`, or `[]`)
-leaves the generated script and the response unchanged. An older `klt` ignores
-the key, so a missing `net_electrical` means nothing was measured.
+The key is accepted only with `request.verilog`; a `def` request that sets it
+to anything but `null` is a request error. A value that is not a list of such
+objects, or repeats one, is a request error naming the field. Omitting it (or
+`null`, or in `verilog` mode `[]`) leaves the generated script and the response
+unchanged. An older `klt` ignores the key, so a missing `net_electrical` means
+nothing was measured.
 
 ### Response: `net_electrical`
 
