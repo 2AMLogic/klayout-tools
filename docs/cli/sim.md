@@ -5744,7 +5744,8 @@ recover it explicitly with
 `--adopt-legacy-fingerprint` ("Adopting a pre-#8390 Monte Carlo shard map").
 Non-Monte Carlo fingerprints did not change. A map that still matches but
 cannot show which init lines its jobs ran is refused too, and kept; the same
-flag adopts it ("Adopting a shard map of unknown init lines"). Without `--resume` an existing map is ignored and
+flag adopts it ("Adopting a shard map of unknown init lines").
+Without `--resume` an existing map is ignored and
 overwritten. When the sweep finishes with no unrun corner, the map is replaced
 by a completion record (below); a sharded `--attach` keeps its map (by its
 path or by one shard's job id, [#10913](https://github.com/2AMLogic/klayout-tools/issues/10913);
@@ -9287,8 +9288,8 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   with `resume_fingerprint_mismatch` before any result is reused or job
   submitted, and leave the file as written. This includes requests that never
   declared init lines: a blocking run's shard map records no digest. For an
-  older map, keep it: finish it with a client from before #11270
-  (`0.10.14.dev1098` or earlier), adopt it with `--resume
+  older map, keep it: finish it with the client that wrote it, one from before
+  #11270 (`0.10.14.dev1098` or earlier), adopt it with `--resume
   --adopt-legacy-fingerprint` ("Adopting a shard map of unknown init lines"),
   use `--attach <job id>` for each shard, or submit again in another output
   directory. New maps and records carry `fingerprint_keys_ngspice_init` and
@@ -9643,8 +9644,9 @@ The block sits under `environment.remote` and is kept in the completion
 record. `worker_verified_units` had a job report naming an init file no request
 line produced (`thread_pin`, `home` or `none`). `asserted_units` had no usable
 report, for example a checkpoint an older client wrote for a job whose outputs
-are gone: they rest on your assertion alone. `established_by` is `worker_evidence` only when every reused
-unit is in the first list, else `user_assertion`. `unverified_units` lists
+are gone: they rest on your assertion alone. `established_by` is
+`worker_evidence` only when every reused unit is in the first list, else
+`user_assertion`. `unverified_units` lists
 each unit set aside, with its `reason`.
 
 `--attach <shard map> --collect-partial --adopt-legacy-fingerprint` does not

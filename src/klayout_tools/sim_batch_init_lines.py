@@ -17,7 +17,7 @@ job whose worker evidence says otherwise is not reused.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable, Set
+from collections.abc import Iterable
 from typing import Any, NoReturn
 
 from . import sim_batch, sim_batch_legacy_fingerprint
@@ -86,9 +86,9 @@ def _resume_route(document: dict[str, Any], request: dict[str, Any]) -> str:
     from . import sim_batch_shard_fingerprint
 
     then = (
-        f"{sim_batch_shard_fingerprint.kept_map_route(document)} A client from "
-        f"before #11270 keyed the init lines ({LAST_UNKEYED_CLIENT}) can still "
-        "resume this map."
+        f"{sim_batch_shard_fingerprint.kept_map_route(document)} The client "
+        "that wrote the map, one from before #11270 keyed the init lines "
+        f"({LAST_UNKEYED_CLIENT}), can still resume it."
     )
     if adoptable(document, request):
         then += (
@@ -231,7 +231,9 @@ def recorded_adoption(document: dict[str, Any], path: str) -> InitAdoption | Non
     return InitAdoption(path, entry) if isinstance(entry, dict) else None
 
 
-def settled_units(adoption: Any, known: Set[str]) -> Set[str]:
+def settled_units(
+    adoption: Any, known: frozenset[str] | set[str]
+) -> frozenset[str] | set[str]:
     """The reused units a harvest need not read a job again for. One kept on
     the assertion alone is read again while its job's outputs last: they may
     say which init file ran."""
