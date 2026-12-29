@@ -4103,7 +4103,8 @@ area / W`), which a PDK model that counts bends does not. For a deck class
 that declares a bend model (sg13g2's and sg13cmos5l's `rsil`/`rppd`/`rhigh`),
 `klt extract` values a folded body through the PDK's closed form instead --
 see `docs/cli/extract.md`, "Folded (serpentine) bodies": `L` is the
-model-effective length `(b + 1) * l + (2 / kappa * weff + ps) * b`, and `R`
+model-effective length `(b + 1) * l + (2 / kappa * weff + ps) * b` (`weff`
+differs between the two decks), and `R`
 follows from it with the class's own coefficients. A folded layout body
 therefore compares equal to a schematic card carrying the model value, e.g.
 `R1 A B SUB <r> rhigh L=<leff>U W=1U` under `options.compare_parameters`

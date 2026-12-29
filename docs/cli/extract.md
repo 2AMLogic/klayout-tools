@@ -3256,17 +3256,58 @@ corners is measured the way IHP-Open-PDK's own LVS runset measures it
 | `ps_um`       | the body's smallest notch (the gap between two runs)                 |
 | `run_l_um`    | the vendor runset's `l`: the shortest port-adjacent edge, plus `w`    |
 
-and the device is valued through the PDK's closed form (the `leff`
-parameter of the `.subckt rhigh`/`rppd`/`rsil` models in
-`libs.tech/ngspice/models/resistors_mod.lib`, the same expression the
-PCell's `CbResCalc` helper computes):
-`L = (b + 1) * l + (2 / kappa * weff + ps) * b` with `weff = W +
-width_offset_um`. `R` is re-derived from that `L`, so the class's own
-end-term and width-offset corrections finish it unchanged; `l_um` is that
-model-effective length -- what a straight-bodied schematic card of the same
-model value carries -- while `area_um2` / `perimeter_um` stay the drawn
-geometry. A straight body reports none of the three keys and is unchanged
-bit-for-bit.
+and the device is valued through the PDK's closed form
+`L = (b + 1) * l + (2 / kappa * weff + ps) * b`. `R` is re-derived from that
+`L`, so the class's own end-term and width-offset corrections finish it
+(`width_offset_um` stays in the body-width denominator on both decks);
+`l_um` is that model-effective length -- what a straight-bodied schematic
+card of the same model value carries -- while `area_um2` / `perimeter_um`
+stay the drawn geometry. A straight body reports none of the three keys and
+is unchanged bit-for-bit.
+
+**Which width the bend term uses (issue #11970).** `weff` follows the
+ngspice compact model at the PDK revision each deck is pinned to, because
+the vendor changed that model between revisions:
+
+| deck         | PDK pin          | `weff` in the bend term                                                           |
+| ------------ | ---------------- | --------------------------------------------------------------------------------- |
+| `sg13g2`     | release `v0.3.0` | `W + width_offset_um` (`rsil` +0.01, `rppd` +0.006, `rhigh` -0.04 µm)             |
+| `sg13cmos5l` | `d2cc0355`       | `W`, as drawn                                                                     |
+
+The vendor's own sources do not all agree at the later pin:
+
+| source (bend-term width)                    | `v0.3.0`          | `d2cc0355`                                                                                            |
+| ------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- |
+| ngspice `resistors_mod.lib`, `rhigh`/`rppd` | `w + offset`      | `w + dw_*_par`: `w` in `res_typ`/`res_stat`; the width offset is applied separately, as `r3_cmc` `xw` |
+| ngspice `.subckt rsil`                      | `w + offset`      | no bend term (`leff = l`)                                                                             |
+| xschem `*.sym` `value=`                     | `w + offset`      | `w + offset` (`rsil.sym` has no bend term)                                                            |
+| PyCell `CbResCalc`                          | `w + lwd`         | `w + lwd`                                                                                             |
+| LVS runset `custom_extractor.lvs`           | computes no `leff` | computes no `leff`                                                                                   |
+
+The two conventions differ by `2 / kappa * width_offset_um` per bend:
+`rsil` 0.0108 µm, `rppd` 0.0065 µm, `rhigh` -0.0432 µm. For a 1 µm wide,
+roughly 1000 µm `rhigh` that is 1.77 µm (0.18 % of `L`) at 41 bends and
+2.38 µm (0.24 %) at 55 bends, enough to fail an
+`options.parameter_tolerance` below about `2e-3`. Expect that difference
+when the models you simulate are not at the deck's pin:
+
+- `sg13g2` against IHP-Open-PDK `v.0.4.0` or later models, which use the
+  drawn `w`: a folded `rhigh` reads `L` short by 0.0432 µm per bend.
+- `sg13cmos5l` with its model files symlinked into a `v0.3.0` `ihp-sg13g2`
+  sibling (the layout `scripts/fetch-ihp-sg13cmos5l.sh` produces): a folded
+  `rhigh` reads `L` long by the same amount.
+
+The extractor values the typical corner. The `dw_*_par` shifts of the
+`res_bcs`/`res_wcs` sections are not reflected. This convention concerns
+`L` only: the `v0.3.0` model also applies the offset to the body width twice
+(`W=weff` plus `xw`), so its simulated resistance differs from `r_ohm`,
+which follows the symbol's formula, for straight and folded bodies alike.
+
+A folded `rsil` on `sg13cmos5l` is still valued with its bends, although
+that PDK's `.subckt rsil` has `leff = l`. The extracted card carries `L` and
+no `b`, and the model takes `l` as given, so a model-effective `L` is the
+only way the bends reach simulation. A schematic `rsil` instance on that PDK
+has no `b` and cannot express the fold.
 
 A class that declares no bend model keeps the straight-bar `l_um`, and each
 of its devices with corners is listed in `resistor_bend_approximations`, so
