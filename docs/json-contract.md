@@ -1414,11 +1414,13 @@ non-empty before emitting the block.) Synthesize additionally reports `mode`
 and `engine_supports_dont_use`, which have no place-and-route analogue.
 Place-and-route alone adds `lifted_for_hold_repair` (issue #11927), for a
 library with a default that only hold repair may use (the ASAP7 names): the
-patterns in `effective` that hold repair lifts, leaving at least one cell the
-request's own patterns do not exclude. The value is `[]` if no cell becomes
-available, including when the requested patterns prove full exclusion.
-If the Liberty cell list cannot be established and availability depends on it,
-the value is `null`.
+patterns in `effective` that hold repair lifts and that match at least one
+Liberty cell the request's own patterns do not. It is an overlap of klt's
+pattern lists, not a promise that the resizer can use the cell: the Liberty's
+own `dont_use` attribute is not read. The value is `[]` if there is no such
+cell, including when the requested patterns prove full exclusion. If the
+Liberty cell list cannot be established and the answer depends on it, the value
+is `null`.
 An additive field with no `schema_version` bump.
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).

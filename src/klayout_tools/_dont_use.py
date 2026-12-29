@@ -1,8 +1,9 @@
 """Resolve and validate OpenROAD cell exclusions for a place-and-route request."""
 
 import re
+import string
 from dataclasses import dataclass
-from fnmatch import fnmatchcase, translate
+from fnmatch import fnmatchcase
 from typing import Any
 
 from .place_and_route_asap7 import RVT_LIBRARIES
@@ -16,6 +17,11 @@ from .synthesize_driving_cell import (
 
 _FIELD = "request.library.dont_use"
 _PREFIX_GLOB = re.compile(r"[^*?\[]*\*+")
+# A run of ``*``; a ``[...]`` class, closed where fnmatch closes it (a leading
+# ``]`` or ``!]`` is a member); or one other character.
+_GLOB_TOKEN = re.compile(r"\*+|\[(?:!\]|\]|![^\]]|[^!\]])[^\]]*\]|.")
+# What a class can be spelled out in: no space, and no hierarchy divider.
+_CELL_CHARS = string.ascii_letters + string.digits + string.punctuation.replace("/", "")
 
 #: Per-library defaults that only hold repair may use (issue #11927). ASAP7's
 #: ``HB*`` masters are dedicated delay cells: the resizer must not pick one for
@@ -56,16 +62,34 @@ def effective_patterns(
     )
 
 
+def _token_regex(token: str) -> str:
+    """The Tcl regex for one :data:`_GLOB_TOKEN` match."""
+    if token.startswith("*"):
+        return ".*"
+    if token == "?":
+        return "."
+    if len(token) == 1:
+        return re.escape(token)
+    # Spell a class out, so that validation's matcher decides its members.
+    negated = token[1] == "!"
+    members = "".join(
+        re.escape(char) for char in _CELL_CHARS if fnmatchcase(char, token) != negated
+    )
+    if not members:
+        return "." if negated else "(?!)"
+    return f"[{'^' if negated else ''}{members}]"
+
+
 def _lib_cells_arg(glob: str) -> str:
     """Tcl argument for applying a glob to OpenROAD's loaded Liberty cells."""
     if not (glob.startswith("-") or any(token in glob for token in ("[", "?", "**"))):
         return f"{{{glob}}}"
     # OpenSTA's basic matcher lacks character classes, counts bytes for '?',
-    # and doesn't collapse consecutive stars. Use the same glob translation
-    # as validation, and pass Liberty cell handles to the resizer.
-    # Tcl's regex is dot-all by default and has no atomic groups. Drop the
-    # Python (?s:...) shell and its end anchor (\Z or \z), and anchor in Tcl.
-    body = translate(glob)[4:-3].replace("(?>", "(?:")
+    # and doesn't collapse consecutive stars. Pass Liberty cell handles to the
+    # resizer, matched by a regex that agrees with validation's fnmatch. Not
+    # ``fnmatch.translate``: its output is a CPython detail that Tcl cannot
+    # always compile (3.10 emits named groups).
+    body = "".join(map(_token_regex, _GLOB_TOKEN.findall(glob)))
     return rf"[get_lib_cells -regexp {{\A(?:{body})\Z}}]"
 
 
@@ -77,7 +101,12 @@ def dont_use_lines(
     cell_library: str, library: dict[str, Any] | None = None
 ) -> list[str]:
     """The ``set_dont_use`` lines a session of this request opens with."""
-    return _set_lines(effective_patterns(cell_library, library))
+    patterns = effective_patterns(cell_library, library)
+    if cell_library in HOLD_REPAIR_ONLY_GLOBS:
+        return _set_lines(patterns)
+    # Elsewhere OpenROAD gets each pattern as written: matching it differently
+    # would change those libraries' results (issue #11927 is ASAP7 only).
+    return [f"set_dont_use {{{glob}}}" for glob in patterns]
 
 
 @dataclass(frozen=True)
@@ -103,7 +132,9 @@ class HoldRepairExclusions:
         ]
 
     def reported_lifts(self, cells: frozenset[str] | None) -> list[str] | None:
-        """Defaults that free a cell, or None if the cell list is needed."""
+        """Lifted defaults matching a cell that no requested pattern matches,
+        or None if the cell list is needed. Patterns against names only: the
+        Liberty's own ``dont_use`` attribute is not read."""
         if cells is not None:
             return [
                 glob

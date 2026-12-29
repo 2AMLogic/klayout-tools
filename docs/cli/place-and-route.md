@@ -5952,8 +5952,12 @@ antenna diode are rejected. An explicit `library.antenna_diode: null` disables
 the diode check.
 
 Every post-floorplan stage applies the built-in library patterns first, then the
-requested patterns, keeping the first occurrence of each. In OpenROAD, patterns
-such as `HB[1234]*` are resolved to loaded Liberty cells before being applied.
+requested patterns, keeping the first occurrence of each. For the
+[ASAP7 library names](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927),
+a pattern containing `[...]`, `?` or `**` is matched against the loaded Liberty
+cells before being applied. For other libraries each pattern is passed to
+`set_dont_use` as written, and OpenROAD's own matcher does not support `[...]`
+classes, so a pattern such as `inv_[12]` excludes nothing there.
 With this field set, the response records the original deduplicated list in
 `cell_exclusions.requested`, the built-ins in `library_defaults`, the pattern
 order in `effective`, and
@@ -6007,11 +6011,16 @@ with no clock repairs no timing, so nothing is lifted there.
 
 In `cell_exclusions`, the default appears in `library_defaults` and
 `effective`, and `lifted_for_hold_repair` (present for these three libraries
-only) lists the defaults that give hold repair at least one cell. It is `[]`
-when no cells become available. If klt cannot establish the Liberty cell list,
-the field is `null` unless the requested patterns already prove full exclusion,
-as with `["HB*"]`. A cell matching one of your patterns stays excluded even
-when a default listed there also matches it.
+only) lists the lifted defaults that match at least one Liberty cell your
+patterns do not. It is `[]` when there is no such cell. If klt cannot establish
+the Liberty cell list, the field is `null` unless the requested patterns already
+prove full exclusion, as with `["HB*"]`. A cell matching one of your patterns
+stays excluded even when a default listed there also matches it.
+
+The field compares klt's pattern lists with cell names only. It does not read
+the Liberty's own `dont_use` attribute: a cell the library marks
+`dont_use : true` stays unavailable to the resizer even when the default that
+matches it is listed.
 
 For ASAP7 RVT, [`lvs.md`](lvs.md#keeping-the-lvs-limited-masters-out-of-a-routed-block-issue-8080)
 derives the list from the LVS known-limitation table, so a block avoids the

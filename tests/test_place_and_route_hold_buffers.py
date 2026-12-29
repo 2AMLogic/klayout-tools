@@ -157,6 +157,74 @@ def test_caller_exclusion_stays_in_force_during_hold_repair(name, stage, pattern
     assert at_end == _ALL
 
 
+@pytest.mark.parametrize(
+    "cell_library",
+    ["sky130_fd_sc_hd", "gf180mcu_fd_sc_mcu9t5v0", "sg13g2_stdcell"],
+)
+@pytest.mark.parametrize("stage", ["place", "cts", "route"])
+def test_other_libraries_emit_caller_patterns_as_written(cell_library, stage):
+    patterns = ["sky130_fd_sc_hd__inv_[12]", "sky130*__inv_*?", "INV**"]
+    library = _validate_library({"dont_use": patterns})
+    lines = _stage_lines(cell_library, stage, library=library)
+    emitted = [line for line in lines if line.startswith("set_dont_use ")]
+    assert emitted[-3:] == [f"set_dont_use {{{p}}}" for p in patterns]
+    assert not [line for line in lines if "get_lib_cells -regexp" in line]
+
+
+def test_asap7_character_classes_do_not_depend_on_the_python_version():
+    """``fnmatch.translate`` emits named groups for this pattern on 3.10,
+    which Tcl cannot compile."""
+    name = "asap7sc7p5t_rvt"
+    library = _library(name, dont_use=["*HB[1-2]*xp*_ASAP7*"])
+    assert pnr._dont_use_lines(name, library)[-1] == (
+        r"set_dont_use [get_lib_cells -regexp "
+        r"{\A(?:.*HB[12].*xp.*_ASAP7.*)\Z}]"
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "*HB[1-2]*xp*_ASAP7*",
+        "HB[!234]*",
+        "HB?xp67_*",
+        "HB**",
+        "*[.!-]?",
+        "x[*?]",
+        "x[[]",
+        "x[]a]",
+        "x[!]a]",
+        "x[!!]",
+        "x[-a]",
+        "x[a-]",
+        "x[0-z]",
+        "x[z-a]",
+        "x[!z-a]",
+        "x[",
+        "x[]",
+        "x[!]",
+    ],
+)
+def test_asap7_tcl_regex_matches_what_validation_matches(pattern):
+    tcl = pytest.importorskip("tkinter").Tcl()
+    names = (
+        *sorted(_ALL),
+        "BUFx2_ASAP7_75t_R",
+        *("xa", "xz", "x0", "x:", "x-", "x.", "x!", "x*", "x?"),
+        *("x[", "x]", "x[]", "x[!]", "x{", "x}", "x\\", "x$"),
+    )
+    tcl.setvar("names", names)
+    tcl.eval(
+        "proc get_lib_cells {flag re} "
+        "{global names; lsearch -all -inline -regexp $names $re}"
+    )
+    name = "asap7sc7p5t_rvt"
+    line = pnr._dont_use_lines(name, _library(name, dont_use=[pattern]))[-1]
+    argument = line.removeprefix("set_dont_use ")
+    selected = tcl.splitlist(tcl.eval(f"set selected {argument}"))
+    assert list(selected) == [cell for cell in names if fnmatchcase(cell, pattern)]
+
+
 @pytest.mark.live_openroad
 @pytest.mark.skipif(
     not shutil.which("openroad") or os.environ.get("KLT_SKIP_OPENROAD_TESTS") == "1",
@@ -351,3 +419,21 @@ def test_cell_exclusions_with_unreadable_liberty_cell_list(tmp_path, requested, 
     )["cell_exclusions"]
     assert block["validated"] is None
     assert block["lifted_for_hold_repair"] == lifted
+
+
+def test_cell_exclusions_lift_ignores_the_libertys_own_dont_use(tmp_path):
+    """The field compares klt's pattern lists with cell names; it does not
+    promise that the resizer can use a cell."""
+    liberty = tmp_path / "cells.lib"
+    liberty.write_text(
+        'library (test) {\n  cell ("BUFx2_ASAP7_75t_R") { }\n'
+        '  cell ("HB1xp67_ASAP7_75t_R") { dont_use : true; }\n}\n'
+    )
+    block = cell_exclusion_fields(
+        "asap7sc7p5t_rvt",
+        {"dont_use": ["BUFx2_*"]},
+        str(liberty),
+        error_cls=pnr.PlaceAndRouteError,
+    )["cell_exclusions"]
+    assert block["validated"] is True
+    assert block["lifted_for_hold_repair"] == [_PATTERN]
