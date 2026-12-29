@@ -3981,7 +3981,9 @@ tiles and never matches by count.
 table, or the ambiguous rotation described below) are not compared against
 PCell parameters: a reference must state their `(w_um, l_um)` pair as
 extracted. A reference pair equal to such a marker's extents is compared as two
-numbers, as on every other class. A
+numbers, as on every other class. This goes by the pair, not the device: a
+PCell-readable `cap_cmomi` in the same layout whose extents are that same pair
+is compared as two numbers too. A
 layout with no PCell-readable `cap_cmomi` marker at all is compared that way
 throughout.
 

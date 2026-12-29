@@ -93,6 +93,8 @@ def _tile_compare(devices: list[Any], ids: Mapping[str, int]) -> Any | None:
         if not axes:
             plain_pairs.add(tuple(_nm(device.parameter(ids[n])) for n in _AXES))
             continue
+        # Any feed's axes will do: `requested_tiles` reads only the tile pitch
+        # and floor, which no feed changes.
         pcell_axes = axes
         for name in _AXES:
             extent_tiles[name][_nm(device.parameter(ids[name]))] = axes[name].tiles

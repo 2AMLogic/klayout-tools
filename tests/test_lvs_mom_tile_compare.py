@@ -3,6 +3,7 @@ draws, not by the recognition marker's extents (issue #11832)."""
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -19,6 +20,7 @@ from _lvs_mom_marker_support import (
     _tile_entries,
     _write_cap_gds,
 )
+from klayout_tools import evidence_canonicalize as ec
 from klayout_tools.extract import run_extract
 from klayout_tools.lvs import run_lvs
 
@@ -235,3 +237,19 @@ def test_cap_cmomf_is_still_compared_by_value(tmp_path, card_params, status):
 
     assert report["status"] == status
     assert not _tile_entries(report)
+
+
+def test_rerun_view_ignores_a_renumbered_layout_handle(tmp_path):
+    # The unnamed layout device reports KLayout's per-run counter (issue #8736).
+    gds = _write_cap_gds(tmp_path / "cap.gds", "sg13cmos5l", *_PCELL["double"])
+    report = _compare(tmp_path, "sg13cmos5l", {"file": gds}, "W=30U L=30U")
+    entries = _tile_entries(report)
+    assert {entry["device"]["layout"] for entry in entries.values()} == {"\\$1"}
+
+    renumbered = copy.deepcopy(report)
+    for entry in _tile_entries(renumbered).values():
+        entry["device"]["layout"] = "\\$70"
+
+    result = ec.rerun_result_for("lvs", "r.json", committed=renumbered, fresh=report)
+    assert result["drift"] == []
+    assert ec.canonicalize(renumbered, "lvs") == ec.canonicalize(report, "lvs")
