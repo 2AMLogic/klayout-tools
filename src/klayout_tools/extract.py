@@ -302,7 +302,7 @@ from .extract_labelled_mos_capacitor import (
     extract_labelled_mos_capacitors,
     resolve_labelled_mos_capacitors,
 )
-from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
+from .extract_layer_coverage import _unread_stream_layers
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -334,7 +334,10 @@ from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_
 from .extract_netlist_target import (
     _validate_no_netlist_flags as _validate_no_netlist_flags,
 )
-from .extract_netlist_target import _validate_safe_spice_names_flags
+from .extract_netlist_target import (
+    _validate_safe_spice_names_flags,
+    default_subcircuit_output_path,
+)
 
 # Moved out (issue #5481) and re-exported, so every existing
 # `from .extract import _resolve_netlist_target` still resolves -- and
@@ -394,6 +397,7 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_pin_split import pin_label_scope, retie_split_pins
+from .extract_port_network import require_port_pins, write_port_network_deck
 from .extract_preflight import (
     preflight_layout,
     require_declared_set_for_rename,
@@ -713,6 +717,7 @@ def run_extract(
     parasitics_file: str | None = None,
     *,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
+    resistance_subcircuit: str | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -776,6 +781,9 @@ def run_extract(
     ``None``, ``provenance.deck`` pins the file, and ``--pdk``/``--pdk-root``
     and ``--substrate-spreading`` are refused. The additive
     ``parasitics.coefficient_file`` names the file and its SHA-256.
+
+    ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
+    the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``), or is ``None`` for a deck-less
@@ -2205,6 +2213,7 @@ def run_extract(
         resistance_graph=resistance_graph,
         emits_graph=emit_selected_resistance or emit_resistance_network,
     )
+    require_port_pins(resistance_subcircuit, declared_ports)
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2534,6 +2543,9 @@ def run_extract(
     # The slice's own warnings are also surfaced in the top-level `warnings[]`,
     # so a caller reading only that (the documented contract) still sees them.
     warnings.extend(_subcircuit_warnings(subcircuit_report))
+    port_network_report = write_port_network_deck(
+        resistance_subcircuit, parasitic_nets, declared_ports, netlist, warnings
+    )
 
     result = assemble_extract_report(
         abstracted_cells=abstracted_cells,
@@ -2591,6 +2603,8 @@ def run_extract(
 
     result.update(device_census)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
+    if port_network_report is not None:
+        result["resistance_subcircuit"] = port_network_report
     return result
 
 
@@ -2787,7 +2801,7 @@ def _write_subcircuit_deck(
     subcircuit_path = (
         output
         if output is not None
-        else _default_subcircuit_output_path(netlist_path, cell_name)
+        else default_subcircuit_output_path(netlist_path, cell_name)
     )
     create_output_directory(subcircuit_path)
     try:
@@ -3377,13 +3391,14 @@ def extract_netlist_from_layout(
     missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
     """
     # The preflight checks are shared with the engine-free PEX dry run.
-    extract_label_scope.validate_label_scope(label_scope, error_cls=ExtractError)
-    deck, layout, top_cell = preflight_layout(
+    deck, layout, top_cell, label_override_warnings = preflight_layout(
         path,
         deck_name,
         top=top,
         deck_options=deck_options,
         label_layers=label_layers,
+        label_scope=label_scope,
+        coverage=layout_coverage,
         deck=deck,
         refuse_options={
             "--top-cell-pins": top_cell_pins_only,
@@ -3407,7 +3422,6 @@ def extract_netlist_from_layout(
         },
     )
 
-    capture_layout_coverage(layout_coverage, layout, top_cell, deck, label_scope)
     _validate_probes(deck, probes)
 
     # `--hierarchical-cells` (issue #2722): selection validated against the
@@ -3651,7 +3665,7 @@ def extract_netlist_from_layout(
     ) = _staged(
         "diagnostics", _detect_voltage_domain_overlap, layout, top_cell, deck, deck_name
     )
-    warnings = warnings + voltage_domain_prose_warnings
+    warnings = warnings + label_override_warnings + voltage_domain_prose_warnings
 
     # Missing flavour markers (issue #2417): additive diagnostic, reported
     # through the optional `missing_flavour_markers` out-parameter (same
@@ -3721,20 +3735,6 @@ def extract_netlist_from_layout(
         substrate_spreading,
         pin_renames,
     )
-
-
-def _default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
-    """Where ``--subcircuit <cell>`` writes its sliced deck when
-    ``--subcircuit-output`` was not given (issue #2245): the flat netlist's own
-    path with ``.<cell>`` inserted before its extension, e.g.
-    ``build/gcd.spice`` -> ``build/gcd.delaywin_hv.spice``.
-
-    Derived from the *flat netlist* path rather than from the input layout, so
-    an ``--output`` redirect takes the slice with it and both artifacts of one
-    run always land side by side.
-    """
-    stem, ext = os.path.splitext(netlist_path)
-    return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
 def _declared_pin_rename_collision_finding(before: str, target: str) -> dict[str, Any]:

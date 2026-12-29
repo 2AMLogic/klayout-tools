@@ -168,7 +168,17 @@ def test_corner_thread_provenance_alone_does_not_change_rerun_identity(fake):
     compare = canonicalize_place_and_route_report_for_rerun_diff
     assert compare(current) == compare(legacy)
     assert [r["environment"]["threads"] for r in current["corner_runs"]] == [4, 2]
-    assert compare(current)["environment"]["remote"] == current["environment"]["remote"]
+    # The remote block stays; only its per-job values leave the view (#11718).
+    per_job = {"job_id", "elapsed_seconds", "region", "instance_type", "lifecycle"}
+    per_job |= {"spot", "client_klt_version", "runner_compatibility_warning"}
+    remote = current["environment"]["remote"]
+    assert compare(current)["environment"]["remote"] == {
+        **remote,
+        "fleet": [
+            {key: value for key, value in block.items() if key not in per_job}
+            for block in remote["fleet"]
+        ],
+    }
 
 
 @pytest.mark.parametrize("single", [True, False])
