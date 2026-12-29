@@ -65,6 +65,7 @@ from .functional_verification_sdf_instance import (
 from .functional_verification_sdf_internal_bus import (
     SDF_INTERNAL_BUS_NET_REASONS,
     _apply_sdf_internal_bus_net_drop,
+    _reject_sdf_internal_bus_delays,
 )
 from .functional_verification_sdf_rename import _apply_sdf_escaped_divider_rename
 from .functional_verification_sdf_steps import (
@@ -266,16 +267,16 @@ def _reject_unannotatable_sdf(
     hdl_toplevel: str,
     parameters: dict[str, Any],
 ) -> None:
-    """Refuse, before generating the build scaffolding, what would otherwise
-    abort ``vvp`` rather than read as a request error: an escaped-divider
-    pin/port in an ``INTERCONNECT`` (#1890; an *instance* of that shape is
-    renamed instead, #2897), an SDF rooted below the annotation scope
-    (#4521), an endpoint naming an instance the netlist lacks (#3740), and
-    ``request.parameters``, whose override would silently target the
-    generated wrapper instead of the real DUT (#1056)."""
+    """Refuse, before generating the build scaffolding: what would abort
+    ``vvp`` -- an escaped-divider ``INTERCONNECT`` pin/port (#1890; such an
+    *instance* is renamed, #2897), an SDF rooted below the annotation scope
+    (#4521), an endpoint naming a missing instance (#3740); a delay on an
+    internal bus bit, which never annotates (#11977); and
+    ``request.parameters``, which would target the wrapper, not the DUT (#1056)."""
     _reject_sdf_escaped_divider_interconnects(snapshot)
     _reject_sdf_mis_scoped_top_cell(snapshot, sources, hdl_toplevel, sdf.get("scope"))
     _reject_sdf_unresolvable_scopes(snapshot, sources, hdl_toplevel, sdf.get("scope"))
+    _reject_sdf_internal_bus_delays(snapshot, sources, hdl_toplevel, sdf.get("scope"))
     if parameters:
         raise FunctionalVerificationError(
             "request.parameters cannot currently be combined with "

@@ -88,6 +88,12 @@ class GateLevelModule:
     #: `{<alias>: <target net>}` from a simple `assign <alias> = <target>;`
     #: statement -- resolved (transitively) before nets are written.
     aliases: dict[str, str]
+    #: `{<declared net>: <its bits, MSB-first>}` (a scalar's own name).
+    net_widths: dict[str, list[str]] = field(default_factory=dict)
+
+    def resolve(self, net: str) -> str:
+        """``net`` followed through :attr:`aliases`, escaping kept."""
+        return _resolve_alias(net, self.aliases)
 
 
 def _parse_header(statement: str) -> tuple[str, list[str]]:
@@ -329,7 +335,7 @@ def _parse_module_chunk(
         else None
     )
     aliases = _module_aliases(assign_statements, net_widths, drivers)
-    return GateLevelModule(name, ports, port_directions, instances, aliases)
+    return GateLevelModule(name, ports, port_directions, instances, aliases, net_widths)
 
 
 def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
