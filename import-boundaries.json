@@ -346,6 +346,7 @@
         "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_coverage",
+        "klayout_tools.equiv_dir_moves",
         "klayout_tools.equiv_elaboration",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_flatten",

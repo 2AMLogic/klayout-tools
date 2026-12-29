@@ -1659,9 +1659,19 @@ reproduce *from this request*".
     directory needed quoting and the proof had no opaque cut. A missing
     digest reports `drifted`. After the file and request-value checks pass,
     `--check` recomputes a recorded digest by asking Yosys to elaborate the
-    current request in a temporary directory. A different digest or a
-    failed elaboration reports `drifted`. Use the original source paths
-    and Yosys build to verify elaborated evidence.
+    current request in a temporary directory. A different digest reports
+    `drifted`. Use the original source paths and Yosys build to verify
+    elaborated evidence.
+  - **A digest that cannot be recomputed is `unverifiable`, not drift**
+    (#12009): nothing was compared. That covers a missing `yosys`, a Yosys
+    error, a timeout of the elaboration or of the opaque-instance check, a
+    report with no positive `timeout_s`, a temporary directory that cannot be
+    written, and inputs or their directories changing while they are read.
+    `status` is `"unverifiable"` (exit `4`), and the
+    `provenance.input.elaboration_hash` entry of `checks[]` carries `status:
+    "unverifiable"`, `actual: null` and a `reason` string. A source edit that
+    stops Yosys from elaborating reports this too: the entry is not a claim
+    that the inputs are unchanged.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -1704,8 +1714,10 @@ reproduce *from this request*".
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,
   `3` = `status: "drifted"` (naming which hash moved or which fields
-  changed), `1` = the report could not be verified at all (missing,
-  unparseable, unresolvable request). A recorded hash of `null` is never
+  changed), `4` = `status: "unverifiable"` (cheap mode could not recompute
+  the elaboration digest; see above), `1` = the report could not be verified
+  at all (missing, unparseable, unresolvable request). A gate must treat `4`
+  as not verified. A recorded hash of `null` is never
   a pass — a report predating `content_hash` renders `"drifted"`, never a
   false `"match"`; one predating `aux_content_hash` is the `skipped` case
   above.
@@ -1852,12 +1864,17 @@ instance on either side outside a validated `opaque_cut` ends the run
   An observed input change or repeated directory instability ends the run
   with exit `1` (`changed during the opaque-instance check`); if its timeout
   budget expires first, the check reports `inconclusive`.
-- **What counts as a moved directory** (issue #11866). Creating or removing
-  any entry changes a directory's change time. On Linux that alone does not
-  repeat a read: a directory counts as moved when its device or inode differs,
-  or when both its own change time and its parent's changed, as a rename away
-  and back leaves them. Unrelated entries created beside or above the inputs
-  are therefore ignored, unless two adjacent levels change during one read.
+- **What counts as a moved directory** (issues #11866, #12009). Creating or
+  removing any entry changes a directory's change time. On Linux that alone
+  does not repeat a read, and neither do unrelated entries created at several
+  levels beside or above the inputs. A directory counts as moved when its
+  device or inode differs, or when inotify reports that it was renamed.
+  Change times alone cannot tell the last case from two busy levels: a rename
+  away and back changes the directory's and its parent's, as do entries
+  created in both. So where a directory cannot be watched, the read is
+  repeated whenever both changed. That is the case on network and FUSE file
+  systems, whose moves by another machine inotify does not report, when the
+  directory is not readable, and when no inotify instance or watch is left.
   This relies on the file system updating a renamed directory's change time,
   as ext4, XFS, Btrfs and tmpfs do. On other platforms any directory change
   counts. The same rule covers opaque-cut planning. The private input copy does
