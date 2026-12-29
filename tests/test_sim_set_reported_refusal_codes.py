@@ -1,0 +1,202 @@
+"""``--batch-set`` aggregate codes for capacity refusals that stay in a member's
+returned report (issue #12109), through the CLI against the fake deck fleet and
+clock."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch as sb
+from klayout_tools import sim_set
+from klayout_tools.cli import main
+from test_sim_batch import _CAP_REFUSAL, _status
+from test_sim_batch_capacity_retry import _NO_CAPACITY
+from test_sim_decks import write_request
+from test_sim_decks_batch_split import _request, _staged_ids
+from test_sim_decks_split_capacity import _fleet
+from test_sim_set_stall_retry import SET_SCHEMA_PATH
+from test_sim_set_unsupported_withdrawal import UNKNOWN_VERB
+
+_BOTH = ["batch_concurrency_cap", "batch_no_capacity"]
+
+
+class _Resumed:
+    """A three-deck member whose first run left every shard submitted, about to
+    be resumed. ``refusals`` maps a deck id to the stderr its launches get."""
+
+    def __init__(self, tmp_path, monkeypatch, capsys, *, withdrawal: bool) -> None:
+        self.tmp_path = tmp_path
+        self.capsys = capsys
+        self.withdrawal = withdrawal
+        self.refusals = dict.fromkeys(("d0", "d1", "d2"), _NO_CAPACITY)
+        self.cancelled: list[str] = []
+        self.withdrawals: list[str] = []
+        poll = sb.poll_status
+        self.fleet, _clock = _fleet(monkeypatch)
+        # The real poll, so the set observes a launched job reach ``done``.
+        monkeypatch.setattr(sb, "poll_status", poll)
+        read = self.fleet.read
+
+        def transport(argv, timeout_s):
+            if argv[1] == "cancel-queued":
+                return self._cancel(argv[2])
+            if argv[-2].endswith("/status.json"):
+                if argv[-2].split("/")[-2] in self.cancelled:
+                    return fake_completed(_status("cancelled"))
+            return read(argv, timeout_s)
+
+        def launch(job, attempt):
+            message = self.refusals.get(self._deck(job))
+            if not message:
+                self.fleet.statuses[job] = {"state": "done", "exit_code": "0"}
+            return message
+
+        monkeypatch.setattr(sb, "_run_subprocess", transport)
+        monkeypatch.setattr(sim_set, "CAPACITY_RETRY_BACKOFF_S", 0)
+        self.fleet.launcher.refuse = launch
+        request = _request(tmp_path, count=3, max_units_per_job=1, capacity_wait_s=6)
+        self.path = write_request(tmp_path, request)
+        (tmp_path / "batch-fleet.env").write_text(
+            "BATCH_JOB_BUCKET=fake-bucket\nBATCH_JOBS_PREFIX=jobs\n"
+        )
+
+        _, first = self.run(retries=0)
+        assert first["refused_codes"] == ["batch_no_capacity"]
+        assert len(first["requests"][0]["job_ids"]) == 3
+        assert list(self.launched().values()) == [["d0"], ["d1"], ["d2"]]
+        self.fleet.launcher.attempts.clear()
+        self.refusals = {"d1": _NO_CAPACITY, "d2": _CAP_REFUSAL}
+
+    def _deck(self, job: str) -> str:
+        (deck,) = _staged_ids(self.fleet.specs[job])
+        return deck
+
+    def _cancel(self, job: str):
+        self.withdrawals.append(job)
+        if not self.withdrawal:
+            return fake_completed(returncode=2, stderr=UNKNOWN_VERB)
+        self.cancelled.append(job)
+        return fake_completed(json.dumps({"job_id": job, "state": "cancelled"}))
+
+    def run(self, *, retries: int, resume: bool = False) -> tuple[int, dict]:
+        self.capsys.readouterr()
+        code = main(
+            ["sim", "--batch-set", str(self.path), "-o", str(self.tmp_path / "out")]
+            + ["--capacity-retries", str(retries), "--format", "json"]
+            + (["--resume"] if resume else [])
+        )
+        captured = self.capsys.readouterr()
+        self.err = captured.err
+        envelope = json.loads(captured.out)
+        jsonschema.validate(envelope, json.loads(SET_SCHEMA_PATH.read_text()))
+        return code, envelope
+
+    def member(self, entry: dict) -> tuple[dict, dict]:
+        """The member's report and its set-manifest record."""
+        report = json.loads(Path(entry["report"]).read_text())
+        manifest = json.loads(
+            (self.tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text()
+        )
+        return report, manifest["requests"][0]
+
+    def launched(self) -> dict[str, list[str]]:
+        """Jobs given a paid launch command since the first run, each with the
+        deck it carries, in deck order."""
+        jobs = sorted(self.fleet.launcher.attempts, key=self._deck)
+        return {job: [self._deck(job)] for job in jobs}
+
+
+def _assert_stopped_on_both_refusals(run: _Resumed, code: int, envelope: dict):
+    """One attempt: exit 4, both codes, and the member keeps what it has."""
+    (entry,) = envelope["requests"]
+    assert code == entry["exit_code"] == 4 and entry["error"] is None
+    assert envelope["refused_codes"] == _BOTH
+    assert entry["refused_codes"] == _BOTH
+    assert "capacity_retries" not in entry
+    report, manifest = run.member(entry)
+    assert [unit["status"] for unit in report["units"]] == ["pass", "error", "error"]
+    assert [unit["diagnostics"][0]["code"] for unit in report["units"][1:]] == [
+        "batch_no_capacity",
+        "batch_concurrency_cap",
+    ]
+    launched = run.launched()
+    assert list(launched.values()) == [["d0"], ["d1"], ["d2"]]
+    assert sorted(entry["job_ids"]) == sorted(launched)
+    assert sorted(manifest["job_ids"]) == sorted(launched)
+    assert manifest["attempts"] == 1
+
+
+def test_unsupported_withdrawal_reports_both_codes_and_stops(
+    tmp_path, monkeypatch, capsys
+):
+    run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=False)
+
+    code, envelope = run.run(retries=1, resume=True)
+
+    _assert_stopped_on_both_refusals(run, code, envelope)
+    assert len(run.withdrawals) == 1 and run.cancelled == []
+    assert "does not support cancel-queued" in run.err
+    assert "not re-submitting" in run.err
+
+
+def test_zero_retries_makes_one_attempt_and_reports_both_codes(
+    tmp_path, monkeypatch, capsys
+):
+    run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=True)
+
+    code, envelope = run.run(retries=0, resume=True)
+
+    _assert_stopped_on_both_refusals(run, code, envelope)
+    assert run.withdrawals == []
+
+
+@pytest.mark.parametrize("restored", [True, False], ids=["restored", "still-full"])
+def test_retry_runs_only_the_unfinished_decks_within_the_limit(
+    tmp_path, monkeypatch, capsys, restored
+):
+    run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=True)
+    refuse = run.fleet.launcher.refuse
+    refused: dict[str, str] = {}  # deck -> its first refused job
+
+    def capacity_returns(job, attempt):
+        # Capacity is back for a deck once its resumed job has given up.
+        if restored and refused.get(run._deck(job), job) != job:
+            run.refusals.pop(run._deck(job), None)
+        message = refuse(job, attempt)
+        if message:
+            refused.setdefault(run._deck(job), job)
+        return message
+
+    run.fleet.launcher.refuse = capacity_returns
+
+    code, envelope = run.run(retries=1, resume=True)
+
+    (entry,) = envelope["requests"]
+    report, manifest = run.member(entry)
+    assert entry["capacity_retries"] == 1 and manifest["attempts"] == 2
+    # The finished deck is not launched again; each other deck gets one
+    # replacement, only after its queued job was withdrawn.
+    assert [deck for (deck,) in run.launched().values()] == [
+        "d0",
+        "d1",
+        "d1",
+        "d2",
+        "d2",
+    ]
+    assert sorted(run.cancelled) == sorted(refused.values())
+    if restored:
+        assert code == 0 and entry["status"] == "pass"
+        assert [unit["status"] for unit in report["units"]] == ["pass"] * 3
+        assert envelope["refused_codes"] == [] and "refused_codes" not in entry
+    else:
+        assert code == 4 and envelope["refused_codes"] == _BOTH
+        assert [unit["status"] for unit in report["units"]] == [
+            "pass",
+            "error",
+            "error",
+        ]
