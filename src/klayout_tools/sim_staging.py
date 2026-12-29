@@ -73,8 +73,7 @@ true`` the request's own model inputs are shipped too, through
   section no corner selects cannot move it. A later corner meeting the same
   directive must resolve it to the same file, or staging refuses by name;
   sections no corner selects are read last, so the closure still ships whole.
-- ``.osdi`` binaries are uploaded byte-for-byte, never parsed, and keep
-  their declared preload order.
+- ``.osdi`` binaries are uploaded byte-for-byte, never parsed, in preload order.
 - The rewritten worker request carries the internal
   :data:`STAGED_MODEL_INPUTS_FIELD` marker, which tells the executing
   host's ``run_sim`` to resolve those (now job-relative) references against
@@ -82,8 +81,8 @@ true`` the request's own model inputs are shipped too, through
   -- ``models.pdk`` itself stays in the request, because it still selects
   the image (``remote``'s AMI, ``batch``'s ``pdk_variant``).
 
-The whole closure -- netlist includes plus model inputs -- is bounded by
-:data:`MAX_STAGED_MODEL_FILES`/:data:`MAX_STAGED_MODEL_BYTES`.
+The whole closure -- netlist includes, ``filesource`` data files and model
+inputs -- is bounded by :data:`MAX_STAGED_MODEL_FILES`/:data:`MAX_STAGED_MODEL_BYTES`.
 """
 
 from __future__ import annotations
@@ -747,6 +746,7 @@ class _Stager(_DirectiveRewriter):
     local_libraries = False
     resolve_host = False
     ngspice_init: Sequence[str] = ()
+    data_bytes = 0  # sim_staging_data: charged only to MAX_STAGED_DATA_BYTES
 
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)

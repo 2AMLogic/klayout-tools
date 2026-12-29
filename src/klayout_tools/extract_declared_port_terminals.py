@@ -29,7 +29,6 @@ from .extract_resistance_graph import GraphDiagnostic, PortInput
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-    from .decks import ParasiticsDeck
     from .extract_declared_ports import ResistancePort
     from .extract_graph_mos import GraphRole, MosLayers
 
@@ -119,7 +118,8 @@ def _require_on_net(
     member: DeviceTerminal,
     found: tuple[kdb.Net, kdb.NetTerminalRef] | None,
     terminals_of: Mapping[str, set[str]],
-    deck: ParasiticsDeck | None,
+    *,
+    has_diffusion_contacts: bool,
 ) -> int:
     import klayout.db as kdb
 
@@ -148,7 +148,7 @@ def _require_on_net(
             f"{FLAG} {port.name!r}: {who} is not a MOS source or drain; only S "
             "and D reach a net through a contact"
         )
-    if deck is None or not deck.diffusion_contacts:
+    if not has_diffusion_contacts:
         raise ExtractError(
             f"{FLAG} {port.name!r}: {who}: this deck has no diffusion contacts, "
             "so a source or drain has no contact for a port to attach to"
@@ -159,13 +159,14 @@ def _require_on_net(
 def device_terminal_owners(
     ports: Sequence[ResistancePort],
     measured_nets: Sequence[kdb.Net],
-    deck: ParasiticsDeck | None,
+    *,
+    has_diffusion_contacts: bool,
 ) -> dict[DeviceTerminal, int]:
     """Resolve each selection to the measured cluster that must supply its face.
 
     Returns the cluster id of the net each selection is on. A selection the
     netlist does not have, one on a net other than its port's, one that is not
-    a MOS source or drain, or any at all on a deck without curated diffusion
+    a MOS source or drain, or any at all on a deck without diffusion
     contacts, is refused by name: nothing later could attach it."""
     selected = {m for port in ports if port.terminals for m in port.terminals}
     if not selected or not measured_nets:
@@ -185,7 +186,11 @@ def device_terminal_owners(
             # Per port, not per member: a second port may name a sound
             # selection on a net of its own.
             owners[member] = _require_on_net(
-                port, member, found.get(member), terminals_of, deck
+                port,
+                member,
+                found.get(member),
+                terminals_of,
+                has_diffusion_contacts=has_diffusion_contacts,
             )
             if owners[member] not in measured_ids:
                 raise ExtractError(

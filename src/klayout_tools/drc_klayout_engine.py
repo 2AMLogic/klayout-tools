@@ -31,9 +31,9 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._drc_gf180_3lm import prelude_files
-from ._layout import load_layout, select_top_cells
+from ._layout import load_layout
 from .coverage import coverage_rollup, rollup_status
-from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
+from .drc import SCHEMA_VERSION, DrcError
 from .drc_deck_define import derive_deck, validate_deck_defines
 from .drc_deck_includes import _deck_script_files as _deck_script_files
 from .drc_gf180_options import gf180_effective_options
@@ -77,6 +77,7 @@ from .drc_klayout_launch import (
     _cleanup_klayout_drc_work_dir,
     _klayout_deck_output,
     deck_input,
+    deck_top_cells,
     launch_klayout_deck,
 )
 from .drc_klayout_preflight import _deck_tree_identity as _deck_tree_identity
@@ -143,6 +144,7 @@ def run_drc_klayout_engine(
     expected_rule_category_names: list[str] | None = None,
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
+    negative_control_top_var: str | None = None,
     deck_name: str | None = None,
     max_violations: int | None = None,
     klayout_binary: str | None = None,
@@ -170,12 +172,12 @@ def run_drc_klayout_engine(
     hard-codes rather than reads as globals (:mod:`klayout_tools.drc_deck_define`).
 
     ``negative_control`` (issue #3076, CLI ``--negative-control``) names a
-    known-bad fixture layout that the same deck must flag: it is run first
-    with identical options, and zero violations (or a missing
-    ``negative_control_categories`` entry) raises :class:`DrcError` (code
-    ``negative_control_failed``). The outcome is recorded under
-    ``negative_control``; :mod:`klayout_tools.drc_negative_control` owns the
-    fixture's ``top`` substitution (issue #8218) and its error attribution.
+    known-bad fixture the same deck must flag: run first with identical
+    options, zero violations (or a missing ``negative_control_categories``
+    entry) raises :class:`DrcError` (code ``negative_control_failed``).
+    ``negative_control`` records the outcome;
+    :mod:`klayout_tools.drc_negative_control` owns the fixture's error
+    attribution and its ``top`` (#8218) and top-cell deck var (#11765).
 
     Like ``lvs.py``'s ``_run_netgen_lvs``, never trust the exit code alone;
     the details live on the owning helpers:
@@ -306,6 +308,8 @@ def run_drc_klayout_engine(
             negative_control,
             top,
             negative_control_categories,
+            top_var=negative_control_top_var,
+            layout_path=path,
             deck_file=deck_file,
             timeout_s=timeout_s,
             deck_vars=deck_vars,
@@ -327,18 +331,7 @@ def run_drc_klayout_engine(
     layout = load_layout(path, DrcError)
     dbu = layout.dbu
 
-    # Issue #3788: a deck reads `$input` as a single-top layout, so the
-    # stream handed to it must have exactly one top cell. Resolve that before
-    # launching KLayout rather than let the deck die with a generic message.
-    top_cells = select_top_cells(layout, top, DrcError)
-    if top is None and len(top_cells) > 1:
-        names = ", ".join(sorted(cell.name for cell in top_cells))
-        raise DrcError(
-            f"'{path}' has {len(top_cells)} top cells ({names}); the klayout "
-            "engine needs a single top cell -- pass --top to select one",
-            code=CODE_MULTIPLE_TOP_CELLS,
-        )
-
+    top_cells = deck_top_cells(layout, path, top)
     check_deck_artifact_paths(keep_deck_artifacts, path, deck_file, negative_control)
     work_dir = tempfile.mkdtemp(prefix="klt-drc-klayout-")
     try:

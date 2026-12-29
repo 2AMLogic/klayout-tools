@@ -28,6 +28,8 @@ from test_post_route_sta import (
     _write_request,
 )
 from test_post_route_sta_instance_paths import _direct_instance_rows, _ipath_block
+from test_post_route_sta_port_paths import _live_request as _port_live_request
+from test_post_route_sta_register_nets import _MARKER_CLOCK
 from test_post_route_sta_selected_paths import _spath_block
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -60,11 +62,12 @@ def _net_block(nets: dict[str, str]) -> str:
 
 def _optional_blocks() -> str:
     """The stdout of the requested queries the boundary capture did not make."""
+    no_arrival = "\t" * 5  # the arrival columns (issue #11786), all empty
     port_rows = [
         "DIR\ta_in\tinput",
-        "PATH\ta_in\tmax\tsetup\t1.29511e-9\ta_in\tff_a/D",
+        "PATH\ta_in\tmax\tsetup\t1.29511e-9\ta_in\tff_a/D" + no_arrival,
         "DIR\tq_a\toutput",
-        "PATH\tq_a\tmax\toutput setup\t1.18789e-9\tff_a/Q\tq_a",
+        "PATH\tq_a\tmax\toutput setup\t1.18789e-9\tff_a/Q\tq_a" + no_arrival,
     ]
     violating = [
         "VPATH\tmin\tremoval\t-2.9559e-10\trst_n\tff_a/RESET_B\tasynchronous",
@@ -409,3 +412,33 @@ def test_live_engine_lookup_changes_no_other_field(tmp_path, monkeypatch):
         assert _without_net_fields(with_lookup[key]) == _without_net_fields(
             without[key]
         ), key
+
+
+@_LIVE_ONLY
+def test_live_engine_marker_clock_keeps_register_nets_with_report_ports(tmp_path):
+    """Enabling ``report_ports`` puts the launch clock into stdout; the
+    register-net fields must not change with it."""
+
+    def run(ports):
+        delay = {"min_ns": 0.5, "max_ns": 0.5, "clock": _MARKER_CLOCK}
+        request = _port_live_request(
+            tmp_path,
+            bounded=False,
+            virtual_clocks=[{"name": _MARKER_CLOCK, "period_ns": 8.0}],
+            input_delays={"a_in": delay},
+            report_ports=ports,
+            report_paths=[{"from": "ff_a", "to_port": "q_a", "max_paths": 1}],
+        )
+        return run_sta(request, pdk_variant="sky130A")
+
+    def nets(report):
+        (path,) = report["selected_paths"][0]["worst_paths"]["setup"]
+        return path[_START], path[_END]
+
+    without, enabled = run([]), run(["a_in", "q_a"])
+
+    assert nets(without) == nets(enabled) == ("q_a", None)
+    records = enabled["port_paths"]
+    assert records["q_a"]["setup"][_START] == "q_a"
+    assert records["a_in"]["setup"]["launch_clock"] == _MARKER_CLOCK
+    assert records["a_in"]["setup"]["launch_clock_edge"] == "rise"

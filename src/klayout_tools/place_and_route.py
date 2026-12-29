@@ -128,6 +128,7 @@ from .place_and_route_cell_libraries import (
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
+from .place_and_route_dont_touch import validate_dont_touch
 from .place_and_route_fences import fence_failure_context, final_group_reports
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
@@ -147,6 +148,7 @@ from .place_and_route_gds_merge import (
 )
 from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
 from .place_and_route_hints import antenna_repair_failure
+from .place_and_route_layer_floor import preflight_layer_floor
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -297,13 +299,10 @@ from .place_and_route_script import (
 )
 
 # The post-route multi-corner sweep + SPEF-annotated STA subsystem (issues
-# #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). The
-# rest of this module never calls these directly by their own names -- they
-# are re-exported purely so `klayout_tools.place_and_route.<name>` keeps
-# working (the test suite imports several of them by that path from before
-# this split). The redundant `X as X` aliases mark them as intentional
-# re-exports (mirrors `gen_compose.py`'s own re-export block for
-# `gen_compose_routing.py`'s names).
+# #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). Names
+# this module does not call are re-exported so callers (the test suite among
+# them) keep reaching them as `klayout_tools.place_and_route.<name>`; the
+# redundant `X as X` aliases mark those re-exports as intentional.
 from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
@@ -446,6 +445,7 @@ def load_request(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
+    validate_dont_touch(request)  # issue #11745, also `--check`
     if "stage_timeout_s" in request:
         _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)
@@ -887,6 +887,7 @@ def _run_single_corner(
         route_pin_access,
         route_detailed,
         macro_views,
+        dont_touch,
     ) = checks
 
     liberty_path, corner, pdk_info = _resolve_liberty(
@@ -911,7 +912,7 @@ def _run_single_corner(
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks.boundary
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -947,6 +948,7 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    layer_floor = preflight_layer_floor(cell_library, library, corner_override)
     # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
@@ -963,8 +965,7 @@ def _run_single_corner(
     resumed_stages: list[str] = []
     released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
-    # Issue #7411: the deduplicated STA-1253/STA-1311 lines accumulated
-    # across the stage loop below, for the response's `warnings` entry.
+    # Issue #7411: deduplicated STA-1253/STA-1311 lines, for `warnings`.
     liberty_warning_lines: list[str] = []
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
@@ -1012,7 +1013,7 @@ def _run_single_corner(
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
-        lines += views.stage_lines(stage)  # issue #11141
+        lines = dont_touch.stage_lines(stage, lines) + views.stage_lines(stage)
         write_script(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
@@ -1335,9 +1336,8 @@ def _run_single_corner(
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
-        # Issue #11290: one Liberty timing model per swept corner, from the
-        # routed checkpoint and the SPEF just extracted -- after every stage,
-        # so `--resume` regenerates them.
+        # Issue #11290: a Liberty timing model per swept corner, from the routed
+        # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
         assert checkpoint_path is not None and io_spec is not None  # at "route"
         timing_models = _macro_models.write_timing_models(
             views,
@@ -1347,6 +1347,7 @@ def _run_single_corner(
             clocks=clocks,
             io_spec=io_spec,
             library=library,
+            run_corner={"name": corner, "path": liberty_path},
             threads=threads,
             engine_logs=engine_logs,
             repo_root=out_root,
@@ -1373,17 +1374,15 @@ def _run_single_corner(
         else None
     )
 
-    # Additive field (issue #1091): the `power` echo -- what `request.power` drove
-    # and what the row-rail fallback emitted -- is built in
-    # :mod:`klayout_tools.place_and_route_power_echo`; `power.placed` follows here.
+    # Issue #1091: :mod:`klayout_tools.place_and_route_power_echo` builds the
+    # `power` echo (request and row-rail fallback); `power.placed` follows here.
     power_info, row_rail_info = power_response_block(
         power, cell_library, library, target_stage, macros, stages
     )
 
-    # Additive field (issue #2086): what this run's own DEF says was
-    # *actually placed*, as opposed to the configured fields above. A
-    # `request.power`-less run completes with zero tapcells, PDN and fillers;
-    # `power.placed` counts them and `warnings` below says so in the artifact.
+    # Issue #2086: what this run's own DEF says was *actually placed*, unlike the
+    # configured fields above. A `request.power`-less run completes with zero
+    # tapcells, PDN and fillers; `power.placed` counts them and `warnings` says so.
     # See :mod:`klayout_tools.place_and_route_power_audit`.
     #
     # The masters are the *library's*, not `power_info`'s (which are
@@ -1434,9 +1433,10 @@ def _run_single_corner(
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     lib_model = views.run_corner_model(target_stage)
     warnings.extend(views.warnings(spef_sta, timing_models, lib_model))
-    warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
-    # Additive producer (issue #7411): one entry when any stage's Liberty read
-    # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
+    warnings.extend(
+        [*layer_floor, *pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)]
+    )
+    # Issue #7411: one entry when any Liberty read discarded a timing model.
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )

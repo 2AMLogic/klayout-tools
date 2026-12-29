@@ -344,7 +344,7 @@ def test_gate_only_net_keeps_the_plain_star(tmp_path):
 
 
 def test_model_revision_discloses_the_leg_change(gate_lead_report):
-    assert gate_lead_report["parasitics"]["model_revision"] == 4
+    assert gate_lead_report["parasitics"]["model_revision"] == 5
 
 
 # ---------------------------------------------------------------------------
