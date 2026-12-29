@@ -17,7 +17,27 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from .gen_compose_base import orient_port
+from .gen_compose_base import QUARTER_TURN_ORIENTATIONS, orient_bbox_um, orient_port
+
+
+def placement_bboxes_um(
+    device_groups: list[dict[str, Any]], generated: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, float]]:
+    """``{group id: bbox_um}`` that ``rows[]``/``abutment[]`` are laid out
+    from, in each group's own frame.
+
+    A ``rotate_90``/``rotate_270`` group (issue #11831) is laid out from its
+    turned footprint, width and height swapped, as ``compose()`` will place
+    it. The other orientations keep the ``klt gen`` report's own ``bbox_um``.
+    """
+    bboxes: dict[str, dict[str, float]] = {}
+    for group in device_groups:
+        bbox = generated[group["id"]]["bbox_um"]
+        orientation = group.get("orientation", "none")
+        if orientation in QUARTER_TURN_ORIENTATIONS:
+            bbox = orient_bbox_um(bbox, orientation)
+        bboxes[group["id"]] = bbox
+    return bboxes
 
 
 def composed_ports(

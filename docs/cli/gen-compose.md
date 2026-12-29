@@ -940,13 +940,15 @@ into the circuit.)
   marker's own `x_um`/`y_um` in the `klt gen` report fed to
   `blocks[].generator_report`; it is never re-aimed into composed
   coordinates. To check a strap drawn in the composed layout, transform
-  the box by the block's `blocks[].orientation` first — an axis-aligned
-  flip: negate `x` for `"mirror_x"`, `y` for `"mirror_y"`, both for
-  `"rotate_180"`, re-sorting the corners into min/max — and *then* add
+  the box by the block's `blocks[].orientation` first — map both corners
+  through the point transform in "Block orientation" below (a flip, or a
+  quarter turn that swaps `x` and `y`: `(x, y) -> (-y, x)` for
+  `"rotate_90"`, `(y, -x)` for `"rotate_270"`), re-sorting the corners into
+  min/max — and *then* add
   the block's `offset_um` from this response's own `blocks[]` entry. A
   bare `offset_um` translation is correct only under
   `orientation: "none"`; translating an oriented block's window without
-  flipping it first puts the strap's legal envelope in the wrong place —
+  transforming it first puts the strap's legal envelope in the wrong place —
   an error only `klt drc` catches, after the fact.
 
   ```bash
@@ -3006,7 +3008,7 @@ exit codes).
 | `blocks[].cell.ports[]` | array\<object\> | Optional, defaults to `[]`. Named terminals in the **cell's own** coordinate frame, using exactly the shape [`klt gen`](gen.md) reports (`name`, and optional `x_um`/`y_um`, `width_um`, `direction_deg`, `layer: {layer, datatype}`, `net`) — this is what lets a library cell participate in `connectivity[]` and `pins[]`. Unlike a `generator_report`'s ports (which a `klt` verb produced), these are hand-declared and therefore validated: a duplicate `name`, an `x_um` without a `y_um`, a non-positive `width_um`, a non-orthogonal `direction_deg`, or a malformed `layer` is an application error (exit 1). A port may carry a `name` only — it is then placeable but neither routable nor labellable, exactly like an under-reported generated port. |
 | `blocks[].cell.bbox_um` | object | Optional. The cell's own (pre-placement) `{x0, y0, x1, y1}` footprint. **When omitted it is read from the stream** — `kdb.Cell.dbbox()`, i.e. the same box [`klt cells`](cells.md) reports under its `{left, bottom, right, top}` field names, translated here so the caller never has to. Declare it explicitly when the placement footprint should differ from the drawn extent (e.g. a standard cell's row-abutment box), or when the cell draws no geometry at all (an empty cell has no readable bbox — that is an application error, exit 1, naming this field as the fix). |
 | `blocks[].generator_report.navigable_regions[]` / `blocks[].cell.navigable_regions[]` | array\<object\> | Optional, defaults to `[]` (issues #1531/#1835). A list of `{"x0_um", "y0_um", "x1_um", "y1_um"}` rectangles, in the block's own pre-placement coordinate frame — metal-free space the block's own generator has deliberately reserved for a route (e.g. [`klt gen mos_array`](gen.md)'s `interior_channel_um`). Subtracted from that block's own obstacle bbox before the obstacle-overlap check below runs, so a `waypoints_um` backbone that stays inside a declared region is not rejected as crossing its own block. Absent or empty leaves that check byte-for-byte unchanged — see "A block's own declared interior routing channel is no longer treated as its own obstacle" below. |
-| `blocks[].orientation` | string | Optional, default `"none"` (#1166). `"none"`, `"mirror_x"`, `"mirror_y"`, or `"rotate_180"` — this block's own mirror/rotation, applied about its own local origin *before* placement translates it. See "Block orientation (mirror/rotate, #1166)" below for the exact transform and the same-facing-port case it unblocks. An unrecognised value is an application error (exit 1). |
+| `blocks[].orientation` | string | Optional, default `"none"` (#1166). `"none"`, `"mirror_x"`, `"mirror_y"`, `"rotate_90"`, `"rotate_180"`, or `"rotate_270"` (rotations are counterclockwise) — this block's own mirror/rotation, applied about its own local origin *before* placement translates it. See "Block orientation (mirror/rotate, #1166)" below for the exact transform and the same-facing-port case it unblocks. An unrecognised value is an application error (exit 1). |
 | `blocks[].placed_cell_name` | string | Optional (#4246). Non-empty name for the sub-cell this block is instantiated under in the composed GDS, replacing the default `"<id>__<cell_name>"` — lets a composed hierarchy carry a schematic's subcircuit names. On a real collision (another block asking for the same name, or the top `options.cell_name`) KLayout's native `$n` suffix is applied (`name`, `name$1`) and a `warnings[]` entry names the requested and actual names. A non-string or empty value is an application error (exit 1). Omitted: output is unchanged. |
 | `blocks[].abuts[]` | array\<string\> | Optional, defaults to `[]` (#2638). Other `blocks[].id`s this block is intentionally placed **against, or inside the footprint of** — a declaration that the pair's proximity is by construction, not by mistake. Suppresses the `"explicit"`-placement clearance advisory (#692, below) for each declared pair, and only for that pair: every other pair is still checked. Suppression is **symmetric** (either side may declare it; the pair goes quiet in both directions) and never silent — each suppressed pair is reported as a `drc_hints.notes[]` entry and the declaration itself is echoed back as `blocks[].abuts` in the response. Naming an `id` the request does not declare, or this block's own `id`, is an application error (exit 1) — a typo must not silently suppress nothing. Only read under `strategy: "explicit"` (no other strategy emits that advisory); harmlessly present otherwise. |
 | `placement.strategy` | string | `"row"` (single horizontal row, left to right in `order`, spaced by `spacing_um`), `"explicit"` (#321 — each block placed at its own declared `origins_um[id]`), `"array"` (#1053 — the one `blocks[]` entry named in `order` repeated on a `rows` x `cols` grid), or `"compact"` (#8880 — every block stacked into columns from its oriented footprint and `spacing_um`; no origins declared). Any other value (e.g. `"grid"`, reserved by the spike for a different, still-unimplemented feature) is an application error (exit 1). |
@@ -3685,13 +3687,15 @@ What a caller can rely on:
 ## Block orientation (mirror/rotate, #1166)
 
 Every `blocks[]` entry accepts an optional `orientation` field
-(`"none"` (default), `"mirror_x"`, `"mirror_y"`, or `"rotate_180"`), applied
+(`"none"` (default), `"mirror_x"`, `"mirror_y"`, `"rotate_90"`,
+`"rotate_180"`, or `"rotate_270"`), applied
 about that block's own local origin *before* placement translates it —
 orthogonal to (composes with) every `placement.strategy` above, since it is
 a per-block attribute, not a placement-strategy one.
 
-**Why this exists**: placement alone (translation only, no rotation) cannot
-make two same-facing ports face each other. A minimal two-device "CMOS
+**Why this exists**: placement alone (translation only) cannot
+make two same-facing ports face each other, or put a cell drawn for one die
+edge onto a perpendicular one. A minimal two-device "CMOS
 inverter" (one `mos_array` standing in for an nfet, one for a pfet, side by
 side) is the canonical case: `mos_array` always reports its source on the
 left edge (`180deg`) and its drain on the right edge (`0deg`) of its own
@@ -3734,24 +3738,36 @@ verified 1:1 against it in the test suite):
 | `"none"` (default) | `(x, y)` — unchanged | unchanged |
 | `"mirror_x"` | `(-x, y)` — horizontal flip (left-right) | `0 <-> 180`, `90`/`270` unchanged |
 | `"mirror_y"` | `(x, -y)` — vertical flip (top-bottom) | `90 <-> 270`, `0`/`180` unchanged |
+| `"rotate_90"` | `(-y, x)` — quarter turn counterclockwise | `+90` (mod 360) |
 | `"rotate_180"` | `(-x, -y)` | `0 <-> 180`, `90 <-> 270` |
+| `"rotate_270"` | `(y, -x)` — quarter turn clockwise | `+270` (mod 360) |
 
 Applied consistently everywhere a block's own geometry is consumed, so a
 block's reported metadata never disagrees with what is actually drawn:
 
 - **`bbox_um`** (both the response's per-block `bbox_um` and every placement
   strategy's own internal bbox math) — mirrored/rotated, then translated by
-  `offset_um`. Width/height are always preserved (every orientation is an
-  axis-aligned flip, never a diagonal rotation).
+  `offset_um`. `"rotate_90"` and `"rotate_270"` swap width and height; the
+  other values preserve them. Every placement strategy lays blocks out from
+  these turned extents.
 - **`ports[]`** — each port's `x_um`/`y_um` and `direction_deg` are
   transformed identically, so `connectivity[]`/`pins[]` routing, ring-opening
   detection, and stub-widen all see an already-correct, already-oriented
-  port without any of that logic special-casing orientation itself.
+  port. `navigable_regions` and the composed-frame fields of `derived_ports`
+  are transformed the same way.
+- **Guard/collector rings** — port names never change, so a turned block's
+  `TAP_E`/`GAP_E` is on its top (`"rotate_90"`) or bottom (`"rotate_270"`).
+  The ring checks judge a turned ring on its placed sides: an unroutable
+  reason names the placed side, while the `params.ring_gap_side` it suggests
+  is in the generator's own frame.
 - **Drawn GDS geometry** — the actual sub-cell instance
   `_write_composed_gds` inserts (via `kdb.Trans(rot, mirrx, x, y)`) and the
   obstacle geometry `read_block_layer_geometry` reads back for the self-net
   drawn-metal check (#453/#469) both apply the identical transform, so a
-  self-net's pad-crossing checks stay correct for a mirrored block too.
+  self-net's pad-crossing checks stay correct for a mirrored or rotated block
+  too. The instance refers to the block's own cell definition; no rotated or
+  flattened copy is written. [`klt route`](route.md) does not route to
+  `"rotate_90"`/`"rotate_270"` instances.
 
 **What orientation does not do**: it never changes a port's *identity* (its
 name, `width_um`/contact size, or which layer it is on) — only its position
@@ -3971,8 +3987,8 @@ box as described under "Compact placement" above. `"row"` and `"array"` placemen
 block's **bbox**, not on that origin: the offset applied to a block is computed
 relative to its own reported `bbox_um` (`offset_x = target_x - bbox.x0`), so the
 drawn geometry lands where the reported `bbox_um` says it does, whatever the
-cell's origin is, and under any `blocks[].orientation` (which flips the sign of
-that correction). `placement.strategy: "explicit"` offers both semantics
+cell's origin is, and under any `blocks[].orientation` (which flips or turns
+that correction with the bbox). `placement.strategy: "explicit"` offers both semantics
 (#2410): `origins_um[id]` is translation-only by design — it *is* the block's
 `offset_um`, exactly as the first block of a `"row"` is never translated — so
 an explicit origin moves a block's bbox by that amount rather than forcing the
@@ -3987,8 +4003,9 @@ non-zero-origin fixture, unrotated and under every orientation, in
 `tests/test_gen_compose.py` (`test_compose_cell_block_non_zero_origin_*`).
 
 **Related limitation, not fixed here.** `placement.strategy: "explicit"` still
-supports no per-block rotation beyond `blocks[].orientation`'s four
-mirror/rotate values, and there is no *per-tile* orientation override under
+supports no per-block rotation beyond `blocks[].orientation`'s six
+mirror/rotate values (no mirrored quarter turns), and there is no *per-tile*
+orientation override under
 `"array"` (#1166). Standard-cell rows are conventionally built by mirroring
 alternate rows so adjacent rows share a power rail; expressing that today
 means one `blocks[]` entry per row, each with its own `orientation`, rather
