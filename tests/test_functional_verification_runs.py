@@ -240,15 +240,10 @@ def test_request_level_selectors_are_defaults_an_entry_replaces_wholesale(
         (None, [], {"A": "1"}),
         ("test_a", ["+x=2"], {"A": "1", "B": "2"}),
     ]
-    # The launch also carries the Icarus transcript default (issue #11810),
-    # which no run's echoed `env` below repeats.
     assert [
         (c["testcase"], c["plusargs"], c["extra_env"]) for c in runner.test_calls
-    ] == [
-        (testcase, plusargs, {"PYTHONUNBUFFERED": "1", **env})
-        for testcase, plusargs, env in effective
-    ]
-    assert [c["test_args"] for c in runner.test_calls] == [["-i"]] * 3
+    ] == [(t, p, {"PYTHONUNBUFFERED": "1", **env}) for t, p, env in effective]
+    assert [c["test_args"] for c in runner.test_calls] == [["-i"]] * 3  # #11810
     assert [
         (r["testcase"], r["plusargs"], r["env"]) for r in report["environment"]["runs"]
     ] == (effective)

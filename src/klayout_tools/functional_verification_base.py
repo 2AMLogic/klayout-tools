@@ -200,6 +200,9 @@ def _unbuffered_test_kwargs(
     leaves the next ``vvp`` line glued to the partial one. So Python is
     unbuffered too; a ``PYTHONUNBUFFERED`` in ``extra_env`` (``request.env``)
     wins. Other engines get ``extra_env`` as given and no ``test_args``.
+
+    A line a test leaves open on purpose (``print(end="")``) is now in the
+    file at once; the SDF annotate shim ends it before ``$sdf_annotate``.
     """
     env = dict(extra_env or {})
     if engine != "icarus":

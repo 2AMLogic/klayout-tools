@@ -8,6 +8,6 @@
   a cocotb run also sets `PYTHONUNBUFFERED=1` in the simulator's environment
   unless `request.env` or the caller's environment already sets it. No
   external tool (`stdbuf`) is needed. A bench that prints a very large volume
-  pays one write call per print. Because output now reaches the file as it is
-  written, a rejection that follows an unterminated `$write` or `print` shares
-  its line; the gate counts it when Icarus's `port1` line follows.
+  pays one write call per print. The generated SDF annotation module also
+  prints an empty line before `$sdf_annotate`, so a diagnostic cannot share a
+  line with an unterminated `$write` or `print` and escape the gate.

@@ -24,8 +24,12 @@ import pytest
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
+from klayout_tools import functional_verification_sdf as fvs
 from klayout_tools import functional_verification_verilog_top as fvt
-from klayout_tools.functional_verification import run_functional_verification
+from klayout_tools.functional_verification import (
+    FunctionalVerificationError,
+    run_functional_verification,
+)
 from klayout_tools.functional_verification_base import _unbuffered_test_kwargs
 from test_functional_verification import (
     _RESULTS_XML_WITH_SKIP,
@@ -35,6 +39,8 @@ from test_functional_verification import (
     _write,
     _write_request,
 )
+from test_functional_verification_sdf_ifnone_edge import _request as _edge_request
+from test_functional_verification_sdf_ifnone_edge import _stage as _stage_edge
 from test_functional_verification_sdf_internal_bit_select import _DUT_V, _sdf_text
 
 _VPI_HEAD = "VPI error: Could not insert intermodpath!"
@@ -105,33 +111,6 @@ def test_verilog_bench_runs_vvp_unbuffered(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# A record behind unterminated output
-# --------------------------------------------------------------------------- #
-
-_PORT1 = "port1 = Y, port1_has_index = 0, port1_bit_index = 0"
-_PORT2 = "port2 = A, port2_has_index = 0, port2_bit_index = 0"
-
-
-def test_scan_reads_a_record_behind_unterminated_output(tmp_path):
-    log = _write(
-        tmp_path / "test.log",
-        f"progress {_VPI_HEAD}\n\t{_PORT1}\n\t{_PORT2}\n",
-    )
-
-    assert fv._scan_sdf_diagnostics(log) == (
-        [f"{_VPI_HEAD} ({_PORT1}; {_PORT2})"],
-        {},
-    )
-
-
-@pytest.mark.parametrize("following", ["", "PASS\n", f"\t{_PORT2}\n"])
-def test_scan_ignores_a_quoted_head_without_the_port1_line(tmp_path, following):
-    log = _write(tmp_path / "test.log", f"saw {_VPI_HEAD}\n{following}")
-
-    assert fv._scan_sdf_diagnostics(log) == ([], {})
-
-
-# --------------------------------------------------------------------------- #
 # Real simulator
 # --------------------------------------------------------------------------- #
 
@@ -144,7 +123,6 @@ module tb;
           .out5(o5), .out6(o6), .out7(o7), .out8(o8));
   initial begin
     $display("%s", {{{long}{{"a"}}}});
-    {before}
     $sdf_annotate("{sdf}", dut);
     #15 $display("PASS");
     $finish;
@@ -153,12 +131,12 @@ endmodule
 """
 
 
-def _run_rejecting_bench(tmp_path, before=""):
-    """A real run of a bench that calls ``$sdf_annotate`` itself, after
-    ``before``, on a design with four rejected ``INTERCONNECT`` entries."""
+def _run_rejecting_bench(tmp_path):
+    """A real run of a bench that calls ``$sdf_annotate`` itself on a design
+    with four rejected ``INTERCONNECT`` entries."""
     _write(tmp_path / "dut.v", _DUT_V)
     sdf = _write(tmp_path / "route.sdf", _sdf_text())
-    bench = _BENCH_V.format(long=_LONG, before=before, sdf=sdf)
+    bench = _BENCH_V.format(long=_LONG, sdf=sdf)
     _write(tmp_path / "tb.v", bench)
     request = {
         "engine": "icarus",
@@ -186,15 +164,6 @@ def test_real_icarus_verilog_bench_keeps_every_diagnostic_whole(tmp_path):
     actionable, _ = fv._scan_sdf_diagnostics(report.local_paths["test_log"])
     assert sum(d.startswith(_VPI_HEAD) for d in actionable) == 4
     assert len(actionable) == 8
-
-
-@SKIP_NO_ICARUS
-def test_real_icarus_rejection_after_an_unterminated_write_counts(tmp_path):
-    report = _run_rejecting_bench(tmp_path, before='$write("progress ");')
-
-    assert f"progress {_VPI_HEAD}" in _transcript(report)
-    actionable, _ = fv._scan_sdf_diagnostics(report.local_paths["test_log"])
-    assert sum(d.startswith(_VPI_HEAD) for d in actionable) == 4
 
 
 _STREAMS_V = """\
@@ -249,3 +218,109 @@ def test_real_icarus_cocotb_run_keeps_both_writers_in_order(tmp_path, monkeypatc
     start = lines.index(_LONG_LINE)
     assert lines[start : start + 3] == [_LONG_LINE, _VPI_HEAD, "SIM-END"]
     assert lines.index("PY-PRINT") + 1 == lines.index("PY-STDERR")
+
+
+# --------------------------------------------------------------------------- #
+# The SDF gate, behind unterminated output
+# --------------------------------------------------------------------------- #
+
+
+def test_sdf_shim_ends_an_open_line_before_annotating(tmp_path):
+    shim = tmp_path / "klt_sdf_annotate.v"
+
+    fvs._write_sdf_annotate_shim(
+        str(shim), sdf_paths=["/a.sdf", "/b.sdf"], scope="tb.dut"
+    )
+
+    assert (
+        'initial begin\n    $display("");\n    $sdf_annotate("/a.sdf", tb.dut);\n'
+        '    $sdf_annotate("/b.sdf", tb.dut);\n  end\n'
+    ) in shim.read_text()
+
+
+#: `klt_buf` has no pin `B`: one ordinary `SDF ERROR:` line and nothing else,
+#: so the gate has only that line to refuse on.
+_UNMATCHED_IOPATH_SDF = """\
+(DELAYFILE
+  (SDFVERSION "3.0")
+  (DESIGN "edge_top")
+  (DIVIDER .)
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "klt_buf")
+    (INSTANCE u_buf)
+    (DELAY (ABSOLUTE
+      (IOPATH B Z (1:1:1) (1:1:1))
+    ))
+  )
+)
+"""
+
+_PARTIAL_PRINT_TB = """\
+import cocotb
+from cocotb.triggers import Timer
+
+
+@cocotb.test()
+async def test_partial_print(dut):
+    print("progress", end="")
+    await Timer(1, unit="ns")
+"""
+
+_PARTIAL_WRITE_V = """\
+`timescale 1ns/1ns
+module tb;
+  reg a = 0, b = 0, s = 0;
+  wire y, m, w;
+  edge_top dut(.a(a), .b(b), .s(s), .y(y), .m(m), .w(w));
+  initial begin
+    $write("progress");
+    #15 $display("PASS");
+    $finish;
+  end
+endmodule
+"""
+
+
+def _assert_sdf_gate_refuses(tmp_path, request_path):
+    with pytest.raises(FunctionalVerificationError) as refused:
+        run_functional_verification(request_path)
+    assert "Unable to match ModPath B -> Z" in str(refused.value)
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_real_icarus_sdf_gate_refuses_behind_an_unterminated_print(
+    tmp_path, monkeypatch
+):
+    """The test's partial line is in the file before `$sdf_annotate` runs."""
+    monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
+    _stage_edge(tmp_path, testbench=_PARTIAL_PRINT_TB)
+    _write(tmp_path / "route.sdf", _UNMATCHED_IOPATH_SDF)
+
+    _assert_sdf_gate_refuses(
+        tmp_path, _edge_request(tmp_path, "request.json", {"file": "route.sdf"})
+    )
+
+
+@SKIP_NO_ICARUS
+def test_real_icarus_sdf_gate_refuses_behind_an_unterminated_write(tmp_path):
+    _stage_edge(tmp_path)
+    _write(tmp_path / "route.sdf", _UNMATCHED_IOPATH_SDF)
+    _write(tmp_path / "tb.v", _PARTIAL_WRITE_V)
+    request = {
+        "engine": "icarus",
+        # The bench first: its `timescale carries to the two files after it.
+        "sources": ["tb.v", "edge_top.v", "cells.v"],
+        "hdl_toplevel": "edge_top",
+        "testbench": {
+            "verilog_top": "tb",
+            "dut_instance": "tb.dut",
+            "pass_marker": "PASS",
+        },
+        "options": {"sdf": {"file": "route.sdf"}},
+    }
+
+    _assert_sdf_gate_refuses(
+        tmp_path, _write(tmp_path / "request.json", json.dumps(request))
+    )

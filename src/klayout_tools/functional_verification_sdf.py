@@ -255,15 +255,15 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
     hierarchy (the thing the Python testbench addresses as ``dut.<port>``,
     now via the wrapper's identically-named ports) is untouched either way.
 
-    ``sdf_paths`` normally has one entry (the SDF snapshot or a rewrite).
-    It carries a *second* entry only when
-    :func:`_split_sdf_bus_port_interconnects` found a bit-selected
-    top-level-port ``INTERCONNECT`` entry to defer to its own, later call
-    (issue #1619) -- in which case both ``$sdf_annotate`` calls run
-    sequentially in the same ``initial`` block, in the order given, which is
-    exactly what makes the deferral work: nothing in the second file's own
-    entries runs *after* the poisoning entry on its own net, so nothing is
-    left to fail.
+    ``sdf_paths`` normally has one entry (the SDF snapshot or a rewrite), a
+    *second* only when :func:`_split_sdf_bus_port_interconnects` deferred a
+    bit-selected top-level-port ``INTERCONNECT`` entry to its own later call
+    (issue #1619). Both run in order in one ``initial`` block, so nothing in
+    the second file runs *after* the poisoning entry on its net and fails.
+
+    ``$display("")`` goes first to end any line an unterminated ``$write`` or
+    ``print(end="")`` left open (issue #11810): the gate reads a diagnostic
+    only at the start of a line, and nothing else writes between these calls.
     """
 
     def _escape(sdf_path: str) -> str:
@@ -279,7 +279,7 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
             "// since a cocotb regression's hdl_toplevel is the DUT itself\n"
             "// and has nowhere to host an initial block (issue #1002).\n"
             f"module {SDF_ANNOTATE_MODULE}();\n"
-            f"  initial begin\n{calls}\n  end\n"
+            f'  initial begin\n    $display("");\n{calls}\n  end\n'
             "endmodule\n"
         )
 

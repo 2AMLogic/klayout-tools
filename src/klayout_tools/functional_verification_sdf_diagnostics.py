@@ -39,10 +39,9 @@ from .functional_verification_base import (
 #: issue's transcript carried this one alone: one rejected entry in a
 #: ~310k-entry ``INTERCONNECT`` annotation, reported ``annotated: true`` with
 #: no ``dropped`` class. The scan treats this line as an actionable
-#: diagnostic by itself. It is matched as a whole stripped line, or at the end
-#: of one that Icarus's ``port1`` detail line follows
-#: (:func:`_is_vpi_intermodpath_head`): a test's own output that quotes the
-#: string is not the simulator's line and stays ordinary output.
+#: diagnostic by itself. It is matched as a whole stripped line: a test's own
+#: output that quotes the string inside a longer line is not the simulator's
+#: line and stays ordinary output.
 SDF_VPI_INTERMODPATH_REJECTED_LINE = "VPI error: Could not insert intermodpath!"
 
 #: The lines Icarus writes directly after
@@ -56,27 +55,6 @@ SDF_VPI_INTERMODPATH_REJECTED_LINE = "VPI error: Could not insert intermodpath!"
 SDF_VPI_INTERMODPATH_PORT_DETAIL_RE = re.compile(
     r"^port([12]) = \S+, port\1_has_index = \d+, port\1_bit_index = \d+$"
 )
-
-
-def _is_vpi_intermodpath_head(lines: list[str], index: int) -> bool:
-    """Whether ``lines[index]`` heads one of Icarus's rejection records.
-
-    The record normally has its line to itself. An unterminated ``$write`` or
-    ``print(end="")`` puts its text in front of it (the transcript is
-    unbuffered, issue #11810, so that text is already there), and then the
-    ``port1`` detail line directly below is what says the head is the
-    simulator's and not a quotation.
-    """
-    stripped = lines[index].strip()
-    if stripped == SDF_VPI_INTERMODPATH_REJECTED_LINE:
-        return True
-    following = lines[index + 1].strip() if index + 1 < len(lines) else ""
-    detail = SDF_VPI_INTERMODPATH_PORT_DETAIL_RE.match(following)
-    return (
-        stripped.endswith(SDF_VPI_INTERMODPATH_REJECTED_LINE)
-        and detail is not None
-        and detail.group(1) == "1"
-    )
 
 
 def _vpi_intermodpath_record(lines: list[str], head: int) -> str:
@@ -152,11 +130,10 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     ``SDF ERROR: <file>:<line>: Could not find intermodpath!``, is caught by
     that marker scan, but the two lines travel on different streams, so a
     transcript can carry the ``VPI error:`` record without it. The head line
-    is therefore actionable by itself -- recognised by
-    :func:`_is_vpi_intermodpath_head`, so a test's own output that quotes the
-    string stays ordinary output -- and is reported once with the
-    ``port1``/``port2`` detail lines Icarus writes after it
-    (:func:`_vpi_intermodpath_record`).
+    is therefore actionable by itself -- matched as a whole stripped line, so
+    a test's own output that quotes the string stays ordinary output -- and
+    is reported once with the ``port1``/``port2`` detail lines Icarus writes
+    after it (:func:`_vpi_intermodpath_record`).
 
     A marker-bearing line is classified at all only once it matches
     :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
@@ -180,7 +157,9 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     #11810, :func:`functional_verification_base._unbuffered_test_kwargs`):
     Icarus runs write it unbuffered. Before that, block-buffered stdout was
     flushed mid-line and ``vvp``'s unbuffered stderr, or cocotb's Python,
-    landed inside the line.
+    landed inside the line. A line the bench's own output leaves open is
+    ended before annotation starts
+    (:func:`functional_verification_sdf._write_sdf_annotate_shim`).
 
     The reported ``timingcheck`` count does not rest on this scan (issue
     #10257): it is read from the SDF text the simulator was given
@@ -208,7 +187,7 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
             ) from exc
         for index, line in enumerate(lines):
             stripped = line.strip()
-            if _is_vpi_intermodpath_head(lines, index):
+            if stripped == SDF_VPI_INTERMODPATH_REJECTED_LINE:
                 actionable.append(_vpi_intermodpath_record(lines, index))
                 continue
             if SDF_OMITTED_ANNOTATION_MARKER in stripped:

@@ -1388,11 +1388,9 @@ as if it were annotated.
 ```
 
 Only the simulator's own line counts: a whole transcript line equal to
-`VPI error: Could not insert intermodpath!`, or one that ends with it and has
-Icarus's `port1` detail line directly below (the record written after an
-unterminated `$write` or `print`). A test's own output that quotes the string
-is ordinary output and does not fail the run; a missing detail line under a
-whole head line still fails it. When Icarus prints both lines,
+`VPI error: Could not insert intermodpath!`. A test's own output that quotes
+the string inside a longer line is ordinary output and does not fail the
+run; a missing detail line still fails it. When Icarus prints both lines,
 each is one diagnostic, and the message quotes the `<file>:<line>:` ones
 first: they are what finds the entry in a large SDF, where thousands of pins
 share a bare port name.
@@ -1421,6 +1419,10 @@ the caller's own environment already sets that variable. Neither needs an
 external tool such as `stdbuf`, or anything from the caller. The cost is a
 write call per print, which only a bench printing a very large volume will
 notice.
+
+A bench can also leave a line open on purpose (`$write`, `print(end="")`). The
+annotation module `klt` generates therefore prints an empty line just before
+it calls `$sdf_annotate`, so the first diagnostic starts on a line of its own.
 
 The well-formed rule above stays as a guard against a line corrupted some
 other way. It does not by itself make a split line safe to ignore: a failure
