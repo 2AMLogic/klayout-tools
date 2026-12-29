@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import time
 from pathlib import Path
 
@@ -188,6 +187,7 @@ def test_route_over_the_limit_reports_the_gap_and_warns(tmp_path, monkeypatch, c
     completeness = report["congestion"]["completeness"]
     check = completeness["pin_connectivity"]
     assert (check["status"], check["time_limit_s"]) == ("unchecked", 1.0)
+    assert check["time_limit_exceeded"] is True
     assert completeness["partially_routed_net_count"] is None
     assert (
         report["congestion"]["null_reasons"]["completeness.partially_routed_net_count"]
@@ -195,12 +195,6 @@ def test_route_over_the_limit_reports_the_gap_and_warns(tmp_path, monkeypatch, c
     )
     (warning,) = [w for w in report["warnings"] if "#11743" in w]
     assert check["reason"] in warning
-    # The workload is on stderr while the audit runs, ahead of any verdict.
-    assert re.search(
-        r"pin_connectivity_audit reading and extracting the merged GDS: "
-        r"routed_signal_net_count=1, terminal_count=3",
-        captured.err,
-    )
 
 
 def test_route_within_the_limit_adds_no_warning(tmp_path, monkeypatch, capsys):
@@ -208,10 +202,19 @@ def test_route_within_the_limit_adds_no_warning(tmp_path, monkeypatch, capsys):
 
     assert main(["place-and-route", request, "--format", "json"]) == 0
 
-    report = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
     check = report["congestion"]["completeness"]["pin_connectivity"]
     assert (check["status"], check["time_limit_s"]) == ("checked", 120.0)
     assert not [w for w in report["warnings"] if "#11743" in w]
+    # A completed audit has counted the terminals. A timeout can precede that.
+    note = (
+        "pin_connectivity_audit reading and extracting the merged GDS: "
+        "routed_signal_net_count=1, terminal_count=3"
+    )
+    assert captured.err.index(note) < captured.err.index(
+        "pin_connectivity_audit finished"
+    )
 
 
 @pytest.mark.parametrize("value", [0, -1, True, "60", None])
