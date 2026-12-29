@@ -1157,8 +1157,9 @@ fields are present in every report of either engine:
 
 How to read it against `status`:
 
-- **Stage 1 alone reached `"equivalent"`** (`transition_check` is `null`):
-  `equiv_cells.unproven` is `0`, and every output bit and every compared
+- **Stage 1 alone reached `"equivalent"`** (`transition_check` is `null`, or
+  its `status` is not `"proven"`, as after an unsuccessful `transition_first`
+  attempt): `equiv_cells.unproven` is `0`, and every output bit and every compared
   register's Q was proven by `equiv_simple`/`equiv_induct`.
 - **The register-transition check proved** (`transition_check.status` is
   `"proven"`). Its proof covers `transition_check.compared` and
