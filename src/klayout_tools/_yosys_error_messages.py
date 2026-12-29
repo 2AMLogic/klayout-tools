@@ -241,7 +241,7 @@ def abc_library_hint_if_applicable(output: str, error_line: str) -> str:
 # Yosys prints the banner per module and prefixes ABC's stdout with `ABC: `;
 # ABC's stderr reaches the process stderr unprefixed.
 _ABC_MODULE_RE = re.compile(r"Extracting gate netlist of module `\\?(.+?)' to ")
-_ABC_FAILURE_RE = re.compile(r"ERROR: .*\bABC\b")
+_ABC_FAILURE_RE = re.compile(r"ERROR: (?:Can't open )?ABC\b")
 _ABC_CAUSE_RE = re.compile(r"(?:ABC: )?(?:Error: |\*\* cmd error: (?!aborting ))")
 # Stderr lines that are no diagnostic: Yosys's own, and ABC's boilerplate.
 _ABC_STDERR_NOISE_RE = re.compile(
@@ -390,10 +390,10 @@ def synthesis_error_message(
             output = f"{stderr}\n{stdout}\n{_abc_failing_module(abc_log)[1]}"
             message += abc_library_hint_if_applicable(output, error_lines[-1])
             # An `ERROR:` in the tee'd log was raised inside the `abc` pass.
-            in_abc_log = stream is abc_log and bool(abc_log)
-            if in_abc_log or _ABC_FAILURE_RE.search(error_lines[-1]):
-                transcript = abc_log if in_abc_log else stdout
-                message += abc_failure_context(transcript, stderr)
+            # A log at all means that pass ran: its banners are the ones to read,
+            # not stdout's from the earlier passes that succeeded.
+            if stream is abc_log or _ABC_FAILURE_RE.search(error_lines[-1]):
+                message += abc_failure_context(abc_log or stdout, stderr)
             return message
 
     tail_source = (stderr or stdout).strip().splitlines()

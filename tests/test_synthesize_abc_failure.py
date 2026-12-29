@@ -127,6 +127,42 @@ def test_abc_failure_names_the_module_and_cause(
     assert message.endswith(f" -- ABC failed while mapping module 'sub': {causes}")
 
 
+def test_teed_log_names_the_module_even_if_the_error_is_also_on_stderr(tmp_path):
+    """stdout then holds only the banners of ``synth``'s own, successful, pass."""
+    completed = fake_completed(
+        returncode=1,
+        stdout="5.1. Extracting gate netlist of module `\\good' to `<abc>/in'..\n",
+        stderr=_UNKNOWN_STDERR + _ERROR,
+    )
+    log = _log(tmp_path, _transcript("+ source map.abc ") + _ERROR)
+    assert synthesis_error_message(completed, log).endswith(
+        " -- ABC failed while mapping module 'sub': "
+        "** cmd error: unknown command 'bogus_cmd'"
+    )
+
+
+def test_missing_abc_output_file_is_an_abc_failure():
+    """A Yosys that runs ``yosys-abc`` once per module folds its stderr in."""
+    error = "ERROR: Can't open ABC output file `/tmp/x/output.blif'."
+    completed = fake_completed(
+        returncode=1,
+        stdout=_transcript("** cmd error: unknown command 'bogus_cmd'"),
+        stderr=error + "\n",
+    )
+    assert synthesis_error_message(completed) == (
+        f"yosys synthesis failed: {error} -- ABC failed while mapping module "
+        "'sub': ** cmd error: unknown command 'bogus_cmd'"
+    )
+
+
+def test_non_abc_failure_naming_an_abc_module_is_unchanged():
+    error = "ERROR: Module `\\ABC' is not a valid top."
+    completed = fake_completed(
+        returncode=1, stdout=_transcript("+ map "), stderr=error + "\n"
+    )
+    assert synthesis_error_message(completed) == f"yosys synthesis failed: {error}"
+
+
 def test_non_abc_failure_is_unchanged_by_the_abc_log(tmp_path):
     completed = fake_completed(
         returncode=1,
