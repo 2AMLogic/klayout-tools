@@ -1564,6 +1564,13 @@ observe). `lines` is the written file's lines for `request`/`thread_pin`, else
 `null`; `sha256` is `sha256:<hex>` of the effective file's bytes, `null` for
 `none`/`runner`. Additive; no `schema_version` bump.
 
+For a local ngspice corner or deck-list run, `environment.threads_per_worker`
+records the launch pin. A positive `options.threads_per_worker` sets it
+explicitly. Otherwise klt pins to one for concurrent workers or when the
+executing host's one-minute load average exceeds its logical CPU count. A
+lone worker that keeps the ambient setting omits the field. A later init
+line or netlist `.control` command can change the count after launch.
+
 For corner-mode `batch` runs, the worker's own on-host report supplies
 `environment.remote.worker_environment.ngspice_init` (and the same field on
 each `fleet[]` member, issue #6045). It has the same `{source, lines, sha256}`

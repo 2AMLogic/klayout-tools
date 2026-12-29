@@ -123,6 +123,21 @@ def _lines_digest(lines: tuple[str, ...] | list[str]) -> str:
     return _digest(_serialize_lines(lines))
 
 
+def default_threads_per_worker(concurrent_workers: int, engine: str) -> int | None:
+    """Pin shared pools, and lone ngspice workers on an oversubscribed host."""
+    if concurrent_workers > 1:
+        return 1
+    if concurrent_workers == 1 and engine == "ngspice":
+        try:
+            load = os.getloadavg()[0]
+        except (AttributeError, OSError):  # Unavailable on some hosts.
+            return None
+        cpus = os.cpu_count()
+        if cpus is not None and load > cpus:
+            return 1
+    return None
+
+
 def with_thread_pin(
     ngspice_init: tuple[str, ...], threads_per_worker: int | None, engine: str
 ) -> tuple[str, ...]:
