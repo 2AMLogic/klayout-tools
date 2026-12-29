@@ -2064,9 +2064,11 @@ thing, whereas a zero-delay run cannot fail for timing at *any* clock period
 
 0. **Does the report carry `environment.sdf.input_race`?** Then the bench
    changed a data input after a clock edge at its port but before the
-   annotated clock tree delivered that edge, and flip-flops sampled the new
-   value one cycle early. No clock period fixes that. Drive the inputs later
-   and run again — see "Driving inputs on an annotated netlist" below.
+   annotated clock tree delivered that edge to some flip-flops, whose data
+   pins also changed in that window. A flip-flop that samples a new input
+   value there does so one cycle early, and no clock period fixes that. Drive
+   the inputs later and run again — see "Driving inputs on an annotated
+   netlist" below.
 1. **`environment.sdf.dropped`** — if it is `{}` (or only `timingcheck`,
    `zero_delay_alias_port_interconnect` and
    `zero_delay_physical_only_interconnect` and
@@ -2169,15 +2171,19 @@ happens:
     { "instance": "_753_", "data_pin": "D", "clock_pin": "CLK", "clock_port": "clk" }
   ],
   "pins_truncated": false,
-  "reason": "A data input changed after a clock edge at its port but before ..."
+  "reason": "A data input changed after a clock edge at its port, and ..."
 }
 ```
 
 - `monitored` counts the data/clock pin pairs watched; `count` how many of
   them raced at least once; `pins` lists the first 50 by SDF instance name.
 - It is evidence about the stimulus and does not change `status`, the exit
-  code or what `klt signoff` credits. A failing run that carries it is not
-  evidence that the design misses timing or that annotation failed.
+  code or what `klt signoff` credits.
+- **Presence does not rule out a timing problem.** Inputs are not traced to
+  pins: any data input that changed after the port edge arms every watched
+  pin, so a long path that legitimately settles between the port edge and the
+  flip-flop's own edge is listed too. Fix the drive edge and run again before
+  reading anything else into a failure.
 - **Absence is not proof.** Only pins named by a `SETUP`, `HOLD` or
   `SETUPHOLD` entry, whose clock pin traces through `INTERCONNECT` and
   single-input `IOPATH` entries to a top-level port, are watched. An SDF

@@ -404,6 +404,23 @@ def test_a_correct_annotated_run_carries_no_race(
 
 
 @SKIP_NO_ICARUS
+@pytest.mark.parametrize("redrive", [False, True], ids=["alone", "input-moves"])
+def test_a_late_path_is_listed_once_any_input_moves(
+    tmp_path: Path, redrive: bool
+) -> None:
+    """The reason's caveat. ``d``, driven on the inactive edge, reaches ``D``
+    after the port edge and in time for the flop. A later change of an input,
+    which never reaches that sample, gets the pin listed all the same."""
+    bench = _BENCH % {"edge": "negedge"}
+    if redrive:
+        bench = bench.replace("@(posedge clk); #1;", "@(posedge clk); #0.15 d<=0; #1;")
+    sdf = _SDF.replace("ff\\[0\\].D (0.000)", "ff\\[0\\].D (5.100)")
+    report = _run(_stage(tmp_path, bench=bench, sdf=sdf))
+    assert report["status"] == "pass"
+    assert ("input_race" in report["environment"]["sdf"]) is redrive
+
+
+@SKIP_NO_ICARUS
 def test_interconnect_only_mode_still_traces_the_clock(tmp_path: Path) -> None:
     """The mode removes the buffer's ``IOPATH``, the arc the trace walks, so
     the trace reads the SDF as captured; the net delay alone races."""

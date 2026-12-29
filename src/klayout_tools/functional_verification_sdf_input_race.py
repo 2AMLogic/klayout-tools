@@ -17,6 +17,10 @@ asynchronous set/reset held, is reported as ``environment.sdf.input_race``. It
 is report-only: the verdict stays the bench's, and a run with no race carries
 no field. A pin that cannot be traced or resolved is left unwatched, never
 refused.
+
+"A data input changed" means any of them: inputs are not traced to data pins.
+With a bench that drives on the active edge, a long path that legitimately
+settles between the port edge and the cell's own edge is listed too.
 """
 
 from __future__ import annotations
@@ -56,12 +60,13 @@ INPUT_RACE_LOG = "klt_sdf_input_race.log"
 _MAX_LISTED = 50
 
 INPUT_RACE_REASON = (
-    "A data input changed after a clock edge at its port but before the "
-    "annotated clock tree delivered that edge to these sequential cells, so "
-    "each sampled the new value one cycle early. Wrong values in this run are "
-    "a stimulus race, not evidence that the design misses its clock period or "
-    "that annotation failed. Drive inputs after the clock has reached every "
-    "cell (for example on the inactive edge) and run again."
+    "A data input changed after a clock edge at its port, and these sequential "
+    "cells' data pins changed before the annotated clock tree delivered that "
+    "edge to them, so each sampled a newer value than it held at the port "
+    "edge. A stimulus that drives inputs too early does this. Inputs are not "
+    "traced to pins, so this does not by itself rule out a timing problem. "
+    "Drive inputs after the clock has reached every cell (for example on the "
+    "inactive edge) and run again."
 )
 
 _TIMINGCHECK_RE = re.compile(r"\(\s*TIMINGCHECK\b", re.IGNORECASE)
