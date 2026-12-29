@@ -2792,8 +2792,9 @@ The table uses the PCell's own axes. A 90° or 270° rotation swaps the
 reported extents, and a rotated `double` feed reads as unmeasured. Both
 orientations can fit the table and imply different tile counts even when
 the feed is measured. Use the PCell's axis orientation to resolve such cases.
-The [LVS guide](lvs.md#cap_cmomi-reference-dimensions-are-marker-extents-issue-11789)
-explains how to write a reference netlist for these devices.
+`klt lvs` compares this class's size by tile count, so a reference netlist may
+state the cell's `w`/`l` or these extents — see the
+[LVS guide](lvs.md#cap_cmomi-size-is-compared-by-pcell-tile-count-issues-11789-11832).
 
 **Finger-stack metal range: `mmin`/`mmax` (issue #2435).** Alongside
 `w_um`/`l_um`, `devices[].params` carries `mmin`/`mmax` — the **inclusive,
