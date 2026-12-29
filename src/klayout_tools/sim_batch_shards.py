@@ -19,6 +19,7 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
+from .sim_batch_errored_retry import MAX_ATTEMPTS
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
@@ -79,8 +80,15 @@ def prepare_unsharded_checkpoint(
 ) -> None:
     """Keep reusable corners of a partial job. A full checkpoint can survive
     interrupted cleanup and lacks the job's terminal state. In that case
-    send the whole grid through ordinary receipt matching and collection."""
+    send the whole grid through ordinary receipt matching and collection.
+
+    A unit whose ``--retry-errored`` attempts are spent (#11689) is never
+    dropped: dispatching it again would bill it past the bound."""
+    attempts = getattr(checkpoint, "retried_units", None) or {}
+    spent = {unit for unit, count in attempts.items() if count >= MAX_ATTEMPTS}
     if completed and all(point.corner_id in completed for point in corner_points):
+        if spent:
+            return
         completed.clear()
         checkpoint.completed.clear()
         checkpoint.worker_models_lib.clear()
@@ -89,7 +97,7 @@ def prepare_unsharded_checkpoint(
         return
     # A partial checkpoint does not record the limits its corners ran under.
     for unit, corner in list(completed.items()):
-        if stopped_by_limit(corner):
+        if unit not in spent and stopped_by_limit(corner):
             del completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)

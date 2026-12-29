@@ -8,8 +8,9 @@ import json
 import os
 import threading
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
+from .sim_batch_errored_retry import attempts_in, recorded_attempts
 from .sim_batch_reuse import (
     recorded_init_payload,
     recorded_libraries,
@@ -34,20 +35,28 @@ FINGERPRINT_SCHEME = 1
 LEGACY_FINGERPRINT_SCHEME = 0
 
 
-def _load_checkpoint(
-    path: str, fingerprint: str
-) -> tuple[dict[str, dict[str, Any]], str | None, Any, Any, dict[str, str], bool, dict]:
-    """Read a checkpoint file, returning ``({corner_id: corner_report},
-    engine_version, engine_identity, request_sha256,
-    {corner_id: models_lib_sha256}, init_keyed, {corner_id: ngspice_init})`` --
-    all empty/``None``/``False`` when the file is
+class _LoadedCheckpoint(NamedTuple):
+    """What a checkpoint file records; every per-corner map is keyed by id."""
+
+    completed: dict[str, dict[str, Any]]
+    engine_version: str | None
+    engine_identity: Any
+    request_sha256: Any
+    models_lib: dict[str, str]  # worker library hash (issue #10653)
+    init_keyed: bool
+    ngspice_init: dict[str, dict[str, Any]]  # observed init (issue #11663)
+    retry_attempts: dict[str, int]  # --retry-errored ledger (issue #11689)
+
+
+def _load_checkpoint(path: str, fingerprint: str) -> _LoadedCheckpoint:
+    """Read a checkpoint file. Every field is empty/``None``/``False`` when the
+    file is
     missing, unreadable, not valid JSON, or its own fingerprint does not match
     ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises: a
     corrupt or stale checkpoint degrades to "nothing completed yet", the same
     outcome as no checkpoint at all, rather than aborting the sweep.
     """
-    nothing: tuple[dict[str, Any], None, None, None, dict[str, str], bool, dict]
-    nothing = ({}, None, None, None, {}, False, {})
+    nothing = _LoadedCheckpoint({}, None, None, None, {}, False, {}, {})
     if not os.path.isfile(path):
         return nothing
     try:
@@ -60,7 +69,7 @@ def _load_checkpoint(
     completed = data.get("completed")
     if not isinstance(completed, dict):
         return nothing
-    return (
+    return _LoadedCheckpoint(
         completed,
         data.get("engine_version"),
         data.get("engine_identity"),
@@ -68,7 +77,12 @@ def _load_checkpoint(
         recorded_libraries(data),
         data.get(INIT_KEYED) is True,
         recorded_ngspice_init(data),
+        attempts_in(data),
     )
+
+
+class CheckpointWriteError(OSError):
+    """An atomic checkpoint write failed. filename names its final destination."""
 
 
 class _Checkpoint:
@@ -123,6 +137,10 @@ class _Checkpoint:
         #: ``{corner_id: ngspice_init}``, the same for the worker's observed
         #: init file (issue #11663).
         self.worker_ngspice_init: dict[str, dict[str, Any]] = {}
+        #: ``{corner_id: attempts}``: how many times ``--resume --retry-errored``
+        #: re-opened each unit that ran and errored (issue #11689). Written with
+        #: every flush so the bound outlives an interrupted retry.
+        self.retried_units: dict[str, int] = {}
         #: The fingerprint object that keyed this run, when its opener holds
         #: one besides the digest (a ``RunFingerprint``, issue #11581): the
         #: resume readers word their refusals with its worker-resolved entries.
@@ -132,6 +150,13 @@ class _Checkpoint:
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
     ) -> None:
         self.record_many(((corner_id, report),), engine_version)
+
+    def flush(self) -> None:
+        """Write the file as it stands, corners and retry ledger alike, without
+        recording a corner (issue #11689: the ledger is durable before a retry
+        is submitted)."""
+        with self._lock:
+            self._flush_locked()
 
     @property
     def directory(self) -> str:
@@ -197,13 +222,13 @@ class _Checkpoint:
             self.completed = {}
             self.worker_models_lib = {}
             self.worker_ngspice_init = {}
+            self.retried_units = {}
             try:
                 os.remove(self._path)
             except OSError:
                 pass
 
     def _flush_locked(self) -> None:
-        os.makedirs(os.path.dirname(self._path), exist_ok=True)
         tmp_path = f"{self._path}.tmp"
         payload = {
             "fingerprint": self._fingerprint,
@@ -218,6 +243,13 @@ class _Checkpoint:
             payload["request_sha256"] = self.request_sha256
         payload.update(recorded_payload(self.worker_models_lib, self.completed))
         payload.update(recorded_init_payload(self.worker_ngspice_init, self.completed))
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
-        os.replace(tmp_path, self._path)
+        payload.update(recorded_attempts(self))
+        try:
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            with open(tmp_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+            os.replace(tmp_path, self._path)
+        except OSError as exc:
+            raise CheckpointWriteError(
+                exc.errno, exc.strerror or str(exc), self._path
+            ) from exc

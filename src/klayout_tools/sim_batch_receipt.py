@@ -15,6 +15,7 @@ from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
 from .sim_batch_request_identity import timeout_hint
 from .sim_errors import SimError
@@ -163,6 +164,7 @@ def corner_receipt_identity(
         identity["unit_count"] = len(corner_points)
         if (digest := units_digest(corner_points)) is not None:
             identity["units_sha256"] = digest
+            identity["corner_ids"] = [point.corner_id for point in corner_points]
     return identity
 
 
@@ -320,15 +322,13 @@ def check_attach_receipt(
     submitted from, when the local submit receipt says so. No receipt, an
     unreadable one, or one for a different job id -> proceed, nothing verified.
     Settings a ``--batch-set`` flag writes may differ (issue #11816).
-
     Returns what the receipt vouched for; ``closure_verified`` is ``False``
-    whenever it records nothing this run can vouch for. A recorded closure
-    that differs in anything this host can read refuses as an edit, since
-    restoring files is the remedy. One that differs only in the nonces of the
-    includes the worker reads for itself (issue #11346; #8697 had refused
-    those) is collected, with them returned as ``unverified``. A receipt that
-    recorded an ``unresolved`` closure still refuses: that nonce can never be
-    satisfied."""
+    whenever it records nothing this run can vouch for. A recorded closure that
+    differs in anything this host can read refuses as an edit (restoring files
+    is the remedy). One differing only in the nonces of the includes the worker
+    reads for itself (issue #11346; #8697 had refused those) is collected, with
+    them returned as ``unverified``. A recorded ``unresolved`` closure still
+    refuses: that nonce can never be satisfied."""
     from . import sim_batch
     from .sim_batch_resume_receipt import _accepted_digests, attach_request_sha256
 
@@ -444,7 +444,8 @@ def resumable_job(
         os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
         for_resume=batch_netlist is not None,
     )
-    if receipt is None or receipt.get("units_orphaned"):
+    # Skip a receipt a retry replaced (#11689) or whose job orphaned every unit.
+    if receipt is None or any(map(receipt.get, (SUPERSEDED_FIELD, "units_orphaned"))):
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):

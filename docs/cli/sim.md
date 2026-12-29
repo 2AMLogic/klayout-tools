@@ -149,6 +149,21 @@ this document (and the code) win.
   budget, orphan safety, and resume" below. For a deck list on `batch`, decks
   that a job from an earlier run may still return are collected from that job,
   not submitted again; see "Decks a batch job is still running" below.
+  Units that ran and ended `status: "error"` (a `timeout` included) are reused
+  like any other finished unit; add `--retry-errored` to re-run each once.
+- `--retry-errored` — with `--resume` (or `options.resume`) on the `batch`
+  backend ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)):
+  re-run each unit that ran and ended `status: "error"` (a `timeout`
+  included) at most once across every resume of the sweep, under its own
+  corner id, sample index and Monte Carlo seeds; submit only those units plus
+  any that never ran. Works from a retained shard map, a `--resume` checkpoint
+  and a finished run's `batch-complete.json`; the ledger of attempts is kept in
+  `checkpoint.json` and `batch-complete.json` (`retry_attempts`) and echoed as
+  `environment.resume.retry_errored`. Units that passed or failed a check are
+  never re-run. Refused without `--resume`, off `batch`, with `--attach` or
+  `--submit-only`, on `decks`/`commands` requests, and when `-o` holds only a
+  single job's receipt. With `--batch-set`, forwarded to every request. See
+  "Units that ran and errored are reused by `--resume`" below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
@@ -2392,6 +2407,84 @@ once, and `hosts` counts all listed shards. An interrupted resume leaves the
 previous map or the complete replacement map on disk.
 ([#8440](https://github.com/2AMLogic/klayout-tools/issues/8440))
 
+**Units that ran and errored are reused by `--resume`; `--retry-errored` re-runs
+them once** ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)).
+A job whose command exits `4` is a completed run: the fleet may list it
+`failed`, but klt collects its outputs like a `done` job's, and its units that
+ran and ended `status: "error"` -- a `timeout` included -- are recorded in the
+checkpoint exactly like a `pass`. A plain `--resume` therefore never dispatches
+them again, from the shard map, the checkpoint or `batch-complete.json`. That
+is the right default (a rerun is a re-bill), but a rerun-once protocol -- the
+same unit, the same seeds, once more, to tell a transient from a deterministic
+failure -- needs an opt-in: `--resume --retry-errored`. It re-opens every unit
+the resume would otherwise reuse that ran and ended `status: "error"`, and
+submits only those units plus any that never ran; units that passed, failed a
+check or were graded `inconclusive` are never re-run. A re-run unit keeps its
+`corner_id`, `sample_index` and `monte_carlo.{seed,process_seed,mismatch_seed}`,
+because a dispatch takes each unit's identity from the request. It works from
+each retained state without editing a file: a live `batch-shards.json` (the
+harvest collects the finished shards, then the re-opened units leave the reused
+set), a `checkpoint.json`
+of a sweep finished across jobs, and a finished run's `batch-complete.json`
+with the map already gone (the re-opened units are dropped from the record so
+the next resume finds them outstanding, and the record is rewritten whole when
+the retry finishes).
+
+Before selecting retries, the client collects the results of a matching
+single-job receipt alongside the checkpoint. If that job can still be running
+when the client stops polling, the receipt is kept and retry selection waits
+for a later `--resume --retry-errored`. This keeps paid jobs recoverable even
+when the new dispatch will cover a different group of units.
+
+A shard job may likewise have run an errored unit again since the retained
+result was recorded (for example, a plain `--resume` that stopped polling). So
+each shard job holding an errored unit is collected by job ID before selection,
+and its newer result counts. If such a job cannot be collected -- still running,
+or unreadable -- it keeps its units: the command stops with
+`batch_poll_timeout` and submits nothing.
+
+Before dispatching the retry, the client stamps the jobs whose results it is
+replacing with `retry_superseded_at`. This applies to entries in the shard map
+and to a single-job receipt when that job provided a re-opened result. If the
+client stops before collecting the retry, a later `--resume` can collect its
+job by ID from the map or receipt.
+
+Each unit can be retried once across all resumes of the sweep. Before submitting
+a retry, klt saves `retry_attempts` (`{corner_id: attempts}`) in `checkpoint.json`
+and in any existing `batch-complete.json`. If klt cannot save recovered results
+or the retry ledger, it stops with `batch_retry_record_failed` and names the
+file. Make the file and its directory writable and rerun with
+`--resume --retry-errored`.
+Repeating the same command never re-bills a unit past the bound; one at the
+bound is reused as it is and stderr says so. A plain `--resume` keeps its
+result too, even a `timeout` under a changed `--budget-s`. The message reads,
+for example,
+`klt sim: --retry-errored re-runs 1 corner (tt/1.800_27) that ran and errored
+under their own corner ids and seeds (attempt 1 of 1); 2 corners
+(tt/1.800_3, tt/1.800_7) already retried are reused as they are`. The report
+echoes the selection as `environment.resume.retry_errored` (`units`: the ones
+this run re-opened; `attempts`: the whole ledger), present only when the flag
+was given. A unit re-opened stays outstanding for any later `--resume`, with or
+without the flag, until it has been re-run.
+
+At collection time a job that returned units that ran and errored is named on
+stderr whether or not the flag was given -- one line per job, at most four ids
+named: `klt sim: batch job <id> returned 5 corners (<id>, <id>, <id>, <id>,
+... (+1 more)) that ran and errored; a plain --resume reuses them as they are
+(--resume --retry-errored re-runs each unit at most once)`.
+
+`--retry-errored` is refused by name, before any artifact is written: without
+`--resume` (or `options.resume`), off the `batch` backend, with `--attach` or
+`--submit-only`, and on `decks` and `commands` requests. It is also refused
+when `-o` holds a single job's `batch-receipt.json` and nothing else
+(`--retry-errored has nothing to re-open`): an unsharded run that finished
+leaves no unit result to re-open, and its plain `--resume` re-collects the job
+as it is. Run such a sweep sharded (`--hosts N`, or `batch.max_units_per_job`)
+so each unit's result is retained, or drop `--resume` to run the whole request
+again. With `--batch-set` the flag is forwarded to every member, like
+`--resume`, and the set preflight applies these refusals to every member, so
+one ineligible member means nothing is submitted.
+
 **Recovering from the same output directory**
 ([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)). The
 recovery command is the interrupted one plus `--resume`, for example
@@ -4272,11 +4365,18 @@ that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `netlist_sha256` (present only when a netlist digest is recorded),
 `netlist_closure` (present only when the include closure was keyed, see
 [Netlist digest scope](#environmentnetlist_closure_scope-issue-8400) below),
-`unit_count`, `units_sha256` and `state`. `unit_count` is the number of
+`unit_count`, `units_sha256`, `corner_ids` and `state`. `unit_count` is the number of
 dispatched units ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350));
 `units_sha256` is the ordered digest over the dispatched units' corner ids,
 present only when every dispatched point carries one
-([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)). `state` is
+([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)).
+`corner_ids` lists the dispatched units' corner ids in dispatch order and is
+present exactly when `units_sha256` is; `--resume --retry-errored` reads it to
+recover that job's exact group of units
+([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)). A receipt
+without it is matched by `unit_count` and `units_sha256` against the
+outstanding units, those plus the checkpointed limit-stopped ones, or the whole
+grid. `state` is
 `launching` from before the `launch` command until its outcome is known, then
 `null` until the job reaches a terminal state, so a receipt
 that still has `state: null` means the client died (or timed out polling) while
@@ -5741,7 +5841,9 @@ schema is [`docs/schemas/batch-job-spec.schema.json`](../schemas/batch-job-spec.
 
 **`options.resume` is supported for `batch`** (unlike `remote`). After a job
 returns, the checkpoint records each corner that ran, keyed by `corner_id`,
-including corners that ran and errored. It omits corners the worker skipped
+including corners that ran and errored (which `--resume --retry-errored` alone
+re-runs; see "Units that ran and errored are reused by `--resume`" above). It
+omits corners the worker skipped
 (`budget_exceeded`, `orphaned`, `timeout_budget_unreachable`) and those the
 batch backend reported as unrun (`lost_shard` for lost Spot capacity,
 `batch_launch_credentials`, `batch_job_failed`, `batch_job_timeout`,
@@ -6006,6 +6108,12 @@ lists and the record still decides the rest. A retry from the record counts as a
 new round in `environment.remote.run`. That history is `partial` when the record
 kept none, or when a limit changes again after a retry has left a shard map
 ([#10610](https://github.com/2AMLogic/klayout-tools/issues/10610)).
+
+A record carries `retry_attempts` (`{corner_id: attempts}`, issue #11689) once
+`--retry-errored` has re-run a unit. While such a unit is outstanding its
+corner is absent from the record and the ledger names it, so `--resume` still
+admits the record and dispatches the unit; the run that re-ran it replaces the
+record with one covering the whole sweep.
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep
@@ -9692,6 +9800,30 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `resumed_corners` counts corners reused from the checkpoint rather than
   recomputed this run; `checkpoint_retained` is `false` once a run finishes
   with every corner accounted for (the file is then deleted).
+
+  **A `--retry-errored` resume says which errored units it re-ran**
+  ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)). Only when
+  the flag was given, `environment.resume` also carries `retry_errored`:
+  `units` are the units this run re-opened for a retry (empty when every
+  errored unit had already had its one retry), and `attempts` is the whole
+  ledger, `{corner_id: attempts}`. The same ledger is kept in
+  `checkpoint.json` and `batch-complete.json` as `retry_attempts`.
+
+  ```json
+  {
+    "environment": {
+      "resume": {
+        "resumed_corners": 9,
+        "checkpoint_path": { "path": ".klt/sim/checkpoint.json", "scope": "repo" },
+        "checkpoint_retained": false,
+        "retry_errored": {
+          "units": ["tt/1.800_7"],
+          "attempts": {"tt/1.800_3": 1, "tt/1.800_7": 1}
+        }
+      }
+    }
+  }
+  ```
 
   <a id="resume-models-lib-reuse"></a>
   **A `batch` resume says which `models.lib` its corners ran under**

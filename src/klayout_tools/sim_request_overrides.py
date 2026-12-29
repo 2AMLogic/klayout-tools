@@ -178,12 +178,14 @@ def refuse_corner_only_flags(
     timeout_s: float | None,
     collect_partial: bool,
     adopt_legacy_fingerprint: bool = False,
+    *,
+    retry_errored: bool = False,
 ) -> None:
     """Refuse the corner-request-only flags on a command-list or deck-list
-    request (``--pdk-root`` #4758, ``--timeout-s`` #5036); ``--collect-partial``
-    is refused on a command list only (a deck list shards since #5378).
-    ``--adopt-legacy-fingerprint`` (#11555, #11960) adopts a corner request's
-    shard map only.
+    request (``--pdk-root`` #4758, ``--timeout-s`` #5036, ``--retry-errored``
+    #11689); ``--collect-partial`` is refused on a command list only (a deck
+    list shards since #5378). ``--adopt-legacy-fingerprint`` (#11555, #11960)
+    adopts a corner request's shard map only.
     ``--closure-ignored-paths`` (#10246) is read from the run's own binding
     (:func:`~klayout_tools.sim_closure_paths.ignored_paths_requested`): a
     list report records no ``environment.netlist_closure`` to name a file
@@ -211,6 +213,11 @@ def refuse_corner_only_flags(
             "--collect-partial only applies to corner requests (with `models`) "
             "and deck-list requests (`decks`)",
             code="collect_partial_requires_attach",
+        )
+    if retry_errored:
+        raise SimError(
+            "--retry-errored only applies to corner requests: a deck list keeps "
+            "its own resume records and a command list none"
         )
 
 
