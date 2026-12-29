@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -381,7 +381,7 @@ def test_fetcher_applies_the_same_checkout_subtraction(tmp_path: Path) -> None:
         pytest_from="2026-11-16T19:20:25Z",
         pytest_to="2026-11-16T19:21:05Z",
     )
-    now = datetime(2026, 11, 16, 20, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 16, 20, 0, tzinfo=UTC)
     durations, partial, _ = job_durations({"jobs": [job]}, now=now)
     assert durations == {job["name"]: 40}
     assert partial == []

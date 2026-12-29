@@ -161,12 +161,12 @@ def _run_yosys_subprocess(
         stdout = completed.stdout or ""
         stderr = completed.stderr or ""
         returncode = completed.returncode
-    except subprocess.TimeoutExpired:
-        # Mirrors `sim.py`'s `_run_corner`: a killed process's partial
-        # output is not trusted -- the run is classified purely on
-        # `timed_out`, never on whatever text happened to be captured
-        # before the kill.
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries bytes even in text mode, possibly ending
+        # mid-character. Keep the output for the log; only timed_out decides.
         timed_out = True
+        stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
+        stderr = (exc.stderr or b"").decode("utf-8", errors="replace")
     except OSError as exc:
         raise EquivError(f"could not launch yosys: {exc}") from exc
     return _YosysRunResult(

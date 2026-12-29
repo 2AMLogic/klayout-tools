@@ -1771,9 +1771,7 @@ def test_the_repo_budget_file_pins_the_2624_pool_change() -> None:
     cutoff = datetime.datetime.fromisoformat(
         rolling["history_not_before"].replace("Z", "+00:00")
     )
-    assert cutoff >= datetime.datetime(
-        2026, 9, 30, 15, 6, 7, tzinfo=datetime.timezone.utc
-    )
+    assert cutoff >= datetime.datetime(2026, 9, 30, 15, 6, 7, tzinfo=datetime.UTC)
     assert isinstance(rolling["max_age_days"], int) and rolling["max_age_days"] > 0
 
 

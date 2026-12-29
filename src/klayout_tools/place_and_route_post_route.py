@@ -58,7 +58,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, ParamSpec, TextIO, TypeVar, cast
 
 from ._broken_pipe import ensure_stderr
@@ -242,7 +242,7 @@ class _MergeProgress:
 
 
 def _iso(seconds: float) -> str:
-    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+    return datetime.fromtimestamp(seconds, UTC).isoformat()
 
 
 def _describe(exc: BaseException) -> str:
