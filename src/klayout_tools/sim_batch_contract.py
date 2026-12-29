@@ -325,9 +325,9 @@ _BATCH_AWS_TIMEOUT_S = 900.0
 #: shared with at most one small request document.
 _BATCH_INPUTS_TIMEOUT_S = 1800.0
 
-#: Per-invocation timeout for one ``batch-fleet-provision.sh launch`` call.
-#: The script's own capacity-shortfall retry loop
-#: (``BATCH_LAUNCH_RETRIES``) runs inside this budget.
+#: Default timeout for one ``batch-fleet-provision.sh launch`` call (a paid one
+#: takes ``request.batch.launch_timeout_s``, issue #11162). The script's own
+#: capacity-shortfall retry loop (``BATCH_LAUNCH_RETRIES``) runs inside it.
 _BATCH_LAUNCH_TIMEOUT_S = 900.0
 
 #: Machine-readable ``error.code`` a launch refused for lack of Spot capacity
