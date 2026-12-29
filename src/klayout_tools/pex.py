@@ -43,7 +43,7 @@ from .coverage import (
 )
 from .extract import ExtractError, run_extract
 from .extract_resistance_graph_caps import ResistanceGraphCaps
-from .extract_substrate_global import public_port_names
+from .extract_substrate_global import GlobalPortRenames
 from .parasitics_file import one_snapshot
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
@@ -472,11 +472,12 @@ def _pin_order_mismatch(
     extracted_netlist: str,
     top_cell: str,
     schematic_top: str | None = None,
+    port_renames: GlobalPortRenames | None = None,
 ) -> dict[str, Any] | None:
     """Report equal pin sets whose order differs between the two selected roots.
 
-    X cards connect nodes positionally; extraction orders real ports, then
-    parasitic references, alphabetically and the schematic by symbol.
+    X cards connect nodes positionally. Compare extracted aliases under their
+    original names using the writer's map for this subcircuit.
     """
     schematic_interface = _subckt_interfaces(
         _read_text(reference_netlist) or "", file_scope_only=True
@@ -487,9 +488,11 @@ def _pin_order_mismatch(
     if schematic_interface is None or extracted_interface is None:
         return None
     schematic_pins = [pin.lower() for pin in schematic_interface[1]]
-    extracted_pins = public_port_names(extracted_interface[1], schematic_pins)
-    if len(schematic_pins) != len(extracted_pins):
-        return None
+    aliases = (port_renames or {}).get(top_cell.lower(), {})
+    originals = {alias.lower(): name for name, alias in aliases.items()}
+    extracted_pins = [
+        originals.get(pin, pin) for pin in map(str.lower, extracted_interface[1])
+    ]
     if sorted(schematic_pins) != sorted(extracted_pins):
         return None
     if schematic_pins == extracted_pins:
@@ -2059,6 +2062,7 @@ def run_pex(
         schematic_netlist=schematic_netlist_path,
         reference_netlist=reference_netlist_path,
         extracted_netlist=extracted_netlist_path,
+        port_renames=extract_report.get("global_port_renames"),
     )
 
     flat_dut_mismatch = (
@@ -2128,11 +2132,7 @@ def run_pex(
             schematic_top=schematic_top,
         )
 
-    # Issue #2890: same pins in a different order. Pre-flight like the two
-    # diagnostics above, mutually exclusive with both (counts must be equal,
-    # and the schematic must declare the subcircuit), and `None` in
-    # `--measure-command` mode for the same reason. It skips the extracted
-    # leg and yields `status: "error"` / exit 4, like its siblings.
+    # Issue #2890: equal pin sets in a different order skip the extracted leg.
     pin_order_mismatch = (
         _first_firing(per_top_preflight, "pin_order_mismatch")
         if multi_top
@@ -2144,12 +2144,11 @@ def run_pex(
             extracted_netlist=pin_netlist,
             top_cell=extract_report["top"],
             schematic_top=schematic_top,
+            port_renames=extract_report.get("global_port_renames"),
         )
     )
 
-    # Issue #4696: a static pre-flight diagnostic skips the extracted leg, so
-    # a --submit-only run would record only the schematic leg. Refuse before
-    # any leg is submitted rather than pay for shards that can never be graded.
+    # Issue #4696: refuse --submit-only before submitting an incomplete pair.
     _refuse_submit_on_preflight_mismatch(
         submitting=legs.submitting,
         flat_dut_mismatch=flat_dut_mismatch,

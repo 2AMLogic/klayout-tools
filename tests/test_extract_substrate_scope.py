@@ -22,10 +22,10 @@ from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_substrate_global import (
     global_substrate_nets,
-    public_port_names,
     substrate_node_scope,
     unshadow_global_ports,
 )
+from klayout_tools.pex import run_pex
 from klayout_tools.pex_multi_top import _concatenate_extractions
 from klayout_tools.pex_multi_top_report import (
     _combine_extract_reports,
@@ -38,6 +38,7 @@ from test_extract import (
     _make_multi_layer_pin_macro_layout,
     _write_gds,
 )
+from test_pex import _write_request
 
 _OMEGA = 2 * math.pi * 1e6
 _MODELS = ".model nfet nmos level=1\n.model pfet pmos level=1\n"
@@ -274,6 +275,50 @@ def test_concatenated_mixed_tops_need_not_all_be_instantiated(tmp_path):
     assert voltage["vsubs"] == pytest.approx(0, abs=1e-9)
 
 
+@SKIP_NO_NGSPICE
+@pytest.mark.parametrize("reorder", [False, True])
+def test_pex_pin_order_uses_only_the_renames_of_each_subcircuit(tmp_path, reorder):
+    layout = _make_inverter_layout()
+    layout.top_cell().name = "INV"
+    wires = _make_floating_substrate_layout()
+    labels = wires.top_cell().shapes(wires.layer(68, 5))
+    for shape in labels.each():
+        if shape.text_string == "VIC":
+            text = shape.text
+            text.string = "vsubs__port"
+            shape.text = text
+    layout.create_cell("WIRES").copy_tree(wires.top_cell())
+    gds = _write_gds(layout, tmp_path / "mixed.gds")
+
+    inverter_pins = ["A", "VGND", "VPB", "VPWR", "Y", "Y$1"]
+    inverter_pins.insert(0 if reorder else len(inverter_pins), "vsubs")
+    dut = tmp_path / "schematic.spice"
+    dut.write_text(
+        f".SUBCKT INV {' '.join(inverter_pins)}\n.ENDS INV\n"
+        ".SUBCKT WIRES vsubs AGR\nR1 vsubs AGR 1k\n.ENDS WIRES\n"
+    )
+    bench = tmp_path / "testbench.spice"
+    bench.write_text(f'.include "{dut}"\nV1 agr 0 1\nXw agr 0 WIRES\n')
+    request = _write_request(tmp_path / "request.json", bench, node="agr")
+    combined = tmp_path / "combined.spice"
+
+    report = run_pex(
+        gds, [str(request)], "sky130", top=["INV", "WIRES"], output=str(combined)
+    )
+
+    assert "Y$1 vsubs__port_\n" in combined.read_text()
+    inverter, wires_report = report["tops"]
+    assert wires_report["pin_order_mismatch"] is None
+    if reorder:
+        assert inverter["pin_order_mismatch"]["extracted"]["pins"][-1] == "vsubs__port_"
+        assert report["pin_order_mismatch"]["subcircuit"] == "INV"
+        assert report["status"] == "error"
+    else:
+        assert report["pin_order_mismatch"] is None
+        (measurement,) = report["delta"]
+        assert measurement["extracted_value"] == pytest.approx(1.0)
+
+
 def test_finfet_deck_declares_a_non_port_substrate_net(tmp_path):
     # The FinFET card writer is its own delegate, so it writes its own card.
     deck = get_extraction_deck("asap7")
@@ -328,7 +373,7 @@ def test_unshadow_renames_only_node_positions_of_the_clashing_subckt():
         "Xi p\n+VSUBS__port_ vsubs\n.ENDS vsubs\n",
         portless,
     ]
-    assert renames == [{"vsubs": "VSUBS__port_"}, {}]
+    assert renames == [{"vsubs": {"vsubs": "VSUBS__port_"}}, {}]
 
 
 def test_unshadow_renames_a_stub_pin_in_a_single_deck():
@@ -337,9 +382,10 @@ def test_unshadow_renames_a_stub_pin_in_a_single_deck():
         ".ENDS TOP\n.SUBCKT MACRO PB vsubs\n.ENDS MACRO\n"
     )
 
-    (text,), _renames = unshadow_global_ports([deck])
+    (text,), (renames,) = unshadow_global_ports([deck])
 
     assert text == deck.replace("MACRO PB vsubs", "MACRO PB vsubs__port")
+    assert renames == {"macro": {"vsubs": "vsubs__port"}}
 
 
 def test_abstract_cell_stub_pin_is_not_captured_by_the_global(tmp_path):
@@ -352,7 +398,7 @@ def test_abstract_cell_stub_pin_is_not_captured_by_the_global(tmp_path):
                     text.string = "vsubs"
                     shape.text = text
     netlist = tmp_path / "macro.spice"
-    run_extract(
+    report = run_extract(
         _write_gds(layout, tmp_path / "macro.gds"),
         "sky130",
         output=str(netlist),
@@ -363,6 +409,7 @@ def test_abstract_cell_stub_pin_is_not_captured_by_the_global(tmp_path):
     text = netlist.read_text()
     assert ".GLOBAL vsubs" in text.splitlines()
     assert re.search(r"^\.SUBCKT MACRO PB PC vsubs__port$", text, re.M), text
+    assert report["global_port_renames"] == {"macro": {"vsubs": "vsubs__port"}}
 
 
 def test_tied_declared_pin_port_is_reported_as_a_port(tmp_path):
@@ -422,6 +469,7 @@ def test_combined_report_marks_disagreeing_tops_as_mixed():
 def test_combined_report_names_the_deck_node_of_a_renamed_port():
     reports = [
         {
+            "top": scope.upper(),
             "device_count": 1,
             "net_count": 1,
             "parasitics": {
@@ -435,17 +483,10 @@ def test_combined_report_names_the_deck_node_of_a_renamed_port():
         reports,
         netlist_path="c.spice",
         netlist_sha256=None,
-        port_renames=[{"vsubs": "vsubs__port"}, {}],
+        port_renames={"port": {"vsubs": "vsubs__port"}},
     )
 
     assert combined["parasitics"]["substrate_dc_tie"]["nets"] == [
         {"net": "vsubs", "scope": "port", "deck_node": "vsubs__port"},
         {"net": "vsubs", "scope": "global"},
     ]
-
-
-def test_public_port_names_strip_only_a_rename_the_other_side_lacks():
-    pins = ["VSUBS__port", "data__port"]
-
-    assert public_port_names(pins, ["vsubs"]) == ["vsubs", "data__port"]
-    assert public_port_names(pins, ["vsubs__port"]) == ["vsubs__port", "data__port"]

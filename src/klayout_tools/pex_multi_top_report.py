@@ -26,7 +26,11 @@ from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
-from .extract_substrate_global import substrate_node_scope, with_deck_nodes
+from .extract_substrate_global import (
+    GlobalPortRenames,
+    substrate_node_scope,
+    with_deck_nodes,
+)
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
@@ -146,7 +150,7 @@ def _combine_extract_reports(
     *,
     netlist_path: str,
     netlist_sha256: str | None,
-    port_renames: Sequence[Mapping[str, str]] = (),
+    port_renames: GlobalPortRenames | None = None,
 ) -> dict[str, Any]:
     """One synthetic ``run_extract`` report describing the *combined*
     extracted netlist a multi-top run simulated (issue #5494).
@@ -210,7 +214,11 @@ def _combine_extract_reports(
         combined["unsupported_devices"] = unsupported
     blocks = [report.get("parasitics") or {} for report in reports]
     if port_renames:
-        blocks = list(map(with_deck_nodes, blocks, port_renames))
+        combined["global_port_renames"] = port_renames
+        blocks = [
+            with_deck_nodes(block, port_renames.get(report["top"].lower(), {}))
+            for report, block in zip(reports, blocks, strict=True)
+        ]
     combined["parasitics"] = _combine_parasitics(blocks)
     if any(report.get("engine") == RUNSET_ENGINE for report in reports):
         combined[_COMBINED_BODY_BIAS] = _combine_body_bias(

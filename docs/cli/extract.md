@@ -9966,8 +9966,11 @@ warning. The same precedence applies to cards this file does not contain:
 - Within one written file, a child or `--abstract-cells` stub pin spelled like
   a global net would be overridden too. Its formal name is written
   `<name>__port` (with more `_` if that is taken). Instance lines bind
-  positionally, so the connection is unchanged. A replacement definition you
-  supply for the stub must not name a formal after the global net.
+  positionally, so the connection is unchanged. The main deck's extract
+  report includes `global_port_renames` when this happens. It maps each
+  lowercased subcircuit name to its original port names (case-folded) and
+  their written aliases. A replacement definition you supply for the stub
+  must not name a formal after the global net.
 
 Design notes, and what this does *not* change:
 

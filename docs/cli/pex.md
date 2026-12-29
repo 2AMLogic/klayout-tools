@@ -1454,7 +1454,9 @@ these edits:
   testbench drives or ties top-level `vsubs` for the port-less top, and
   connects the port top's last pin to whatever node it chooses. Cell names are
   never renamed. `--bind-pins-by-name` does not apply to a multi-`--top` run,
-  and `pin_order_mismatch` compares a renamed port under its original name.
+  and `pin_order_mismatch` uses the writer's per-subcircuit rename map to
+  compare renamed ports under their original names. Literal port names
+  ending in `__port` keep their spelling in the comparison.
   `extraction.substrate_dc_tie` then reads `node_scope: "mixed"`, each
   `nets[].scope` says which is which, and a renamed port's entry adds
   `deck_node` (`"vsubs__port"`). When the tops agree (all ports, or all

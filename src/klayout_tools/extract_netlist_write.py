@@ -3,8 +3,7 @@
 Moved verbatim out of ``run_extract``: writer/delegate construction, the
 netlist description header, ``netlist.write`` (with scratch-dir cleanup on
 failure), narrow-width substitution notes, pin ties and the hash/finish step.
-Returns ``(reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames)``
--- the last ``None`` unless ``--safe-spice-names`` (issue #9207) renamed the deck.
+Returns the reported path, digest, pin ties and rename maps for the written deck.
 
 The writer appends its diagnostics to the supplied ``warnings`` list. Every
 persistent deck is screened for case-equivalent node names before it is opened
@@ -31,6 +30,7 @@ from .extract_base import (
 from .extract_detect_block import refuse_case_equivalent_nodes, refuse_case_fold_cards
 from .extract_netlist_target import OutputPathError, _finish_netlist_write
 from .extract_substrate_global import (
+    GlobalPortRenames,
     global_substrate_nets,
     tied_pin_ports,
     unshadow_global_ports_in_file,
@@ -198,10 +198,11 @@ def write_flat_netlist(
     nwell_body_binding_lines: list[str] | None = None,
     safe_spice_names: bool = False,
     coefficient_file: Any = None,
-) -> tuple[Any, Any, Any, SafeSpiceRenames | None]:
+) -> tuple[Any, Any, Any, SafeSpiceRenames | None, GlobalPortRenames]:
     """Write the deck and return ``(reported_netlist_path, netlist_sha256,
-    pin_ties, safe_spice_renames)`` -- the last ``None`` unless ``safe_spice_names``
-    was given (issue #9207). ``physical_nets``: the pre-injection ``nets[]``.
+    pin_ties, safe_spice_renames, global_port_renames)``. ``safe_spice_renames``
+    is ``None`` unless ``safe_spice_names`` was given (issue #9207).
+    ``physical_nets`` is the pre-injection ``nets[]``.
 
     ``coefficient_file`` (issue #11236) is the loaded ``--parasitics-file``,
     whose path and digest the header names so the written R/C cards trace
@@ -308,7 +309,7 @@ def write_flat_netlist(
         else None
     )
     # Issue #11838: a child or stub port must not be spelled like a global.
-    unshadow_global_ports_in_file(netlist_path)
+    global_port_renames = unshadow_global_ports_in_file(netlist_path)
 
     if deck_names is not None:
         from .extract_deck_net_names import resolve_deck_net_names
@@ -319,7 +320,13 @@ def write_flat_netlist(
         reported_netlist_path, netlist_sha256 = _finish_netlist_write(
             netlist_path, scratch_dir
         )
-    return reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames
+    return (
+        reported_netlist_path,
+        netlist_sha256,
+        pin_ties,
+        safe_spice_renames,
+        global_port_renames,
+    )
 
 
 def _safe_spice_net_map(

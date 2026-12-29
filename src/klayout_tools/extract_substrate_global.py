@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import (
-    Collection,
     Iterable,
     Iterator,
     Mapping,
@@ -28,6 +27,9 @@ from collections.abc import (
 from typing import Any
 
 from .extract_base import spice_safe_net_name
+
+#: Written aliases by lowercase subcircuit name, then case-folded original port.
+GlobalPortRenames = dict[str, dict[str, str]]
 
 
 def substrate_net_scope(net: Any) -> str:
@@ -82,7 +84,7 @@ def global_substrate_nets(
 
 def unshadow_global_ports(
     texts: Sequence[str],
-) -> tuple[list[str], list[dict[str, str]]]:
+) -> tuple[list[str], list[GlobalPortRenames]]:
     """``(texts, renames)`` for decks a simulator reads together (or one deck).
 
     A ``.SUBCKT`` port spelled like a ``.GLOBAL`` name -- another top's
@@ -91,13 +93,13 @@ def unshadow_global_ports(
     positions of its own subcircuit only. Instance lines bind positionally, so
     no card is added and nothing changes electrically.
 
-    ``renames`` maps each deck's renamed ports, case-folded, to the new
-    spelling. A deck with no conflict comes back unchanged.
+    Each deck's renames are keyed by subcircuit and original port name.
+    A deck with no conflict comes back unchanged with an empty map.
     """
     declared, used = _global_and_used_names(texts)
     aliases: dict[str, str] = {}  # folded name -> spelling, shared by all decks
     rewritten: list[str] = []
-    renames: list[dict[str, str]] = []
+    renames: list[GlobalPortRenames] = []
     for text in texts:
         edits, renamed = _deck_edits(text, declared, used, aliases)
         rewritten.append(_replace_spans(text, edits))
@@ -119,9 +121,9 @@ def _global_and_used_names(texts: Sequence[str]) -> tuple[set[str], set[str]]:
 
 def _deck_edits(
     text: str, declared: set[str], used: set[str], aliases: dict[str, str]
-) -> tuple[list[tuple[tuple[int, int, int], str]], dict[str, str]]:
+) -> tuple[list[tuple[tuple[int, int, int], str]], GlobalPortRenames]:
     """``(token replacements, renamed ports)`` for one deck."""
-    renamed: dict[str, str] = {}
+    renamed: GlobalPortRenames = {}
     edits: list[tuple[tuple[int, int, int], str]] = []
     local: dict[str, str] = {}  # the enclosing `.SUBCKT`'s renamed ports
     for card in _cards(text):
@@ -132,7 +134,8 @@ def _deck_edits(
                 for _, token in _positional(card[2:])
                 if token.casefold() in declared
             }
-            renamed.update(local)
+            if local:
+                renamed[card[1][1].lower()] = local
             nodes = card[2:]
         elif head == ".ENDS":
             local, nodes = {}, []
@@ -158,27 +161,17 @@ def _port_alias(port: str, used: set[str], aliases: dict[str, str]) -> str:
     return aliases[key]
 
 
-def unshadow_global_ports_in_file(path: str) -> None:
-    """:func:`unshadow_global_ports` on one written deck."""
+def unshadow_global_ports_in_file(path: str) -> GlobalPortRenames:
+    """Rewrite one deck in place and return its per-subcircuit port renames."""
     with open(path, encoding="utf-8", newline="") as handle:
         text = handle.read()
     if ".global" not in text.casefold():
-        return
-    (rewritten,), _ = unshadow_global_ports([text])
+        return {}
+    (rewritten,), (renames,) = unshadow_global_ports([text])
     if rewritten != text:
         with open(path, "w", encoding="utf-8", newline="") as handle:
             handle.write(rewritten)
-
-
-def public_port_names(pins: Iterable[str], declared: Collection[str]) -> list[str]:
-    """``pins`` case-folded, each as it was before :func:`unshadow_global_ports`
-    renamed it where ``declared`` (another netlist's folded pins) has that name
-    and not the pin's own."""
-    names = []
-    for pin in (pin.lower() for pin in pins):
-        base = re.sub(r"__port_*$", "", pin)
-        names.append(base if pin not in declared and base in declared else pin)
-    return names
+    return renames
 
 
 #: One token of a card: ``((line, start, end), text)``.

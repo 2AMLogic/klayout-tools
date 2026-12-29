@@ -61,7 +61,7 @@ from typing import Any
 from . import pex_runset
 from ._provenance import sha256_file
 from .extract import ExtractError, default_output_path
-from .extract_substrate_global import unshadow_global_ports
+from .extract_substrate_global import GlobalPortRenames, unshadow_global_ports
 from .pex_multi_top_flags import (
     MULTI_TOP_UNSUPPORTED_CODE,
 )
@@ -108,7 +108,7 @@ _CONTINUATION_RE = re.compile(r"^\s*\+")
 
 def _read_per_top(
     per_top_paths: Sequence[str], tops: Sequence[str]
-) -> tuple[list[str], list[dict[str, str]]]:
+) -> tuple[list[str], list[GlobalPortRenames]]:
     """Each top's extracted netlist text, with any port that another top's
     ``.GLOBAL`` card would override renamed, and the renames per top
     (:func:`~klayout_tools.extract_substrate_global.unshadow_global_ports`)."""
@@ -131,7 +131,7 @@ def _concatenate_extractions(
     combined_path: str,
     *,
     private_path: str | None = None,
-) -> list[dict[str, str]]:
+) -> GlobalPortRenames:
     """Write ``combined_path`` as the per-top extractions concatenated in
     ``--top`` order (issue #5494), with repeated ``.GLOBAL`` cards commented
     out rather than emitted twice.
@@ -147,7 +147,7 @@ def _concatenate_extractions(
     Where one top declares a name ``.GLOBAL`` and another lists it as a port,
     the card would override that port, so the port is renamed (issue #11838):
     see :func:`~klayout_tools.extract_substrate_global.unshadow_global_ports`.
-    The renames are returned, per top.
+    The renames are returned, keyed by subcircuit.
 
     **Why the de-duplication is here and not left to the simulator.** A
     repeated declaration of an already-global net is at best redundant and at
@@ -211,7 +211,7 @@ def _concatenate_extractions(
                 f"cannot write the combined extracted netlist {path}: {exc}",
                 carried=(path,),
             ) from exc
-    return renames
+    return {subckt: pins for deck in renames for subckt, pins in deck.items()}
 
 
 def _require_subckt_per_top(reference_netlist: str, tops: Sequence[str]) -> None:
@@ -263,6 +263,7 @@ def _per_top_preflight(
     schematic_netlist: str,
     reference_netlist: str,
     extracted_netlist: str,
+    port_renames: GlobalPortRenames | None = None,
 ) -> list[dict[str, Any]]:
     """The per-top ``.SUBCKT`` requirement plus the three static pre-flight
     diagnostics, once per ``--top`` (issue #5494), in ``--top`` order.
@@ -319,6 +320,7 @@ def _per_top_preflight(
             reference_netlist=reference_netlist,
             extracted_netlist=extracted_netlist,
             top_cell=top,
+            port_renames=port_renames,
         )
         entries.append(
             {

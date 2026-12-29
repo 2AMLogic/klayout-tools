@@ -2497,7 +2497,7 @@ def run_extract(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
 
-    reported_netlist_path, netlist_sha256, pin_ties, safe_names = write_flat_netlist(
+    written = write_flat_netlist(
         kdb=kdb,
         netlist=netlist,
         circuit=circuit,
@@ -2517,6 +2517,7 @@ def run_extract(
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
         safe_spice_names=safe_spice_names,
     )
+    reported_netlist_path, netlist_sha256, pin_ties, safe_names, port_renames = written
 
     # Write and hash the flat result before --subcircuit slices the live
     # circuit. The separate deck contains the selected cell's devices (#2245).
@@ -2600,6 +2601,8 @@ def run_extract(
 
     result.update(device_census)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
+    if port_renames and reported_netlist_path is not None:
+        result["global_port_renames"] = port_renames
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
     return result
