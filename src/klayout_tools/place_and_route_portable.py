@@ -15,11 +15,11 @@ the flow itself keeps working on the real paths.
 
 The walk is by value (any string that is an absolute path), not by a field
 list, so a path-bearing field added later is covered without touching this
-module. The one exception is ``antenna_violations`` (issue #11119): it holds
-only design-object names, and a hierarchical name such as ``g[0]/u/x`` would
-otherwise be rewritten as if it embedded a host path. Which repository a
-value is measured against is :func:`portable_response`'s ``output_dir``
-argument to say (issue #9510).
+module. The exception is ``antenna_violations`` (issue #11119) and ``--eco``'s
+violating-net lists (issue #11829): they hold only design-object names, and a
+hierarchical name such as ``g[0]/u/x`` would otherwise be rewritten as if it
+embedded a host path. Which repository a value is measured against is
+:func:`portable_response`'s ``output_dir`` argument to say (issue #9510).
 """
 
 from __future__ import annotations
@@ -38,7 +38,15 @@ from .env_provenance_repo import output_root
 from .pdk_root_token import PDK_ROOT_TOKEN, path_under_root
 
 #: Response keys whose values are design-object names, never host paths.
-_NAME_ONLY_KEYS = frozenset({"antenna_violations"})
+_NAME_ONLY_KEYS = frozenset(
+    {
+        "antenna_violations",
+        # `--eco`'s before/after split of the violating nets (issue #11829).
+        "new_violating_nets",
+        "fixed_violating_nets",
+        "persisting_violating_nets",
+    }
+)
 
 #: The ``repo_root`` for one absolute path. A by-value walk cannot tell an
 #: input from an output by its field, so the root is chosen per value.

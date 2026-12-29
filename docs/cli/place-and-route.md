@@ -1396,6 +1396,17 @@ carries no flags. `route_detailed_iterations`, `route_disable_via_gen` and
 `route_pin_access` apply to the repair's one `detailed_route` exactly as to
 the route stage's passes.
 
+**Routing layers.** The reroute applies `request.library.route_layers` when
+given and the built-in per-library signal range otherwise. That range can
+include a top metal your design reserves for power, so pass the original
+run's `library.route_layers`.
+
+**No antenna repair.** `--eco` reports antenna violations
+(`eco.antenna_checks`, below) but never inserts a diode or calls
+`repair_antennas`: `max_antenna_repair_iterations`,
+`antenna_repair_ratio_margin` and `library.antenna_diode` in a reused
+route-stage request are not applied.
+
 The ECO document names the database, the parasitics and the edits; relative
 paths resolve against the document's own directory:
 
@@ -1438,7 +1449,7 @@ repair session loads the database, the liberty and the constraints, then:
 
 1. measures the unedited design: with a `spef`, right after `read_spef`
    (basis `input_spef`); then after `estimate_parasitics -global_routing`
-   (basis `global_routing_estimate`);
+   (basis `global_routing_estimate`), and runs `check_antennas`;
 2. opens `global_route -start_incremental`. When the edit set inserts a
    buffer, one `detailed_placement` pass precedes it: the engine's
    `insert_buffer` legalizes the new cell through the placer, which a fresh
@@ -1457,7 +1468,8 @@ repair session loads the database, the liberty and the constraints, then:
 
 No `initialize_floorplan`, `global_placement`, `clock_tree_synthesis` or
 plain `global_route` call runs. The after session is a fresh `read_db` of
-the repaired ODB with the same constraints and the global-routing estimate:
+the repaired ODB with the same constraints, the global-routing estimate and
+a second `check_antennas`:
 after an incremental session the router's own route state under-reports
 the pins its routes reach (`EST-0026`, which the route stage's own log
 carries after `repair_antennas`), and a fresh process never does.
@@ -1467,7 +1479,8 @@ stem under the stage root (`outputs.dir` honored, a populated directory
 allowed), so none of it is a stage artifact of the original run:
 `<top>_eco.odb`, `<top>_eco.def`, `<top>_eco.v`, `<top>_eco.guide`,
 `<top>_eco_before.guide`, `<top>_eco_route_drc.rpt`,
-`<top>_eco_route_maze.log`, `pnr_<top>_eco.tcl`, `pnr_<top>_eco_after.tcl`.
+`<top>_eco_before_route_antenna.rpt`, `<top>_eco_route_antenna.rpt`,
+`<top>_eco_route_maze.log`, `<top>_eco.tcl`, `<top>_eco_after.tcl`.
 The inputs are only ever read -- the container wrapper binds them read-only,
 the response carries their content hashes, and a run re-hashes them at the
 end. A repair whose output would overwrite its own input (a second round
@@ -1520,6 +1533,20 @@ elsewhere.
   `route_drc_violation_count` (distinct records in the detailed-route DRC
   report), `unrouted_net_count` and `signal_net_count` (the route stage's
   own routing-completeness count), and the report and guide paths.
+- `eco.antenna_checks` (additive, issue #11829) -- `before` (the unedited
+  input) and `after` (the repaired design), each carrying the route stage's
+  `antenna_violation_count`, `antenna_violations` (at most 100),
+  `antenna_violation_entry_count` and `antenna_report_path`, with the
+  meanings and `null` rules of
+  [Which pins violate](#which-pins-violate-antenna_violations-issue-11119):
+  an unmeasured count is `null`, never `0`, and a list that cannot be
+  trusted is `null`, never partial. `antenna_report_path` is `null` when the
+  check wrote no report; a report left by an earlier run is deleted first.
+  Beside them, `new_violating_nets` (violating after only),
+  `fixed_violating_nets` (before only) and `persisting_violating_nets`
+  (both), matched by net name, sorted, never capped and not limited to the
+  edit set's nets; all three are `null` unless both sides list their
+  violations. `check_antennas` judges at the tech LEF's own limits.
 
 **Exit codes.** `0`: the repair completed, `check_placement` passed, the
 detailed route left no DRC violation and no unrouted net, and the repaired
@@ -1528,8 +1555,12 @@ an edit that names nothing, a `check_placement` failure, a legalizer that
 did not converge, a router or engine error, an output that would overwrite
 an input, or a repair that completed with DRC violations or unrouted nets
 -- the full report is still emitted, with `status: "failed"` and the
-counts, and the response's `warnings` go to stderr in both formats. A count
-that could not be measured is never reported as `0` and never as `ok`.
+counts, and the response's `warnings` go to stderr in both formats. A
+routing count that could not be measured is never reported as `0` and never
+as `ok`. **Antenna violations change neither `status` nor the exit code**, as
+on the route stage: a nonzero `after` count, or an `after` check that could
+not be measured, is reported in `warnings`, so gate on
+`eco.antenna_checks.after.antenna_violation_count == 0`.
 
 **The two bases are not interchangeable.** `global_routing_estimate` is the
 route stage's own coarse wire model; `input_spef` is the extracted
