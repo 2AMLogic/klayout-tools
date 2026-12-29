@@ -43,7 +43,8 @@ from typing import Any
 
 from . import erc_antenna_gf180mcu as _gf180
 from ._layout import ActiveIndex, region
-from .erc_antenna import _SG13G2_ANTENNA_SOURCE_URL, _antenna_remedy, _antenna_verdict
+from .erc_antenna import _antenna_remedy, _antenna_verdict
+from .erc_antenna_ihp import SG13G2_ANTENNA_SOURCE_URL
 
 #: ``Ant_e``: maximum cumulative metal area / gate area *with* a diode.
 SG13G2_ANT_E_MAX_RATIO = 20000.0
@@ -53,7 +54,7 @@ SG13G2_ANT_E_MAX_RATIO = 20000.0
 SG13G2_CREDIT_MIN_DIFFUSION_UM2 = 0.16
 
 _SG13G2_ANT_E_SOURCE = (
-    f"{_SG13G2_ANTENNA_SOURCE_URL} rule 'Ant_e', IHP-Open-PDK v0.3.0, with-diode limit"
+    f"{SG13G2_ANTENNA_SOURCE_URL} rule 'Ant_e', IHP-Open-PDK v0.3.0, with-diode limit"
 )
 
 # SG13G2 drawn layers (IHP's own numbering).
@@ -330,7 +331,7 @@ def _apply_sg13g2_credit(
     graded = {layers[e["layer"]] for e in levels if e["antenna_ratio_max"] is not None}
     for level in levels:
         source = level["antenna_ratio_source"]
-        if source is None or not source.startswith(_SG13G2_ANTENNA_SOURCE_URL):
+        if source is None or not source.startswith(SG13G2_ANTENNA_SOURCE_URL):
             continue
         over = level["antenna_ratio"] > SG13G2_ANT_E_MAX_RATIO
         if not over and not _within_ant_e(layers[level["layer"]], graded, readings):

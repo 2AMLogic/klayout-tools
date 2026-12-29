@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 
 from .fill_rules_enclosure import _drawn_polygons, enclosed_candidates
 from .fill_rules_file import FillRule
+from .fill_rules_global import GlobalLimits
 from .fill_rules_pattern import PatternLevel
 from .fill_rules_sizes import select_sizes
 from .fill_rules_spacing import placement_area
@@ -43,7 +44,7 @@ def _level_geometry(
 ) -> list[Any]:
     """``lay``'s drawn shapes, the fill the input holds on ``fill_layers`` and
     what this run has ``placed`` there, each polygon as drawn. ``bounds`` is
-    the box outside which shapes need not be read."""
+    the search box, or None to read the entire selected cell."""
     polygons = [
         polygon
         for layer in dict.fromkeys((lay, *fill_layers))
@@ -67,15 +68,20 @@ def _fill_rule(
     coverage: Callable[[tuple[int, int]], list[Any]],
     file_rules: Sequence[FillRule | PatternLevel],
     placed: dict[tuple[int, int], list[Any]],
+    global_limits: GlobalLimits | None = None,
+    manufacturing_grid_um: float | None = None,
 ) -> _Placement:
     """Choose sites against the current layout and group them by destination.
     Each listed size is selected in the free area, clear of the earlier sizes,
     then shared out.
 
-    ``drawn`` is the entry's :func:`_level_geometry` before its fill, and
+    ``drawn`` is the entry's :func:`_level_geometry` before its fill (less
+    slits for a preset, as only densities are read from it), and
     ``coverage`` that of any drawing layer a sum names. ``file_rules``
     includes all entries and pattern levels. ``placed`` groups the new boxes
     placed so far by fill layer, for spacing and enclosure checks.
+    The optional global limits govern both passes of :func:`select_sizes`.
+    Only the window limits contribute to the per-window misses.
     """
     measuring = tilings.measuring
     before = measuring.covered(drawn)
@@ -113,6 +119,8 @@ def _fill_rule(
         lambda sites: enclosed_candidates(
             kdb, layout, top_cell, rule.enclosed_by, clear(sites), placed, dbu
         ),
+        global_limits,
+        manufacturing_grid_um,
     )
     return _Placement(split, used, before, limits)
 

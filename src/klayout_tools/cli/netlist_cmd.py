@@ -48,6 +48,7 @@ EXIT_DRIFTED = 3
 _RENDER_INCOMPATIBLE = (
     ("check", "--check"),
     ("block", "--block"),
+    ("black_box", "--black-box"),
     ("subckt", "--subckt"),
     ("ignore_comments", "--ignore-comments"),
     ("relative_paths", "--relative-paths"),
@@ -106,11 +107,13 @@ def run(args: argparse.Namespace) -> int:
         erc = bool(getattr(args, "erc", False))
         no_header = bool(getattr(args, "no_provenance_header", False))
         output_dir = getattr(args, "output_dir", None)
+        black_box = getattr(args, "black_box", None) or ()
         if backend == "batch":
             # The local-only options, in the order they are refused. Every
             # message names the flag and the way out.
             for active, message in (
                 (output_dir is not None, "--output-dir requires --backend local"),
+                (black_box, "--black-box requires --backend local"),
                 (
                     erc,
                     "--erc is not supported with --backend batch; use --backend local",
@@ -173,6 +176,7 @@ def run(args: argparse.Namespace) -> int:
                 canonical_wrap=canonical_wrap,
                 provenance_header=not no_header,
                 subckt=subckt,
+                black_box=black_box,
             )
     except NetlistError as exc:
         return emit_error(

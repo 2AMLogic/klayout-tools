@@ -220,7 +220,7 @@ def test_unassessable_stackup_reports_unavailable_and_no_credit(
     assert report["gates"]
 
 
-@pytest.mark.parametrize("pdk", [None, "sky130", "gf180mcu"])
+@pytest.mark.parametrize("pdk", [None, "sky130", "gf180mcu", "ihp-sg13cmos5l"])
 def test_other_profiles_carry_no_sg13g2_diode_field(tmp_path, pdk):
     report = _case(tmp_path, pdk=pdk)
 

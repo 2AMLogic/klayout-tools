@@ -21,6 +21,7 @@ from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
 from .sim_errors import SimError
 from .sim_portable import portable_report
+from .sim_set_slot_watch import watch_held_slot
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
 #: Report written in each member's assigned directory once collection succeeds.
@@ -302,10 +303,12 @@ class _MemberScheduler:
         self.started: set[int] = set()
         self.abandoned: set[int] = set()
         self.abandoned_at: dict[int, float] = {}
-        self.replacement_debt = 0
+        #: Abandoned members whose vacated slot is not re-filled yet (#11334).
+        self.owed: set[int] = set()
         self.pending = list(range(len(paths)))
         self.cond = threading.Condition()
         self.stopping = False
+        self._held_watch_stop = threading.Event()
 
     def _finish(self, index: int, code: str, message: str) -> None:
         """Record an unfinished member (caller holds ``cond``)."""
@@ -321,6 +324,8 @@ class _MemberScheduler:
         if self.stopping or not self.pending or launch_process.stop_requested():
             return None
         index = self.pending.pop(0)
+        if not self.pending:
+            self._held_watch_stop.set()
         self.started.add(index)
         return index
 
@@ -336,25 +341,33 @@ class _MemberScheduler:
                 )  # fmt: skip
             with self.cond:
                 if index in self.abandoned:
-                    return  # superseded: a replacement worker took this slot
+                    break  # the scheduler already recorded this member
                 if entry.get("status") == "error" and launch_process.stop_requested():
                     return  # the interrupt's own flush records this member
                 self.results[index] = entry
                 self.cond.notify_all()
                 if self.trackers[index].outstanding_jobs:
                     self._hold_replacement(index)
-                    return
+                    break
                 # Issue #6278: record this result and take the next member
                 # under one hold of ``cond``, so a concurrent scan never sees
                 # an instant where no live member exists yet this worker is
                 # about to drain ``self.pending``.
                 index = self._next_index()
+        if index is not None:
+            watch_held_slot(
+                self.trackers[index],
+                condition=self.cond,
+                stop=self._held_watch_stop,
+                poll_interval_s=self.poll_interval_s,
+                slot_is_held=lambda: index in self.owed and bool(self.pending),
+            )
 
     def _hold_replacement(self, index: int) -> None:
         """Put a vacated slot back under the admission gate (holds ``cond``)."""
         self.abandoned.add(index)
         self.abandoned_at[index] = time.monotonic()
-        self.replacement_debt += 1
+        self.owed.add(index)
 
     def _spawn(self) -> None:
         """Start a worker on the next pending member, claimed here under
@@ -366,40 +379,20 @@ class _MemberScheduler:
         worker = launch_process.scoped(self._worker)
         threading.Thread(target=worker, args=(index,), daemon=True).start()
 
-    def _held_job(self) -> str | None:
-        """A pending job or an unwithdrawn live shard still occupying a slot."""
-        for index in sorted(self.abandoned):
-            job_id = self.trackers[index].held_job()
-            if job_id is not None:
-                return job_id
-        return None
-
     def _admit_replacements(self, budget: float | None) -> None:
-        """Issue #5849: a replacement member is admitted only while no
-        abandoned member still holds a ``pending`` job, so the set's fleet
-        footprint matches its thread footprint instead of growing once per
-        abandonment under congestion. A job that never launches cannot starve
-        the rest: once one stays ``pending`` a further ``budget`` (the launch
-        budget, narrowed by the caller) past its grace window -- measured from
-        the later of its acceptance and its member's abandonment, so a shard
-        accepted after the abandonment gets a full window of its own instead
-        of inheriting whatever was left of its member's (issue #6324) -- the
-        unstarted members become ``not_launched`` entries naming the held job
-        rather than being submitted. With no launch budget, a pending job
-        that the worker could not withdraw holds its slot without a grace wait
-        (caller holds ``cond``).
-
-        Issue #6278: that conversion fires only once no live member remains
-        (a started member whose result is still ``None``). While one is live,
-        its worker keeps draining ``self.pending`` at the reduced concurrency,
-        so one held job does not end every unstarted member of a partially
-        healthy set."""
-        held = self._held_job()
-        if held is None:
-            while self.replacement_debt > 0 and self.pending:
-                self.replacement_debt -= 1
-                self._spawn()
-            return
+        """Re-fill each abandoned member's slot only when its own hold clears
+        (#5849, #11334). A still-held job has a grace window of ``budget`` from
+        the later of its acceptance and the member's abandonment (#6324).
+        With no budget, skip that grace wait. If every vacant slot is held,
+        one hold is past grace, and no live worker remains, convert unstarted
+        members to ``not_launched`` (#6278). Caller holds ``cond``.
+        """
+        held = {i for i in self.owed if self.trackers[i].held_job() is not None}
+        for index in sorted(self.owed - held):
+            if not self.pending:
+                break
+            self.owed.discard(index)
+            self._spawn()
         for index, abandoned_at in sorted(self.abandoned_at.items()):
             tracker = self.trackers[index]
             job_id = tracker.held_job(budget, since_floor=abandoned_at)
@@ -410,7 +403,7 @@ class _MemberScheduler:
             grace = f" past its {budget:g}s grace window" if budget is not None else ""
             state = "still pending"
             advice = _pending_job_advice(job_id)
-            if job_id in tracker.outstanding_jobs:
+            if tracker.outstanding_jobs:
                 state = "still outstanding"
                 advice = (
                     f"check it with klt sim --job-status {job_id}. If it is still "
@@ -424,7 +417,8 @@ class _MemberScheduler:
             )
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
-            self.replacement_debt = 0
+            self.owed.clear()
+            self._held_watch_stop.set()
             return
 
     def _scan_stalled(self) -> None:
@@ -491,4 +485,6 @@ class _MemberScheduler:
                         self._scan_stalled()
             except BaseException as exc:
                 self._flush_interrupted(exc)
+            finally:
+                self._held_watch_stop.set()
         return [r for r in self.results if r is not None]

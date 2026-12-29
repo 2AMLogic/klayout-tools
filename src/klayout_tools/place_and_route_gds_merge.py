@@ -202,6 +202,7 @@ def _merge_def_to_gds(
     macros: list[dict[str, Any]],
     out_path: str,
     output_dbu_um: float | None = None,
+    via_pad_max_placements: int | None = None,
 ) -> dict[str, Any]:
     """Merge the routed DEF with the resolved standard-cell GDS view into a
     single GDS -- ported directly from ORFS's ``def2stream.py`` (survey
@@ -253,6 +254,8 @@ def _merge_def_to_gds(
     (:func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`, ``0.001`` on
     gf180mcu, whose native deck's ``DBU`` rule rejects the tech LEF's own
     ``0.0005``), else the tech LEF's (issue #11211).
+    ``via_pad_max_placements`` overrides ``via_pad_trim``'s default placement
+    bound (issue #11779).
 
     Every pass -- the reads and checks around the repair ones included --
     announces itself on stderr and in the record file beside ``out_path``
@@ -412,6 +415,7 @@ def _merge_def_to_gds(
             variant=pdk_info["variant"],
             lef_to_gds=net_layers(),
             def_path=def_path,
+            max_placements=via_pad_max_placements,
         )
 
     # write_layout() (see _layout.py, #320) always disables KLayout's default
