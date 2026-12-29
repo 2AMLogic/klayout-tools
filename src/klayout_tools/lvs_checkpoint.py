@@ -133,6 +133,48 @@ def extraction_identity(
     }
 
 
+def publish_checkpoint(
+    netlist: Any,
+    path: str,
+    *,
+    top: str,
+    layout_path: str,
+    deck: str,
+    extraction: dict[str, Any],
+    state: dict[str, Any],
+    port_labels: list[dict[str, Any]],
+) -> None:
+    """Retain ``netlist`` at ``path`` with its sidecar beside it. The state is
+    complete here: the sidecar is written once and never reopened, so another
+    run publishing to the same path cannot mix its netlist with this state."""
+    import klayout.db as kdb
+
+    from .decks import deck_content_hash
+    from .extract_netlist_write import write_spice_netlist
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    writer = kdb.NetlistSpiceWriter()
+    writer.use_net_names = True
+    description = f"extracted by klt lvs (deck {deck})"
+    with checkpoint_destination(path) as staged:
+        try:
+            write_spice_netlist(netlist, staged, writer, description)
+        except Exception as exc:
+            raise LvsError(
+                f"could not write extracted netlist '{path}': {exc}"
+            ) from exc
+        write_checkpoint(
+            staged,
+            top=top,
+            layout_path=layout_path,
+            layout_sha256=sha256_file_required(layout_path),
+            deck=deck,
+            deck_hash=deck_content_hash(deck),
+            extraction=extraction,
+            state={**state, PORT_LABELS_STATE: port_labels},
+        )
+
+
 def write_checkpoint(
     netlist_path: str,
     *,
@@ -161,36 +203,13 @@ def write_checkpoint(
     }
     try:
         record["netlist_sha256"] = sha256_file_required(netlist_path)
-        _write_sidecar(sidecar_path(netlist_path), record)
+        with open(sidecar_path(netlist_path), "w", encoding="utf-8") as handle:
+            json.dump(record, handle, indent=1, sort_keys=True)
+            handle.write("\n")
     except (OSError, TypeError, ValueError) as exc:
         raise LvsError(
             f"could not write the extraction checkpoint beside '{netlist_path}': {exc}"
         ) from exc
-
-
-def record_checkpoint_state(netlist_path: str, key: str, value: Any) -> None:
-    """Add ``state[key]`` to the sidecar this run has just written beside
-    ``netlist_path``, replacing the file in one step."""
-    path = sidecar_path(netlist_path)
-    record = _read_sidecar(path)
-    try:
-        if record is None:
-            raise ValueError("the sidecar is missing or unreadable")
-        record["state"][key] = value
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
-            staged = os.path.join(directory, os.path.basename(path))
-            _write_sidecar(staged, record)
-            os.replace(staged, path)
-    except (OSError, TypeError, ValueError, KeyError) as exc:
-        raise LvsError(
-            f"could not update the extraction checkpoint beside '{netlist_path}': {exc}"
-        ) from exc
-
-
-def _write_sidecar(path: str, record: Mapping[str, Any]) -> None:
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(record, handle, indent=1, sort_keys=True)
-        handle.write("\n")
 
 
 def find_checkpoint(

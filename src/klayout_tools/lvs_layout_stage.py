@@ -19,6 +19,7 @@ from .lvs import (
     _resolve_layout,
     select_circuit,
 )
+from .lvs_checkpoint import PORT_LABELS_STATE
 from .lvs_combine import (
     _combine_circuit_devices_safely,
     _correct_combine_parameters,
@@ -41,7 +42,6 @@ from .lvs_pin_interface import (
     _declared_cell_pins,
     _subcircuit_wired_pin_names,
 )
-from .lvs_port_short import stage_port_label_nets
 from .lvs_stack_normalise import (
     is_flat,
     normalise_stacks_pairs,
@@ -131,6 +131,7 @@ def _resolve_layout_stage(
     ignored_device_cells: list[dict[str, Any]] = []
     deck_missing_warnings: list[dict[str, Any]] = []
     checkpoint: dict[str, Any] = {}
+    port_labels: list[dict[str, Any]] = []  # issue #11759, for `pin.short`
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -171,11 +172,13 @@ def _resolve_layout_stage(
         hierarchical=opts.hierarchical,
         resume_extract=opts.resume_extract,
         checkpoint_out=checkpoint,
+        port_labels_out=port_labels,
     )
     if checkpoint.get("resumed"):
         # A retained netlist carries no drawn label and no extractor: as
         # `layout.netlist`, the compare reads no locations back.
         net_locations = None
+        port_labels = checkpoint["record"]["state"][PORT_LABELS_STATE]
     if net_locations is not None:
         net_locations.label_positions = layout_net_label_positions
     extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
@@ -188,17 +191,6 @@ def _resolve_layout_stage(
         select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
         opts.supply_nets,
         layout_net_label_positions,
-    )
-
-    # Issue #11759: read before any transform below can join nets.
-    port_labels = stage_port_label_nets(
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
-        layout_net_label_positions,
-        layout_hash_source,
-        layout_spec,
-        opts,
-        checkpoint,
-        extracted_netlist_path,
     )
 
     dimensions = _implausible_dimensions(

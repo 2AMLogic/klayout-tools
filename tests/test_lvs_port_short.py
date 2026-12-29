@@ -10,15 +10,13 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools import lvs, lvs_port_short
 from klayout_tools.cli import main
-from klayout_tools.lvs_checkpoint import record_checkpoint_state
-from klayout_tools.lvs_port_short import port_short_findings, stage_port_label_nets
+from klayout_tools.lvs_port_short import port_short_findings
 
 PAD_METAL = (126, 0)
 PAD_LABEL = (126, 25)
@@ -196,7 +194,7 @@ def test_a_sub_cell_label_does_not_trigger_routing_extraction(tmp_path, monkeypa
     def unexpected_extraction(*args):
         pytest.fail("routing extraction ran without two top-cell labels on a net")
 
-    monkeypatch.setattr(lvs_port_short, "_drawn_label_islands", unexpected_extraction)
+    monkeypatch.setattr(lvs_port_short, "_routing_islands", unexpected_extraction)
     report = lvs.run_lvs(str(request))
 
     assert "A|B" in {
@@ -328,8 +326,12 @@ def test_ports_the_reference_ties_together_are_one_node():
         circuit.connect_pin(circuit.create_pin(name), net)
     drawn = [{"text": name, "x_um": 0.0, "y_um": 0.0} for name in ("A", "B", "C")]
 
-    assert not port_short_findings([{"net": "A|B", "labels": drawn[:2]}], circuit)
-    (finding,) = port_short_findings([{"net": "A|B|C", "labels": drawn}], circuit)
+    assert not port_short_findings(
+        [{"net": "A|B", "labels": drawn[:2]}], circuit, "match"
+    )
+    (finding,) = port_short_findings(
+        [{"net": "A|B|C", "labels": drawn}], circuit, "match"
+    )
     assert finding["details"]["ports"] == ["A", "B", "C"]
 
 
@@ -384,15 +386,16 @@ def test_a_checkpoint_without_the_port_labels_is_extracted_again(tmp_path):
     _assert_a_b_short(report)
 
 
-def test_other_engines_read_no_port_labels():
-    opts = SimpleNamespace(engine="netgen")
-
-    assert stage_port_label_nets(None, {}, "", {}, opts, {}, None) == []
-
-
-def test_port_labels_that_cannot_be_recorded_are_a_clean_error(tmp_path):
-    with pytest.raises(lvs.LvsError, match="could not update the extraction"):
-        record_checkpoint_state(str(tmp_path / "top.spice"), "port_label_nets", [])
+@pytest.mark.parametrize(
+    ("extractors", "engine"), [([object()], "netgen"), (None, "klayout")]
+)
+def test_port_labels_need_the_klayout_engine_and_an_extractor(extractors, engine):
+    assert (
+        lvs_port_short.stage_port_label_nets(
+            extractors, "top", {}, "", engine, "sg13g2", None, None
+        )
+        == []
+    )
 
 
 def test_the_finding_replays_from_a_committed_report(tmp_path):

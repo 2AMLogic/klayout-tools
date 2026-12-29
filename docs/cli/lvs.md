@@ -9763,7 +9763,10 @@ option is needed, and `options.supply_nets` does not affect it.
 One entry per piece of drawn routing that carries, drawn **directly in the top
 cell**, the labels of pins the reference top circuit holds on two or more
 separate nets. A piece of drawn routing is the deck's poly, contact, metals and
-vias where they connect, read straight off the layout.
+vias where they connect, as extraction left them: the body of a recognised
+resistor or inductor winding is cut out, so it is not a wire. Each label counts
+on the conductor its own label layer names, so labels at the same point on
+another metal stay with that metal.
 
 | field | value |
 | ----- | ----- |
@@ -9791,9 +9794,12 @@ vias where they connect, read straight off the layout.
 ```
 
 Like `pin.open` it moves `status`: a run carrying one is `"mismatch"` (exit 3)
-and never downgraded to `"inconclusive"`, so a layout that compared `match` on
-such an input before issue #11759 now fails. Label text and pin names compare
-case-insensitively. **Not** reported:
+and `options.combine_devices` running out of retries never downgrades it to
+`"inconclusive"`, so a layout that compared `match` on such an input before
+issue #11759 now fails. A compare that hits `options.compare_timeout_s` is the
+exception, as for `pin.open`: it reached no verdict, so it stays
+`"inconclusive"` (exit 4) with the `compare.timeout` entry alone. Label text and
+pin names compare case-insensitively. **Not** reported:
 
 - one port name drawn more than once on a net;
 - a single literal `A|B` text (it is one label, whatever the net's name looks

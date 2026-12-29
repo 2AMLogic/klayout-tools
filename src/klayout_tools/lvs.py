@@ -148,7 +148,6 @@ from .decks.user_deck import DeckChanged, DeckPin
 from .evidence_canonicalize import rerun_result_for
 from .extract import ExtractError, extract_netlist_from_layout
 from .extract_net_locations import LayoutNetLocations
-from .extract_netlist_write import write_spice_netlist
 from .extract_progress import stage
 from .lvs_abstract_cells import (
     _declared_pins,
@@ -1461,7 +1460,9 @@ def _run_loaded_lvs(
     pin_net_findings = _open_pin_findings(
         engine, comparison, layout_circuit, reference_circuit, subcircuit_wired_pins
     )
-    pin_net_findings += port_short_findings(port_label_nets, reference_circuit)
+    pin_net_findings += port_short_findings(
+        port_label_nets, reference_circuit, comparison.status
+    )
     (
         status,
         mismatches,
@@ -2192,6 +2193,7 @@ def _resolve_layout(
     hierarchical: bool = False,
     resume_extract: bool = False,
     checkpoint_out: dict[str, Any] | None = None,
+    port_labels_out: list[dict[str, Any]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2474,43 +2476,43 @@ def _resolve_layout(
         finally:
             progress_scope.close()
         stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
+        # Issue #11759: read before a transform joins nets or a checkpoint exists.
+        from .lvs_port_short import stage_port_label_nets
+
+        port_labels = stage_port_label_nets(
+            extractor_out,
+            top_cell_name,
+            _net_label_positions,
+            layout_file,
+            engine,
+            deck_name,
+            deck_options,
+            label_layers,
+        )
+        if port_labels_out is not None:
+            port_labels_out.extend(port_labels)
 
         extracted_netlist_path: str | None = None
         if keep_extracted:
             extracted_netlist_path = os.path.join(
                 lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
-            os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
-            from ._digest import sha256_file_required
-            from .decks import deck_content_hash
-            from .lvs_checkpoint import checkpoint_destination, write_checkpoint
+            from .lvs_checkpoint import publish_checkpoint
 
-            writer = kdb.NetlistSpiceWriter()
-            writer.use_net_names = True
-            description = f"extracted by klt lvs (deck {deck_name})"
-
-            with checkpoint_destination(extracted_netlist_path) as staged:
-                try:
-                    write_spice_netlist(netlist, staged, writer, description)
-                except Exception as exc:
-                    raise LvsError(
-                        f"could not write extracted netlist "
-                        f"'{extracted_netlist_path}': {exc}"
-                    ) from exc
-                write_checkpoint(
-                    staged,
-                    top=top_cell_name,
-                    layout_path=layout_file,
-                    layout_sha256=sha256_file_required(layout_file),
-                    deck=deck_name,
-                    deck_hash=deck_content_hash(deck_name),
-                    extraction=identity,
-                    state={
-                        "abstracted_cells": list(_abstracted_cells),
-                        "pin_renames": _pin_renames,
-                        "coverage": dict(coverage or {}),
-                    },
-                )
+            publish_checkpoint(
+                netlist,
+                extracted_netlist_path,
+                top=top_cell_name,
+                layout_path=layout_file,
+                deck=deck_name,
+                extraction=identity,
+                state={
+                    "abstracted_cells": list(_abstracted_cells),
+                    "pin_renames": _pin_renames,
+                    "coverage": dict(coverage or {}),
+                },
+                port_labels=port_labels,
+            )
 
         return (
             netlist,
