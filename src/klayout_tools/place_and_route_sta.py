@@ -515,6 +515,7 @@ def _post_route_spef_metrics(
     macros: list[dict[str, Any]] | None = None,
     pdk_info: dict[str, Any] | None = None,
     cell_lef: str | None = None,
+    library: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
     Phase 3): extract real per-net R/C from the just-merged routed GDS via
@@ -633,16 +634,15 @@ def _post_route_spef_metrics(
     the standard cells in ``cell_lef`` (#9324), and forwards ``pdk_info`` only for
     a macro LEF pin source (#9323); a FinFET deck is refused all three (#10309).
 
-    Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` for an
-    unsupported ``cell_library`` (no known `klt extract --deck`, see
-    :data:`~klayout_tools.place_and_route._EXTRACT_DECK_FOR_CELL_LIBRARY`), a
-    `klt extract --parasitics` failure on the merged GDS (an abstracted
-    standard cell with no resolvable pin included), or a failed second
-    `openroad` invocation -- the "fail loud, never silently skip" posture
-    `place_and_route`'s per-cell-library tables (e.g.
-    :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS`) already follow.
+    Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` when no
+    `klt extract --deck` is known (no ``library["extract_deck"]``, #11834, and no
+    :data:`~klayout_tools.place_and_route._EXTRACT_DECK_FOR_CELL_LIBRARY` entry),
+    on a `klt extract --parasitics` failure on the merged GDS (an abstracted
+    standard cell with no resolvable pin included), or on a failed second
+    `openroad` invocation -- the "fail loud, never silently skip" posture of
+    `place_and_route`'s per-cell-library tables.
     """
-    extract_deck = _require_extract_deck_for_cell_library(cell_library)
+    extract_deck = _require_extract_deck_for_cell_library(cell_library, library)
 
     spice_path = os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice")
     spef_path = os.path.join(output_dir, f"{hdl_toplevel}_route.spef")

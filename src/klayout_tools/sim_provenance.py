@@ -67,6 +67,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from ._provenance import sha256_file, sha256_file_required
+from .pdk import PdkNotFoundError, find_pdk
 from .pdk_store import sources_revision_token
 from .sim_errors import SimError
 
@@ -93,6 +94,22 @@ def deck_pdk_root(pdk: dict[str, Any] | None, engine: str) -> str | None:
     resolved no install, read the environment.
     """
     return pdk["root"] if pdk and engine == "ngspice" else None
+
+
+def request_pdk_root(request: dict[str, Any]) -> str | None:
+    """:func:`deck_pdk_root` for a deck-list run on this host (issue #11826):
+    the install ``models.pdk`` / ``models.pdk_root`` resolves to here. ``None``
+    -- leave the environment as it is -- without ``models.pdk``, or when it
+    resolves to no install: the decks may need no PDK file at all."""
+    models = request.get("models") or {}
+    variant, root = models.get("pdk"), models.get("pdk_root")
+    if not isinstance(variant, str) or not variant:
+        return None
+    try:
+        pdk = find_pdk(variant=variant, root=root if isinstance(root, str) else None)
+    except PdkNotFoundError:
+        return None
+    return deck_pdk_root(pdk, "ngspice")
 
 
 def closure_entries(

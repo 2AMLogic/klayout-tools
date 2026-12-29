@@ -283,11 +283,14 @@ def test_signoff_does_not_grade_a_generic_netlist_clean():
 
 @needs_yosys
 def test_generic_synthesis_without_a_pdk(tmp_path, no_pdk):
-    report = run_synthesize(_write_request(tmp_path))
+    report = run_synthesize(_write_request(tmp_path, constraints={"dont_use": []}))
     run_dir = _run_dir(tmp_path, report)
+    assert report["cell_exclusions"]["effective"] == []
 
     for script in run_dir.glob("*.ys"):
-        assert not _LIBRARY_OPTION_RE.search(script.read_text()), script.name
+        text = script.read_text()
+        assert not _LIBRARY_OPTION_RE.search(text), script.name
+        assert "-dont_use" not in text, script.name
 
     stat = json.loads((run_dir / "seq_stats.json").read_text())
     expected: dict[str, int] = {}

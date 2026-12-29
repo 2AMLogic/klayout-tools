@@ -310,10 +310,18 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_cell_exclusions import (
+    dfflibmap_dont_use_globs,
+    report_sequential_exclusions,
+    unmappable_register_hint,
+)
+from .synthesize_cell_exclusions import (
     dont_use_unsupported_warning as _dont_use_unsupported_warning,
 )
 from .synthesize_cell_exclusions import (
     resolve_cell_exclusions as _resolve_cell_exclusions,
+)
+from .synthesize_cell_exclusions import (
+    resolve_dont_use_request as _resolve_dont_use_request,
 )
 from .synthesize_constrained_timing import (
     _period_to_ps,
@@ -326,9 +334,6 @@ from .synthesize_constrained_timing import (
 )
 from .synthesize_driving_cell import (
     ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
-)
-from .synthesize_driving_cell import (
-    DONT_USE_PATTERN_RE as _DONT_USE_PATTERN_RE,
 )
 from .synthesize_driving_cell import (
     LATCH_MAP_PIN_KEYS as _LATCH_MAP_PIN_KEYS,
@@ -547,41 +552,6 @@ _ABC_CONSTR_INPUTS: dict[str, tuple[str, float]] = {
     "sg13g2_stdcell": ("sg13g2_buf_4", 6.0),
     "sg13cmos5l_stdcell": ("sg13cmos5l_buf_4", 6.0),
 }
-
-#: How a request's own ``constraints.dont_use`` list combines with the
-#: built-in per-library :data:`_ABC_DONT_USE_GLOBS` table (issue #2382).
-#:
-#: **Why the default is additive rather than replacement.** The two lists
-#: exist for different reasons. The built-in table is *library*-scoped and
-#: corner-independent -- "keep non-logic cells (power-domain isolation, test
-#: probe, scan/clock-gate) out of a mapped netlist" -- so it is correct for
-#: every run against that library and a request adding an exclusion of its
-#: own almost never means "and stop excluding the probe cells". A request's
-#: list, by contrast, is caller-scoped and typically *corner*-dependent: a
-#: cell family whose per-transition-polarity delay floor at a slow corner
-#: eats a double-digit percentage of the clock budget before any load is
-#: entirely reasonable at the nominal corner, so no per-library constant can
-#: express it, and ``constraints.clock_period_ns`` alone does not avoid it
-#: (ABC optimises area against its own model subject to the target and
-#: measurably still selects such a family). Suppressing the built-in table is
-#: therefore always an explicit request value -- never an implicit side
-#: effect of supplying a list of one's own.
-#:
-#: - ``"additive"`` (default) -- the built-in table's globs, then the
-#:   request's, deduplicated, order preserved.
-#: - ``"replace"`` -- only the request's globs; the built-in table is
-#:   suppressed for this run. Requires a non-empty ``dont_use``.
-#: - ``"none"`` -- no ``-dont_use`` flag at all, not even the built-in
-#:   table's (the pre-#807 mapping). Rejects a non-empty ``dont_use``, so
-#:   "exclude nothing" can never be spelled the same way as "exclude only
-#:   these".
-#:
-_DONT_USE_MODES: tuple[str, ...] = ("additive", "replace", "none")
-
-#: The :data:`_DONT_USE_MODES` value used when a request supplies
-#: ``constraints.dont_use`` without an explicit ``constraints.dont_use_mode``
-#: (and, trivially, when it supplies neither).
-_DEFAULT_DONT_USE_MODE = "additive"
 
 #: Per-cell-library tie-high/tie-low cell for Yosys's ``hilomap`` pass,
 #: as ``((hi_cell, hi_port), (lo_cell, lo_port))`` -- issue #854.
@@ -1260,6 +1230,13 @@ def run_synthesize(
     }
     macro_instance_count = sum(macro_instance_counts_by_type.values())
     cells_without_area = _cells_without_area(cell_facts, instance_counts_by_type)
+    # Issue #11930: corrects `cell_exclusions` against what was written.
+    sequential_exclusion_warning = report_sequential_exclusions(
+        cell_exclusions,
+        liberty_path=liberty_path,
+        instance_counts=instance_counts_by_type,
+        supports_dont_use=_dfflibmap_supports_dont_use,
+    )
     # Issue #2745: memory-mapping evidence from a *separate* Yosys
     # invocation run only after the production run above succeeded -- the
     # production script, netlist and stats are never touched, and this call
@@ -1318,6 +1295,7 @@ def run_synthesize(
                 else {}
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
+            **sequential_exclusion_warning,
             **_macro_area_warning(
                 cells_without_area,
                 macro_cells,
@@ -2282,6 +2260,22 @@ def _abc_supports_dont_use() -> bool:
     return _abc_supports_option("-dont_use")
 
 
+def _dfflibmap_supports_dont_use() -> bool:
+    """Probe for ``dfflibmap -dont_use`` (issue #11930). ``help dfflibmap``
+    names its options in the usage line and prose rather than one per line as
+    ``help abc`` does, so this looks for the name anywhere."""
+    try:
+        completed = run_in_group(
+            ["yosys", "-p", "help dfflibmap"],
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_YOSYS_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0 and "-dont_use" in (completed.stdout or "")
+
+
 def _abc_supports_option(option: str) -> bool:
     """Probe the installed ABC pass, including downstream-patched Yosys builds."""
     try:
@@ -2298,111 +2292,6 @@ def _abc_supports_option(option: str) -> bool:
     return any(
         line.split()[:1] == [option] for line in (completed.stdout or "").splitlines()
     )
-
-
-def _resolve_dont_use_mode(constraints: dict[str, Any]) -> str:
-    """The validated ``constraints.dont_use_mode``, defaulting to
-    :data:`_DEFAULT_DONT_USE_MODE` when absent (issue #2382).
-
-    Split out of :func:`_resolve_dont_use_request` purely to keep that
-    function under the repo's cyclomatic-complexity ratchet
-    (``scripts/check_complexity_baseline.py``); it carries no behaviour of
-    its own beyond the mode half of that function's shape validation.
-    """
-    mode = constraints.get("dont_use_mode")
-    if mode is None:
-        return _DEFAULT_DONT_USE_MODE
-    if not isinstance(mode, str) or mode not in _DONT_USE_MODES:
-        raise SynthesizeError(
-            "request.constraints.dont_use_mode must be one of "
-            + ", ".join(f"'{value}'" for value in _DONT_USE_MODES)
-            + f" (got {mode!r})"
-        )
-    return mode
-
-
-def _resolve_dont_use_patterns(constraints: dict[str, Any]) -> tuple[str, ...]:
-    """The validated, de-duplicated ``constraints.dont_use`` pattern list
-    (issue #2382), empty when the field is absent.
-
-    The list half of :func:`_resolve_dont_use_request`'s shape validation,
-    split out for the same complexity-ratchet reason as
-    :func:`_resolve_dont_use_mode`. Order is preserved across the duplicate
-    collapse, matching :func:`_resolve_arithmetic`.
-    """
-    raw = constraints.get("dont_use")
-    if raw is None:
-        return ()
-    if not isinstance(raw, list):
-        raise SynthesizeError(
-            "request.constraints.dont_use must be an array of cell-name/"
-            "glob strings (a bare string is not accepted)"
-        )
-    collected: list[str] = []
-    for entry in raw:
-        if not isinstance(entry, str) or not entry:
-            raise SynthesizeError(
-                "request.constraints.dont_use entries must be non-empty "
-                f"strings (got {entry!r})"
-            )
-        if _DONT_USE_PATTERN_RE.match(entry) is None:
-            raise SynthesizeError(
-                f"request.constraints.dont_use entry '{entry}' contains a "
-                "character outside a cell name or ABC glob pattern "
-                "(allowed: letters, digits, '_', '.', '-', '!', '*', '?', "
-                "'[', ']')"
-            )
-        if entry not in collected:
-            collected.append(entry)
-    return tuple(collected)
-
-
-def _resolve_dont_use_request(
-    constraints: dict[str, Any] | None,
-) -> tuple[tuple[str, ...], str]:
-    """``(patterns, mode)`` from ``constraints.dont_use`` and
-    ``constraints.dont_use_mode`` -- the request-level standard-cell exclusion
-    list (issue #2382), validated for *shape* only.
-
-    Pure request validation: nothing here reads the liberty or probes the
-    engine, so it is safe to call before any PDK resolution or run-directory
-    creation. The liberty-dependent half (does each pattern actually match a
-    cell?) is :func:`_validate_dont_use_against_liberty`; the merge with the
-    built-in per-library table is :func:`resolve_dont_use_globs`.
-
-    Raises :class:`SynthesizeError` naming the field for a non-array value, a
-    non-string/empty entry, an entry containing a character that would corrupt
-    the generated ``.ys`` script's ``abc`` line
-    (:data:`_DONT_USE_PATTERN_RE`), an unknown ``dont_use_mode``, or a
-    mode/list combination that contradicts itself -- the same "a request that
-    means to constrain the run but expresses it wrongly must not be silently
-    downgraded" posture :func:`_resolve_delay_target_ps` already takes.
-    Duplicate patterns are collapsed (order preserved), matching
-    :func:`_resolve_arithmetic`'s own treatment of a duplicated candidate.
-
-    The per-field shape checks live in :func:`_resolve_dont_use_mode` and
-    :func:`_resolve_dont_use_patterns`; what remains here is the
-    cross-field consistency pair (a mode that contradicts the list).
-    """
-    if not constraints:
-        return (), _DEFAULT_DONT_USE_MODE
-
-    mode = _resolve_dont_use_mode(constraints)
-    patterns = _resolve_dont_use_patterns(constraints)
-
-    if mode == "none" and patterns:
-        raise SynthesizeError(
-            "request.constraints.dont_use_mode 'none' excludes nothing, so it "
-            "cannot be combined with a non-empty request.constraints.dont_use "
-            "list (use 'replace' to exclude only the listed patterns)"
-        )
-    if mode == "replace" and not patterns:
-        raise SynthesizeError(
-            "request.constraints.dont_use_mode 'replace' requires a non-empty "
-            "request.constraints.dont_use list (use 'none' to drop the "
-            "built-in per-library exclusions without adding any)"
-        )
-    return patterns, mode
 
 
 def _validate_dont_use_against_liberty(
@@ -2667,6 +2556,9 @@ def _write_script(
     ``-genlib <path>`` and drops its ``-constr``/``-D``/``-dont_use``/``tee``
     arguments (``synthesize_genlib``); ``dfflibmap``/``stat`` keep the
     Liberty. ``None`` emits the identical script.
+
+    Issue #11930: the ``dont_use_globs`` matching a sequential cell are also
+    ``-dont_use`` flags on ``dfflibmap``, on both paths.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
@@ -2677,6 +2569,9 @@ def _write_script(
     render = functools.partial(
         _write_script_lines,
         liberty_text=liberty_text,
+        dff_dont_use_globs=dfflibmap_dont_use_globs(
+            liberty_path, dont_use_globs, _dfflibmap_supports_dont_use
+        ),
         stats_path=stats_path,
         netlist_path=netlist_path,
         constr_path=constr_path,
@@ -2780,7 +2675,8 @@ def _run_yosys(
 
     _write_yosys_log(script_path, completed.stdout, completed.stderr)
     if completed.returncode != 0:
-        raise SynthesizeError(synthesis_error_message(completed))
+        message = synthesis_error_message(completed)
+        raise SynthesizeError(message + unmappable_register_hint(message, script_path))
 
     return completed.stdout or ""
 

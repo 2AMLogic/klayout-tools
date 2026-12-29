@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -13,7 +13,7 @@ from klayout_tools import evidence_lint as el
 from klayout_tools import evidence_record as er
 from klayout_tools.cli import main
 
-NOW = datetime(2026, 10, 22, 18, 30, 5, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 22, 18, 30, 5, tzinfo=UTC)
 
 
 def _git(root, *args):

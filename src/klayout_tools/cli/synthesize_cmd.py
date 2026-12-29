@@ -491,5 +491,9 @@ def _print_cell_exclusions(report: dict) -> None:
     )
     for pattern in cell_exclusions["effective"]:
         print(f"  {pattern}")
-    if not cell_exclusions["effective"]:
+    # Issue #11930: patterns a sequential cell in the netlist still matches.
+    not_applied = cell_exclusions.get("not_applied", [])
+    for entry in not_applied:
+        print(f"  {entry['pattern']} NOT applied: {', '.join(entry['cells'])}")
+    if not (cell_exclusions["effective"] or not_applied):
         print("  (none applied -- abc -dont_use unsupported by this build)")

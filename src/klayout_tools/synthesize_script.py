@@ -359,6 +359,7 @@ def _write_script_lines(
     pdk_root: str | None,
     repo_root: str | None,
     genlib_path: str | None = None,
+    dff_dont_use_globs: tuple[str, ...] = (),
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
@@ -436,7 +437,10 @@ def _write_script_lines(
         tail.append(
             f"tee -q -o {path(pre_map_stats_path)} stat -json -top {hdl_toplevel}"
         )
-    tail += [f"dfflibmap -liberty {liberty_text}"] if liberty_text else []
+    if liberty_text:
+        # ABC maps combinational cells. Pass sequential exclusions to dfflibmap.
+        dff_exclusions = "".join(f" -dont_use {glob}" for glob in dff_dont_use_globs)
+        tail.append(f"dfflibmap -liberty {liberty_text}{dff_exclusions}")
     tail += [abc_command, "clean"]
     if tie_cells is not None:
         (hi_cell, hi_port), (lo_cell, lo_port) = tie_cells

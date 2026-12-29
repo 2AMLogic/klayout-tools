@@ -367,11 +367,8 @@ def _device_layers(device) -> set[tuple[int, int]]:
 
 @pytest.mark.parametrize("deck_name", sorted({f[1] for f in _FAMILIES}))
 def test_recognition_layers_share_no_other_device_role_or_drc_rule(deck_name):
-    """The layers the entries read belong to no other device family of the
-    deck and to no curated DRC rule, with sg13g2's one intended overlap: its
-    MIM capacitors exclude ``IND.drawing``/``IND.pin``, the PDK's own
-    ``mimcap_exclude``. cmos5l declares no MIM capacitor, so its ``IND``
-    layers are the inductors' alone."""
+    """IHP capacitors exclude IND drawing/pin. On CMOS5L, MOS capacitors
+    also use the same 63/0 device text as inductors with different labels."""
     deck = get_extraction_deck(deck_name)
     inductors = set().union(
         *(set(inductor.recognition_layers) for inductor in deck.inductors)
@@ -383,6 +380,7 @@ def test_recognition_layers_share_no_other_device_role_or_drc_rule(deck_name):
         *deck.resistors,
         *deck.diodes,
         *deck.mos_capacitors,
+        *deck.labelled_mos_capacitors,
         *deck.mos_flavours,
         *deck.unmodelled_families,
         *deck.unsupported_device_markers,
@@ -396,8 +394,8 @@ def test_recognition_layers_share_no_other_device_role_or_drc_rule(deck_name):
     )
     rule_layers = {pair for rule in get_deck(deck_name) for pair in _rule_pairs(rule)}
 
-    mim_exclusion = {(27, 0), (27, 2)} if deck_name == "sg13g2" else set()
-    assert inductors & others == mim_exclusion
+    shared = {"sg13g2": {(27, 0), (27, 2)}, "sg13cmos5l": {(27, 0), (27, 2), (63, 0)}}
+    assert inductors & others == shared.get(deck_name, set())
     assert not inductors & rule_layers
 
 
