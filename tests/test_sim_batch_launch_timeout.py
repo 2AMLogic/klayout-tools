@@ -205,8 +205,10 @@ def test_batch_set_exposes_unknown_job_without_spending_a_retry(
         )
         == 1
     )
-    (member,) = json.loads(capsys.readouterr().out)["requests"]
+    captured = capsys.readouterr()
+    (member,) = json.loads(captured.out)["requests"]
     (apply,) = runner.argvs_matching("--apply")
+    assert "left submitted" not in captured.err
     assert member["error"]["code"] == "batch_launch_unknown"
     assert member["error"]["job_id"] == apply[3]
     assert f"--attach {apply[3]}" in member["error"]["message"]

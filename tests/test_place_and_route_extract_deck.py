@@ -56,9 +56,9 @@ def _record_audit_decks(monkeypatch) -> list[str | None]:
     decks: list[str | None] = []
     audit = place_and_route.audit_pin_connectivity
 
-    def record(def_path, gds_path, top, deck_name, cell_lef):
+    def record(def_path, gds_path, top, deck_name, *rest):
         decks.append(deck_name)
-        return audit(def_path, gds_path, top, deck_name, cell_lef)
+        return audit(def_path, gds_path, top, deck_name, *rest)
 
     monkeypatch.setattr(place_and_route, "audit_pin_connectivity", record)
     return decks

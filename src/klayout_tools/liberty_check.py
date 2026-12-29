@@ -11,7 +11,8 @@ check. It reads the file with the shared parser in its strict mode
 (:mod:`klayout_tools.liberty_parse`), walks the group tree for the report
 (:mod:`klayout_tools.liberty_check_tables` checks the tables), and
 optionally compares each cell's physical pin set with a LEF ``MACRO`` -- the
-ORD-2001 / ORD-2002 mismatch OpenROAD reports only on a linked design.
+ORD-2001 / ORD-2002 mismatch OpenROAD reports only on a linked design -- and,
+opt-in, its ``area`` with the MACRO's ``SIZE``.
 
 Pure: paths in, one JSON-serialisable report out -- no PDK, no design, no
 external tool, no network; the inputs are only read. The report is a verdict
@@ -28,9 +29,12 @@ simply not reported, never a finding by itself.
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from typing import Any
 
+from ._jsonnum import is_finite_number
 from .lef_header import read_lef_header
+from .liberty_check_area import check_area
 from .liberty_check_tables import PIN_KINDS, Findings, Where, check_tables, finding
 from .liberty_parse import (
     Group,
@@ -43,6 +47,11 @@ from .liberty_parse import (
 #: ``schema_version`` of the report, owned here so it travels with the payload.
 SCHEMA_VERSION = 1
 
+#: Relative tolerance of the opt-in area check: a cell's ``area`` is within
+#: ``DEFAULT_AREA_TOLERANCE`` of its LEF ``MACRO``'s ``SIZE`` when it differs
+#: from width x height by no more than this fraction of the LEF area.
+DEFAULT_AREA_TOLERANCE = 0.01
+
 #: The pin groups a ``timing()`` group can sit in.
 _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 
@@ -51,26 +60,52 @@ _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 _MEMBER_HOSTS = frozenset({"bus", "bundle"})
 
 
-def check_liberty(paths: list[str], *, lef: str | None = None) -> dict[str, Any]:
+class LibertyCheckError(ValueError):
+    """Invalid options for a Liberty check."""
+
+
+def check_liberty(
+    paths: list[str], *, lef: str | None = None, area_tolerance: float | None = None
+) -> dict[str, Any]:
     """Check every Liberty file in ``paths``, in order, and return the report.
 
     Each file gets its own record and its own findings; a file that cannot be
     read or parsed ends its own check and never suppresses another's. With
     ``lef``, every ``MACRO`` in that LEF is compared with the cell of the same
-    name in each file. Raises :class:`OSError` if the LEF cannot be read --
-    that is the one input every file shares, so there is no report to make.
+    name in each file. With ``lef`` and an ``area_tolerance``, each cell's
+    ``area`` is also compared with its MACRO's ``SIZE`` (width x height) --
+    a relative ``area_tolerance`` of the LEF area; opt-in, because a stock PDK
+    library can disagree with its own LEF. Raises :class:`OSError` if the LEF
+    cannot be read -- that is the one input every file shares, so there is no
+    report to make. Raises :class:`LibertyCheckError` for a negative or
+    non-finite tolerance, or a tolerance supplied without ``lef``.
     """
-    macros = read_lef_header(lef)["macros"] if lef is not None else None
+    tolerance = None
+    if area_tolerance is not None:
+        if lef is None:
+            raise LibertyCheckError("--check-area requires --lef")
+        if not is_finite_number(area_tolerance) or area_tolerance < 0:
+            raise LibertyCheckError(
+                "--area-tolerance must be a finite, non-negative fraction "
+                "of the LEF area"
+            )
+        tolerance = Decimal(str(area_tolerance))
+    macros = None
+    if lef is not None:
+        macros = read_lef_header(
+            lef, include_macro_size_literals=tolerance is not None
+        )["macros"]
     files: list[dict[str, Any]] = []
     findings: Findings = []
     for path in paths:
-        record, found = _check_file(path, macros, lef or "")
+        record, found = _check_file(path, macros, lef or "", tolerance)
         files.append(record)
         findings.extend(found)
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "fail" if findings else "pass",
         "lef": lef,
+        "area_tolerance": area_tolerance,
         "file_count": len(files),
         "finding_count": len(findings),
         "files": files,
@@ -79,7 +114,10 @@ def check_liberty(paths: list[str], *, lef: str | None = None) -> dict[str, Any]
 
 
 def _check_file(
-    path: str, macros: list[dict[str, Any]] | None, lef: str
+    path: str,
+    macros: list[dict[str, Any]] | None,
+    lef: str,
+    area_tolerance: Decimal | None,
 ) -> tuple[dict[str, Any], Findings]:
     findings: Findings = []
     record: dict[str, Any] = {"path": path}
@@ -103,7 +141,7 @@ def _check_file(
     root = group_label("library", library.args)
     record.update(_library_record(library, path, findings))
     if macros is not None:
-        _lef_checks(record, macros, root, lef, findings)
+        _lef_checks(record, library, macros, root, lef, findings, area_tolerance)
     return _finish(record, findings), findings
 
 
@@ -328,13 +366,16 @@ def _timing_records(
 
 def _lef_checks(
     record: dict[str, Any],
+    library: Group,
     macros: list[dict[str, Any]],
     root: str,
     lef: str,
     findings: Findings,
+    area_tolerance: Decimal | None,
 ) -> None:
     """Compare every LEF ``MACRO``'s pins with the Liberty cell of the same
-    name; appends the findings and the per-cell comparison."""
+    name, and -- when ``area_tolerance`` is given -- its ``SIZE`` with the
+    cell's ``area``; appends the findings and the per-cell comparison."""
     if not macros:
         findings.append(
             finding(
@@ -346,6 +387,7 @@ def _lef_checks(
         )
         return
     cells = {cell["name"]: cell for cell in record["cells"]}
+    groups = {cell.args[0]: cell for cell in library.children("cell") if cell.args}
     for macro in macros:
         name = macro["name"]
         path = record["path"]
@@ -373,6 +415,16 @@ def _lef_checks(
                 findings.append(
                     finding(code, message, path, where, lef=lef, pins=missing)
                 )
+        if area_tolerance is not None:
+            cell["lef"]["area"] = check_area(
+                groups[name].attributes.get("area"),
+                macro,
+                path,
+                where,
+                lef,
+                area_tolerance,
+                findings,
+            )
 
 
 def _physical_names(cell: dict[str, Any]) -> set[str]:

@@ -65,6 +65,7 @@ from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
+from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
 from .place_and_route_base import (
@@ -78,6 +79,7 @@ from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
     PdnCoreFitError,
     _extract_deck_for,
+    _require_extract_deck_for_cell_library,
     reported_violation_count,
 )
 from .place_and_route_base import (
@@ -105,9 +107,6 @@ from .place_and_route_base import _SPEF_NET_CHECK_END as _SPEF_NET_CHECK_END
 from .place_and_route_base import _SPEF_NET_CHECK_RE as _SPEF_NET_CHECK_RE
 from .place_and_route_base import STAGE_ORDER as STAGE_ORDER
 from .place_and_route_base import _coverage_declaration as _coverage_declaration
-from .place_and_route_base import (
-    _require_extract_deck_for_cell_library as _require_extract_deck_for_cell_library,
-)
 from .place_and_route_cell_libraries import _ANTENNA_DIODE_CELLS as _ANTENNA_DIODE_CELLS
 from .place_and_route_cell_libraries import _CTS_BUFFER_CELLS as _CTS_BUFFER_CELLS
 from .place_and_route_cell_libraries import _FILLER_CELLS as _FILLER_CELLS
@@ -172,14 +171,11 @@ from .place_and_route_pin_connectivity import (
 )
 from .place_and_route_pins import netlist_top_ports, pin_abutment, read_def_pins
 from .place_and_route_portable import finish_response as _finish_response
+from .place_and_route_post_route import post_route_scope
 
 # The power-delivery audit (issue #2086): reads the DEF this run wrote and
-# reports what was actually *placed* (tapcells/endcaps/fillers, PDN
-# special-net structure), plus the loud `warnings` strings an absent or
-# partial power delivery earns. Kept in its own module for the same reason
-# `place_and_route_sta.py` is -- a self-contained, single-purpose subsystem
-# (DEF text parsing + grading) that does not belong in this file's stage
-# orchestration.
+# reports what was actually *placed* (tapcells/endcaps/fillers, PDN special
+# nets), with loud `warnings` for an absent or partial power delivery.
 from .place_and_route_power_audit import (
     audit_power_delivery as audit_power_delivery,
 )
@@ -447,8 +443,9 @@ def load_request(
     )
     validate_threads(request, threads)
     validate_dont_touch(request)  # issue #11745, also `--check`
-    if "stage_timeout_s" in request:
-        _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
+    for key in ("stage_timeout_s", "pin_audit_timeout_s"):
+        if key in request:
+            _positive_number(request[key], f"request.{key}")
     _validate_outputs(request, request_path)
     return request
 
@@ -819,6 +816,7 @@ def _validate_stage_prerequisites(
         )
 
 
+@post_route_scope  # the merge's progress log also covers the steps after it (#11743)
 def _run_single_corner(
     request_path: str,
     request: dict[str, Any],
@@ -880,7 +878,7 @@ def _run_single_corner(
         strict_lef,
         post_route_spef,
         portable_paths,
-        output_dbu_um,
+        merge_options,
         post_route_sdf,
         multicycle,
         post_route_sdf_time_unit,
@@ -1285,10 +1283,16 @@ def _run_single_corner(
             hdl_toplevel=hdl_toplevel,
             macros=macros,
             out_path=gds_path,
-            output_dbu_um=output_dbu_um,
+            **merge_options,
         )
-        deck = _extract_deck_for(cell_library, library)
-        check = audit_pin_connectivity(def_path, gds_path, hdl_toplevel, deck, cell_lef)
+        check = audit_pin_connectivity(
+            def_path,
+            gds_path,
+            hdl_toplevel,
+            _extract_deck_for(cell_library, library),
+            cell_lef,
+            request.get("pin_audit_timeout_s"),
+        )
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each
         # macro, measured on the merged GDS this response points at.
@@ -1352,24 +1356,7 @@ def _run_single_corner(
     else:
         def_path = None
 
-    # Additive field (issue #1826): a pre-route DEF, populated only when `target_stage`
-    # itself is `"place"` or `"cts"` -- the same "only when this is the actual, final
-    # target" convention `def_path` above follows (never populated "along the way" to a
-    # later stage a caller didn't actually ask for). Points at the deterministic
-    # `write_def` path each of those two stages' own Tcl already writes unconditionally
-    # (`"place"` since issue #785; `"cts"` newly added by this issue) -- see
-    # `_stage_script_lines`'s own comments for why those paths are safe to recompute
-    # here rather than threaded back out, exactly like `def_path`/the DRC report path
-    # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
-    # (the routed `def_path` above is the right artifact there; this field never doubles
-    # up with it). Issue #1826 resolves gap 1 by reusing the DEF
-    # `_stage_script_lines` already writes, instead of adding a from-scratch
-    # netlist-input mode to `klt sta` (issue #1825).
-    unrouted_def_path = (
-        os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
-        if target_stage in ("place", "cts")
-        else None
-    )
+    unrouted_def = unrouted_def_path(output_dir, hdl_toplevel, target_stage)
 
     # Issue #1091: :mod:`klayout_tools.place_and_route_power_echo` builds the
     # `power` echo (request and row-rail fallback); `power.placed` follows here.
@@ -1395,7 +1382,7 @@ def _run_single_corner(
     audit_tap_master, audit_endcap_master = _audit_tapcell_masters(
         cell_library, library
     )
-    audited_def_path = def_path or unrouted_def_path
+    audited_def_path = def_path or unrouted_def
     power_info["placed"] = audit_power_delivery(
         def_path=audited_def_path,
         unavailable_reason=(
@@ -1509,6 +1496,8 @@ def _run_single_corner(
             for macro in macros
         ],
         "def_path": def_path,
+        # Additive fields (issue #11872): the routed ODB and its digest.
+        **routed_odb_fields(checkpoint_path, target_stage),
         # Additive field (issue #3885): final edge/coordinates of every
         # top-level pin, read from the DEF above (`null` at "floorplan").
         "pins": read_def_pins(audited_def_path) if audited_def_path else None,
@@ -1526,10 +1515,9 @@ def _run_single_corner(
         "instance_groups": final_group_reports(
             audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),
-        # Additive field (issue #1826): see this function's own comment
-        # above (right before `unrouted_def_path` is computed) for the
-        # "when is this populated" contract.
-        "unrouted_def_path": unrouted_def_path,
+        # Additive field (issue #1826): see `unrouted_def_path`'s docstring
+        # for the "when is this populated" contract.
+        "unrouted_def_path": unrouted_def,
         "gds_path": gds_path,
         # PDK source map and its resolution; null before route (#1029).
         # No map means sequential default layer numbers, not PDK assignments.
