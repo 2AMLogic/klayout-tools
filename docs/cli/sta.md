@@ -267,6 +267,7 @@ primary clock’s ideal slew during analysis.
     ]
   },
   "clock_skew_ns": 0.0421,
+  "clock_skew_basis": "propagated_not_in_slacks",
   "estimated_power_mw": 11.6,
   "power_breakdown_mw": {
     "internal": 7.12004, "switching": 4.47951, "leakage": 0.000450213, "total": 11.6,
@@ -355,7 +356,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `wire_load_model` / `wire_load_mode` | string \| null | Echo the corresponding request constraints. An omitted setting has a null echo. DEF reports retain null for both. |
 | `wire_load` | object | Effective wire-load model and mode for a Verilog session. Each value has its own source. Multi-corner runs record this object inside each `corners[]` entry. |
 | `clock_targets` | object | Additive field (issue #4241). Always present: `{clocks, clock_groups}` — `clocks` echoes every port clock applied (`[{port, period_ns}]`, primary first; one entry for the single-clock shorthand) and `clock_groups` the asynchronous groups (`[]` when none). When the request declared `constraints.virtual_clocks` (issue #10192) it also carries `virtual_clocks` (`[{name, period_ns}]`, request order; absent otherwise, so earlier responses are unchanged). When any `period_ns` is a per-corner map (issue #5240), the top-level echo keeps the map form and each `corners[]` entry gains its own `clock_targets` with the periods resolved for that corner; scalar requests emit neither change. A clock that declared a duty cycle (issue #11013) -- `clocks[]` and `virtual_clocks[]` alike, the shorthand's under its one `clocks[]` entry -- carries it as `duty_pct`, the key absent otherwise: the declared number at the top level, or the map form when per-corner, in which case each `corners[]` entry's own `clock_targets` holds that corner's resolved duty (a duty map gives the entries their `clock_targets` even when every period is scalar). |
-| `clock_mode` | string | Additive field (issue #2739). Exactly `"ideal"` or `"propagated"` — which clock mode **every analyzed corner** was timed with. `"ideal"` (the default) is the pre-#2739 behavior; `"propagated"` when the request set `constraints.propagated_clock: true`. Present on both response shapes (hoisted to the top level on a `corners` response) and identical across every per-corner session. **Never infer it from `clock_skew_ns`** — that is a measured skew metric the clock tree carries under ideal timing too. See "Propagated-clock timing" below. |
+| `clock_mode` | string | Additive field (issue #2739). Exactly `"ideal"` or `"propagated"` — which clock mode **every analyzed corner** was timed with. `"ideal"` (the default) is the pre-#2739 behavior; `"propagated"` when the request set `constraints.propagated_clock: true`. Present on both response shapes (hoisted to the top level on a `corners` response) and identical across every per-corner session. **Never infer it from `clock_skew_ns`** — that figure is propagated through the clock network under ideal timing too (see `clock_skew_basis`). See "Propagated-clock timing" below. |
 | `clock_propagation` | object \| null | Additive field (issue #2739). `null` unless the request asked for propagated-clock timing. On a `corners` response the field is not hoisted — one block per `corners[]` entry instead (the latencies it reports *do* vary per corner). `clock_sinks`, `max_network_latency_ns` and `clock_sinks_sample` describe the **primary clock**, which `clock` names (issue #10480); `by_clock` carries the same three fields for every port clock of the request, keyed by the names in `clock_targets.clocks[].port` (one entry for the `clock_port` shorthand). Generated and virtual clocks are not listed. See "Propagated-clock timing" below for the field shapes. |
 | `spef_path` | object \| null | `{path, scope}` identity of the caller-supplied SPEF (issue #2879; a plain absolute string in schema 1); `null` unless a string `request.spef` was given (never given together with `request.verilog`); also `null` in map form, where each `corners[]` entry carries its own. |
 | `spef_content_hash` | string | SHA-256 of the input SPEF bytes, prefixed with `sha256:`. A scalar SPEF has one top-level digest, including when several Liberty corners share it. A map puts the corresponding digest in each `corners[]` entry. Runs without a SPEF omit the field. STA resolves SPEF symlinks before hashing and rejects a run if the bytes of a resolved file change during analysis (the digest is re-checked at engine exit); a metadata-only change that leaves the bytes identical, such as `touch`, `chmod` or a byte-identical rewrite, does not fail the run. |
@@ -387,7 +388,8 @@ bump. Reports without the field still verify, and `--check` treats
 | `multicycle_paths` | array \| omitted | Additive field (issue #6921), present only when non-empty `constraints.multicycle_paths` was given — per `corners[]` entry on a multi-corner response (each corner's own sessions measured it), not hoisted. One record per request entry, in request order: `{index, from, through, to, setup, hold, matched_endpoints, setup_slack_ns: {with, without}, hold_slack_ns: {with, without}}`. A port- or edge-qualified entry (issue #10036) echoes its own spelling instead — `from_port` in place of `from`, `to_port` in place of `to`, and `from_edge`/`to_edge` beside the selector they qualify — and is measured on that edge-qualified selection; an unqualified entry's record is unchanged. Slacks are ns, worst of the **selected paths** only, `with` = all entries applied, `without` = one extra session with this entry omitted and every other entry kept (the unambiguous baseline); in a `def` session that reads a SPEF both are measured after `read_spef`, with its parasitics (issue #10097). `matched_endpoints` counts the distinct endpoint pins the with-run timed. An unmeasurable side is `null` plus a `reason` key — never the global WNS and never `0`. See "Multicycle paths" below. |
 | `false_paths` | array \| omitted | Additive field (issue #11551), present only when `constraints.false_paths` is given: the cuts that were applied, one `{index, from, through, to}` record per entry in request order with the selector keys spelled as requested (`from_port`, `to_edge`, ... where the entry used them), hoisted to the top level like `false_path_from` (the same in every corner). |
 | `path_delays` | array \| omitted | Additive field (issue #11551), present only when non-empty `constraints.path_delays` was given -- on the single-corner response and on every `corners[]` entry (each corner's own session measured it), not hoisted. One record per request entry, in request order: `{index, from, through, to, max, min, ignore_clock_latency, matched_endpoints, setup_slack_ns, hold_slack_ns}` -- the selector keys and bounds as requested (`min` is `null` when omitted), `matched_endpoints` the count of distinct endpoint pins the bound timed, and the worst setup/hold slack (ns) of the **selected paths under the bound**. An unmeasurable side is `null` plus a `reason` key -- never the global WNS and never `0`. See "A bound between two named ends" below. |
-| `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree the loaded DEF already contains. `null` if the DEF has no clock tree (`report_clock_skew_metric` reports nothing to measure). |
+| `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`). The engine computes it from arrivals **propagated** through the clock network in **both** clock modes, so under `clock_mode: "ideal"` no reported slack includes it — read `clock_skew_basis` beside it. In `def` mode the network is the one the loaded DEF contains (its clock tree, plus clock-net RC when a `spef` is given). In `verilog` mode there is no placed tree: the figure comes from the netlist's own clock network, using liberty cell delays and any wire-load estimate, so a gate on one branch of a clock (a clock gate with a large unbuffered fanout, say) reports its cell delay here as skew against the registers wired straight to that clock. `null` when the engine emits no skew metric. `0` is not evidence of a clock tree: a netlist with no register pair reports `0`. |
+| `clock_skew_basis` | string \| null | Additive field (issue #11856). How `clock_skew_ns` relates to the slacks beside it. `"propagated_not_in_slacks"` (`clock_mode: "ideal"`, both geometry modes): the figure is a propagated one; the slacks were timed with ideal clocks (zero clock network delay) and do not describe it. `"propagated_in_slacks"` (`clock_mode: "propagated"`, `def` mode only): the slacks were timed with the same propagated arrivals. `null` exactly when `clock_skew_ns` is `null`. Carried by the single-corner response and by each `corners[]` entry; `--format text` appends a note to `clock_skew_ns` in the `"propagated_not_in_slacks"` case. Like every additive field it takes part in `--check --rerun`, so a report committed before the field existed reads `drifted` until regenerated. |
 | `estimated_power_mw` | number \| null | From `report_power_metric`, against whatever parasitics (SPEF-annotated or LEF-capacitance-only) this run used. |
 | `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, `"pins"` when `constraints.power_activity_pins` was given, issue #9590, or `"vcd"` / `"saif"` when `constraints.power_activity_file` was, issue #12032), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. Under `"vcd"` / `"saif"` an additive `activity_file` object names the file and reports the annotation (see [`constraints.power_activity_file`](#switching-activity-from-a-vcd-or-saif-file-constraintspower_activity_file-issue-12032)); it is absent otherwise. |
 | `power_breakdown_mw` | object | Additive field (issue #11113), present on the single-corner response and on every `corners[]` entry. What that total consists of, in mW: `{internal, switching, leakage, total, by_group}`. See "Power breakdown" below. |
@@ -1713,6 +1715,7 @@ closes that gap natively:
       "setup_violation_count": 5,
       "hold_violation_count": 0,
       "clock_skew_ns": 0.0512,
+      "clock_skew_basis": "propagated_not_in_slacks",
       "estimated_power_mw": 13.2,
       "power_breakdown_mw": { "total": 13.2, "...": "..." },
       "spef_annotation": null,
@@ -1740,7 +1743,7 @@ alongside that corner's own
 `worst_slack_ns`/`total_negative_slack_ns`/`worst_hold_slack_ns`/
 `total_negative_hold_slack_ns`/`timing_status`/`fmax_mhz`/
 `setup_violation_count`/`hold_violation_count`/`clock_skew_ns`/
-`estimated_power_mw`/`power_breakdown_mw`/`spef_annotation`/`sdf` — the exact same per-corner fields
+`clock_skew_basis`/`estimated_power_mw`/`power_breakdown_mw`/`spef_annotation`/`sdf` — the exact same per-corner fields
 the scalar `pdk.corner` response already reports, one entry per requested
 name, in request order. A derived input delay's applied values
 (`derived_input_delays`, issue #10952) are per corner too, each following
@@ -2437,8 +2440,10 @@ alone. The clock source's arrival is zero at every clocked pin, so a real
 clock tree's insertion delay and skew — present in the DEF the moment CTS
 has run, and amplified by a caller-supplied SPEF's clock-net RC — never
 reach the timing numbers. `clock_skew_ns` is **not** evidence to the
-contrary: it is a measured skew metric, and a DEF with a real tree reports
-non-zero skew under ideal timing too.
+contrary: the engine propagates the clock network for that metric in either
+mode, so a DEF with a real tree reports non-zero skew under ideal timing too.
+The response labels that case `clock_skew_basis:
+"propagated_not_in_slacks"` (issue #11856).
 
 `constraints.propagated_clock: true` opts a `def`-mode request into
 **propagated** clock timing. The generated script emits, immediately after
@@ -4867,7 +4872,9 @@ which have meaning with no placement geometry at all).
 **There is no placed clock tree in this mode, so `propagated_clock` is
 rejected** (issue #2739): `constraints.propagated_clock: true` together
 with `verilog` is a request error, and the response is always
-`clock_mode: "ideal"`. See "Propagated-clock timing" above.
+`clock_mode: "ideal"`. A non-zero `clock_skew_ns` here is still a propagated
+figure that no reported slack includes (`clock_skew_basis`). See
+"Propagated-clock timing" above.
 
 **There is no measured wire parasitic in this mode, of any kind.** Unlike
 `"routed"`/`"placement_estimate"` (both load a real, if approximate,

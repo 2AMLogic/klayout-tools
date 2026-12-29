@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,7 @@ from test_sim import _stub_subprocess_run_with_waveform
 from test_sim_merge import _plan, _write_grid_request
 from test_sim_portable_paths import _PASSING_LOG
 
-NOW = datetime(2026, 10, 22, 18, 30, 5, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 22, 18, 30, 5, tzinfo=UTC)
 
 
 def _git(root, *args):

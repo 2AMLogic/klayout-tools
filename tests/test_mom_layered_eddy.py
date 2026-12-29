@@ -124,7 +124,7 @@ def test_ground_plane_image_matches_the_parallel_filament_formula(loop, tmp_path
     """Im Z / omega over a PEC is the bar's mutual inductance with the
     mirrored bar across the plane: the parallel-filament closed form the
     PEEC module documents, M = mu0 l / (2 pi) [asinh(l/d) - sqrt(1 + (d/l)^2)
-    + d/l], up to the axial Riemann sum."""
+    + d/l]."""
     spec = _spec(tmp_path / "pec.json", PEC, [1e9], segment_size_um=2.0)
     report = mom.run_mom(str(loop), spec)
     z = _correction(report["full_wave_sweep"][0])
@@ -146,7 +146,7 @@ def test_ground_plane_image_matches_the_parallel_filament_formula(loop, tmp_path
             * 1e9
         )
         image_nh = -z[p][q].imag / (math.tau * 1e9) * 1e9
-        assert image_nh == pytest.approx(expected_nh, rel=0.01)
+        assert image_nh == pytest.approx(expected_nh, rel=1e-6)
 
 
 def test_a_conductive_wafer_adds_f_squared_loss_to_a_closed_loop(loop, tmp_path):

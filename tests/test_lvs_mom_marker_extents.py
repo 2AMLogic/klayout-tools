@@ -1,19 +1,27 @@
 """`cap_cmomi` `w_um`/`l_um` are recognition-marker extents, not the PCell's
-`w`/`l` (issue #11789): `klt lvs` says so on the `device.property` entry.
-
-The layouts are synthetic: only the recognition marker and the two ports, at
-the positions IHP's PCell puts them for each `feed` variant (no PDK needed).
-A `w=30 l=30` request draws 35 columns by 33 rows, whatever the variant.
+`w`/`l` (issue #11789): a `device.property` entry says so. The extents are
+reached here through `options.compare_parameters`, and through sizes the
+default tile-count compare rejects (see `test_lvs_mom_tile_compare.py`).
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import klayout.db as kdb
 import pytest
 
+from _lvs_mom_marker_support import (
+    _CORE_X,
+    _CORE_Y,
+    _DECKS,
+    _EXTENTS,
+    _NX,
+    _NY,
+    _PCELL,
+    _PLAIN_NUMBERS,
+    _compare,
+    _property_entries,
+    _write_cap_gds,
+)
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_base import (
     MOM_FEED_DOUBLE,
@@ -22,93 +30,11 @@ from klayout_tools.extract_base import (
     MOM_FEED_UNMEASURED,
 )
 from klayout_tools.extract_mom_capacitor_class import mom_marker_axes
-from klayout_tools.lvs import run_lvs
-
-_DECKS = ["sg13g2", "sg13cmos5l"]
-_NX, _NY = 35, 33
-_CORE_X, _CORE_Y = _NX * 0.84, _NY * 0.89  # 29.4 x 29.37 um
-
-#: Per feed: the marker box, then each port as ``(metal, x, y)`` of its centre.
-_PCELL = {
-    "double": (
-        (-0.9, -0.32, _CORE_X + 0.9, _CORE_Y + 0.32),
-        [(1, -0.6, _CORE_Y / 2), (1, _CORE_X + 0.6, _CORE_Y / 2)],
-    ),
-    "same": (
-        (-1.2, -0.21, _CORE_X + 0.05, _CORE_Y + 0.21),
-        [(2, -0.75, _CORE_Y / 2), (1, -0.75, _CORE_Y / 2)],
-    ),
-    "none": (
-        (-0.05, 0.0, _CORE_X + 0.05, _CORE_Y),
-        [(1, 0.1, 0.0), (1, _CORE_X - 0.1, _CORE_Y)],
-    ),
-}
-#: Per feed: the ``(w_um, l_um)`` marker extents.
-_EXTENTS = {"double": (30.01, 31.2), "same": (29.79, 30.65), "none": (29.37, 29.5)}
-#: Drawn layer number of Metal1/Metal2 (datatype 0 drawing, 2 pin).
-_METAL = {1: 8, 2: 10}
-#: Per deck, the net-label datatype on those layers.
-_LABEL_DATATYPE = {"sg13g2": 25, "sg13cmos5l": 2}
-
-
-def _write_cap_gds(
-    path: Path, deck: str, marker, ports, *, transform: kdb.Trans | None = None
-) -> str:
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("capblock")
-
-    def box(x0, y0, x1, y1) -> kdb.Box:
-        return kdb.Box(*(round(v / layout.dbu) for v in (x0, y0, x1, y1)))
-
-    top.shapes(layout.layer(99, 39)).insert(box(*marker))  # Recog.mom
-    for net, (metal, x, y) in zip(("PLUS", "MINUS"), ports, strict=True):
-        pad = box(x - 0.1, y - 0.105, x + 0.1, y + 0.105)
-        top.shapes(layout.layer(_METAL[metal], 0)).insert(pad)
-        top.shapes(layout.layer(_METAL[metal], 2)).insert(pad)
-        top.shapes(layout.layer(_METAL[metal], _LABEL_DATATYPE[deck])).insert(
-            kdb.Text(net, kdb.Trans(pad.center().x, pad.center().y))
-        )
-    if transform is not None:
-        top.transform(transform)
-    layout.write(str(path))
-    return str(path)
-
-
-def _compare(tmp_path: Path, deck: str, layout: dict, card_params: str) -> dict:
-    reference = tmp_path / "ref.spice"
-    reference.write_text(
-        ".subckt capblock PLUS MINUS\n"
-        f"XC1 PLUS MINUS cap_cmomi {card_params}\n"
-        ".ends capblock\n"
-    )
-    return run_lvs(
-        json.dumps(
-            {
-                "layout": {"deck": deck, **layout},
-                "reference": {
-                    "netlist": str(reference),
-                    "top": "capblock",
-                    "deck": deck,
-                },
-            }
-        )
-    )
-
-
-def _property_entries(report: dict) -> dict[str, dict]:
-    return {
-        entry["property"]["name"]: entry
-        for entry in report["mismatches"]
-        if entry["category"] == "device.property"
-    }
 
 
 @pytest.mark.parametrize("deck", _DECKS)
 @pytest.mark.parametrize("feed", sorted(_PCELL))
-def test_cell_parameters_mismatch_and_say_the_values_are_marker_extents(
-    tmp_path, deck, feed
-):
+def test_plain_number_compare_says_the_values_are_marker_extents(tmp_path, deck, feed):
     gds = _write_cap_gds(tmp_path / "cap.gds", deck, *_PCELL[feed])
     (device,) = run_extract(gds, deck)["devices"]
     assert device["feed"] == feed
@@ -116,7 +42,9 @@ def test_cell_parameters_mismatch_and_say_the_values_are_marker_extents(
     assert device["params"]["w_um"] == pytest.approx(w_um)
     assert device["params"]["l_um"] == pytest.approx(l_um)
 
-    report = _compare(tmp_path, deck, {"file": gds}, "W=30U L=30U")
+    report = _compare(
+        tmp_path, deck, {"file": gds}, "W=30U L=30U", options=_PLAIN_NUMBERS
+    )
 
     assert report["status"] == "mismatch"
     entries = _property_entries(report)
@@ -186,11 +114,13 @@ def test_pre_extracted_netlist_is_annotated_from_its_feed_token(tmp_path):
     netlist = tmp_path / "cap.spice"
     top = run_extract(gds, "sg13cmos5l", output=str(netlist))["top"]
 
-    report = _compare(
-        tmp_path, "sg13cmos5l", {"netlist": str(netlist), "top": top}, "W=30U L=30U"
-    )
+    layout = {"netlist": str(netlist), "top": top}
+    by_tiles = _compare(tmp_path, "sg13cmos5l", layout, "W=30U L=30U")
+    off_by_one = _compare(tmp_path, "sg13cmos5l", layout, "W=30U L=29U")
 
-    extent = _property_entries(report)["l_um"]["details"]["marker_extent"]
+    assert by_tiles["status"] == "match"
+    assert off_by_one["status"] == "mismatch"
+    extent = _property_entries(off_by_one)["l_um"]["details"]["marker_extent"]
     assert extent["layout_tiles"] == _NX
 
 

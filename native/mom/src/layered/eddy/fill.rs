@@ -1,13 +1,15 @@
 //! The eddy-current correction on the full-wave mesh: what the kernel
 //! describes and refuses, and the cell-pair fill.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use num_complex::Complex64;
 
+use super::cells::{pair_integral, Profile};
 use super::{EddyQuadrature, LayeredMedium, MU0_H_PER_M};
 use crate::contract::{ConductorRequest, FullWavePoint};
-use crate::fullwave::ConductorMesh;
+use crate::fullwave::{Cell, ConductorMesh};
 
 impl LayeredMedium {
     /// Every conductor must be a horizontal current through lossless
@@ -47,7 +49,7 @@ impl LayeredMedium {
 /// every conductor pair, filled into `points` (one per frequency, ohms,
 /// additive to the full-wave impedance matrix): the same axial mesh as the
 /// full-wave solve, with the retarded kernel replaced by the reflected
-/// magnetic field.
+/// magnetic field and integrated over each pair of cells (`cells.rs`).
 pub(crate) fn attach_sweep(
     points: &mut [FullWavePoint],
     medium: &LayeredMedium,
@@ -101,7 +103,7 @@ pub(super) fn impedance_matrix(
         medium,
         frequency_hz,
         numerical,
-        values: HashMap::new(),
+        profiles: HashMap::new(),
     };
     let n = meshes.len();
     let zero = Complex64::new(0.0, 0.0);
@@ -109,12 +111,14 @@ pub(super) fn impedance_matrix(
     for (p, mesh_p) in meshes.iter().enumerate() {
         for (q, mesh_q) in meshes.iter().enumerate().skip(p) {
             let mut sum = zero;
-            for ci in &mesh_p.cells {
-                for cj in &mesh_q.cells {
+            for (i, ci) in mesh_p.cells.iter().enumerate() {
+                // A conductor against itself is symmetric in its cells.
+                let first = if p == q { i } else { 0 };
+                for (j, cj) in mesh_q.cells.iter().enumerate().skip(first) {
                     let dot = ci.direction[0] * cj.direction[0] + ci.direction[1] * cj.direction[1];
                     if dot != 0.0 {
-                        sum += kernel.at(ci.center_um, cj.center_um)?
-                            * (dot * ci.delta_um * cj.delta_um);
+                        let images = if p == q && j > i { 2.0 } else { 1.0 };
+                        sum += kernel.cell_pair(ci, cj)? * (dot * images);
                     }
                 }
             }
@@ -132,36 +136,50 @@ pub(super) fn impedance_matrix(
     Ok(z)
 }
 
-/// Planar translation and azimuthal symmetry: cache exact separations.
+/// Planar translation and azimuthal symmetry leave the kernel a function of
+/// the two heights and the horizontal separation: one [`Profile`] per pair of
+/// heights.
 struct Kernel<'a> {
     medium: &'a LayeredMedium,
     frequency_hz: f64,
     numerical: Option<&'a EddyQuadrature>,
-    values: HashMap<[u64; 3], Complex64>,
+    profiles: HashMap<[u64; 2], Profile>,
 }
 
 impl Kernel<'_> {
-    fn at(&mut self, source: [f64; 3], field: [f64; 3]) -> Result<Complex64, String> {
-        let rho = (source[0] - field[0]).hypot(source[1] - field[1]);
-        let (lo, hi) = (source[2].min(field[2]), source[2].max(field[2]));
-        let key = [lo.to_bits(), hi.to_bits(), rho.to_bits()];
-        if let Some(value) = self.values.get(&key) {
-            return Ok(*value);
-        }
-        let (source, field) = ([0.0, 0.0, lo], [rho, 0.0, hi]);
-        let value = match self.numerical {
-            Some(quadrature) => {
-                self.medium
-                    .eddy_greens_numerical(quadrature, self.frequency_hz, source, field)?
-            }
-            None => self
-                .medium
-                .eddy_greens_function(self.frequency_hz, source, field)?,
+    /// The double line integral of the correction over two cells.
+    fn cell_pair(&mut self, a: &Cell, b: &Cell) -> Result<Complex64, String> {
+        let (za, zb) = (a.center_um[2], b.center_um[2]);
+        let (lo, hi) = (za.min(zb), za.max(zb));
+        let (medium, frequency_hz, numerical) = (self.medium, self.frequency_hz, self.numerical);
+        let Some(scale) = medium.image_distance_um(lo, hi) else {
+            return Ok(Complex64::new(0.0, 0.0));
         };
-        if self.values.len() >= 65_536 {
-            self.values.clear();
-        }
-        self.values.insert(key, value);
-        Ok(value)
+        let value = |rho: f64| {
+            let (source, field) = ([0.0, 0.0, lo], [rho, 0.0, hi]);
+            match numerical {
+                Some(quadrature) => {
+                    medium.eddy_greens_numerical(quadrature, frequency_hz, source, field)
+                }
+                None => medium.eddy_greens_function(frequency_hz, source, field),
+            }
+        };
+        let profile = match self.profiles.entry([lo.to_bits(), hi.to_bits()]) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                // The kernel's own endpoint checks, once per height pair.
+                value(0.0)?;
+                entry.insert(if numerical.is_none() && medium.is_lossless() {
+                    Profile::image(scale)
+                } else {
+                    Profile::tabulated(scale)
+                })
+            }
+        };
+        let distance = (a.center_um[0] - b.center_um[0]).hypot(a.center_um[1] - b.center_um[1]);
+        profile.cover(distance + 0.5 * (a.delta_um + b.delta_um), value)?;
+        Ok(pair_integral(a, b, profile.scale_um, &|rho| {
+            profile.at(rho)
+        }))
     }
 }

@@ -8,6 +8,8 @@ merged route is ``tests/test_pex_merged_terminals_route.py``.
 
 from __future__ import annotations
 
+import pytest
+
 from helpers.merged_terminals_fixtures import (
     CURATED_NETS,
     DRIVER,
@@ -86,11 +88,14 @@ def test_terminals_are_joined_by_connectivity_never_by_name_or_order():
     assert _legs(plan[4]) == [("$2", "g", "DRV", "G", 0.2)]
 
 
-def test_parallel_devices_are_ambiguous_on_both_sides_and_never_guessed():
+def test_parallel_devices_pair_as_a_group_only_where_every_unit_has_a_leg():
+    """Twin drivers cannot be told apart, so their drains pair as a group and
+    split the group's R evenly (issue #11908). On ``VGND`` the curated star
+    gives only one twin a leg, so that group does not move there."""
     twin = _device("DRV2", DRIVER["nets"])
     parasitics = list(PARASITICS)
     parasitics[0] = _parasitic(
-        "N", 1, [_leg("DRV", 0.5), _leg("RCV", 0.5, "G"), _leg("DRV2", 0.5)]
+        "N", 1, [_leg("DRV", 0.5), _leg("RCV", 0.5, "G"), _leg("DRV2", 0.7)]
     )
     runset = _runset_devices(
         ("$1", DRIVER["nets"]), ("$2", DRIVER["nets"]), ("$3", RECEIVER["nets"])
@@ -98,20 +103,16 @@ def test_parallel_devices_are_ambiguous_on_both_sides_and_never_guessed():
     plan = _join(runset, parasitics=parasitics, curated=(DRIVER, twin, RECEIVER))
 
     net = plan[1]
-    # The receiver's gate is unambiguous and still maps; the twin drains
-    # cannot be told apart, so neither moves.
-    assert _legs(net) == [("$3", "g", "RCV", "G", 0.5)]
-    assert _unmapped(net) == [
-        ("runset", "$1", "d", "ambiguous_device"),
-        ("runset", "$2", "d", "ambiguous_device"),
-        ("curated", "DRV", "D", "ambiguous_device"),
-        ("curated", "DRV2", "D", "ambiguous_device"),
+    assert _legs(net) == [
+        ("$1", "d", "DRV", "D", pytest.approx(0.6)),
+        ("$3", "g", "RCV", "G", 0.5),
+        ("$2", "d", "DRV2", "D", pytest.approx(0.6)),
     ]
-    assert [row["candidates"] for row in net.unmapped] == [
-        ["DRV.D", "DRV2.D"],
-        ["DRV.D", "DRV2.D"],
-        ["$1.d", "$2.d"],
-        ["$1.d", "$2.d"],
+    assert _unmapped(net) == []
+    assert [row for row in _unmapped(plan[2]) if row[2].lower() == "s"] == [
+        ("runset", "$1", "s", "ambiguous_device"),
+        ("runset", "$2", "s", "ambiguous_device"),
+        ("curated", "DRV", "S", "ambiguous_device"),
     ]
 
 

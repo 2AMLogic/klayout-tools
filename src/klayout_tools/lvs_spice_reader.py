@@ -45,7 +45,7 @@ def deck_spice_reader(
     none: the caller reports the bad name or option. ``card_log`` collects the
     cards read as devices (issue #10568).
     """
-    custom_device_classes: dict[str, str] = {}
+    custom_device_classes = custom_device_classes_for_deck(None)
     resistor_classes: dict[str, str] = {}
     inductor_classes = inductor_classes_for_deck(None)
     if deck:

@@ -21,9 +21,7 @@ except ``extraction.py``'s reuse of ``rules.py``'s :class:`RuleProvenance`:
 - :mod:`klayout_tools.decks.extraction` -- the extraction device domain
   (:class:`ResistorDevice`, :class:`ResistorFlavour`, :class:`MOSFlavour`,
   :class:`ExtractionDeck`, :class:`BipolarDevice`, :class:`TerminalRelation`,
-  :class:`CapacitorDevice`, :class:`CapacitorFlavour`,
-  :class:`MomCapacitorDevice`, :class:`DiodeDevice`, :class:`InductorDevice`,
-  :class:`LayerExpr`, :class:`SizeFilter`).
+  and the capacitor, diode and inductor device declarations).
 - :mod:`klayout_tools.decks.parasitics` -- the parasitics domain
   (:class:`LayerRC`, :class:`CutRC`, :class:`ParasiticsDeck`,
   :class:`UnknownExtractionDeckError`).
@@ -49,6 +47,7 @@ from .extraction import (
     CapacitorVariant,
     DiodeDevice,
     ExtractionDeck,
+    LabelledMosCapacitor,
     LayerExpr,
     MomCapacitorDevice,
     MosCapacitorDevice,
@@ -103,6 +102,7 @@ __all__ = [
     "InductorDevice",
     "InvalidDeckOptionError",
     "InvalidLabelLayerError",
+    "LabelledMosCapacitor",
     "LayerExpr",
     "LOW_CORNER",
     "LayerRC",

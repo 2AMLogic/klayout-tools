@@ -41,9 +41,11 @@ PROBE = "deck_gate_probe"
 PROBE_ID = "uses_deck_gate_probe"
 #: The release that first ships the probe, the image that predates it, and a
 #: client that has it (same minor, so the version gate stays out of the way).
-PROBE_RELEASE = (0, 9, 1)
-IMAGE = "0.9.0"
-CLIENT = "0.9.2"
+#: All at or past 0.10.8, whose runner pins a deck list's ngspice threads
+#: itself (issue #11748), so the probe is the only gap these tests meet.
+PROBE_RELEASE = (0, 10, 9)
+IMAGE = "0.10.8"
+CLIENT = "0.10.9"
 
 
 def _uses_probe(request: dict) -> bool:
@@ -144,7 +146,11 @@ def test_job_command_gates_exactly_the_registry_features_the_request_uses(
     assert sb._request_features(_worker_request(fleet.spec)) == [PROBE]
     assert _feature_gate_shell((PROBE,), sb._provenance.klt_version()) in fleet.spec.cmd
 
-    run_local(tmp_path, batch_deck_request(tmp_path), outdir="plain")
+    # One deck: nothing runs beside it, so the job carries no thread-pin step
+    # either (issue #11748).
+    plain = batch_deck_request(tmp_path)
+    del plain["decks"][1:]
+    run_local(tmp_path, plain, outdir="plain")
     assert sb._request_features(_worker_request(fleet.spec)) == []
     assert "fmiss" not in fleet.spec.cmd
     assert sb.BATCH_RUNNER_FEATURE_CODE not in fleet.spec.cmd
