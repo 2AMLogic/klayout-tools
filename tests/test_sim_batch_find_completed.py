@@ -233,7 +233,7 @@ def test_a_worker_only_include_is_never_matched(tmp_path, store):
     assert store.calls == []
     # Nothing on the job claims a content identity either, its id included.
     assert "input-sha256" not in store.metadata[f"jobs/{job_id}/job.json"]
-    assert job_id.count("-") == 2
+    assert len(job_id) == len("klt-sim-") + 12
 
 
 def test_an_unresolvable_include_has_no_identity(tmp_path, store):
@@ -463,7 +463,7 @@ def test_the_lookup_lists_only_the_identitys_job_prefix(store, finished):
 
     (listing,) = [c for c in store.calls if "list-objects-v2" in c]
     prefix = listing[listing.index("--prefix") + 1]
-    assert prefix == f"jobs/klt-sim-{identity[:16]}-"
+    assert prefix == f"jobs/klt-sim-{identity[:16]}"
     assert job_id.startswith(prefix.removeprefix("jobs/"))
 
 

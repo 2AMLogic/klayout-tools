@@ -116,8 +116,10 @@ def input_identity() -> str | None:
 
 
 def identity_job_prefix(identity: str) -> str:
-    """The start of the id of every job staged for ``identity`` (#12097)."""
-    return f"klt-sim-{identity[:16]}-"
+    """The start of the id of every job staged for ``identity`` (#12097). No
+    separator follows, so an id keeps the ``klt-sim-<hex>`` shape that callers
+    match on."""
+    return f"klt-sim-{identity[:16]}"
 
 
 def identified_job_id(fresh: str) -> str:
