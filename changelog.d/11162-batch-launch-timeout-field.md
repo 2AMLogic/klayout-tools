@@ -1,0 +1,1 @@
+- **The `klt sim` batch launch timeout can be set** (#11162): `request.batch.launch_timeout_s` sets how long each paid launch command may run (default 900 s, at most 86400 s). `--wait-for-capacity` does not change it.

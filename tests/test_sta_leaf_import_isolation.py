@@ -19,6 +19,7 @@ LEAVES = {
     "cli.sta_cmd",
     "cli.sta_group_stages_text",
     "cli.sta_net_electrical_text",
+    "cli.sta_spef_annotation_text",
 }
 
 # None marks leaves with no validation call in this guard.

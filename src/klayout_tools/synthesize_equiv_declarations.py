@@ -71,10 +71,11 @@ def equiv_declarations(
     and the two must see the same opaque module -- as ``blackbox_liberty`` for
     a macro liberty and ``blackbox_verilog`` for a blackbox declaration
     (caller-supplied, or the stub generated from the macro's LEF). Empty dicts
-    when neither applies.
+    when neither applies. An empty ``liberty_path`` (the generic target, issue
+    #12001) declares no library cells.
     """
     gold: dict[str, Any] = {}
-    cell_names = liberty_cell_names(liberty_path)
+    cell_names = liberty_cell_names(liberty_path) if liberty_path else None
     if cell_names and rtl_mentions_library_cell(sources, cell_names):
         gold["liberty_fallback"] = liberty_path
     declared: dict[str, list[str]] = {}
@@ -117,11 +118,10 @@ def build_equiv_request(
     any design with a register anyway, the field is left out and the request
     is byte-identical to before this issue."""
     gold: dict[str, Any] = {"sources": list(sources), "top": hdl_toplevel}
-    gate: dict[str, Any] = {
-        "sources": [netlist_path],
-        "top": hdl_toplevel,
-        "liberty": liberty_path,
-    }
+    gate: dict[str, Any] = {"sources": [netlist_path], "top": hdl_toplevel}
+    if liberty_path:
+        # A generic netlist (issue #12001) is self-contained Verilog.
+        gate["liberty"] = liberty_path
     request: dict[str, Any] = {"gold": gold, "gate": gate}
     if engine is not None:
         request["engine"] = engine

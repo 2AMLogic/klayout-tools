@@ -103,8 +103,8 @@ change every existing timing result, and propagating a pre-CTS DEF is
 honest but near-zero-delay (the clock reaches the flops through plain
 wires). The response always says which mode ran -- ``clock_mode``:
 ``"ideal"`` | ``"propagated"`` -- so a consumer never has to guess from
-``clock_skew_ns`` (a measured metric that is nonzero under ideal timing
-too, and therefore *not* evidence of propagation). The option is rejected
+``clock_skew_ns`` (a propagated figure even under ideal timing, which
+``clock_skew_basis`` labels; *not* evidence of the mode). The option is rejected
 for ``verilog`` mode outright: a linked netlist has no placed clock tree to
 propagate through. There is no engine query for the propagated flag itself
 on the pinned build (verified: no ``get_property`` clock attribute and no
@@ -1089,8 +1089,8 @@ def _response_header(
         # Additive field (issue #2739): which clock mode every analyzed
         # corner was timed with -- "ideal" (the default, this command's
         # pre-#2739 behaviour) or "propagated". Present on both response
-        # shapes; never infer it from clock_skew_ns, which is a measured
-        # metric that is non-zero under ideal timing too. Every per-corner
+        # shapes; never infer it from clock_skew_ns, which is a propagated
+        # figure under ideal timing too (`clock_skew_basis`). Every per-corner
         # session runs the same request-level `constraints.propagated_clock`,
         # so it is hoisted; each `corners[]` entry carries that session's own
         # `clock_propagation` evidence block (the network latencies it
@@ -1199,6 +1199,7 @@ def _dispatch_sta(
         # WNS when an async recovery check determines `worst_slack_ns`.
         "worst_paths_by_group": corner_fields["worst_paths_by_group"],
         "clock_skew_ns": corner_fields["clock_skew_ns"],
+        "clock_skew_basis": corner_fields["clock_skew_basis"],
         "estimated_power_mw": corner_fields["estimated_power_mw"],
         "power_basis": corner_fields["power_basis"],
         "power_breakdown_mw": corner_fields["power_breakdown_mw"],
@@ -1436,7 +1437,6 @@ def _run_corner_session(
     worst_hold_slack = metrics.get("timing__hold__ws")
     hold_tns = metrics.get("timing__hold__tns")
     fmax_hz = metrics.get("timing__fmax")
-    clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
         stdout, worst_slack, worst_hold_slack
     )
@@ -1477,7 +1477,7 @@ def _run_corner_session(
         # those two records, unreduced -- the per-check-family slack the
         # single records cannot carry. See `_worst_paths_by_group`.
         "worst_paths_by_group": _worst_paths_by_group(completed.stdout or ""),
-        "clock_skew_ns": round(clock_skew, 5) if clock_skew is not None else None,
+        **_propagation.skew_fields(metrics, run.propagated_clock),  # issue #11856
     }
     corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
         _power_report.response_fields(

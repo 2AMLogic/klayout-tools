@@ -46,8 +46,8 @@ Invariants that live only in code, and must be preserved:
   names a reset (``request.reset``, issue #11563) starts that search from
   the reset's state instead, never by forcing a register: see
   ``equiv_reset_start``.
-- ``--resume`` skips stage 1 only for a fully corroborated stage record
-  (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
+- ``--resume`` adopts only a fully corroborated stage-1 record, after any
+  requested early transition proof. A discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
 - An unselected declared macro stops both engines before proof (#10887).
 - Engines and replay tools write to a unique attempt directory (#11349).
@@ -467,8 +467,8 @@ def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:
     #2280): verify a committed ``klt equiv --format json`` report still
     reproduces from ``request`` by re-hashing its sources and, for mapped
     proofs, checking its Yosys elaboration. Returns the shared ``--check``
-    payload (``status: "match"`` / ``"drifted"``); raises :class:`EquivError`
-    for a missing/unparseable report or an unresolvable request.
+    payload (``status``: ``"match"``, ``"drifted"`` or ``"unverifiable"``). A
+    missing/unparseable report or a bad request raises :class:`EquivError`.
 
     The full contract lives on
     :func:`~klayout_tools.equiv_report.check_equiv_report_with`, which this

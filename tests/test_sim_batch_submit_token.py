@@ -144,7 +144,7 @@ def test_a_failed_token_read_keeps_the_status_and_warns(
     assert status["state"] == "running"
     assert "submit_token" not in status
     err = capsys.readouterr().err
-    assert f"could not read the submit token of batch job {job_id}" in err
+    assert f"could not read metadata for batch job {job_id}" in err
     assert FAKE_BUCKET not in err
 
 
@@ -211,9 +211,9 @@ def test_the_token_changes_only_the_job_json_metadata(
         out = tmp_path / (token or "plain")
         payload = _submit(path, out, submit_token=token)
         receipt = (out / sb.BATCH_RECEIPT_FILENAME).read_text()
-        body = bucket.jobs["klt-sim-fixed"]["body"]
-        seen.append((payload, receipt, body))
-        assert bool(bucket.argvs_matching("--metadata")) is (token is not None)
+        job = bucket.jobs["klt-sim-fixed"]
+        seen.append((payload, receipt, job["body"]))
+        assert ("submit-token" in job["metadata"]) is (token is not None)
 
     assert seen[0] == seen[1]
     assert TOKEN not in json.dumps(seen[1])
@@ -256,7 +256,7 @@ def test_an_invalid_token_is_refused_before_any_upload(tmp_path, bucket, token):
 
 def test_the_longest_token_is_accepted(tmp_path, bucket):
     result = _submit(corner_case(tmp_path), tmp_path / "out", submit_token="x" * 128)
-    assert bucket.jobs[result["job_id"]]["metadata"] == {"submit-token": "x" * 128}
+    assert bucket.jobs[result["job_id"]]["metadata"]["submit-token"] == "x" * 128
 
 
 def test_the_cli_reports_an_invalid_token_with_its_code(tmp_path, bucket, capsys):
@@ -454,8 +454,8 @@ _DIRECT_IDS = ["corners", "decks", "prepared"]
 @pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)
 def test_a_direct_submit_stores_a_valid_token(tmp_path, bucket, entry):
     result = entry(tmp_path, TOKEN)
-
-    assert bucket.jobs[result["job_id"]]["metadata"] == {"submit-token": TOKEN}
+    stored = bucket.jobs[result["job_id"]]["metadata"]
+    assert stored["submit-token"] == TOKEN
 
 
 @pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)

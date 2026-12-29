@@ -29,6 +29,8 @@ WAIT_S = 30.0
 GRACE_S = 2.0
 #: Characters at the end of each captured client stream a stall report shows.
 _TAIL_CHARS = 2000
+#: The :func:`_proc_state` readings of a process that has exited.
+_ENDED = ("gone", "zombie")
 
 _LAUNCHER = """#!/usr/bin/env bash
 if [ "$1" = status ]; then cat "$FAKE_DIR/inventory.json"; exit; fi
@@ -206,7 +208,7 @@ def _proc_state(pid: int) -> str:
 
 
 def _is_gone(pid: int) -> bool:
-    return _proc_state(pid) in ("gone", "zombie")
+    return _proc_state(pid) in _ENDED
 
 
 def _assert_launchers_end(fleet: _Fleet) -> None:
@@ -268,7 +270,7 @@ class _Client:
             at_deadline = None
             with contextlib.suppress(OSError):
                 at_deadline = self._at_deadline()
-            left = self._force_exit(timeout_s)
+            left = self._force_exit()
             if at_deadline is None:
                 raise
             raise _ClientStalled(exc, f"{at_deadline}\n{left}") from exc
@@ -290,9 +292,10 @@ class _Client:
             ]
         )
 
-    def _force_exit(self, timeout_s: float) -> str:
+    def _force_exit(self) -> str:
         """SIGKILL the client's group and reap it, then every recorded
-        launcher; what is left once that is done."""
+        launcher; what is left once that is done. The launchers get ``WAIT_S``
+        to exit, however short the wait for the client was."""
         _kill_group(self.process)
         code = self.process.wait()
         recorded, _ = self.fleet.recorded()
@@ -300,10 +303,18 @@ class _Client:
         for pid in pids:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-        deadline = time.monotonic() + timeout_s
-        while any(not _is_gone(pid) for pid in pids) and time.monotonic() < deadline:
+        deadline = time.monotonic() + WAIT_S
+        while True:
+            # One reading per pid both filters and describes it: a launcher
+            # can exit between two.
+            left = [
+                f"pid {pid} {state}"
+                for pid in pids
+                if (state := _proc_state(pid)) not in _ENDED
+            ]
+            if not left or time.monotonic() >= deadline:
+                break
             time.sleep(0.05)
-        left = [f"pid {pid} {_proc_state(pid)}" for pid in pids if not _is_gone(pid)]
         return "\n".join(
             [
                 f"after SIGKILL: client reaped with code {code};",

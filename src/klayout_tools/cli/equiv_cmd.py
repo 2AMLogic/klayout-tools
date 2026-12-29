@@ -31,7 +31,9 @@ same deliberate reuse ``klt drc --check``/``klt synthesize --check`` make
 (#2224): ``0`` still means "nothing to report" (``match``) and ``3`` still
 means "a finding to report" (``drifted``), matching the docstring comment
 on ``drc_cmd.EXIT_DRIFTED`` -- the modes are mutually exclusive, so the
-same code never carries two meanings in one invocation.
+same code never carries two meanings in one invocation. ``4`` is
+``unverifiable`` (#12009): cheap mode could not re-elaborate, so it has no
+finding either way.
 """
 
 import argparse
@@ -58,6 +60,13 @@ EXIT_INCONCLUSIVE = 4
 #: "drifted" -- and `klt synthesize`'s 3 likewise.
 EXIT_MATCH = 0
 EXIT_DRIFTED = 3
+EXIT_UNVERIFIABLE = 4
+
+_EXIT_BY_CHECK_STATUS = {
+    "match": EXIT_MATCH,
+    "drifted": EXIT_DRIFTED,
+    "unverifiable": EXIT_UNVERIFIABLE,
+}
 
 _EXIT_BY_STATUS = {
     "equivalent": EXIT_EQUIVALENT,
@@ -119,7 +128,7 @@ def _run_check(args: argparse.Namespace) -> int:
         result, args.format, render_rerun_drift if args.rerun else render_check_text
     )
 
-    return EXIT_DRIFTED if result["status"] == "drifted" else EXIT_MATCH
+    return _EXIT_BY_CHECK_STATUS[result["status"]]
 
 
 def _print_resume_line(resume: dict | None) -> None:
@@ -235,11 +244,16 @@ def _print_counterexample(counterexample: dict | None) -> None:
 
 def _print_artifacts(artifacts: dict) -> None:
     print()
-    print(f"script: {artifacts['script_path']}")
+    if artifacts["script_path"]:
+        print(f"script: {artifacts['script_path']}")
+    elif artifacts.get("transition_script_path"):
+        print(f"transition script: {artifacts['transition_script_path']}")
     if artifacts["netlist_path"]:
         print(f"netlist: {artifacts['netlist_path']}")
     if artifacts["log_path"]:
         print(f"log: {artifacts['log_path']}")
+    elif artifacts.get("transition_log_path"):
+        print(f"transition log: {artifacts['transition_log_path']}")
     if artifacts.get("stage2_script_path"):
         print(f"stage2 script: {artifacts['stage2_script_path']}")
     if artifacts.get("stage2_log_path"):

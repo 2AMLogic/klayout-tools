@@ -249,15 +249,13 @@ def create_model_binding_delegate(
     the same top-of-file position KLayout's ``NetlistSpiceWriter`` calls
     ``write_header`` from (before it iterates device classes or circuits at
     all -- confirmed against ``dbNetlistSpiceWriter.cc``'s ``do_write``).
-    ``extract.py``'s ``_tie_substrate_nets_to_ground`` (issue #1263) uses this
-    to make its synthesized substrate identities (``vsubs`` and any
-    ``_iso<n>`` variant) SPICE-global, so the one DC-tie shunt written inside
-    the ``.SUBCKT`` body reaches every ``X``-instantiation and the
-    instantiating testbench's own same-named node alike, rather than being
-    trapped as a per-instance-local node -- see that function's docstring for
-    the full rationale. Empty (the default) reproduces the pre-#1503
-    behavior exactly: no header line, identical output for a caller that
-    passes no PDK model bindings and no global nets.
+    ``klt extract --parasitics`` uses this for its synthesized substrate
+    identities (``vsubs`` and any ``_iso<n>`` variant) that are *not* ports,
+    so an instantiating testbench's own same-named node reaches the instance's
+    internal one. A net that is also a ``.SUBCKT`` port must not be listed:
+    ngspice would ignore the port connection (issue #11838, see
+    :mod:`klayout_tools.extract_substrate_global`). Empty (the default)
+    reproduces the pre-#1503 behavior exactly: no header line.
 
     ``import klayout.db`` is deferred to call time (mirrors every other
     KLayout import in ``extract.py``) so importing this module -- and

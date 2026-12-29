@@ -26,6 +26,7 @@ from .equiv_aux import (
     read_at_one_revision,
     read_dependencies,
 )
+from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
 from .equiv_opaque_check import OpaqueStop
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
@@ -279,10 +280,12 @@ class PlanningInputs:
             for path in paths
         )
         self.pinned = set(self.declared)
+        self.moves = DirectoryMoves()
         self.revision = self._revision()
 
     def _revision(self) -> DependencyRevision:
-        return input_revision(self.pinned, CUT_FIELD, self.inputs.snapshot.root)
+        root = self.inputs.snapshot.root
+        return input_revision(self.pinned, CUT_FIELD, root, self.moves)
 
     def provenance(self, request_dir: str) -> dict[str, Any]:
         """Pin discovered inputs and the request file selection that led to them."""
@@ -351,9 +354,7 @@ class PlanningInputs:
                 f"{min(unknown)}"
             )
         previous, self.revision = self.revision, self.check_revision()
-        return (
-            opened <= self.declared or self.revision.directories == previous.directories
-        )
+        return opened <= self.declared or self.revision.directories_held_since(previous)
 
     def check_revision(self) -> DependencyRevision:
         self.inputs.verified_hashes()

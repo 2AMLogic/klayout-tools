@@ -116,7 +116,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -366,7 +366,7 @@ def _extend_with_usable_runs(
     baseline_runs.sort(
         key=lambda r: (
             (_created_at(r) if isinstance(r, dict) else None)
-            or datetime.min.replace(tzinfo=timezone.utc)
+            or datetime.min.replace(tzinfo=UTC)
         ),
         reverse=True,
     )
@@ -374,7 +374,7 @@ def _extend_with_usable_runs(
 
 
 def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     current = client.get(f"repos/{repo}/actions/runs/{run_id}")
     if not isinstance(current, dict):
         raise FetchError("current run payload is not an object")
@@ -385,7 +385,7 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
         ""
         if cutoff is None
         else "&created="
-        + quote(">=" + cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        + quote(">=" + cutoff.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
     )
     baseline_payload = client.get(
         f"repos/{repo}/actions/workflows/{workflow}/runs"
@@ -530,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
         # "gate nobody trusts" failure #2615 is about.
         payload = {
             "schema_version": HISTORY_SCHEMA_VERSION,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": datetime.now(UTC).isoformat(),
             "run_id": None,
             "head_sha": None,
             "error": str(exc),
