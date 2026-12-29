@@ -38,8 +38,17 @@ _MISPLACED_CAP = (
 
 @pytest.fixture(autouse=True)
 def _no_host_fleet_config(monkeypatch):
-    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
-    monkeypatch.delenv(sim.BACKEND_ENV, raising=False)
+    """A fleet worker exports these and CI does not, so each request here
+    must carry its own batch config."""
+    for name in (
+        sim.BACKEND_ENV,
+        sb.MAX_JOB_SECONDS_ENV,
+        sb.PROVISION_SCRIPT_ENV,
+        sb.BUCKET_ENV,
+        sb.REGION_ENV,
+        sb.PROFILE_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _request(tmp_path: Path, **overrides) -> str:
@@ -307,7 +316,8 @@ def test_batch_set_dry_run_names_the_misplaced_cap(tmp_path, capsys, form):
         _write_body(tmp_path)
         request = _batch_request(tmp_path, remote=remote)
     elif form == "decks":
-        request = deck_request(tmp_path, backend="batch", remote=remote)
+        batch = _batch_request(tmp_path)["batch"]
+        request = deck_request(tmp_path, backend="batch", batch=batch, remote=remote)
     else:
         request = _commands_request(tmp_path, remote=remote)
         expected = _ONE_JOB_CAP
