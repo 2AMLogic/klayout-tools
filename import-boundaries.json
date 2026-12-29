@@ -355,6 +355,7 @@
         "klayout_tools.equiv_fsm_encoding",
         "klayout_tools.equiv_fsm_reset",
         "klayout_tools.equiv_fsm_sync",
+        "klayout_tools.equiv_liberty_ff",
         "klayout_tools.equiv_opaque",
         "klayout_tools.equiv_opaque_buffers",
         "klayout_tools.equiv_opaque_check",

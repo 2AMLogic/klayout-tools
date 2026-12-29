@@ -849,6 +849,30 @@ the kept module's contents. Run `klt equiv <request>` once without
 `--resume` to check the kept logic. See "Resumable runs" below for how
 later runs use that checkpoint.
 
+### Liberty flip-flops with `clear` and `preset` (issue #12114)
+
+A flip-flop that declares `clear`, `preset` and a `clear_preset_var*` value is
+imported as the Liberty file states it, under both `liberty` and
+`liberty_fallback`: the clock alone while neither control asserts, each
+control on its own, and the declared level of each state output while both do.
+
+Yosys `read_liberty` (the pinned `v0.67`) gets this wrong for a condition
+written as an inversion (`clear : "!RN"`), the usual standard-cell form: the
+imported flop is set or cleared with both controls released. So before reading
+a Liberty file, the generated script defines the affected cells from a
+here-document that writes each condition `E` as `(E) & (E)`. That has the same
+meaning and avoids the error. The Liberty file, its recorded hash and the
+report fields are unchanged. A Verilog definition in `sources` still takes
+precedence over a matching `liberty_fallback` cell.
+
+**Verdicts from before this fix are not evidence** for a design that uses such
+a cell (several sky130, gf180mcu and sg13g2 set/reset flops do): both sides and
+the replay shared the wrong model. Run `klt equiv <request>` again without
+`--resume`; `--check` compares input hashes and does not re-prove.
+
+Latches are not covered: Yosys ignores `clear_preset_var*` on a `latch` group
+and lets `preset` win.
+
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
 An axis **orthogonal to `engine`**: `engine` selects the *proof* engine
@@ -1159,7 +1183,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `inputs` | object\<string, object\> | `{name: {bin, width, value}}` for every top-level input port — the concrete vector the SAT solver found (and, on a successful confirmation, the exact vector `iverilog`/`vvp` re-ran). `bin` is the exact-width bit string; `value` is the decoded unsigned integer, or `null` if any bit is undefined. |
 | `gold_outputs` / `gate_outputs` | object\<string, object\> | Same `{bin, width, value}` shape, per output port, as reported by the SAT solver for `gold`/`gate` respectively under `inputs`. |
 | `diverging_outputs` | array\<string\> | Sorted output port names where the two sides differ under `inputs`: those whose `gold_outputs`/`gate_outputs` differ (a bus can legally share some bits and diverge on others), plus, when the replay confirmed the counterexample (`confirmed_by_simulation: true`), those whose **replayed** bits differ (issue #11255). The solver's table comes from a `sat` run without `-enable_undef`, which prints an `x` output as `0`, so an `x`-against-a-value difference reaches this list with **equal** `gold_outputs`/`gate_outputs` — both stay the solver's model; the replayed bits are in `simulation.gold_outputs`/`gate_outputs`. The list is therefore nonempty whenever `confirmed_by_simulation` is `true`. It is the solver's own list alone, and can be empty, when the replay could not run (`confirmed_by_simulation: null`, `simulation: null`, a `simulation_unavailable` diagnostic) or did not reproduce the divergence (`confirmed_by_simulation: false`, `status` downgraded to `"inconclusive"`). |
-| `confirmed_by_simulation` | boolean \| null | `true` when `iverilog`/`vvp` independently reproduced the divergence (top-level `status` stays `"counterexample"`); `false` when the re-simulation ran but did **not** reproduce it — the top-level `status` is downgraded to `"inconclusive"` in this case (issue #1349: an unproven-`$equiv`/miter artifact is not a demonstrated functional difference), and `diagnostics` carries the `counterexample_not_reproduced` explanation; `null` when confirmation could not be attempted at all (e.g. `iverilog` not installed — see `diagnostics`), in which case `status` is left as the solver's own `"counterexample"` verdict since there is no simulation evidence either way. |
+| `confirmed_by_simulation` | boolean \| null | `true` when a separate simulator (`iverilog`/`vvp` by default) reproduced a divergence using the Yosys-elaborated models (top-level `status` stays `"counterexample"`). The flag verifies replay of the witness under those models, not that the models match the sources or the Liberty file. `false` when the re-simulation ran but did **not** reproduce it — the top-level `status` is downgraded to `"inconclusive"` in this case (issue #1349: an unproven-`$equiv`/miter artifact is not a demonstrated functional difference), and `diagnostics` carries the `counterexample_not_reproduced` explanation; `null` when confirmation could not be attempted at all (e.g. `iverilog` not installed — see `diagnostics`), in which case `status` is left as the solver's own `"counterexample"` verdict since there is no simulation evidence either way. |
 | `simulation` | object \| null | `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, iverilog_binary, vvp_binary}` from the independent **canonical** replay run (`iverilog`/`vvp` unless `sim_backend` says otherwise) — `gold_outputs`/`gate_outputs` here are raw `{name: bin_string}`, not the richer `{bin, width, value}` shape above. `four_state` declares whether that backend models `x`/`z` at all (`true` for Icarus, `false` for Verilator). `iverilog_binary`/`vvp_binary` (issue #2423) are the resolved absolute paths of the executables that produced this replay — see "Engine" above; both keys are absent (not `null`) when the canonical backend is `verilator`, which this issue adds no override for. `null` (the whole `simulation` object) when confirmation could not be attempted. |
 | `simulation_cross_check` | object \| null | **`sim_backend: "both"` only** (`null` otherwise, #2223). The second (Verilator) replay's own `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, confirmed_by_simulation}`, plus `agreement` (`"agree"` / `"disagree"` / `"unavailable"`) and `output_mismatches` — one `{side, name, canonical, cross_check, explained_by}` entry per differing signal (`explained_by: "two_state_backend"` for a difference the declared 2-state/4-state gap accounts for, `null` for a real disagreement). On `"unavailable"` (no `verilator` installed) every result field is `null`; the canonical evidence above is unaffected. See "Backend agreement policy" above. |
 
