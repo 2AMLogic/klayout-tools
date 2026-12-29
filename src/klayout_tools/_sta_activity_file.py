@@ -18,13 +18,16 @@ scaled by ``file period / request period``.
 
 from __future__ import annotations
 
+import hashlib
+import io
+import itertools
 import os
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from . import env_provenance
-from ._digest import content_hash, content_hash_required
+from ._digest import content_hash
 from ._power_activity import power_activity_lines as _given_activity_lines
 from ._power_activity import validate_sta_power_activity as _validate_given_activity
 from ._report_verify import get_path, hash_check
@@ -119,36 +122,58 @@ def power_activity_lines(
     return _given_activity_lines(power_activity)
 
 
-def read_activity_file(path: str, scope: str, clock: str) -> FileActivity:
-    """Read ``path`` as VCD or SAIF, told apart by its first character.
+class _DigestingReader(io.RawIOBase):
+    """Digests every byte read through it, so the recorded hash is of exactly
+    what the parser saw, even if the path is replaced meanwhile."""
+
+    def __init__(self, raw: io.FileIO) -> None:
+        self._raw = raw
+        self.sha256 = hashlib.sha256()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        count = self._raw.readinto(buffer) or 0
+        self.sha256.update(memoryview(buffer)[:count])
+        return count
+
+
+def read_activity_file(path: str, scope: str, clock: str) -> tuple[FileActivity, str]:
+    """Read ``path`` as VCD or SAIF, told apart by its first character, and
+    return it with the ``sha256:`` digest of the bytes parsed.
 
     Raises :class:`ActivityFileError` (or ``OSError``) when it is neither, is
-    malformed, lacks ``scope`` or holds no known signal value under it.
+    malformed, lacks ``scope``, holds no known signal value under it or gives
+    one name to signals with different activity.
     """
     parts = scope_parts(scope)
     name = canonical_name(clock)
     try:
-        with open(path, encoding="utf-8") as handle:
-            first = ""
-            while not first:
-                line = handle.readline()
-                if not line:
-                    break
+        with open(path, "rb", buffering=0) as raw:
+            reader = _DigestingReader(raw)
+            with io.TextIOWrapper(
+                io.BufferedReader(reader), encoding="utf-8"
+            ) as handle:
+                line = ""
+                for line in handle:
+                    if line.strip():
+                        break
                 first = line.strip()[:1]
-            handle.seek(0)
-            if first == "$":
-                activity = read_vcd(handle, parts, name)
-            elif first in ("(", "/"):
-                activity = read_saif(handle.read(), parts, name)
-            else:
-                raise ActivityFileError("neither a VCD nor a SAIF file")
+                if first == "$":
+                    lines = itertools.chain([line], handle)
+                    activity = read_vcd(lines, parts, name)
+                elif first in ("(", "/"):
+                    activity = read_saif(line + handle.read(), parts, name)
+                else:
+                    raise ActivityFileError("neither a VCD nor a SAIF file")
     except UnicodeDecodeError:
         raise ActivityFileError("not a text VCD or SAIF file") from None
     if not activity.signals:
         raise ActivityFileError(
             f"no signal under scope '{'/'.join(parts)}' ever has a 0 or 1 value"
         )
-    return activity
+    return activity, "sha256:" + reader.sha256.hexdigest()
 
 
 def load_power_activity(
@@ -167,8 +192,7 @@ def load_power_activity(
     if not os.path.isfile(path):
         raise PostRouteStaError(f"{FIELD}: file not found: '{label}'")
     try:
-        digest = content_hash_required(path)
-        activity = read_activity_file(path, scope, clock_port)
+        activity, digest = read_activity_file(path, scope, clock_port)
     except OSError as exc:
         raise PostRouteStaError(
             f"{FIELD}: could not read '{label}': {exc.strerror or exc}"
@@ -196,10 +220,13 @@ def _scale(activity: FileActivity, clock_period_ns: float) -> float:
 #: Pins on the clock network keep the activity of the SDC clock whatever is
 #: set on them, so those nets are counted apart. Every origin is read before
 #: the first ``set_power_activity``, which would otherwise make the engine
-#: recompute all activity once per net.
+#: recompute all activity once per net. The engine prints an escaped ``/``
+#: unescaped, so a file signal naming a net or instance pin of two different
+#: nets is ambiguous and stops the session.
 _ANNOTATE_TCL = r"""set klt_act_work {}
 set klt_act_total 0
 set klt_act_clock 0
+set klt_act_owner [dict create]
 foreach klt_act_net [get_nets -hierarchical *] {
     set klt_act_drivers {}
     set klt_act_loads {}
@@ -231,16 +258,35 @@ foreach klt_act_net [get_nets -hierarchical *] {
         continue
     }
     if {![llength $klt_act_targets]} continue
-    set klt_act_names [list [get_full_name $klt_act_net]]
+    set klt_act_first [get_full_name $klt_act_net]
+    set klt_act_names [list $klt_act_first]
+    set klt_act_ports {}
     foreach klt_act_pin [concat $klt_act_drivers $klt_act_loads] {
         lappend klt_act_names [get_full_name $klt_act_pin]
+        if {[$klt_act_pin is_top_level_port]} {
+            lappend klt_act_ports [get_full_name $klt_act_pin]
+        }
     }
+    set klt_act_match {}
     foreach klt_act_name $klt_act_names {
         set klt_act_key [string map {\\ {}} $klt_act_name]
-        if {[dict exists $klt_act $klt_act_key]} {
-            lappend klt_act_work [dict get $klt_act $klt_act_key] $klt_act_targets
-            break
+        if {![dict exists $klt_act $klt_act_key]} continue
+        if {$klt_act_match eq ""} { set klt_act_match $klt_act_key }
+        # A port may share its name with a net it is buffered away from.
+        if {$klt_act_name in $klt_act_ports && $klt_act_name ne $klt_act_first} {
+            continue
         }
+        if {[dict exists $klt_act_owner $klt_act_key]
+            && [dict get $klt_act_owner $klt_act_key] ne $klt_act_first} {
+            puts stderr "\[ERROR KLT-ACTIVITY-FILE\] signal '$klt_act_key' of the\
+                activity file matches both net\
+                '[dict get $klt_act_owner $klt_act_key]' and net '$klt_act_first'"
+            exit 1
+        }
+        dict set klt_act_owner $klt_act_key $klt_act_first
+    }
+    if {$klt_act_match ne ""} {
+        lappend klt_act_work [dict get $klt_act $klt_act_match] $klt_act_targets
     }
 }
 set klt_act_annotated [expr {[llength $klt_act_work] / 2}]"""
@@ -322,7 +368,12 @@ def activity_file_checks(
     spec = given.get("power_activity_file")
     if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
         return []
-    current = content_hash(os.path.join(request_dir, spec["path"]))
+    try:
+        current = content_hash(os.path.join(request_dir, spec["path"]))
+    except OSError as exc:
+        raise PostRouteStaError(
+            f"{FIELD}: could not read '{spec['path']}': {exc.strerror or exc}"
+        ) from exc
     entries = committed.get("corners")
     blocks: list[tuple[str, Any]] = [("", committed)]
     if isinstance(entries, list):

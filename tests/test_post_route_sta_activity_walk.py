@@ -99,11 +99,13 @@ mknet unrecorded u7/Y
 """
 
 
-def _walk(tmp_path: Path, signals: list[str]) -> subprocess.CompletedProcess:
+def _walk(
+    tmp_path: Path, signals: list[str], design: str = _STUB_DESIGN
+) -> subprocess.CompletedProcess:
     loaded = _load(tmp_path, _vcd(dict.fromkeys(signals, 1)))
     lines = power_activity_lines(loaded, 2.0)
     script = tmp_path / "walk.tcl"
-    script.write_text(f"{_STUB}\n{_STUB_DESIGN}\n" + "\n".join(lines) + "\n")
+    script.write_text(f"{_STUB}\n{design}\n" + "\n".join(lines) + "\n")
     return subprocess.run(
         [str(_TCLSH), str(script)], text=True, capture_output=True, check=False
     )
@@ -142,3 +144,35 @@ def test_walk_stops_the_session_when_nothing_matches(tmp_path):
     assert "'sim.vcd' annotated none of the design's nets" in proc.stderr
     assert "under scope 'tb/dut'" in proc.stderr
     assert "SET_POWER_ACTIVITY" not in proc.stdout
+
+
+#: An escaped net ``u/Y`` and, on another net, instance ``u``'s pin ``Y``.
+_WIRE_NET = "mkpin tie/HI 1\nmknet {u\\/Y} tie/HI\n"
+_PIN_NET = "mkpin u/Y 1\nmknet hidden u/Y\n"
+
+
+@needs_tclsh
+@pytest.mark.parametrize("design", [_WIRE_NET + _PIN_NET, _PIN_NET + _WIRE_NET])
+def test_walk_stops_when_one_signal_matches_two_nets(tmp_path, design):
+    proc = _walk(tmp_path, ["u/Y"], design)
+    assert proc.returncode == 1
+    assert "[ERROR KLT-ACTIVITY-FILE] signal 'u/Y'" in proc.stderr
+    assert "SET_POWER_ACTIVITY" not in proc.stdout
+
+
+@needs_tclsh
+def test_walk_accepts_a_net_and_its_own_pin_under_one_name(tmp_path):
+    proc = _walk(tmp_path, ["u/Y"], "mkpin u/Y 1\nmknet u/Y u/Y\n")
+    assert proc.returncode == 0, proc.stderr
+    assert "KLT_STA_ACTIVITY_ANNOTATION 1 1 0" in proc.stdout
+
+
+@needs_tclsh
+@pytest.mark.parametrize("swap", [False, True])
+def test_walk_accepts_a_port_named_like_the_net_behind_its_buffer(tmp_path, swap):
+    """Output buffering can leave net ``y`` on the driver side of port ``y``."""
+    nets = ["mknet net1 buf/X y\n", "mknet y g/Y buf/A\n"]
+    pins = "mkpin y 0 1 output\nmkpin buf/X 1\nmkpin buf/A 0\nmkpin g/Y 1\n"
+    proc = _walk(tmp_path, ["y"], pins + "".join(nets[::-1] if swap else nets))
+    assert proc.returncode == 0, proc.stderr
+    assert "KLT_STA_ACTIVITY_ANNOTATION 2 2 0" in proc.stdout

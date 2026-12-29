@@ -498,9 +498,9 @@ VCD the median interval between rising edges, in a SAIF `2 * DURATION / TC`.
   `file period / clock_period_ns`, so a net that toggled once a cycle still
   does, at the request's frequency. `clock_period_mismatch` is `true`.
 - **No clock in the file** (a virtual `clock_port`, or the clock was not
-  recorded): rates are used as recorded, in toggles per second of simulated
-  time, and both period fields are `null`. Check that the testbench ran at the
-  period you are analyzing.
+  recorded): rates are used as recorded, in toggles per nanosecond of
+  simulated time, and both period fields are `null`. Check that the testbench
+  ran at the period you are analyzing.
 
 With several clocks, the one ratio measured on `clock_port` scales every net.
 That is exact when the other clocks kept their ratio to it in the simulation.
@@ -556,6 +556,12 @@ Each is exit 1 and never a power figure:
 - the file is missing, unreadable or malformed, does not declare `scope` (the
   message lists the scopes it has), or has no `0`/`1` value below it. The
   message names the file;
+- a VCD ends inside a `$dumpvars`, `$dumpall`, `$dumpon` or `$dumpoff` block,
+  or a SAIF entry's state times (`T0`, `T1`, `TX`, `TZ`, `TB`) add up to more
+  than `DURATION`;
+- two signals with different activity have the same name once scopes are
+  joined with `/` (for example an escaped wire `\u/Y ` and port `Y` of
+  instance `u`), or one file signal matches two design nets;
 - no design net matched: `openroad sta run failed: [ERROR KLT-ACTIVITY-FILE] …`.
 
 ## Inputs from the artifact store (`artifact:` URIs, issue #10185)

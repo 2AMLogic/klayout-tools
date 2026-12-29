@@ -28,7 +28,7 @@ def _vcd(variables: str, changes: str, header: str = _HEADER) -> str:
 def _read(tmp_path, text: str, scope: str = "tb/dut", clock: str = "clk"):
     path = tmp_path / "activity"
     path.write_text(text, encoding="utf-8")
-    return read_activity_file(str(path), scope, clock)
+    return read_activity_file(str(path), scope, clock)[0]
 
 
 #: A 10 ns clock over 40 ns and ``n1`` high from 10 to 30 ns.
@@ -190,6 +190,42 @@ def test_binary_file_is_rejected(tmp_path):
         read_activity_file(str(path), "tb", "clk")
 
 
+#: An escaped wire ``\u/Y`` (high throughout) and instance ``u``'s toggling
+#: ``Y`` both flatten to ``u/Y``.
+_WIRE = "$var wire 1 ! \\u/Y $end\n"
+_PIN = "$scope module u $end\n$var wire 1 # Y $end\n$upscope $end\n"
+_TOGGLES = "#0\n1!\n0#\n#5\n1#\n#10\n0#\n#20\n"
+
+
+@pytest.mark.parametrize("variables", [_WIRE + _PIN, _PIN + _WIRE])
+@pytest.mark.parametrize("changes", [_TOGGLES, _TOGGLES.replace("1!", "x!")])
+def test_vcd_rejects_two_signals_that_flatten_to_one_name(tmp_path, variables, changes):
+    """Also when the escaped wire is never 0/1: it must not take ``u.Y``'s."""
+    text = _vcd(variables + "$var wire 1 k k $end\n", changes + "1k\n")
+    with pytest.raises(ActivityFileError, match="'u/Y' names two signals"):
+        _read(tmp_path, text)
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        # One identifier, or two that record the same changes.
+        "$var wire 1 # \\u/Y $end\n" + _PIN,
+        "$var wire 1 ! \\u/Y $end\n" + _PIN.replace("# Y", "! Y"),
+        _PIN + _PIN,
+    ],
+)
+def test_vcd_keeps_aliases_that_agree(tmp_path, variables):
+    changes = "#0\n0!\n0#\n#10\n1!\n1#\n#20\n"
+    assert _read(tmp_path, _vcd(variables, changes)).signals == {"u/Y": (1 / 20, 0.5)}
+
+
+@pytest.mark.parametrize("command", ["$dumpvars", "$dumpall", "$dumpon", "$dumpoff"])
+def test_vcd_rejects_a_file_that_ends_inside_a_dump_block(tmp_path, command):
+    with pytest.raises(ActivityFileError, match=rf"unterminated '\{command}' block"):
+        _read(tmp_path, _BASIC + f"{command}\n1#\n")
+
+
 # -- SAIF --------------------------------------------------------------------#
 
 
@@ -266,7 +302,7 @@ def test_saif_instance_path_splits_on_the_divider(tmp_path):
         ),
         (
             _saif(f"(INSTANCE tb (INSTANCE dut (NET {_entry('a', 99, 1, t0=0)})))"),
-            "T1 exceeds DURATION",
+            r"T0\+T1\+TX exceeds DURATION",
         ),
         (
             _saif("(INSTANCE tb (INSTANCE dut (NET (a (T1 x) (TC 1)))))"),
@@ -279,3 +315,28 @@ def test_saif_instance_path_splits_on_the_divider(tmp_path):
 def test_saif_rejects(tmp_path, text, match):
     with pytest.raises(ActivityFileError, match=match):
         _read(tmp_path, text)
+
+
+@pytest.mark.parametrize("states", ["(T0 40) (T1 40)", "(T0 20) (T1 10) (TX 11)"])
+def test_saif_rejects_state_times_longer_than_the_duration(tmp_path, states):
+    body = f"(INSTANCE tb (INSTANCE dut (NET (n {states} (TC 1)))))"
+    with pytest.raises(ActivityFileError, match="entry 'n': .* exceeds DURATION"):
+        _read(tmp_path, _saif(body))
+
+
+@pytest.mark.parametrize("wire_first", [True, False])
+@pytest.mark.parametrize("wire_t1", [40, 0])
+def test_saif_rejects_two_signals_that_flatten_to_one_name(
+    tmp_path, wire_first, wire_t1
+):
+    wire = f"(NET {_entry('u' + chr(92) + '/Y', wire_t1, 0)})"
+    pin = f"(INSTANCE u (PORT {_entry('Y', 20, 4)}))"
+    inner = f"{wire} {pin}" if wire_first else f"{pin} {wire}"
+    with pytest.raises(ActivityFileError, match="'u/Y' names two signals"):
+        _read(tmp_path, _saif(f"(INSTANCE tb (INSTANCE dut {inner}))"))
+
+
+def test_saif_keeps_a_signal_listed_as_both_net_and_port(tmp_path):
+    entry = _entry("n1", 20, 2)
+    body = f"(INSTANCE tb (INSTANCE dut (NET {entry}) (PORT {entry})))"
+    assert _read(tmp_path, _saif(body)).signals == {"n1": (0.05, 0.5)}

@@ -19,7 +19,8 @@ from typing import Any
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
-from klayout_tools import post_route_sta
+from klayout_tools import _sta_activity_file, post_route_sta
+from klayout_tools._digest import content_hash_bytes
 from klayout_tools._sta_activity_file import (
     activity_file_checks,
     load_power_activity,
@@ -144,12 +145,29 @@ def test_bad_file_is_an_error_that_names_it(tmp_path, content, match):
 
 
 def test_unreadable_file_is_an_error_that_names_it(tmp_path, monkeypatch):
-    def deny(path):
+    def deny(path, *args, **kwargs):
         raise PermissionError(13, "Permission denied", path)
 
-    monkeypatch.setattr("klayout_tools._sta_activity_file.content_hash_required", deny)
+    monkeypatch.setattr("klayout_tools._sta_activity_file.open", deny, raising=False)
     with pytest.raises(PostRouteStaError, match="could not read 'sim.vcd': Permis"):
         _load(tmp_path, _vcd({"n1": 1}))
+
+
+def test_digest_is_of_the_bytes_parsed_even_if_the_path_is_replaced(
+    tmp_path, monkeypatch
+):
+    parsed = _vcd({"n1": 1})
+    read_vcd = _sta_activity_file.read_vcd
+
+    def replace_then_read(*args):
+        _write(tmp_path / "new.vcd", _vcd({"n1": 2}))
+        (tmp_path / "new.vcd").replace(tmp_path / "sim.vcd")
+        return read_vcd(*args)
+
+    monkeypatch.setattr(_sta_activity_file, "read_vcd", replace_then_read)
+    source = _load(tmp_path, parsed)["file"]
+    assert source.content_hash == content_hash_bytes(parsed.encode())
+    assert source.activity.signals["n1"][0] == pytest.approx(1 / 2)
 
 
 def test_run_sta_reads_the_file_before_the_engine(tmp_path, monkeypatch):
@@ -331,6 +349,26 @@ def test_check_detects_a_changed_activity_file(tmp_path, monkeypatch, multi):
         if multi
         else [field]
     )
+
+
+def test_check_of_an_unreadable_file_is_a_structured_error(
+    tmp_path, monkeypatch, capsys
+):
+    request_path = _setup_success_env(
+        tmp_path, monkeypatch, constraints=_propagated_constraints(**_field())
+    )
+    _write(tmp_path / "sim.vcd", _vcd({"n1": 1}))
+    _stub_engine(monkeypatch)
+    committed = _write(tmp_path / "report.json", json.dumps(run_sta(request_path)))
+
+    def deny(path):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(_sta_activity_file, "content_hash", deny)
+    argv = ["sta", str(request_path), "--check", str(committed), "--format", "json"]
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    assert "could not read 'sim.vcd': Permission denied" in captured.out + captured.err
 
 
 @pytest.mark.parametrize("constraints", ["nope", ["nope"], None])

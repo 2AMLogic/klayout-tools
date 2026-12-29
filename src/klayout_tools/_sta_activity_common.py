@@ -66,6 +66,29 @@ def scope_parts(scope: str) -> tuple[str, ...]:
     return tuple(canonical_name(part) for part in scope.split("/") if part)
 
 
+def flat_signals(
+    records: Iterable[tuple[str, tuple[float, float] | None]],
+) -> dict[str, tuple[float, float]]:
+    """``{name: statistics}`` of the records that took a 0 or 1 value.
+
+    A name is its components joined with ``/`` (a bus bit's index in ``[]``),
+    so an escaped identifier such as ``\\u/Y `` reads the same as ``Y`` in
+    instance ``u``. Records that agree are one signal declared twice (an
+    alias, or a SAIF ``NET`` and ``PORT`` entry). Records that differ,
+    including one that was never 0 or 1 (``None``), are an error: whichever
+    was kept would be applied to both.
+    """
+    merged: dict[str, tuple[float, float] | None] = {}
+    for name, stats in records:
+        if merged.setdefault(name, stats) != stats:
+            raise ActivityFileError(
+                f"'{name}' names two signals with different activity (an "
+                "escaped name containing '/' or '[' reads the same as a "
+                "hierarchical or bus-bit name)"
+            )
+    return {name: stats for name, stats in merged.items() if stats is not None}
+
+
 def scope_missing(scope: tuple[str, ...], seen: Iterable[tuple[str, ...]]) -> str:
     names = ["/".join(path) for path in seen]
     listed = ", ".join(names[:_SCOPE_SAMPLE]) or "none"

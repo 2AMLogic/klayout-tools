@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from typing import TextIO
+from collections.abc import Iterable, Iterator
 
 from ._sta_activity_common import (
     ActivityFileError,
     FileActivity,
     canonical_name,
+    flat_signals,
     scope_missing,
     timescale_ns,
 )
@@ -67,6 +67,7 @@ class _VcdState:
         self.start: int | None = None
         self.off_since: int | None = None
         self.off_total = 0
+        self.open_dump: str | None = None
         self.last_rise: int | None = None
         self.intervals: dict[int, int] = {}
 
@@ -137,8 +138,8 @@ class _VcdState:
         return None
 
 
-def _tokens(handle: TextIO) -> Iterator[str]:
-    for line in handle:
+def _tokens(lines: Iterable[str]) -> Iterator[str]:
+    for line in lines:
         yield from line.split()
 
 
@@ -252,23 +253,32 @@ def _vcd_changes(tokens: Iterator[str], state: _VcdState) -> None:
                 state.vector(ident, rest)
         else:
             _vcd_keyword(token, tokens, state)
+    if state.open_dump is not None:
+        raise ActivityFileError(
+            f"unterminated '{state.open_dump}' block (truncated file?)"
+        )
 
 
 def _vcd_keyword(token: str, tokens: Iterator[str], state: _VcdState) -> None:
     """A ``$`` keyword among the value changes."""
     if token == "$comment":
         _block(tokens)
-    elif token == "$dumpoff":
+        return
+    if token == "$end":
+        state.open_dump = None
+        return
+    if token == "$dumpoff":
         state.dump_off()
     elif token == "$dumpon":
         state.dump_on()
-    elif token not in ("$dumpvars", "$dumpall", "$end"):
+    elif token not in ("$dumpvars", "$dumpall"):
         raise ActivityFileError(f"unexpected {token[:40]!r} among value changes")
+    state.open_dump = token
 
 
-def read_vcd(handle: TextIO, scope: tuple[str, ...], clock: str) -> FileActivity:
+def read_vcd(lines: Iterable[str], scope: tuple[str, ...], clock: str) -> FileActivity:
     """Read a VCD's signals under ``scope``; ``clock`` names the clock signal."""
-    tokens = _tokens(handle)
+    tokens = _tokens(lines)
     step_ns, idents = _vcd_header(tokens, scope)
     bits = {ident: [_Bit() for _ in names] for ident, names in idents.items()}
     state = _VcdState(bits, _find_bit(idents, clock))
@@ -276,13 +286,17 @@ def read_vcd(handle: TextIO, scope: tuple[str, ...], clock: str) -> FileActivity
     duration = state.finish()
     if duration <= 0:
         raise ActivityFileError("the file records no simulated time")
-    signals: dict[str, tuple[float, float]] = {}
-    for ident, names in idents.items():
-        for bit, aliases in zip(bits[ident], names, strict=True):
-            if bit.known:
-                stats = (bit.toggles / (duration * step_ns), bit.high / duration)
-                for name in aliases:
-                    signals.setdefault(name, stats)
+    signals = flat_signals(
+        (
+            name,
+            (bit.toggles / (duration * step_ns), bit.high / duration)
+            if bit.known
+            else None,
+        )
+        for ident, names in idents.items()
+        for bit, aliases in zip(bits[ident], names, strict=True)
+        for name in aliases
+    )
     period = state.median_period()
     return FileActivity(
         format="vcd",
