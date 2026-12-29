@@ -1,7 +1,8 @@
 """The ``klt extract`` argv-value parsers that turn a repeatable flag's
 string encoding into the ``run_extract`` parameter it names:
 ``--hierarchical-cells a,b``, ``--matched-group NAME=I1,I2`` and
-``--resistance-path NET_ID FROM TO``.
+``--resistance-path NET_ID FROM TO``. Also the usage rule for the flags
+that need ``--parasitics``.
 
 Moved verbatim out of :mod:`klayout_tools.cli.extract_cmd` (file-size
 ratchet, issue #11236). The request-document form normalizes its structured
@@ -11,7 +12,11 @@ _extract_request`), so both forms run through these parsers unchanged.
 
 from __future__ import annotations
 
+import argparse
+
 from ..extract import ExtractError
+from ..extract_runset import RUNSET_ENGINE
+from ..parasitics_file import layer_source_file
 
 
 def _parse_hierarchical_cells(raw: str | None) -> tuple[str, ...]:
@@ -95,3 +100,26 @@ def _parse_resistance_paths(
             ) from None
         queries.append((net_id, source, target))
     return queries
+
+
+def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
+    """The requirement a parasitic-only flag breaks without ``--parasitics``
+    (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
+    ``None``. The runset engine is left to refuse ``--parasitics-file`` by
+    name itself, whichever other flags are given. Beside ``--deck`` a file
+    declaring ``sub_metals`` changes connectivity, so it applies to a
+    parasitic-free run too (issue #11529)."""
+    if args.parasitics:
+        return None
+    if args.parasitic_variants:
+        return "--parasitic-variant requires --parasitics"
+    if (
+        args.parasitics_file
+        and args.engine != RUNSET_ENGINE
+        and (
+            args.deck is None
+            or layer_source_file(args.deck, args.parasitics_file) is None
+        )
+    ):
+        return "--parasitics-file requires --parasitics"
+    return None
