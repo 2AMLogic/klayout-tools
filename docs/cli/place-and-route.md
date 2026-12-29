@@ -8127,10 +8127,11 @@ then the built-in pitch; a supplied `library.tapcell.master`; and
 The warning first lists each over-wide standard-cell master already in the
 input netlist and its instance count. Counts start at `hdl_toplevel` and
 include each use of a submodule. If a submodule contains two `buf_20` cells
-and the top instantiates it twice, the reported count is four. Instance arrays
-require prior elaboration. If the gate-level reader encounters an array,
-cannot parse the netlist or cannot resolve the top, it omits the instance
-list.
+and the top instantiates it twice, the reported count is four. Only module
+headers and instance statements are read, so `assign` statements do not
+affect the count. Instance arrays require prior elaboration. If the reader
+encounters an array, cannot parse a header or an instance, or cannot resolve
+the top, it omits the instance list.
 
 Repair may remove or replace an existing instance before legalization. If
 it remains, placement can fail with `DPL-0701`. To address existing
@@ -8167,7 +8168,8 @@ this warning
 
 The string is written to **stderr before any stage runs**, so it is visible
 when the `place` stage later fails and no report is assembled. A completed
-run repeats it in the response's `warnings` array.
+run repeats it in the response's `warnings` array. This is a warning, not a
+refusal: it changes neither `status` nor the exit code.
 
 Under `--format json` a failed run keeps stderr to the error envelope alone
 (issue #6935), so the line itself is dropped; a `--format text` run has
