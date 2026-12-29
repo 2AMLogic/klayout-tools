@@ -7,7 +7,7 @@ use super::{layer, medium, LayeredMedium, EPS_OX};
 use crate::contract::{BoxRequest, ConductorRequest, FullWavePoint};
 use crate::layered::eddy::attach_sweep;
 
-fn bar(name: &str, [x0, y0, z0, x1, y1, z1]: [f64; 6]) -> ConductorRequest {
+pub(super) fn bar(name: &str, [x0, y0, z0, x1, y1, z1]: [f64; 6]) -> ConductorRequest {
     ConductorRequest::from_boxes(
         name,
         vec![BoxRequest {
@@ -23,7 +23,7 @@ fn bar(name: &str, [x0, y0, z0, x1, y1, z1]: [f64; 6]) -> ConductorRequest {
 }
 
 /// The correction at `frequencies_hz` through the production path.
-fn sweep(
+pub(super) fn sweep(
     m: &LayeredMedium,
     conductors: &[ConductorRequest],
     frequencies_hz: &[f64],
@@ -75,7 +75,7 @@ fn sweep(
 #[test]
 fn a_bar_over_a_lossless_ground_plane_sees_its_image() {
     // The thin-wire loop the bar closes with its image: M(l, 2 h) by the
-    // parallel-filament formula, up to the axial Riemann sum.
+    // parallel-filament formula, at every cell size.
     let m = medium(vec![layer(0.0, f64::INFINITY, EPS_OX)], true);
     let (length, h) = (100.0, 5.0);
     let conductors = [bar("bar", [0.0, 0.0, h - 1.0, length, 2.0, h + 1.0])];
@@ -85,19 +85,16 @@ fn a_bar_over_a_lossless_ground_plane_sees_its_image() {
         * length
         * 1e-6
         * ((length / d).asinh() - (1.0 + (d / length).powi(2)).sqrt() + d / length);
-    let mut previous = 0.0;
-    for cells in [10, 20, 40] {
+    for cells in [1, 10, 20, 40] {
         let z = sweep(&m, &conductors, &[1e9], length / cells as f64)[0][0][0];
         assert_eq!(z.re, 0.0);
         let inductance = -z.im / (std::f64::consts::TAU * 1e9) * 1e9;
         let closed_form = closed_form * 1e9;
         let error = (inductance - closed_form).abs() / closed_form;
         assert!(
-            error < 0.02,
+            error < 1e-6,
             "{inductance} vs {closed_form} at {cells} cells"
         );
-        assert!(error < previous || cells == 10, "{error} vs {previous}");
-        previous = error;
     }
 }
 

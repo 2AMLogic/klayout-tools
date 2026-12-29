@@ -43,6 +43,7 @@ from .decks import (
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 from .netlist_capacitor_recovery import (
+    CustomCapacitor,
     custom_device_classes_for_deck,
     x_card_recovery_raises,
 )
@@ -56,7 +57,9 @@ CATEGORY_DEVICE_DECK_MISSING = "device.deck_missing"
 #: One curated deck's three recovery tables, in the order the layout reader
 #: consults them: drawn resistors (#1157), inductors (#6726 -- entries, which
 #: carry each class's terminal count), custom devices (MoM capacitors, #1942).
-_ClassTables = tuple[str, dict[str, str], dict[str, InductorDevice], dict[str, str]]
+_ClassTables = tuple[
+    str, dict[str, str], dict[str, InductorDevice], dict[str, CustomCapacitor]
+]
 
 
 def _bare_resistor_x_card(
@@ -135,8 +138,8 @@ def _deck_recovered_card(
     has_resistance: bool,
     resistors: Mapping[str, str],
     inductors: Mapping[str, InductorDevice],
-    custom: Mapping[str, str],
-) -> tuple[str, str, str | InductorDevice] | None:
+    custom: Mapping[str, CustomCapacitor],
+) -> tuple[str, str, CustomCapacitor | InductorDevice] | None:
     """``(kind, class, lookup value)`` the deck would recover this card as --
     the readers' own shape rules: a resistor needs three nets and a declared
     ``r=`` (#1157), an inductor as many nets as its class has terminals and
@@ -149,7 +152,8 @@ def _deck_recovered_card(
     if model in inductors and net_count == len(inductors[model].terminals):
         return "inductor", inductors[model].name, inductors[model]
     if model in custom and net_count == 2:
-        return "capacitor", custom[model], custom[model]
+        cap = custom[model]
+        return "capacitor", cap if isinstance(cap, str) else cap.name, cap
     return None
 
 
@@ -167,7 +171,7 @@ class _Card:
 
 def _deck_reader_rejects(
     kind: str,
-    lookup: str | InductorDevice,
+    lookup: CustomCapacitor | InductorDevice,
     model: str,
     net_count: int,
     params: dict[str, Any],
@@ -183,10 +187,13 @@ def _deck_reader_rejects(
         return x_card_recovery_raises(
             model, net_count, params, inductor_classes={model: lookup}
         )
-    table = {model: lookup}
-    if kind == "resistor":
-        return x_card_recovery_raises(model, net_count, params, resistor_classes=table)
-    return x_card_recovery_raises(model, net_count, params, custom_device_classes=table)
+    if kind == "resistor" and isinstance(lookup, str):
+        return x_card_recovery_raises(
+            model, net_count, params, resistor_classes={model: lookup}
+        )
+    return x_card_recovery_raises(
+        model, net_count, params, custom_device_classes={model: lookup}
+    )
 
 
 def deck_missing_x_card_findings(
@@ -224,7 +231,7 @@ def deck_missing_x_card_findings(
         model = card.model_name
         has_resistance = "R" in card.parameters
         matches: dict[tuple[str, str], list[str]] = {}
-        probes: dict[tuple[str, str], str | InductorDevice] = {}
+        probes: dict[tuple[str, str], CustomCapacitor | InductorDevice] = {}
         for deck_name, resistors, inductors, custom in tables:
             recovered = _deck_recovered_card(
                 net_count, model, has_resistance, resistors, inductors, custom

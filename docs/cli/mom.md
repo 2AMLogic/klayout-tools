@@ -504,6 +504,19 @@ reactance at that frequency. A single straight bar's own entry grows as
 `sqrt(f sigma)` at low frequency; the `f^2` law is a property of a closed
 loop. See [substrate eddy currents](../design/mom-validation.md#substrate-eddy-currents).
 
+**Cell size and the image distance**
+([#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)). The
+correction is integrated over each pair of axial cells, so it sets no
+cell-size requirement: it does not move with `segment_size_um` (within
+about 1e-4), however close the reflector is compared with the cell. The
+sweep's own matrix keeps its requirement: cells must resolve the separation
+of the runs that couple (see "Series windings in the frequency sweep").
+Over a close reflector the layered inductance is the difference of two
+larger numbers, which magnifies that error. For the 660 um benchmark spiral
+with its image 8 um away over a ground plane (0.61 nH direct, -0.35 nH
+correction), the sum at 1 GHz is 6.5% low with 60 um cells, 0.9% low with
+30 um cells and within 0.4% with 15 um cells or shorter.
+
 **Rejected, with the spec path and the entry named:** a dielectric entry
 missing `z0_um`, `z1_um` or `permittivity`; a non-positive permittivity or
 resistivity; a negative conductivity; both a conductivity and a resistivity;
@@ -1106,9 +1119,10 @@ model is `native/mom/src/two_port.rs`.
   turn-to-turn capacitance beyond what the panel solve gives the winding
   as a whole, no retardation in the shunt or the substrate term, and no
   underpass or other conductor beside the winding. The mesh limits of the
-  sweep and of the two layered solves still apply; the lossy stack's
-  kernels are integrated per cell or panel pair and per frequency, so a
-  fine mesh over a conductive substrate is expensive.
+  sweep and of the layered shunt still apply (the substrate correction adds
+  none of its own). The lossy stack's shunt kernel is integrated per panel
+  pair and per frequency, so a fine panel mesh over a conductive substrate
+  is expensive.
 
 Validation: `native/mom/src/two_port/tests/` (closed-form limits: the
 low-frequency series element is `R_dc + jωL`; reciprocity and passivity
