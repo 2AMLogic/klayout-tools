@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -163,6 +164,7 @@ def test_attach_never_started_note_says_it_is_still_waiting(tmp_path, capsys):
         [_failed_read("404"), _failed_read("SlowDown", "GetObject")],
         [_failed_read("404"), fake_completed(_status("running"))],
         [_failed_read("SlowDown", "GetObject"), fake_completed(_status("pending"))],
+        [_failed_read("404"), subprocess.TimeoutExpired("aws", 60.0)],
     ],
     ids=[
         "throttled-then-running",
@@ -173,6 +175,7 @@ def test_attach_never_started_note_says_it_is_still_waiting(tmp_path, capsys):
         "unconfirmed",
         "published-meanwhile",
         "throttled-then-pending-record",
+        "confirmation-timed-out",
     ],
 )
 def test_job_status_inconclusive_read_gives_no_never_started_verdict(
