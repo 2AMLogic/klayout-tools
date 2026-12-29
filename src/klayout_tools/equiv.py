@@ -300,9 +300,6 @@ def run_equiv(
         resume_block = _build_resume_block(engine, str(workspace.root), resume)
 
         if engine == "yosys-sequential":
-            transition_first = request_doc.get("transition_first", False)
-            if not isinstance(transition_first, bool):
-                raise EquivError("request.transition_first must be a boolean")
             induction_depth = request_doc.get(
                 "induction_depth", DEFAULT_INDUCTION_DEPTH
             )
@@ -325,7 +322,6 @@ def run_equiv(
                 request_dir=request_dir,
                 fsm_encoding=fsm_encoding,
                 reset=reset,
-                transition_first=transition_first,
             )
         else:
             report = _run_combinational(

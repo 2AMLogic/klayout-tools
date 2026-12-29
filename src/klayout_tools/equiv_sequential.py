@@ -196,6 +196,14 @@ def _run_stage1_refinement(
     return stage1, blacklisted, refinements, active_blacklist_path, total_elapsed_s
 
 
+def _transition_first(request_doc: dict[str, Any]) -> bool:
+    """``request.transition_first``: a boolean, ``False`` when omitted."""
+    value = request_doc.get("transition_first", False)
+    if not isinstance(value, bool):
+        raise EquivError("request.transition_first must be a boolean")
+    return value
+
+
 def _run_sequential(
     *,
     gold: dict[str, Any],
@@ -214,7 +222,6 @@ def _run_sequential(
     planning_inputs: PlanningInputs | None = None,
     fsm_encoding: FsmEncodingInput | None = None,
     reset: dict[str, Any] | None = None,
-    transition_first: bool = False,
 ) -> dict[str, Any]:
     """Run or resume the sequential proof with one report context for all stages.
 
@@ -226,6 +233,7 @@ def _run_sequential(
     stage 2, the stage fingerprint and the report's echo, and its port is
     checked against the flattened netlist once stage 1 has written it,
     live or resumed."""
+    transition_first = _transition_first(request_doc)
     output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
