@@ -689,6 +689,7 @@
         "klayout_tools.gen_pdk_cell",
         "klayout_tools.gen_cap_stack",
         "klayout_tools.gen_cap_parallel",
+        "klayout_tools.gen_cap_unit",
         "klayout_tools.gen_describe",
         "klayout_tools.gen_diff_pair_describe",
         "klayout_tools.gen_diff_pair",
