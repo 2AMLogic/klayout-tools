@@ -259,6 +259,13 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
             f"activity={basis['activity']} duty={basis['duty']} "
             f"parasitics={basis['parasitics']}"
         )
+        if "activity_file" in basis:  # issue #12032
+            file = basis["activity_file"]
+            print(
+                f"{indent}activity_file: dut_scope={file['dut_scope']} annotated="
+                f"{file['design_nets_annotated']}/{file['design_nets_total']} nets "
+                f"clock_period_mismatch={file['clock_period_mismatch']}"
+            )
     # Issue #2886: the per-corner SDF, only when `request.sdf` asked for one
     # (text output for a request without it stays unchanged).
     sdf = fields.get("sdf")

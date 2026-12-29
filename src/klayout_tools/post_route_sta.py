@@ -299,8 +299,6 @@ from ._paths import (
     load_request_json,
     validate_request_shape,
 )
-from ._power_activity import power_activity_lines as _power_activity_lines
-from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
@@ -309,6 +307,8 @@ from ._provenance import (
     sha256_file,
 )
 from ._request_fields import check_known_fields
+from ._sta_activity_file import load_power_activity, validate_sta_power_activity
+from ._sta_activity_file import power_activity_lines as _power_activity_lines
 from ._sta_artifact_inputs import StoredInputs
 from ._sta_artifact_inputs import resolve_def as _resolve_def
 from ._sta_artifact_inputs import resolve_verilog as _resolve_verilog
@@ -807,7 +807,7 @@ def run_sta(
         wire_load_mode=wire_load_mode,
         macros=macros,
         propagated_clock=propagated_clock,
-        power_activity=power_activity,
+        power_activity=load_power_activity(power_activity, request_dir, clock_port),
         clock_uncertainty=clock_uncertainty,
         clock_transition=clock_transition,
         multicycle=multicycle,
@@ -1499,7 +1499,7 @@ def _run_corner_session(
     }
     corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
         _power_report.response_fields(
-            metrics, stdout, run.power_activity, spef_path is not None
+            metrics, stdout, run.power_activity, spef_path is not None, clock_period_ns
         )
     )
     corner_fields.update(
@@ -2501,7 +2501,7 @@ def _build_sta_session_lines(
         "report_tns_metric -hold",
         "report_fmax_metric",
     ]
-    lines += _power_activity_lines(power_activity)
+    lines += _power_activity_lines(power_activity, clock_period_ns)
     lines += _power_report.report_lines()
     lines += ["report_clock_skew_metric -setup"]
     lines += _violation_count_lines()

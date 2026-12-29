@@ -20,6 +20,8 @@ module does not grow.
   in the check's ``field``. A scalar ``spef`` adds one top-level
   ``spef_content_hash`` check; a map-form one adds a
   ``corners[<corner>,<axis>].spef_content_hash`` check per cell (issue #9588).
+  A ``constraints.power_activity_file`` adds its digest against each report
+  block's ``power_basis.activity_file.content_hash`` (issue #12032).
 - **Full mode** (:func:`rerun_sta_report`): re-run ``run_sta`` and diff the
   verdict-bearing fields, excluding the version echoes
   (:data:`~._report_verify.VOLATILE_FLOW_PATHS`) and the run-scoped bookkeeping
@@ -47,6 +49,7 @@ from ._report_verify import (
     strip_path_patterns,
 )
 from ._report_verify_exclude import LIST_ITEM
+from ._sta_activity_file import activity_file_checks
 from ._sta_artifact_inputs import StoredInputs
 from .post_route_sta import (
     PostRouteStaError,
@@ -240,6 +243,13 @@ def check_sta_report(
                 request_path, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
             )
         )
+    # Issue #12032: the activity file is an input the request digest does not
+    # cover; empty unless the request names one.
+    activity_checks = activity_file_checks(
+        committed,
+        load_request(request_path),
+        os.path.dirname(os.path.abspath(request_path)),
+    )
     # Issue #11143: listed last, so every other entry keeps its position.
     request_check = hash_check(
         "provenance.request_sha256",
@@ -265,6 +275,7 @@ def check_sta_report(
         )
         if not isinstance(entries, list):
             checks.extend(_spef_checks(committed, {}, deck_hashes, spef_hashes))
+            checks.extend(activity_checks)
             checks.append(request_check)
             return build_check_result(report_path=report_path, checks=checks)
 
@@ -287,6 +298,7 @@ def check_sta_report(
             )
         )
     checks.extend(_spef_checks(committed, by_corner, deck_hashes, spef_hashes))
+    checks.extend(activity_checks)
     checks.append(request_check)
     return build_check_result(report_path=report_path, checks=checks)
 

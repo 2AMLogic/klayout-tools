@@ -1,0 +1,281 @@
+"""The VCD and SAIF readers behind ``klt sta``'s
+``constraints.power_activity_file`` (issue #12032): per-bit toggle rate and
+duty below one DUT scope, signal naming, the clock period, and the files they
+reject."""
+
+from __future__ import annotations
+
+import pytest
+
+from klayout_tools._sta_activity_common import ActivityFileError, FileActivity
+from klayout_tools._sta_activity_file import read_activity_file
+
+_HEADER = """$date today $end
+$timescale 1 ns $end
+$scope module tb $end
+$scope module dut $end
+"""
+_END_HEADER = """$upscope $end
+$upscope $end
+$enddefinitions $end
+"""
+
+
+def _vcd(variables: str, changes: str, header: str = _HEADER) -> str:
+    return header + variables + _END_HEADER + changes
+
+
+def _read(tmp_path, text: str, scope: str = "tb/dut", clock: str = "clk"):
+    path = tmp_path / "activity"
+    path.write_text(text, encoding="utf-8")
+    return read_activity_file(str(path), scope, clock)
+
+
+#: A 10 ns clock over 40 ns and ``n1`` high from 10 to 30 ns.
+_BASIC = _vcd(
+    "$var wire 1 ! clk $end\n$var wire 1 # n1 $end\n",
+    "#0\n$dumpvars\n0!\n0#\n$end\n#5\n1!\n#10\n0!\n1#\n#15\n1!\n#20\n0!\n"
+    "#25\n1!\n#30\n0!\n0#\n#35\n1!\n#40\n0!\n",
+)
+
+
+def test_vcd_rate_duty_and_clock_period(tmp_path):
+    activity = _read(tmp_path, _BASIC)
+    assert activity.format == "vcd"
+    assert activity.duration_ns == 40
+    assert activity.signals == {"clk": (8 / 40, 0.5), "n1": (2 / 40, 0.5)}
+    assert activity.clock_period_ns == 10
+    assert activity.clock_matches(10) is True
+    assert activity.clock_matches(10.005) is True
+    assert activity.clock_matches(12) is False
+
+
+def test_vcd_timescale_scales_time(tmp_path):
+    activity = _read(tmp_path, _BASIC.replace("1 ns", "100ps"))
+    assert activity.duration_ns == pytest.approx(4)
+    assert activity.clock_period_ns == pytest.approx(1)
+    assert activity.signals["n1"][0] == pytest.approx(2 / 4)
+
+
+def test_vcd_clock_period_is_the_median_edge_interval(tmp_path):
+    """A stopped clock stretches one interval; the period is still 10."""
+    changes = "#0\n0!\n#5\n1!\n#10\n0!\n#15\n1!\n#20\n0!\n#25\n1!\n#30\n0!\n"
+    changes += "#525\n1!\n#530\n0!\n"
+    activity = _read(tmp_path, _vcd("$var wire 1 ! clk $end\n", changes))
+    assert activity.clock_period_ns == 10
+
+
+@pytest.mark.parametrize("clock", ["virtual", "n1"])
+def test_vcd_without_two_clock_edges_has_no_period(tmp_path, clock):
+    activity = _read(tmp_path, _BASIC, clock=clock)
+    assert activity.clock_period_ns is None
+    assert activity.clock_matches(10) is None
+
+
+def test_vcd_names_bus_bits_escapes_instances_and_aliases(tmp_path):
+    variables = (
+        "$var wire 2 a d [1:0] $end\n"
+        "$var wire 2 b up [0:1] $end\n"
+        "$var wire 2 c flat $end\n"
+        "$var wire 1 d one [3] $end\n"
+        "$var wire 1 e zero [0:0] $end\n"
+        "$var wire 2 f glued[7:6] $end\n"
+        "$var wire 1 g \\esc.net $end\n"
+        "$var wire 1 h x $end\n$var wire 1 h alias $end\n"
+        "$scope module \\r[0] $end\n$var wire 1 a2 Q $end\n$upscope $end\n"
+    )
+    changes = "#0\nb10 a\nb10 b\nb10 c\n1d\n1e\nb10 f\n1g\n1h\n1a2\n#10\n"
+    signals = _read(tmp_path, _vcd(variables, changes)).signals
+    high = {name for name, (_, duty) in signals.items() if duty == 1}
+    low = {name for name, (_, duty) in signals.items() if duty == 0}
+    assert high == {
+        "d[1]",
+        "up[0]",
+        "flat[1]",
+        "one[3]",
+        "zero[0]",
+        "glued[7]",
+        "esc.net",
+        "x",
+        "alias",
+        "r[0]/Q",
+    }
+    assert low == {"d[0]", "up[1]", "flat[0]", "glued[6]"}
+
+
+@pytest.mark.parametrize(
+    ("digits", "duties"),
+    [("1", [0, 0, 0, 1]), ("x1", [None, None, None, 1]), ("z", [None] * 4)],
+)
+def test_vcd_vector_values_are_left_extended(tmp_path, digits, duties):
+    variables = "$var wire 4 ! v [3:0] $end\n$var wire 1 # k $end\n"
+    text = _vcd(variables, f"#0\nb{digits} !\n1#\n#10\n")
+    signals = _read(tmp_path, text).signals
+    got = [
+        signals[f"v[{i}]"][1] if f"v[{i}]" in signals else None for i in (3, 2, 1, 0)
+    ]
+    assert got == duties
+
+
+def test_vcd_unknown_values_are_not_toggles_or_high_time(tmp_path):
+    variables = "$var wire 1 ! a $end\n$var wire 1 # never $end\n"
+    changes = "#0\nx!\nx#\n#10\n1!\n#20\nx!\n#30\n1!\n#40\n0!\n#50\n"
+    activity = _read(tmp_path, _vcd(variables, changes))
+    # 1 -> x -> 1 is no toggle; a signal that was never 0/1 is not listed.
+    assert activity.signals == {"a": (1 / 50, 0.4)}
+
+
+def test_vcd_dumpoff_window_is_not_counted(tmp_path):
+    changes = "#0\n1!\n#10\n$dumpoff\nx!\n$end\n#90\n$dumpon\n0!\n$end\n#95\n1!\n#100\n"
+    activity = _read(tmp_path, _vcd("$var wire 1 ! a $end\n", changes))
+    assert activity.duration_ns == 20
+    assert activity.signals == {"a": (1 / 20, 0.75)}
+
+
+def test_vcd_skips_non_logic_variables_comments_and_outside_scopes(tmp_path):
+    header = _HEADER.replace(
+        "$scope module dut $end\n",
+        "$var wire 1 o outside $end\n$scope module dut $end\n",
+    )
+    variables = "$var real 64 r level $end\n$var wire 1 ! a $end\n"
+    changes = "$comment free text $end\n1!\n1o\nr1.5 r\nsidle s\n#10\n$dumpall\n$end\n"
+    activity = _read(tmp_path, _vcd(variables, changes, header))
+    assert activity.signals == {"a": (0.0, 1.0)}
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        (_BASIC.replace("$timescale 1 ns $end\n", ""), "no '\\$timescale'"),
+        (_BASIC.replace("1 ns", "3 parsec"), "unsupported timescale"),
+        (_BASIC.split("$enddefinitions")[0], "no '\\$enddefinitions'"),
+        ("$date today", "unterminated"),
+        ("$date x $end\nhello\n", "unexpected 'hello' in the VCD header"),
+        (_BASIC.replace("$scope module dut $end", "$scope $end"), "without a name"),
+        ("$upscope $end\n", "without an open"),
+        (_BASIC.replace("wire 1 ! clk", "wire ! clk"), "malformed '\\$var"),
+        (
+            _BASIC.replace("1 # n1 $end\n", "1 # n1 $end\n$var wire 2 # m $end\n"),
+            "two widths",
+        ),
+        (_BASIC + "#1\n", "bad or decreasing timestamp '#1'"),
+        (_BASIC + "#abc\n", "bad or decreasing timestamp"),
+        (_BASIC + "b0101\n", "without an identifier"),
+        (_BASIC + "b0101 #\n", "bad vector value"),
+        (_BASIC + "q#\n", "unexpected 'q#' among value changes"),
+        (_vcd("$var wire 1 ! a $end\n", "#0\n1!\n"), "no simulated time"),
+        (_vcd("$var wire 1 ! a $end\n", "#0\nx!\n#5\n"), "ever has a 0 or 1 value"),
+        ("hello\n", "neither a VCD nor a SAIF"),
+        ("\n\n", "neither a VCD nor a SAIF"),
+    ],
+)
+def test_vcd_rejects(tmp_path, text, match):
+    with pytest.raises(ActivityFileError, match=match):
+        _read(tmp_path, text)
+
+
+def test_missing_scope_lists_the_file_s_scopes(tmp_path):
+    with pytest.raises(ActivityFileError, match=r"'tb/cpu' is not in the file") as exc:
+        _read(tmp_path, _BASIC, scope="tb/cpu")
+    assert "(scopes: tb, tb/dut)" in str(exc.value)
+    many = "".join(f"$scope module s{i} $end\n$upscope $end\n" for i in range(12))
+    with pytest.raises(ActivityFileError, match=r"\.\.\. \(14 in all\)"):
+        _read(tmp_path, _vcd(many, "#0\n#1\n"), scope="nope")
+
+
+def test_binary_file_is_rejected(tmp_path):
+    path = tmp_path / "activity.fst"
+    path.write_bytes(b"\xff\xfe\x00\x01binary")
+    with pytest.raises(ActivityFileError, match="not a text VCD or SAIF"):
+        read_activity_file(str(path), "tb", "clk")
+
+
+# -- SAIF --------------------------------------------------------------------#
+
+
+def _entry(name: str, t1: float, tc: int, t0: float | None = None) -> str:
+    t0 = 40 - t1 if t0 is None else t0
+    return f"({name} (T0 {t0}) (T1 {t1}) (TX 0) (TC {tc}) (IG 0))"
+
+
+def _saif(body: str, header: str = "(TIMESCALE 1 ns) (DURATION 40)") -> str:
+    return f'// comment\n(SAIFILE (SAIFVERSION "2.0") (DIVIDER / )\n{header}\n{body})\n'
+
+
+#: SAIF escapes the brackets of a bus bit.
+_SAIF_BUS_BIT = "d\\[0\\]"
+_SAIF_BODY = (
+    "(INSTANCE tb (INSTANCE dut\n"
+    f"  (PORT {_entry('clk', 20, 8)} {_entry(_SAIF_BUS_BIT, 10, 1)})\n"
+    f"  (NET {_entry('n1', 20, 2)} {_entry('dead', 0, 0, t0=0)})\n"
+    f'  (INSTANCE "sky130_inv" u1 (PORT {_entry("Y", 30, 4)}))\n'
+    f"))\n(INSTANCE other (NET {_entry('n9', 1, 1)}))\n"
+)
+
+
+def test_saif_rate_duty_and_names(tmp_path):
+    activity = _read(tmp_path, _saif(_SAIF_BODY))
+    assert activity == FileActivity(
+        format="saif",
+        duration_ns=40,
+        signals={
+            "clk": (0.2, 0.5),
+            "d[0]": (0.025, 0.25),
+            "n1": (0.05, 0.5),
+            "u1/Y": (0.1, 0.75),
+        },
+        clock_period_ns=10,
+        clock_toggles=8,
+    )
+
+
+@pytest.mark.parametrize(
+    ("period", "matches"), [(10, True), (9, True), (20, False), (5, False)]
+)
+def test_saif_clock_match_allows_one_boundary_toggle(tmp_path, period, matches):
+    assert _read(tmp_path, _saif(_SAIF_BODY)).clock_matches(period) is matches
+
+
+def test_saif_without_a_clock_entry_has_no_period(tmp_path):
+    activity = _read(tmp_path, _saif(_SAIF_BODY), clock="virtual")
+    assert activity.clock_period_ns is None
+    assert activity.clock_matches(10) is None
+
+
+def test_saif_instance_path_splits_on_the_divider(tmp_path):
+    body = f"(INSTANCE tb.dut (NET {_entry('n1', 20, 2)}))"
+    text = _saif(body).replace("(DIVIDER / )", "(DIVIDER . )")
+    assert list(_read(tmp_path, text).signals) == ["n1"]
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("(SAIFILE (DURATION 1)", "unbalanced parentheses"),
+        ('(SAIFILE "open)', "unbalanced parentheses"),
+        ("(SAIFILE))", "unbalanced '\\)'"),
+        ("(OTHER)", "not a SAIF file"),
+        (_saif(_SAIF_BODY, "(TIMESCALE 1 ns)"), "DURATION is not a non-negative"),
+        (_saif(_SAIF_BODY, "(DURATION 40)"), "unsupported timescale"),
+        (_saif(_SAIF_BODY, "(TIMESCALE 1 ns) (DURATION 0)"), "no simulated time"),
+        (_saif("(INSTANCE (NET))"), "without a name"),
+        (_saif("(INSTANCE tb (INSTANCE dut (NET loose)))"), "malformed NET/PORT"),
+        (
+            _saif("(INSTANCE tb (INSTANCE dut (NET (a (T1 1)))))"),
+            "has no 'T1' and 'TC'",
+        ),
+        (
+            _saif(f"(INSTANCE tb (INSTANCE dut (NET {_entry('a', 99, 1, t0=0)})))"),
+            "T1 exceeds DURATION",
+        ),
+        (
+            _saif("(INSTANCE tb (INSTANCE dut (NET (a (T1 x) (TC 1)))))"),
+            "T1 is not a non-negative number",
+        ),
+        (_saif("(INSTANCE tb)"), "'tb/dut' is not in the file"),
+        (_saif("(INSTANCE tb (INSTANCE dut))"), "ever has a 0 or 1 value"),
+    ],
+)
+def test_saif_rejects(tmp_path, text, match):
+    with pytest.raises(ActivityFileError, match=match):
+        _read(tmp_path, text)

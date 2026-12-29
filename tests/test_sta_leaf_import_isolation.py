@@ -22,6 +22,13 @@ LEAVES = {
 
 # None marks leaves with no validation call in this guard.
 CASES = {
+    "_sta_activity_common": None,
+    "_sta_activity_file": (
+        "load_power_activity",
+        [{"file": {"path": "/dev/null/x.vcd", "scope": "tb"}}, ".", "clk"],
+    ),
+    "_sta_activity_saif": None,
+    "_sta_activity_vcd": None,
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),
     "_sta_boundary": (
         "validate_input_transitions",

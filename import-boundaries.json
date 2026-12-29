@@ -2221,6 +2221,10 @@
       "modules": [
         "klayout_tools.cli.sta_cmd",
         "klayout_tools.cli.sta_group_stages_text",
+        "klayout_tools._sta_activity_common",
+        "klayout_tools._sta_activity_file",
+        "klayout_tools._sta_activity_saif",
+        "klayout_tools._sta_activity_vcd",
         "klayout_tools._sta_artifact_inputs",
         "klayout_tools._sta_boundary",
         "klayout_tools._sta_clock_domains",
