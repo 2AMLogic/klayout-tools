@@ -2427,6 +2427,12 @@ there, together with every file it names by a relative path. When the runner can
 resolve an include, the per-corner `diagnostics[]` carries a
 `missing_include` entry naming the file (when the engine log is retrieved,
 which needs `keep_artifacts`), not only `measurement ... produced no value`.
+The report records the retained ngspice log's SHA-256 as
+`corners[].log_sha256` and the diagnostic policy used to grade each corner
+as `corners[].fail_on_diagnostic`, including any CLI override applied to the run.
+A corner of a `corners.process` bundle also records the model sections its
+`process` name selected, as `corners[].process_sections`, with the SHA-256 of
+each section's library as `corners[].process_section_lib_sha256`.
 A job that fails without a usable report states `engine log unavailable`
 in its `batch_job_failed` message, or carries the tail of the retrieved
 `ngspice.log`. Which PDK locations a given runner image provides, and its
@@ -10659,6 +10665,14 @@ no value, which keeps the narration at `error`. A malformed card
 still grades `error` even with `on_unreached: "null"`. Without the field,
 behavior and output are byte-identical to before.
 
+Deciding this after the campaign is also supported: `klt sim-reassess`
+(issue #11395) re-grades the archived corners of a report offline under
+`on_unreached: "null"` for named top-level cards, reading each corner's
+retained ngspice log (`options.keep_artifacts`) as the same evidence and
+applying the same classification. Nothing is simulated again and the source
+report is never written; a miss that does not qualify keeps its archived grade
+with a reason. See [`sim-reassess.md`](sim-reassess.md).
+
 `on_unreached` is rejected (exit `1`) on an `expr` or `crossings` measurement
 and for any value other than `"error"`/`"null"`. It is not applied to the
 Xyce engine (no ngspice `.meas` evidence to read).
@@ -16692,6 +16706,13 @@ dispatching), and the usual `--timeout-s`/`--budget-s`/`--wait-for-capacity`.
 It cannot combine with `--check`, `--batch-set`, `--submit-only`,
 `--attach`, `--collect-partial`, `--job-status`, `--op-lint`, `--plot` or
 `--resume`.
+
+`--regrade` is a re-run: it dispatches the selected corners again and keeps
+both observations. It is not the tool for a grading question that the archive
+already answers -- an unreached `.meas` target that should have carried
+`on_unreached: "null"`; that is `klt sim-reassess` (issue #11395), which runs
+nothing and re-grades the archived report offline. See
+[`sim-reassess.md`](sim-reassess.md).
 
 ## Monte Carlo statistics
 

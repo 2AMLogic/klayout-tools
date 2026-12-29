@@ -406,6 +406,16 @@ refused before simulating (exit 1, usual error envelope) with both stamps in
 the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "`environment.netlist_identity`".
 
+Corner reports also gain an additive `environment.request_identity` (issue
+#11395): `"sha256:<hex>"` of the request as loaded, leaving out `corners`,
+`exclude`, `backend`, `remote`, `batch`, `options.require_pdk_match` and each
+`measurements[].on_unreached`. [`klt sim-reassess`](cli/sim-reassess.md)
+refuses a request with another identity. A corner of a `corners.process`
+bundle also gains an additive `corners[].process_sections`, the model sections
+its `process` name selected, and `corners[].process_section_lib_sha256`, the
+SHA-256 of the library each of those sections was read from, in the same order.
+No `schema_version` bump.
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets
@@ -3607,6 +3617,7 @@ its handle in an ordinary checkout.
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on deck-list, command-list and `--portable-paths` corner reports (the artifacts directory, anchored to the checkout containing the request file, or `{"path": null, "scope": "external"}` outside it or with no checkout). In a multi-shard merge with an external base or a mix of portable and unflagged reports, `corners[].outdir` and `plots[].outdir` carry the portable entries' source bases and the merged report omits top-level `outdir`. | 4 | #1261 (`models_lib` additionally #1274); #9226 (list `outdir`); #10968 (portable corner `outdir`) |
 | `sim-replay` | `reports.a.path`, `reports.b.path` (the two hashed input reports, each beside its `content_hash`; both anchored on the checkout containing report A, so `{"path": null, "scope": "external"}` outside it) | 1 | #11154 |
+| `sim-reassess` | `reassess.source_report.path`, `reassess.request.path` (the hashed source report and the request that produced it; both anchored on the checkout containing the source report, so `{"path": null, "scope": "external"}` outside it). The envelope is otherwise the source's own `klt sim` report | 1 (the additive `reassess` block) | #11395 |
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
 | `place-and-route`, `sta` | `provenance.derived_macro_lefs[]` for a bound vendor LEF. Each entry carries the request-repo-scoped path, its `content_hash`, and the run-directory `filename` for use even when the path is external. | 1 (P&R), 2 (STA) | #9326 |
@@ -5029,6 +5040,20 @@ reports and grades whether they agree sample by sample. It exits `0`
 (`"inconclusive"`: not every selected value could be compared), `1` (could
 not compare, including a different or incomplete seed list; error envelope on
 stderr) or `2` (usage). See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
+
+`klt sim-reassess` (issue #11395) reads a saved `klt sim` report and the
+request that produced it, and re-grades its archived corners offline under
+`on_unreached: "null"` for named top-level `.meas` cards; it starts no solver.
+It emits the `klt sim` report itself (`schema_version` `4`, unchanged: every
+aggregate is recomputed over the re-graded corners) plus one **additive**
+top-level `reassess` block (`schema_version` `1`) naming the source by
+`content_hash`, the applied policy, and each candidate's outcome; a report
+without `reassess` was not produced by this verb. It exits with `klt sim`'s
+own verdicts, taken from the derived report's `status` -- `0`, `3` (`fail`),
+`4` (`error`/`inconclusive`/`not_checked`) -- or `1` (could not reassess: a
+request that does not correspond to the report, an out-of-scope input; error envelope on stderr
+with `error.command: "sim-reassess"`) or `2` (usage). See
+[`docs/cli/sim-reassess.md`](cli/sim-reassess.md).
 
 `klt sim-plan` (issue #3423) writes the shard requests and `sim-merge` manifest
 beside a request and prints `{schema_version, axis, manifest, shard_count,
