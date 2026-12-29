@@ -6,6 +6,7 @@ ordinary red step that names the tests still running and the memory, disk and
 load at the time, provided the runner is alive to print them.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -193,3 +194,17 @@ def test_the_matrix_deadlines_allow_for_the_full_suite_and_cold_setup():
     cold_setup_seconds = 26 * 60  # run 44079621959
     assert cold_setup_seconds + sharded < sharded_job * 60
     assert cold_setup_seconds + unsharded < unsharded_job * 60
+
+    # No merge group runs an unsharded leg, so these rows never get rolling
+    # history: the committed ceiling is what judges the daily run. Cold
+    # rebuilds are not counted against it, so only warm setup is.
+    warm_setup_seconds = 160  # run 52341990138: 4751 s job, 4592 s pytest
+    budget = json.loads((ROOT / ".github/ci-wall-clock-budget.json").read_text())
+    rows = {
+        name: seconds
+        for name, seconds in budget["jobs"].items()
+        if re.fullmatch(r"Tests \(Python 3\.\d+\)", name)
+    }
+    assert rows
+    for name, seconds in rows.items():
+        assert unsharded + warm_setup_seconds <= seconds < unsharded_job * 60, name

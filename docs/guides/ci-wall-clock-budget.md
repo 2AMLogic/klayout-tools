@@ -80,7 +80,8 @@ The `test` job's `timeout-minutes` in `ci.yml` allows for cold setup, the
 pytest deadline and final validation. Sharded jobs get 90 minutes and
 unsharded push and schedule jobs get 160 minutes (#11928). A slowdown can
 finish inside either limit. The wall-clock budget checks for regressions
-against the job's timing history.
+against each job's timing history, or against a committed ceiling where a job
+has none ([Test legs outside the merge queue](#test-legs-outside-the-merge-queue)).
 
 ## Measured baseline (2026-09-17, historical)
 
@@ -379,6 +380,13 @@ four), and the unsharded `Tests (Python 3.1x)` legs of the daily run. Those
 rows *are* the gate for those legs, so re-derive them when the suite's cost
 changes materially. The rolling *total* compares a pull request with a merge
 group, which does about twice the work, so it is loose on pull requests.
+
+The unsharded rows are 8100 s (#11928): the 7500 s `CI_PYTEST_DEADLINE` plus
+600 s for warm setup and the steps after pytest, below the job's 9600 s timeout
+so that a breach can still be reported. A slower suite meets pytest's deadline
+before these rows, so they give no early warning of a slowdown; the rolling rows
+of the merge-group shards do. `tests/test_ci_pytest_deadline.py` ties the rows
+to the deadline and the timeout.
 
 ### Where the history comes from
 
