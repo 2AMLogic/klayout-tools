@@ -1,9 +1,12 @@
 """The merged ``klt pex`` leg's own option, ``--unmapped-net-resistance``
-(issue #12071): where it is refused, and the warning its default form raises.
+(issue #12071): where it is refused, and the warning its default form raises
+about the nets whose capacitors the R screens.
 
 A leaf beside :mod:`klayout_tools.pex_runset` (whose ``refuse_unsupported``
-and the dry run call the refusal), :mod:`klayout_tools.pex_merged_leg`
-(which raises the warning after the merge) and
+and the dry run call the refusal), the ``klt pex`` command (which checks a
+bare ``--attach`` against the submitted form),
+:mod:`klayout_tools.pex_merged_leg` (which raises the warning after the
+merge) and
 :mod:`klayout_tools.pex_asap7` (which carries it into ``klt pex``'s own
 ``warnings``). A **private implementation module, not part of the public
 API**.
@@ -11,11 +14,13 @@ API**.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .extract_runset_flags import RUNSET_ENGINE
+from .pex_async import FINGERPRINT_MISMATCH_CODE
 from .pex_errors import PexError
+from .pex_merged_terminals import SHIELDING
 
 #: The key a merged leg's report carries its warning about the nets whose
 #: series R screens their capacitance under (issue #12071): the one string
@@ -30,10 +35,26 @@ def shielding_resistance_warnings(extract_report: Mapping[str, Any]) -> list[str
     return list(extract_report.get(SHIELDING_RESISTANCE_WARNINGS) or ())
 
 
+def screening_nets(
+    nodes: Mapping[int, str], hubs: Mapping[int, str], cards: Sequence[str]
+) -> list[str]:
+    """The written nodes of the nets whose series R screens a capacitor
+    (issue #12071): those with a hub apart from the net's own node -- the
+    ``shielding`` form -- that a positive ground or coupling capacitor among
+    ``cards`` (each ``name node node value``) was written to. No current
+    crosses the R to a hub with no capacitor, so it screens nothing."""
+    loaded: set[str] = set()
+    for card in cards:
+        name, *ends, value = card.split()
+        if name.startswith("C") and float(value) > 0.0:
+            loaded.update(ends)
+    return [nodes[c] for c, hub in hubs.items() if hub != nodes[c] and hub in loaded]
+
+
 def carry_shielding_resistance_warning(report: dict[str, Any]) -> None:
-    """Warn, on the merged report, about every net the netlist keeps in the
-    ``shielding`` form of series R (issue #12071), or put nothing on the
-    report when there is none.
+    """Warn, on the merged report, about every net whose capacitance the
+    ``shielding`` form of series R screens (:func:`screening_nets`, issue
+    #12071), or put nothing on the report when there is none.
 
     ``extraction.net_correspondence.shielding_resistance_nets`` names the
     nets; the warning repeats them in prose and says what the form does to
@@ -76,3 +97,29 @@ def refuse_unmapped_net_resistance(value: str | None, *, merged: bool) -> None:
         "that writes a matched net's series R between its node and its "
         "capacitor hub; see docs/cli/pex.md, 'Runset engine'"
     )
+
+
+def check_attached_form(
+    value: str | None, request: Mapping[str, Any], manifest: str
+) -> None:
+    """Refuse a typed ``--unmapped-net-resistance`` that a bare ``--attach``
+    of ``manifest`` could not honour (issue #12071). The attach restores the
+    recorded ``request`` over the typed flags, so another form would be
+    silently replaced by the submitted one. A request recording none (not
+    given, or written before the option existed) was submitted as
+    ``shielding``; one off the merged route takes no form at all."""
+    if value is None:
+        return
+    sources = request.get("deck") or request.get("parasitics_file")
+    merged = request.get("engine") == RUNSET_ENGINE and bool(sources)
+    refuse_unmapped_net_resistance(value, merged=merged)
+    submitted = request.get("unmapped_net_resistance") or SHIELDING
+    if value != submitted:
+        raise PexError(
+            f"--attach: '--unmapped-net-resistance {value}' is not the submitted "
+            f"'--unmapped-net-resistance {submitted}' of manifest '{manifest}'; "
+            "drop the flag to collect the submitted run, or submit a new run "
+            "for the other form",
+            code=FINGERPRINT_MISMATCH_CODE,
+            carried=(manifest,),
+        )

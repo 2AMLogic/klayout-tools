@@ -133,8 +133,9 @@ _MERGED_RESISTANCE_SCOPE = (
     "node. extraction.net_correspondence.series_resistance says, per matched "
     "net, which form was written, which terminals stayed on the hub and why, "
     "and how much R was left out, and the report warns about every net left "
-    "in the screening form. Counted from the sheet resistance of the net's "
-    "conductor fragments (poly and the metal stack) only, contact and via "
+    "in the screening form with a capacitor behind its R. Counted from the "
+    "sheet resistance of the net's conductor fragments (poly and the metal "
+    "stack) only, contact and via "
     "(cut) resistance not included; an unmatched net carries no R"
 )
 

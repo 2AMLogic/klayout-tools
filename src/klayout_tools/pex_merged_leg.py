@@ -28,8 +28,8 @@ capacitance -- or, under ``--unmapped-net-resistance unwritten``, no R at all,
 with the capacitors on the net's own node.
 ``extraction.net_correspondence.series_resistance[]`` says, per matched
 net, which form was written and which terminals stayed on the hub and why;
-``shielding_resistance_nets[]`` names every net given the screening form and
-the report warns about them.
+``shielding_resistance_nets[]`` names every net given the screening form with
+a capacitor behind the R, and the report warns about them.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ from .pex_merged_cards import (
     write_legs,
 )
 from .pex_merged_coupling import _coupling_cards, _substrate_references
-from .pex_merged_flags import carry_shielding_resistance_warning
+from .pex_merged_flags import carry_shielding_resistance_warning, screening_nets
 from .pex_merged_names import fresh_name, instance_names
 from .pex_merged_pins import bind_declared_ports
 from .pex_merged_terminals import SHIELDING, UNWRITTEN, NetResistance
@@ -128,8 +128,9 @@ def merge_parasitics(
     them -- or for a net nothing mapped -- ``unmapped_net_resistance`` picks
     the form (issue #12071): ``shielding`` runs the R from the node holding
     every terminal to a fresh hub and ``report_block["shielding_resistance_nets"]``
-    names the node; ``unwritten`` writes no R and leaves the capacitors on
-    the node itself. The report says which, per net."""
+    names the node if a capacitor was written behind it; ``unwritten`` writes
+    no R and leaves the capacitors on the node itself. The report says which,
+    per net."""
     if unmapped_net_resistance not in (SHIELDING, UNWRITTEN):
         raise ValueError(
             f"unmapped_net_resistance must be '{SHIELDING}' or '{UNWRITTEN}', "
@@ -159,7 +160,6 @@ def merge_parasitics(
     hubs: dict[int, str] = {}
     moves: dict[str, dict[int, str]] = {}
     wrote_ground_cap = False
-    shielding: list[str] = []
     parasitic_nets = parasitics.get("nets") or []
     plan, devices = plan_resistance(
         lines,
@@ -178,7 +178,7 @@ def merge_parasitics(
         cluster = entry["net_id"]
         if cluster not in nodes:
             continue
-        hub, wrote_cap, screened = _attach_net(
+        hub, wrote_cap = _attach_net(
             entry,
             nodes[cluster],
             plan.get(cluster),
@@ -192,12 +192,9 @@ def merge_parasitics(
         )
         hubs[cluster] = hub
         wrote_ground_cap = wrote_ground_cap or wrote_cap
-        if screened:
-            shielding.append(nodes[cluster])
     for net in plan.values():
         net.hub = hubs[net.cluster_id]
     report_block["series_resistance"] = [net.report() for net in plan.values()]
-    report_block["shielding_resistance_nets"] = shielding
     references = _substrate_references(
         curated_nets, parasitic_nets, substrate, nodes, hubs
     )
@@ -206,6 +203,7 @@ def merge_parasitics(
     )
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
+    report_block["shielding_resistance_nets"] = screening_nets(nodes, hubs, cards)
     global_node = None
     if ground and wrote_ground_cap:
         node = ground["node"]
@@ -244,30 +242,28 @@ def _attach_net(
     instances: set[str],
     *,
     unmapped: str = SHIELDING,
-) -> tuple[str, bool, bool]:
+) -> tuple[str, bool]:
     """Write one matched net's series R (over its mapped terminals, or as the
     form ``unmapped`` picks for a net nothing mapped) and its one ground
-    capacitor; ``(hub, wrote C, screening form)``. A net the plan has no row
-    for (no runset ``devices[]``) is a net nothing mapped."""
+    capacitor; ``(hub, wrote C)``. A net the plan has no row for (no runset
+    ``devices[]``) is a net nothing mapped."""
     resistance = float(entry["resistance_ohm"])
     if net is not None:
         hub = write_legs(
             net, node, devices, cards, moves, used, instances, unmapped=unmapped
         )
-        screened = net.topology == SHIELDING
     elif resistance > 0.0 and unmapped != UNWRITTEN:
         hub = shielding_resistance(node, resistance, cards, used, instances)
-        screened = True
     else:
-        hub, screened = node, False
+        hub = node
     capacitance = float(entry["capacitance_ff"])
     if capacitance <= 0.0 or not ground:
-        return hub, False, screened
+        return hub, False
     instance = fresh_name(f"C{node}_plc", instances)
     cards.append(
         f"{instance} {hub} {ground['node']} {_format_number(capacitance * 1e-15)}"
     )
-    return hub, True, screened
+    return hub, True
 
 
 def _adopt_written_names(report: dict[str, Any], renames: Mapping[str, str]) -> None:

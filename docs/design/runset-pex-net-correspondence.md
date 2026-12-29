@@ -163,7 +163,7 @@ runset devices. The correspondence joins nets; a second, *terminal* join
   `shielding`, `unwritten` or `none`), which terminals
   stayed on the hub and why (`unmapped_terminals[]`), and how much `R` was
   left out; `shielding_resistance_nets[]` names every net left in the
-  screening form and the run warns about them;
+  screening form with a capacitor behind the `R`, and the run warns about them;
 - the legs come from the sheet resistance of the conductor fragments only.
   Contact and via (cut) resistance is not included, and the merged report's
   `model.resistance` says so in its own words: the curated text it replaced

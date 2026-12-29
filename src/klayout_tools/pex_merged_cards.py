@@ -187,7 +187,7 @@ def shielding_resistance(
     return the hub: the form that only shields the capacitance (issue
     #11528). No signal crosses the R at DC, but the capacitors' current does
     in AC and transient analysis, so it screens the net's own capacitance
-    (issue #12071); the writer reports every net given this form."""
+    (issue #12071); the writer reports every net it screens a capacitor of."""
     hub = fresh_name(f"{node}__kltph", used)
     instance = fresh_name(f"R{node}_plr", instances)
     cards.append(f"{instance} {node} {hub} {_format_number(resistance)}")

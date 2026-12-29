@@ -48,7 +48,7 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
-from ..pex_merged_flags import refuse_unmapped_net_resistance
+from ..pex_merged_flags import check_attached_form, refuse_unmapped_net_resistance
 from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
@@ -203,6 +203,7 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    check_attached_form(args.unmapped_net_resistance, request, args.attach_manifest)
     recorded = request.get("top")
     submitted = [recorded] if isinstance(recorded, str) else recorded
     if args.top is not None and submitted is not None and args.top != submitted:

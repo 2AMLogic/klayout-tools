@@ -1,14 +1,18 @@
 """``--unmapped-net-resistance`` (issue #12071) through the ``klt pex`` CLI,
-end to end: runset-only passives on a port net in both forms, and the refusals
-and usage error. The writer, warning and route layers are in
-``tests/test_pex_merged_unwritten.py``."""
+end to end: runset-only passives on a port net in both forms, a bare
+``--attach`` of each, and the refusals and usage error. The writer, warning and
+route layers are in ``tests/test_pex_merged_unwritten.py``."""
 
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
+from klayout_tools.pex_errors import PexError
+from klayout_tools.pex_merged_flags import check_attached_form
 from klayout_tools.pex_merged_terminals import SHIELDING
 from test_extract_runset import fake_klayout as fake_klayout
 
@@ -17,7 +21,15 @@ from test_extract_runset import fake_klayout as fake_klayout
 # --------------------------------------------------------------------------- #
 
 
-def _run_passives(tmp_path, capsys, monkeypatch, *extra, merged=True):
+def _run_passives(
+    tmp_path,
+    capsys,
+    monkeypatch,
+    *extra,
+    merged=True,
+    measure=("--extract-only",),
+    coefficients=None,
+):
     """``tests/test_parasitics_file_runset_passives.py``'s run -- a resistor
     and a capacitor in series behind two ports, so no runset device terminal
     has a curated counterpart -- with or without the merged route's inputs."""
@@ -34,13 +46,16 @@ def _run_passives(tmp_path, capsys, monkeypatch, *extra, merged=True):
         test_extract_runset, "_write_lvsdb", passives._write_passive_lvsdb
     )
     output = tmp_path / "out.spice"
+    coefficients = coefficients or document()
     merged_args = (
-        ["--parasitics-file", str(write_file(tmp_path, document()))] if merged else []
+        ["--parasitics-file", str(write_file(tmp_path, coefficients))] if merged else []
     )
     code = main(
         [
             "pex",
             str(gds),
+            # A testbench, when `measure` leads with one, is the next positional.
+            *measure,
             "--engine",
             "klayout-runset",
             "--deck-file",
@@ -52,7 +67,6 @@ def _run_passives(tmp_path, capsys, monkeypatch, *extra, merged=True):
             "CAP:C=c",
             "--pins",
             "IN,OUT",
-            "--extract-only",
             "--format",
             "json",
             "--output",
@@ -128,6 +142,118 @@ def test_the_default_warns_about_the_ports_it_leaves_in_the_shielding_form(
         tmp_path, capsys, monkeypatch, "--unmapped-net-resistance", "shielding"
     )
     assert explicit["extraction"]["net_correspondence"] == corr and same == text
+
+
+def test_a_shielding_net_with_no_capacitor_behind_its_r_is_not_warned_about(
+    tmp_path, capsys, monkeypatch, fake_klayout
+):
+    """Sheet R with no capacitance: the R still runs to a hub, and the rows
+    say so, but nothing crosses it, so no net loads its driver through it."""
+    from helpers.parasitics_file_fixtures import document
+
+    coefficients = document()
+    coefficients["metals"][0].update(cap_area_ff_um2=0.0, cap_perim_ff_um=0.0)
+    code, report, text = _run_passives(
+        tmp_path, capsys, monkeypatch, coefficients=coefficients
+    )
+    assert code == 4
+    corr = report["extraction"]["net_correspondence"]
+    assert "RIN_plr IN IN__kltph 4" in text and "ROUT_plr OUT OUT__kltph 4" in text
+    assert text.count("IN__kltph") == text.count("OUT__kltph") == 1
+    assert {row["topology"] for row in corr["series_resistance"]} == {SHIELDING}
+    assert corr["shielding_resistance_nets"] == []
+    assert not any("shielding form" in w for w in report.get("warnings", []))
+
+
+def _submit_passives(tmp_path, capsys, monkeypatch, *extra):
+    """``--submit-only`` the passives run with the batch backend stubbed; the
+    manifest path, and the list every later attach adds its job ids to."""
+    import klayout_tools.pex as pex_module
+    from test_pex import _leg_report, _write_request
+
+    attached = []
+
+    def _run_sim(request_path, **kwargs):
+        if kwargs.get("submit_only"):
+            side = os.path.basename(kwargs["artifacts_dir"])
+            return {"status": "submitted", "job_id": f"job-{side}", "unit_count": 1}
+        attached.append(kwargs["attach_job_id"])
+        return _leg_report(1.0)
+
+    monkeypatch.setattr(pex_module, "run_sim", _run_sim)
+    dut = tmp_path / "dut.spice"
+    # The extracted leg's own two models, so the sides are comparable.
+    dut.write_text(".SUBCKT TOP IN OUT\nXR IN MID RES\nXC MID OUT CAP\n.ENDS TOP\n")
+    testbench = tmp_path / "tb.spice"
+    testbench.write_text(
+        f'.include "{dut}"\nVin IN 0 DC 1.8\nXdut IN OUT TOP\nRload OUT 0 1000\n'
+    )
+    request = _write_request(tmp_path / "request.json", testbench, node="OUT")
+    code, report, _ = _run_passives(
+        tmp_path,
+        capsys,
+        monkeypatch,
+        *extra,
+        measure=(str(request), "--submit-only", "--backend", "batch"),
+    )
+    assert code == 0, report
+    return Path(report["manifest_path"]), attached
+
+
+def _bare_attach(capsys, manifest, *extra):
+    from klayout_tools.cli import main
+
+    code = main(["pex", "--attach", str(manifest), "--format", "json", *extra])
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out or captured.err)
+
+
+@pytest.mark.parametrize(
+    "submitted, predates_option, form",
+    [
+        ((), False, "shielding"),
+        (("--unmapped-net-resistance", "shielding"), False, "shielding"),
+        (("--unmapped-net-resistance", "unwritten"), False, "unwritten"),
+        ((), True, "shielding"),
+    ],
+)
+def test_a_bare_attach_collects_only_the_submitted_form(
+    tmp_path, capsys, monkeypatch, fake_klayout, submitted, predates_option, form
+):
+    """The attach restores the recorded request over the typed flags, so a
+    typed form that is not the submitted one is refused before any leg is
+    collected; omitting the flag or repeating the form collects."""
+    manifest, attached = _submit_passives(tmp_path, capsys, monkeypatch, *submitted)
+    if predates_option:
+        recorded = json.loads(manifest.read_text())
+        del recorded["request"]["unmapped_net_resistance"]
+        manifest.write_text(json.dumps(recorded))
+    other = "unwritten" if form == "shielding" else "shielding"
+    code, report = _bare_attach(capsys, manifest, "--unmapped-net-resistance", other)
+    assert code == 1
+    assert report["error"]["code"] == "resume_fingerprint_mismatch"
+    assert (
+        f"'--unmapped-net-resistance {other}' is not the submitted "
+        f"'--unmapped-net-resistance {form}'"
+    ) in report["error"]["message"]
+    assert attached == []
+    for typed in ((), ("--unmapped-net-resistance", form)):
+        attached.clear()
+        code, report = _bare_attach(capsys, manifest, *typed)
+        assert code == 0, report
+        corr = report["extraction"]["net_correspondence"]
+        assert {row["topology"] for row in corr["series_resistance"]} == {form}
+        assert sorted(attached) == ["job-extracted", "job-schematic"]
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [{"engine": "klayout", "deck": "sky130"}, {"engine": "klayout-runset"}],
+)
+def test_a_bare_attach_refuses_the_flag_off_the_merged_route(request_):
+    check_attached_form(None, request_, "pex-submit.json")
+    with pytest.raises(PexError, match="only used by the merged runset route"):
+        check_attached_form("shielding", request_, "pex-submit.json")
 
 
 def test_the_flag_is_refused_on_a_plain_runset_leg(tmp_path, capsys, monkeypatch):

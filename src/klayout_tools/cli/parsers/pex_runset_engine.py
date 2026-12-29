@@ -41,10 +41,11 @@ def add_pex_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
             'reports the R as not written (`topology` `"unwritten"`, '
             "`written_resistance_ohm` 0, `unwritten_resistance_ohm` the net's "
             "whole R). Nets with mapped terminals are written as a star either "
-            "way. Whenever a net keeps the 'shielding' form the report warns "
-            "and names the nets (`extraction.net_correspondence."
-            "shielding_resistance_nets`). Refused by name on every other "
-            "route. See docs/cli/pex.md, 'Runset engine'."
+            "way. Whenever the 'shielding' form has a capacitor behind the R "
+            "the report warns and names the nets (`extraction."
+            "net_correspondence.shielding_resistance_nets`). A bare --attach "
+            "refuses a form other than the submitted one. Refused by name on "
+            "every other route. See docs/cli/pex.md, 'Runset engine'."
         ),
     )
     add_shared_arg(

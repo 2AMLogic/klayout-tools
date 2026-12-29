@@ -223,6 +223,52 @@ def test_couplings_hang_on_the_nets_own_nodes_each_once(tmp_path):
     assert "Rbody_dctie body 0 1e+12" in text
 
 
+def test_only_a_hub_with_a_capacitor_is_named_and_coupling_alone_counts(tmp_path):
+    """With no ground C, a hub that holds a coupling capacitor still screens
+    it; an empty hub -- or one behind a zero coupling -- screens nothing."""
+
+    def _named(coupling_ff):
+        work = tmp_path / str(coupling_ff)
+        work.mkdir()
+        nets = [
+            {
+                "net": name,
+                "net_id": i,
+                "resistance_ohm": 4.0,
+                "capacitance_ff": 0.0,
+                "coupled": [{"net": "B", "net_id": 2, "capacitance_ff": coupling_ff}]
+                if name == "A"
+                else [],
+            }
+            for i, name in enumerate(("A", "B", "Q"), start=1)
+        ]
+        leg = work / "leg.spice"
+        leg.write_text(".subckt TOP a b q\n.ends\n")
+        corr = {
+            "matched": [
+                {"runset": n.lower(), "curated": n, "cluster_id": i}
+                for i, n in enumerate(("A", "B", "Q"), start=1)
+            ],
+            "unmatched_runset_nets": [],
+            "disagreements": [],
+        }
+        merge_parasitics(
+            str(leg),
+            top="TOP",
+            all_runset_nets=["a", "b", "q"],
+            curated_nets=[{"name": e["net"], "net_id": e["net_id"]} for e in nets],
+            substrate="vsubs",
+            deck_name="fixture",
+            report_block=corr,
+            parasitics={"nets": nets},
+        )
+        assert leg.read_text().count("_plr ") == 3  # every net keeps its R
+        return corr["shielding_resistance_nets"]
+
+    assert _named(5.0) == ["a", "b"]
+    assert _named(0.0) == []
+
+
 def test_an_unknown_form_is_refused(tmp_path):
     with pytest.raises(ValueError, match="unmapped_net_resistance"):
         _write(tmp_path, overrides={"unmapped_net_resistance": "dropped"})

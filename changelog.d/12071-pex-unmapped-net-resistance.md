@@ -16,8 +16,9 @@
   R as not written (`topology` `"unwritten"`, `written_resistance_ohm` `0`,
   `unwritten_resistance_ohm` the whole R, `hub` the net itself). Nets with
   mapped terminals stay a star either way; port names and order do not
-  change. Whenever a netlist keeps the screening form, the new
-  `extraction.net_correspondence.shielding_resistance_nets` names the nets
+  change. Whenever the screening form has a capacitor behind the R, the new
+  `extraction.net_correspondence.shielding_resistance_nets` names those nets
   and a `warnings[]` entry states the AC effect; both are empty or absent
-  when no net has that form. The flag is refused by name on every other
+  when there is no such net. A bare `--attach` refuses a form other than the
+  submitted one (`resume_fingerprint_mismatch`). The flag is refused by name on every other
   route (the curated engine, a plain runset leg, `--dry-run`).
