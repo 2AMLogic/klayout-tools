@@ -401,6 +401,7 @@ from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
+from .openroad_verilog import EngineNetlist, engine_netlist
 from .output_lock import owns_run
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
@@ -453,6 +454,7 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_io_delay_lines,
     _request_io_delay_lines,
 )
+from .post_route_sta_netlist import NetlistStaInput as _NetlistStaInput
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
     _PORT_PATHS_END,
@@ -763,6 +765,7 @@ def run_sta(
     stored = StoredInputs(output_dir)
     def_path = stored.fetch("def", def_path)
     verilog_path = stored.fetch("verilog", verilog_path)
+    netlist = engine_netlist(verilog_path, output_dir, error_cls=PostRouteStaError)
     spef_path = stored.fetch("spef", spef_path)
     spef_map = stored.fetch_map("spef", spef_map)
 
@@ -778,6 +781,8 @@ def run_sta(
         repo_root=env_provenance.find_checkout_root(request_dir),
         stored=stored,
     )
+    if netlist.removed:
+        report_paths.also_scrub(netlist.path)
     bindings = bind_macro_lefs(
         macros,
         output_dir,
@@ -794,6 +799,7 @@ def run_sta(
         has_def=has_def,
         def_path=def_path,
         verilog_path=verilog_path,
+        netlist=netlist,
         hdl_toplevel=hdl_toplevel,
         geometry_source=geometry_source,
         clock_port=clock_port,
@@ -964,6 +970,11 @@ class _ReportPaths:
             repo_root=repo_root,
         )
 
+    def also_scrub(self, engine_path: str) -> None:
+        """Scrub a derived input copy (issue #11854) from engine messages too."""
+        label = env_provenance.render_path_field(self.output_envelope(engine_path))
+        self._replacements.append((engine_path, label))
+
     def scrub(self, text: str) -> str:
         for engine_path, label in self._replacements:
             text = text.replace(engine_path, label)
@@ -1033,6 +1044,7 @@ class _StaRunConfig:
     has_def: bool
     def_path: str | None
     verilog_path: str | None
+    netlist: EngineNetlist  # what a session reads for ``verilog_path`` (#11854)
     hdl_toplevel: str | None
     geometry_source: str
     clock_port: str
@@ -1084,6 +1096,8 @@ def _response_header(
         # Additive field (issue #1825): `null` unless `request.verilog` was
         # given -- the mutually-exclusive counterpart to `def_path` above.
         "verilog_path": report_paths.verilog_path,
+        # Additive field (issue #11854): present only for a derived netlist copy.
+        **run.netlist.report_fields(report_paths.output_envelope),
         # Additive field (issue #1826): echo of `request.geometry_source`, never `null`
         # (see the module docstring "Pre-route DEFs"); `"routed"` by default,
         # `"netlist_estimate"` whenever `request.verilog` is given (issue #1825).
@@ -1355,9 +1369,9 @@ def _run_corner_session(
         )
     else:
         spef_net_names = None
-        assert run.verilog_path is not None and run.hdl_toplevel is not None
+        assert run.netlist.path and run.hdl_toplevel is not None
         design = _NetlistStaInput(
-            verilog_path=run.verilog_path,
+            verilog_path=run.netlist.path,
             hdl_toplevel=run.hdl_toplevel,
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
@@ -2627,34 +2641,6 @@ class _DefStaInput:
             lines += _parasitic_annotation_lines()
         if self.propagated_clock:
             lines += _propagation.evidence_lines(clock_ports)
-        return lines
-
-
-@dataclass(frozen=True, kw_only=True)
-class _NetlistStaInput:
-    """Link the structural netlist after loading its cell and macro libraries."""
-
-    verilog_path: str
-    hdl_toplevel: str
-    wire_load_model: str | None
-    wire_load_mode: str | None
-
-    def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
-        return [
-            *liberties,
-            *lefs,
-            f"read_verilog {_tcl_literal(self.verilog_path)}",
-            f"link_design {_tcl_literal(self.hdl_toplevel)}",
-        ]
-
-    def parasitic_lines(self, _clock_ports: list[str]) -> list[str]:
-        """Apply the wire-load estimate and record the engine build."""
-        lines: list[str] = []
-        if self.wire_load_mode is not None:
-            lines.append(f"set_wire_load_mode {self.wire_load_mode}")
-        if self.wire_load_model is not None:
-            lines.append(f"set_wire_load_model -name {{{self.wire_load_model}}}")
-        lines.append(_sta_wire_load.SESSION_MARKER_TCL)
         return lines
 
 

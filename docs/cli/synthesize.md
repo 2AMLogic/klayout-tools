@@ -2997,6 +2997,12 @@ read after the sources' `setattr -mod -unset whitebox =A:whitebox`
 `(* whitebox *)` keeps the attribute and the macro stays opaque: its stub
 body is never synthesized (issue #10949).
 
+**A parameterised blackbox keeps its overrides.** The written netlist carries
+them (`ram #(.P(32'sd4)) u0 (...)`), and `netlist_sha256` hashes that file.
+OpenSTA cannot read the form, so `klt sta` and `klt place-and-route` read a
+copy without it and record the removed values
+([details](sta.md#parameter-overrides--issue-11854)).
+
 **A macro `lib` map with no entry for the run's corner (and no `"default"`)
 is a request error**, naming the macro, the corner, and the keys that are
 available — never a silent fallback to another corner's timing.
