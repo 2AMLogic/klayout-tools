@@ -63,6 +63,8 @@ def _attached_job_started(
             and observed_state(status) == CANCELLED_STATE
             and sim_batch_launch_record.instance_listed(config, job_id, run) is False
         ):
+            if hook := sim_batch_observer.observed_state_hook(job_id):
+                hook(CANCELLED_STATE)  # no poll will: a batch set sees it ended
             raise CancelledUnlaunched(job_id)
         return status is not None
     return sim_batch_launch_record.status_published(config, job_id, run)

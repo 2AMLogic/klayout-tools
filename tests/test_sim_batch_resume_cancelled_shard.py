@@ -14,7 +14,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_launch_record
+from klayout_tools import sim_batch_launch_record, sim_batch_observer
 from test_sim_batch import _launches
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_batch_resume_running_shard import UNREADABLE, _abandoned, _Fleet, _unit
@@ -117,6 +117,27 @@ def test_resume_replaces_a_cancelled_shard_job(tmp_path, monkeypatch, capsys, ro
     # A further resume has nothing left to submit.
     cloud.resume()
     assert len(cloud.new_launches()) == 1
+
+
+def test_a_submitted_job_found_cancelled_is_reported_to_the_observer(
+    tmp_path, monkeypatch
+):
+    """A batch set tracks an attached job as pending until told its state, and
+    this one is never polled."""
+    cloud = _Cloud(tmp_path, monkeypatch, "submitted")
+    cloud.cancel()
+    states: list[tuple[str, str]] = []
+    observer = sim_batch_observer.JobObserver(
+        "request.json",
+        lambda job_id: None,
+        lambda job_id, state: states.append((job_id, state)),
+        lambda job_id, error: None,
+    )
+
+    with sim_batch_observer.observe_batch_jobs(observer):
+        _assert_replaced(cloud, cloud.resume())
+
+    assert (cloud.job, "cancelled") in states
 
 
 def test_an_unconfirmed_job_is_held_until_its_cancel_takes(tmp_path, monkeypatch):
