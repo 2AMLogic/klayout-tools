@@ -4330,58 +4330,8 @@ gf180mcu standard-cell families are supported —
 resolve to the same `klt extract --deck gf180mcu` parasitics deck, which is
 metal-stack-level first-order RC data shared by the two families (both route
 over `Metal2-Metal5`). A library with no built-in extract deck fails at
-request validation, before any engine runs, unless the request names one
-(next section).
-
-### Naming the extract deck for a custom library (`library.extract_deck`, issue #11834)
-
-The built-in deck table is keyed on the library name. A custom standard-cell
-library on a supported process names its deck in the request instead, beside
-the other [`request.library`](#request) inputs it supplies:
-
-```json
-"library": {
-  "extract_deck": "sky130",
-  "cts_buffer": "acme_clkbuf_4",
-  "route_layers": {"low": "met1", "high": "met5"},
-  "antenna_diode": {"cell": "acme_diode_2", "pin": "DIODE"},
-  "wire_rc": {"resistance_ohm_per_um": 0.0016, "capacitance_pf_per_um": 0.0002}
-},
-"post_route_spef": true
-```
-
-The accepted names are `asap7`, `gf180mcu`, `sg13cmos5l`, `sg13g2` and
-`sky130`. The named deck is used by both consumers of a deck:
-
-- the `post_route_spef` extraction, and so `post_route_sdf`;
-- the routed pin-connectivity audit
-  (`congestion.completeness.pin_connectivity`), with or without
-  `post_route_spef`. Without a deck that audit reports
-  `status: "unchecked"` for a custom library. With one it runs, and a
-  confirmed open fails the run as it does for a built-in library.
-
-These requests are refused, each before any engine runs:
-
-- a value that is not one of the accepted names, a non-string included;
-- a name that differs from a built-in library's own deck. Repeating that
-  deck is accepted and changes nothing;
-- a deck of another process family than the resolved PDK variant. The family
-  is read from the variant's name (`sky130A` is `sky130`, `ihp-sg13g2` is
-  `sg13g2`). A variant whose name states no family, such as a `klt-pdk.json`
-  install named `acme`, is refused too, because the match cannot be verified.
-  This check applies whenever the field is given;
-- `post_route_spef: true` for a library with neither a built-in deck nor this
-  field.
-
-The family check reads the PDK that liberty resolution picks. It is skipped
-when that resolution fails, so the run reports that failure instead. A batch
-submitter without the library installed leaves the check to the runner.
-
-The deck supplies the layer map and first-order RC values of its process. It
-says nothing about the custom cells, so check
-`spef_sta.annotation_complete` as for any run. `--eco` and `--from-def` run
-no extraction and no pin audit: they check the name and any built-in match,
-and use no deck.
+request validation, before any engine runs, unless the request
+[names one](#naming-the-extract-deck-for-a-custom-library-libraryextract_deck-issue-11834).
 
 The optional boolean `post_route_spef` request field (default `false`) opts
 in to a real-parasitics **A/B** pass on top of that existing behaviour, never
@@ -4440,6 +4390,58 @@ a replacement of it:
    (`null`, with `annotation_complete: true`, only on a full design-side
    match). A caller comparing `spef_sta`'s timing numbers against the
    top-level ones **must** check the design-side pair first.
+
+### Naming the extract deck for a custom library (`library.extract_deck`, issue #11834)
+
+The built-in deck table is keyed on the library name. A custom standard-cell
+library on a supported process names its deck in the request instead, beside
+the other [`request.library`](#request) inputs it supplies:
+
+```json
+{
+  "library": {
+    "extract_deck": "sky130",
+    "cts_buffer": "acme_clkbuf_4",
+    "route_layers": {"low": "met1", "high": "met5"},
+    "antenna_diode": {"cell": "acme_diode_2", "pin": "DIODE"},
+    "wire_rc": {"resistance_ohm_per_um": 0.0016, "capacitance_pf_per_um": 0.0002}
+  },
+  "post_route_spef": true
+}
+```
+
+The accepted names are `asap7`, `gf180mcu`, `sg13cmos5l`, `sg13g2` and
+`sky130`. The named deck is used by both consumers of a deck:
+
+- the `post_route_spef` extraction, and so `post_route_sdf`;
+- the routed pin-connectivity audit
+  (`congestion.completeness.pin_connectivity`), with or without
+  `post_route_spef`. Without a deck that audit reports
+  `status: "unchecked"` for a custom library. With one it runs, and a
+  confirmed open fails the run as it does for a built-in library.
+
+These requests are refused, each before any engine runs:
+
+- a value that is not one of the accepted names, a non-string included;
+- a name that differs from a built-in library's own deck. Repeating that
+  deck is accepted and changes nothing;
+- a deck of another process family than the resolved PDK variant. The family
+  is read from the variant's name (`sky130A` is `sky130`, `ihp-sg13g2` is
+  `sg13g2`). A variant whose name states no family, such as a `klt-pdk.json`
+  install named `acme`, is refused too, because the match cannot be verified.
+  This check applies whenever the field is given;
+- `post_route_spef: true` for a library with neither a built-in deck nor this
+  field.
+
+The family check reads the PDK that liberty resolution picks. It is skipped
+when that resolution fails, so the run reports that failure instead. A batch
+submitter without the library installed leaves the check to the runner.
+
+The deck supplies the layer map and first-order RC values of its process. It
+says nothing about the custom cells, so check
+`spef_sta.annotation_complete` as for any run. `--eco` and `--from-def` run
+no extraction and no pin audit: they check the name and any built-in match,
+and use no deck.
 
 ### Hard macros are abstracted (`request.macros`, issue #9312)
 
