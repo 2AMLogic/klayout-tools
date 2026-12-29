@@ -54,6 +54,7 @@ from .sim_batch_job_identity import status_fields
 from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
 from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
@@ -313,9 +314,8 @@ def launch_prepared_job(
     submit_token: str | None = None,
     before_upload: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
-    """Submit a prepared corner or deck job (#3958), recording it before the
-    paid launch (#10591). Keep the submit record until launch succeeds and
-    the receipt names this job (#10745)."""
+    """Upload a corner or deck job. Keep its submit record until launch succeeds
+    and the receipt names the job (#10591, #10745)."""
     sim_batch_submit_record.check_submit_token(
         submit_token, submit_only=True, dry_run=False
     )
@@ -336,6 +336,7 @@ def launch_prepared_job(
             launch.pop("on_phase", None),
         )
     before_upload()  # the staged inputs and submit record are ready
+    staged_location = None
     try:
         submit_job(
             config,
@@ -346,12 +347,20 @@ def launch_prepared_job(
             submit_token=submit_token,
             **(submit_extra or {}),
         )
+        staged_location = {
+            "job_id": job_id,
+            "jobs_prefix": config.jobs_prefix,
+            "region": config.region,
+        }
         if recorded is None:
             launch_single_job(config, job_id, runner=runner, **launch)
         else:
             recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        details = staged_location if exc.code in RETRYABLE_LAUNCH_CODES else None
+        raise SimError(
+            f"batch backend failed: {exc}", code=exc.code, details=details
+        ) from exc
     launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if recorded is not None:
         recorded.launched()  # never raises: the job is paid for, its id returned
@@ -359,10 +368,8 @@ def launch_prepared_job(
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",
-        "job_id": job_id,
+        **staged_location,
         "bucket": config.bucket,
-        "region": config.region,
-        "jobs_prefix": config.jobs_prefix,
         "job_uri": job_uri(config, job_id),
         "launched_at": launched_at,
         "request_sha256": digest,
