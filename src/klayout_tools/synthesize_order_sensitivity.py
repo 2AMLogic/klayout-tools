@@ -311,7 +311,9 @@ def _block(
         "measured": len(measured),
         "failed": len(variants) - len(measured),
         "instance_count": band([v["instance_count"] for v in measured]),
-        "area_um2": band([v["area_um2"] for v in measured]),
+        "area_um2": band(
+            [v["area_um2"] for v in measured if v["area_um2"] is not None]
+        ),
     }
 
 
@@ -451,7 +453,8 @@ def _measure_variant(
     entry.update(
         status="ok",
         instance_count=module_stats["num_cells"],
-        area_um2=module_stats["area"],
+        # `stat` without a liberty has no area to report (issue #12001).
+        area_um2=module_stats["area"] if options.liberty_path else None,
         netlist_path=relative(netlist_path),
     )
     return entry
