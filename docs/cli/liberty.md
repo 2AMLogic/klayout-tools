@@ -359,9 +359,12 @@ two differences.
   lack is carried from the ones that declare it.
 - **Table templates** are unioned by name. Unlike the descriptor form, a name
   two inputs share must have an **identical definition, index values
-  included**, even when every table carries its own axes. Whitespace and
-  comments are ignored; the values are otherwise compared as text.
+  included**, even when every table carries its own axes. Comments, line
+  continuations and the spacing between tokens are ignored; the tokens,
+  quoted index strings included, are otherwise compared as text.
 - **Cell names** must be unique across the inputs.
+- Each input must hold **exactly one `library` group**: anything but comments
+  and `;` after it would be dropped from the output, so it is refused.
 - Each input must parse in the [strict reader](#strict-parsing), and, unlike
   the descriptor form, must have **no library-level statement after its first
   cell**: it would be copied into the output without having been compared.

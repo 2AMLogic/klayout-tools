@@ -10,6 +10,10 @@ output and the result describes itself. On top of the shared rules:
   included (the descriptor form tolerates differing indices no table inherits);
 * nothing but ``cell`` groups may follow an input's first cell -- anything else
   would be copied into the output without having been compared;
+* an input holds one library: the strict reader and the shared splitter both
+  stop at its closing brace, so anything after it would be silently dropped;
+* cell names are unique as the strict reader reads them, not only as the shared
+  text scan does;
 * the inputs' ``comment`` attributes and klt's generated banners, which list
   only their own cells, are replaced by ones that list the merged cells;
 * every input and the output must parse in the strict reader, and the output's
@@ -69,7 +73,9 @@ def merge_liberty_files(paths: list[str], output: str) -> dict[str, Any]:
         # That recovery hint edits a PDK descriptor; this command has none.
         message = str(exc).replace(f" {_TRANSITION_RECOVERY}", "")
         raise LibertyMergeError(message) from exc
-    for path, body in zip(paths, bodies, strict=True):
+    _require_unique_cells(paths, libraries)
+    for path, text, body in zip(paths, texts, bodies, strict=True):
+        _require_one_library(path, text)
         _require_only_cells(path, body)
 
     cells = [cell for library in libraries for cell in library.children("cell")]
@@ -144,6 +150,34 @@ def _parse(path: str, text: str) -> Group:
         return parse_liberty_text(text, source=path, strict=True)
     except LibertyParseError as exc:
         raise LibertyMergeError(str(exc)) from exc
+
+
+def _require_unique_cells(paths: list[str], libraries: list[Group]) -> None:
+    """The shared engine finds cells by scanning text, which can miss a
+    declaration the reader sees; the reader's view is what the output means."""
+    seen: dict[str, str] = {}
+    for path, library in zip(paths, libraries, strict=True):
+        for cell in library.children("cell"):
+            name = ", ".join(cell.args)
+            if name in seen:
+                raise LibertyMergeError(
+                    f"duplicate cell '{name}' in '{path}' (already defined in "
+                    f"'{seen[name]}')"
+                )
+            seen[name] = path
+
+
+def _require_one_library(path: str, text: str) -> None:
+    """Refuse anything but comments and ``;`` after the library group."""
+    brace = next(start for kind, start, _ in _tokens(text) if kind == "{")
+    pos, char = _next_significant(text, _find_matching(text, brace, "{", "}") + 1)
+    while char == ";":
+        pos, char = _next_significant(text, pos + 1)
+    if char:
+        raise LibertyMergeError(
+            f"'{path}' has content after its library group, which the merge would "
+            "drop; each input must hold exactly one library"
+        )
 
 
 def _require_only_cells(path: str, body: str) -> None:

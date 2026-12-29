@@ -182,6 +182,14 @@ def test_a_stem_that_is_no_identifier_is_quoted(tmp_path, capsys, libs):
     capsys.readouterr()
 
 
+# The second input's last cell and library closing braces.
+_END = "  }\n}\n"
+
+
+def _after_last_cell(declaration: str) -> str:
+    return f"  }}\n  {declaration} {{ area : 9; }}\n}}\n"
+
+
 # Each edit changes the second input only; the diagnostic must name the conflict.
 _CONFLICTS = {
     "unit": ('time_unit : "1ns"', 'time_unit : "1ps"', "'time_unit' differs"),
@@ -214,6 +222,26 @@ _CONFLICTS = {
         "cell (nand2_demo)",
         "cell (inv_demo)",
         "duplicate cell 'inv_demo'",
+    ),
+    "duplicate-cell-comment-before-paren": (
+        _END,
+        _after_last_cell("cell /* note */ (inv_demo)"),
+        "duplicate cell 'inv_demo'",
+    ),
+    "duplicate-cell-comment-inside-paren": (
+        _END,
+        _after_last_cell("cell (/* note */ inv_demo)"),
+        "duplicate cell 'inv_demo'",
+    ),
+    "duplicate-cell-line-continuation": (
+        _END,
+        _after_last_cell("cell \\\n (inv_demo)"),
+        "duplicate cell 'inv_demo'",
+    ),
+    "second-library": (
+        _END,
+        _END + "library (additional) { cell (extra_cell) { area : 9; } }\n",
+        "content after its library group",
     ),
     "statement-after-cells": (
         "\n  cell (nand2_demo) {",
@@ -248,12 +276,77 @@ def test_a_conflict_is_refused_and_nothing_is_touched(
     error = json.loads(err)["error"]
     assert error["command"] == "liberty merge"
     assert diagnostic in error["message"]
+    if diagnostic.startswith("duplicate cell"):
+        assert str(inv) in error["message"] and str(nand) in error["message"]
     assert "Recovery:" not in error["message"]  # descriptor-only advice
     assert (_sha(inv), _sha(nand)) == before
     if existing:
         assert output.read_text(encoding="utf-8") == "keep me\n"
     else:
         assert not output.exists()
+
+
+# Spellings of the second input that differ from the first only in formatting.
+_REFORMATTED = {
+    "no-space-before-paren": (
+        "lu_table_template (klt_char_template)",
+        "lu_table_template(klt_char_template)",
+    ),
+    "colon-spacing": (
+        "variable_1 : input_net_transition;",
+        "variable_1:input_net_transition ;",
+    ),
+    "index-statement": (
+        'index_1 ("0.02, 0.08, 0.24");',
+        'index_1( /* slew */ \\\n "0.02, 0.08, 0.24" ) ;',
+    ),
+    "power-template": (
+        "power_lut_template (klt_char_power_template) {",
+        "power_lut_template(klt_char_power_template){",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", _REFORMATTED)
+def test_template_formatting_is_not_a_conflict(tmp_path, capsys, libs, case):
+    inv, nand = libs
+    nand.write_text(_edit(_NAND, *_REFORMATTED[case]), encoding="utf-8")
+    output = tmp_path / "c.lib"
+
+    code, _, err = _merge(capsys, inv, nand, output=output)
+
+    assert (code, err) == (0, "")
+    library = parse_liberty(str(output), strict=True)
+    assert len(library.children("lu_table_template")) == 1
+    assert len(library.children("power_lut_template")) == 1
+    cached = liberty_merge.merge_liberty([str(inv), str(nand)])
+    assert list(_cells(Path(cached))) == ["inv_demo", "nand2_demo"]
+
+
+def test_a_comment_between_cell_and_its_name_is_only_a_comment(tmp_path, capsys, libs):
+    inv, nand = libs
+    nand.write_text(
+        _edit(_NAND, "cell (nand2_demo)", "cell /* note */ (nand2_demo)"),
+        encoding="utf-8",
+    )
+    code, out, _ = _merge(capsys, inv, nand, output=tmp_path / "c.lib")
+    assert code == 0
+    assert json.loads(out)["cells"] == ["inv_demo", "nand2_demo"]
+
+
+def test_comments_and_semicolons_may_follow_the_library(tmp_path, capsys, libs):
+    inv, nand = libs
+    nand.write_text(_NAND + ";\n/* end */\n// end\n", encoding="utf-8")
+    assert _merge(capsys, inv, nand, output=tmp_path / "c.lib")[0] == 0
+
+
+def test_the_descriptor_merge_sees_a_commented_duplicate_too(libs):
+    inv, nand = libs
+    old, new, diagnostic = _CONFLICTS["duplicate-cell-comment-before-paren"]
+    nand.write_text(_edit(_NAND, old, new), encoding="utf-8")
+
+    with pytest.raises(liberty_merge.LibertyMergeError, match=diagnostic):
+        liberty_merge.merge_liberty([str(inv), str(nand)])
 
 
 def test_power_template_axis_is_compared_too(tmp_path, capsys, libs):

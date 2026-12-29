@@ -47,6 +47,7 @@ from .liberty_merge_syntax import (
     _normalize_header,
     _scan_cells,
     _template_shape,
+    _token_key,
     _tokens,
     _unquote,
     inherited_table_axis,
@@ -111,8 +112,9 @@ def merge_liberty(paths: list[str]) -> str:
         return paths[0]
 
     texts = [_read(path) for path in paths]
-    # Earlier cache entries may have missed differences between repeated groups.
-    digest = hashlib.sha256(b"liberty-merge-v2\0")
+    # Earlier cache entries may have missed differences between repeated groups
+    # (v2), or a duplicate cell declared with a comment before its name (v3).
+    digest = hashlib.sha256(b"liberty-merge-v3\0")
     for text in texts:
         digest.update(hashlib.sha256(text.encode("utf-8")).digest())
     out_path = os.path.join(cache_dir(), f"merged-{digest.hexdigest()[:24]}.lib")
@@ -141,7 +143,7 @@ def collect_members(
     first_path = paths[0]
     first_condition_count = 0
     seen: dict[str, str] = {}
-    templates: dict[str, tuple[str, str, str]] = {}  # name -> (norm, raw, path)
+    templates: dict[str, tuple[str, str, str]] = {}  # name -> (key, raw, path)
     ambiguous_axes: dict[str, set[str]] = {}
     extra: list[str] = []
     bodies: list[str] = []
@@ -213,13 +215,13 @@ def _union_templates(
     """Keep first definitions and record axes requiring local values in every
     member; ``ambiguous_axes=None`` refuses any differing definition instead."""
     for name, raw in file_templates:
-        tnorm = _normalize_header(raw)
+        key = _token_key(raw)
         known = templates.get(name)
         if known is None:
-            templates[name] = (tnorm, raw, path)
+            templates[name] = (key, raw, path)
             if path is not first_path:
                 extra.append(raw)
-        elif known[0] != tnorm:
+        elif known[0] != key:
             shape, axes = _template_shape(raw)
             if (
                 ambiguous_axes is None

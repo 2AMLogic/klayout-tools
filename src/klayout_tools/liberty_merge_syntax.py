@@ -7,6 +7,7 @@ import re
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]*")
 _LIBRARY_NAME_RE = re.compile(r"\blibrary\s*\([^)]*\)")
 _CELL_NAME_RE = re.compile(r"\(\s*\"?([^\")\s]+)\"?\s*\)")
+_LEXEME_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[(){}:;,]|[^\s(){}:;,"]+')
 #: Characters that may open a quoted string or a comment (both skipped).
 _SKIPPABLE = '"/'
 
@@ -27,9 +28,8 @@ def _scan_cells(text: str) -> tuple[int | None, list[str], int | None, int]:
         elif depth == 1 and text[pos:end] == "operating_conditions":
             conditions += _starts_group(text, end)
         elif depth == 1 and text[pos:end] == "cell":
-            match = _CELL_NAME_RE.match(text, _skip_ws(text, end))
-            if match:
-                cells.append(match.group(1))
+            if opener := _group_opener(text, end):
+                cells.append(_group_name(text, opener))
                 if first_cell is None:
                     first_cell = pos
     return first_cell, cells, None, conditions
@@ -38,12 +38,6 @@ def _scan_cells(text: str) -> tuple[int | None, list[str], int | None, int]:
 def _starts_group(text: str, end: int) -> bool:
     """Whether the identifier ending here opens a named Liberty group."""
     return _group_opener(text, end) is not None
-
-
-def _skip_ws(text: str, index: int) -> int:
-    while index < len(text) and text[index].isspace():
-        index += 1
-    return index
 
 
 def _skip_comment(text: str, i: int) -> int | None:
@@ -166,6 +160,18 @@ def _normalize_header(header: str) -> str:
     return " ".join(text.split())
 
 
+def _token_key(text: str) -> str:
+    """``text`` as its tokens, one space apart, for comparing definitions:
+    comments, line continuations and the spacing between tokens are immaterial."""
+    return " ".join(_LEXEME_RE.findall(_normalize_header(text.replace("\\\n", " "))))
+
+
+def _group_name(text: str, opener: tuple[int, int, int]) -> str:
+    """The normalised, unquoted argument list of the group at ``opener``."""
+    opening, closing, _ = opener
+    return _unquote(_normalize_header(text[opening + 1 : closing]))
+
+
 def _unquote(value: str) -> str:
     """``value`` without one pair of surrounding double quotes."""
     return value[1:-1] if value[:1] == '"' and value[-1:] == '"' else value
@@ -211,9 +217,8 @@ def _depth1_groups(
             depth -= 1
         elif depth == 1 and header[pos:end] in kinds:
             if opener := _group_opener(header, end):
-                opening, closing, brace = opener
-                stop = _find_matching(header, brace, "{", "}")
-                name = _unquote(_normalize_header(header[opening + 1 : closing]))
+                stop = _find_matching(header, opener[2], "{", "}")
+                name = _group_name(header, opener)
                 found.append((header[pos:end], name, pos, stop + 1))
                 resume = stop + 1
     return found
@@ -329,7 +334,7 @@ def _template_shape(raw: str) -> tuple[str, set[str]]:
             pieces.append(body[last : span[0]])
             last = span[1]
     pieces.append(body[last:] + "}")
-    return _normalize_header("".join(pieces)), axes
+    return _token_key("".join(pieces)), axes
 
 
 def _candidate_tables(text: str, templates: dict[str, set[str]]):
@@ -340,8 +345,8 @@ def _candidate_tables(text: str, templates: dict[str, set[str]]):
         opener = _group_opener(text, end)
         if opener is None:
             continue
-        opening, closing, brace = opener
-        name = _unquote(_normalize_header(text[opening + 1 : closing]))
+        brace = opener[2]
+        name = _group_name(text, opener)
         if name in templates and text[start:end] not in _TEMPLATE_KINDS:
             yield (
                 text[start:end],
