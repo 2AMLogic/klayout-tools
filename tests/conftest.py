@@ -221,6 +221,8 @@ def _no_host_sim_backend_default(monkeypatch):
         sim_batch_runner_version, "warn_unknown_runner", lambda *_: None
     )
     monkeypatch.delenv("KLT_SIM_BACKEND", raising=False)
+    # Keep implicit ngspice pins independent of concurrent work on this host.
+    monkeypatch.setattr(os, "getloadavg", lambda: (0.0, 0.0, 0.0), raising=False)
     # The same for `klt netlist`'s host default (issue #3182): a host that
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
     # netlist test must never submit a real batch job.

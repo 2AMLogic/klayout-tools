@@ -2863,7 +2863,7 @@ def _run_sim_corners(
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
     effective_threads = _effective_threads_per_worker(
-        threads_per_worker, backend, max_workers, len(dispatch_points)
+        threads_per_worker, backend, max_workers, len(dispatch_points), engine
     )
     # Two-pass fail-fast probe (issue #1694, opt-in via `fail_fast_probe`/
     # `options.fail_fast_probe`): run once per grid, before any real corner
@@ -2892,6 +2892,7 @@ def _run_sim_corners(
             ngspice_init=_with_thread_pin(
                 ngspice_init_lines, effective_threads, engine
             ),
+            threads_per_worker=effective_threads,
             osdi_preload=osdi_preload,
             save_mode=save_mode,
             ngspice_options=ngspice_options,
@@ -4744,9 +4745,7 @@ def _worker_env_kwargs(
 
 
 def _threads_environment(effective: int | None) -> dict[str, int]:
-    """Additive/optional ``environment.threads_per_worker`` (issue #2970): the
-    OpenMP thread count each ngspice worker actually ran with. Absent when the
-    ambient environment decided (a single worker, nothing requested)."""
+    """Record the resolved launch pin when klt chose a thread count."""
     return {} if effective is None else {"threads_per_worker": effective}
 
 
@@ -4760,28 +4759,19 @@ def _validate_threads_per_worker(value: Any) -> int | None:
 
 
 def _effective_threads_per_worker(
-    explicit: int | None, backend: str, max_workers: int | None, units: int
+    explicit: int | None, backend: str, max_workers: int | None, units: int, engine: str
 ) -> int | None:
-    """Resolve the per-worker OpenMP thread count (issue #2970); ``None`` for
-    the off-host backends, whose worker re-resolves it from the forwarded
-    request.
-
-    An explicit ``options.threads_per_worker`` always wins. Otherwise
-    workers sharing a host run single-threaded: N workers x ngspice's default
-    OpenMP team oversubscribes the cores (measured 270x per-unit slowdown on
-    the batch fleet). A lone worker keeps the ambient behaviour. A netlist
-    that itself ``set num_threads=N`` still overrides this (it runs later).
-    """
+    """Resolve the pin once on the executing host, before probing or dispatch."""
     if backend in OFFHOST_BACKENDS:
         return None
     if explicit is not None:
         return explicit
-    if (
-        backend == "local-parallel"
-        and min(sim_memory_cap.resolve_max_workers(max_workers), units) > 1
-    ):
-        return 1
-    return None
+    workers = (
+        sim_memory_cap.resolve_max_workers(max_workers)
+        if backend == "local-parallel"
+        else 1
+    )
+    return sim_spiceinit.default_threads_per_worker(min(workers, units), engine)
 
 
 def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
@@ -6402,6 +6392,7 @@ def _run_calibration_probe(
     keep_artifacts: bool,
     ngspice_binary: str | None = None,
     ngspice_init: tuple[str, ...] = (),
+    threads_per_worker: int | None = None,
     osdi_preload: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     ngspice_options: dict[str, Any] | None = None,
@@ -6478,6 +6469,7 @@ def _run_calibration_probe(
                 text=True,
                 timeout=probe_timeout_s,
                 cwd=probe_dir,
+                **_worker_env_kwargs(threads_per_worker),
             )
         except subprocess.TimeoutExpired:
             timed_out = True
@@ -6508,6 +6500,7 @@ def _run_fail_fast_probe(
     keep_artifacts: bool,
     ngspice_binary: str | None = None,
     ngspice_init: tuple[str, ...] = (),
+    threads_per_worker: int | None = None,
     osdi_preload: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     ngspice_options: dict[str, Any] | None = None,
@@ -6556,6 +6549,7 @@ def _run_fail_fast_probe(
         keep_artifacts=keep_artifacts,
         ngspice_binary=ngspice_binary,
         ngspice_init=ngspice_init,
+        threads_per_worker=threads_per_worker,
         osdi_preload=osdi_preload,
         save_mode=save_mode,
         ngspice_options=ngspice_options,
