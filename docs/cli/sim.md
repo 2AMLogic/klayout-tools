@@ -126,7 +126,10 @@ this document (and the code) win.
   only, rejected with `--batch-set`). Applied before the `batch` pre-submit
   job-ceiling assessment (`timeout_s` x units + 120 s vs. `max_job_seconds`),
   so lowering it legitimately silences the warning; the warning still fires
-  whenever the bound truly exceeds the ceiling. No JSON field changes.
+  whenever the bound truly exceeds the ceiling. No report field changes.
+  Repeat the flag on an `--attach` of that `batch` job or shard map; a refusal
+  for leaving it off names the value (see "Waiting, job id, and re-attaching"
+  below).
 - `--resume` — resume from a matching on-disk checkpoint, skipping corners a
   prior interrupted run of this same request already completed, overriding
   the request's own `options.resume` when given. On a sharded `batch` run,
@@ -3746,6 +3749,13 @@ into the request each member submits, so a member's job attaches in its own
 directory with the unchanged request file and no flags. A receipt without
 `attach_request_sha256` (written by an earlier `klt`) needs the original flags
 repeated ([#11816](https://github.com/2AMLogic/klayout-tools/issues/11816)).
+`--timeout-s` is not among them, so repeat it on the attach. A receipt or
+submit-only shard map records the submitted
+`options.timeout_s` as `submitted_timeout_s`, and a `resume_fingerprint_mismatch`
+against a request with another value says which `--timeout-s` to pass (an
+integer value can only be restored in the request file, since the flag is read
+as a float). A record without the field keeps the plain refusal
+([#11882](https://github.com/2AMLogic/klayout-tools/issues/11882)).
 New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
@@ -4254,6 +4264,7 @@ fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
 `request_sha256`, `attach_request_sha256` (corner receipts only; see
 [Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)),
+`submitted_timeout_s` (corner receipts whose request set `options.timeout_s`),
 `units_request_sha256` (the same digest without the fields
 that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `batch.job_ceiling_check`;

@@ -31,6 +31,7 @@ from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     request_sha256,
     resume_request_sha256,
     shard_map_request_fields,
+    timeout_hint,
     without_submission_only,
 )
 from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
@@ -129,7 +130,10 @@ def shard_map_mismatch(
         else "re-run with exactly the request file, overrides (--max-units-per-job, "
         "--budget-s, --max-workers, --pdk-root) and environment used at --submit-only"
     )
-    return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+    return (
+        f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+        f"{timeout_hint(document, request)}"
+    )
 
 
 def shard_attach_scope(

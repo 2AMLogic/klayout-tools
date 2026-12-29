@@ -16,6 +16,7 @@ from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
+from .sim_batch_request_identity import timeout_hint
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
@@ -345,7 +346,8 @@ def check_attach_receipt(
         raise SimError(
             f"--attach {job_id}: the supplied request (sha256 {supplied}) is not "
             f"the request this job was submitted from (receipt {path} records "
-            f"request_sha256 {recorded}); pass the original request file",
+            f"request_sha256 {recorded}); pass the original request file"
+            f"{timeout_hint(receipt, request)}",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     recorded_netlist = receipt.get("netlist_sha256")

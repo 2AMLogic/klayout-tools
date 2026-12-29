@@ -46,6 +46,7 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BatchError
+from .sim_batch_request_identity import submitted_timeout
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -115,13 +116,15 @@ def attach_request_sha256(request: dict[str, Any]) -> str:
 
 
 def request_digests(request: dict[str, Any]) -> dict[str, Any]:
-    """The request digests a submit receipt records: the two ``--attach``
-    verifies against, and the one ``--resume`` finds the job by whatever the
-    grouping (:func:`runs_units_of`)."""
+    """The request identity a submit receipt records: the two digests
+    ``--attach`` verifies against, the one ``--resume`` finds the job by
+    whatever the grouping (:func:`runs_units_of`), and the timeout a refusal
+    names (issue #11882)."""
     return {
         "request_sha256": sim_batch_shards.receipt_request_sha256(request),
         "attach_request_sha256": attach_request_sha256(request),
         "units_request_sha256": units_request_sha256(request),
+        **submitted_timeout(request),
     }
 
 

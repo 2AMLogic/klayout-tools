@@ -177,9 +177,46 @@ def differing_request_fields(
     )
 
 
+#: Where a submit receipt and a shard map keep a corner request's submitted
+#: ``options.timeout_s`` (issue #11882). ``--timeout-s`` is folded into that
+#: field before the request is digested, and a later ``--attach`` without the
+#: flag cannot recover the value from a digest.
+SUBMITTED_TIMEOUT_KEY = "submitted_timeout_s"
+
+
+def submitted_timeout(request: dict[str, Any]) -> dict[str, Any]:
+    """The :data:`SUBMITTED_TIMEOUT_KEY` entry to record for ``request``."""
+    value = (request.get("options") or {}).get("timeout_s")
+    if value is None or "decks" in request or "commands" in request:
+        return {}
+    return {SUBMITTED_TIMEOUT_KEY: value}
+
+
+def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
+    """The clause a request-mismatch refusal appends when ``record`` (a receipt
+    or shard map) holds a timeout ``request`` does not carry, else ``""``.
+
+    ``--timeout-s`` is parsed as a float, and ``600.0`` digests apart from
+    ``600``: a recorded integer can only be restored in the request file."""
+    recorded = record.get(SUBMITTED_TIMEOUT_KEY)
+    current = (request.get("options") or {}).get("timeout_s")
+    if not isinstance(recorded, (int, float)) or (
+        type(current) is type(recorded) and current == recorded
+    ):
+        return ""
+    if isinstance(recorded, int):
+        return (
+            f"; submitted with options.timeout_s {recorded}, an integer "
+            "--timeout-s cannot express: set it in the request file"
+        )
+    shown = int(recorded) if recorded.is_integer() else recorded
+    return f"; submitted with options.timeout_s {shown}: pass --timeout-s {shown}"
+
+
 def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     """The request identity a shard map records (issue #4878)."""
     return {
         "request_sha256": corner_request_sha256(request),
         "request_sections": request_section_digests(request),
+        **submitted_timeout(request),
     }
