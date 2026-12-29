@@ -216,6 +216,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.report_instances` | list of strings \| omitted | Additive field (issue #5754). Literal hierarchical **instance** names (e.g. `ff_a`, `u_macro/u_core`) whose own worst setup and hold paths are reported as `instance_paths` — per instance, the worst path **into** its input pins and **out of** its output pins. Same literal-name rules as `report_ports`: no wildcards, whole buses or Tcl; entries must be unique non-empty strings. Names are verified against the loaded design's instance enumeration in-session before any timing is reported (an unknown name is a request error, `constraints.report_instances rejected: ...`). Omitted or `[]` emits nothing. See "Per-instance path queries" below. |
 | `constraints.report_ports` | list of strings \| omitted | Additive field (issue #3042). Literal port names (one scalar port or one bus bit such as `data[3]`) whose **own** worst setup and hold path is reported as `port_paths`, alongside the global `worst_*_path`. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown and ambiguous names are request errors. Any direction is allowed. Omitted or `[]` emits nothing. See "Per-port path queries" below. |
 | `constraints.report_paths` | array\<object\> \| omitted | Additive field (issue #10679). List of `{from, to, through?}` selections whose **own** worst setup and hold path is reported as `selected_paths`: the path between two named ends, even when other paths are worse at both. Takes the selector keys of `constraints.multicycle_paths` below — per side exactly one of `from` / `from_port` (resp. `to` / `to_port`), optional `through`, `from_edge`, `to_edge` — and no `setup` / `hold`: it is read-only, declares no exception and adds no engine session. A malformed entry, an unknown key, a selector that matches nothing and an unclocked register are request errors naming `constraints.report_paths[<i>]`; a selection with no timed path is reported as `no_paths`. Omitted or `[]` emits nothing. See "Selected path queries" below. Issue #11198: an entry may add `max_paths` (1 to 100) for its N worst paths per side, each with a stage table, and name `from_registers` / `to_registers` instead of a pattern: every clocked register that is not a hard macro (an instance of a `request.macros` cell). See "Worst-N paths of a selection" below. |
+| `constraints.report_nets` | array\<object\> \| omitted | Additive field (issue #11998). **`verilog` mode only.** List of `{"pin": "<driver pin>"}` / `{"net": "<net>"}` selections, each measured as one electrical net and reported in request order as `net_electrical`. See "Selected net measurements". |
 | `constraints.report_path_stages` | boolean \| omitted | Additive field (issue #5783). `true` makes each `worst_setup_path` / `worst_hold_path` record also carry a `stages` block — that one path's own per-stage `{pin, cell, incr_ns, path_ns}` table (launch-to-capture order), so a failing path can be split for retiming from the committed record instead of endpoints-and-a-total; since issue #11198 every stage also carries `fanout`, `cap_pf` and `slew_ns`. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted or `false` emits no Tcl and leaves the response byte-identical. Any non-boolean value is a request error. See "Per-stage delay breakdown" below. |
 | `constraints.report_path_group_stages` | boolean \| omitted | Additive field (issue #11855). `true` adds `path_group_stages` to the single-corner response and to every `corners[]` entry: the worst setup-side and hold-side path of **every path group**, each with its path group name and its own stage table. It is the cheap way to a per-group table: one query per group and side in the main session, no `report_paths` selection. Works in both `def` and `verilog` modes. Omitted or `false` adds no Tcl and leaves the response unchanged. A supplied value that is not a boolean, `null` included, is a request error. See "Stage tables for every path group" below. |
 | `constraints.report_reg_to_reg` | boolean \| omitted | Additive field (issue #10955). `true` adds `reg_to_reg` to the single-corner response and to every `corners[]` entry: per path group, the worst setup-side and hold-side path among the paths that **start and end at a register**. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. This is the figure `worst_slack_ns` and `worst_paths_by_group` mix with port paths, so it is the one to read when port budgets are assumed rather than known. A path an input port launches or an output port captures is never a row of its own, but time borrowed through a transparent latch carries a port's input delay into the latch's row. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response, and is measured in the same session as every other path record: after `read_spef`, with the request's exceptions applied. Omitted or `false` adds no Tcl and leaves the timing results unchanged. The request digest includes an explicit `false`. A supplied value that is not a boolean, `null` included, is a request error. See "Register-to-register paths" below. |
@@ -970,6 +971,129 @@ appears in them; those pins are the classes' `limit_census.skipped_count`.
 Report only: no pass/fail verdict is derived from these counts. This is
 independent of `place-and-route`'s in-flow `max_transition_violation_count`
 / `max_capacitance_violation_count`, which are a global-route *estimate*.
+
+## Selected net measurements: `constraints.report_nets` (issue #11998)
+
+A timing path reports fanout, capacitance and slew only for the pins it goes
+through, and `electrical_checks` keeps counts and one worst pin per limit
+class. Neither says which branch of a buffered control net has the largest
+load or transition. `constraints.report_nets` names the nets to measure:
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 2.0,
+  "report_nets": [{ "net": "ctrl_a" }, { "pin": "u_b/X" }, { "pin": "ctrl" }]
+}
+```
+
+Each entry is an object with exactly one of:
+
+- `pin`: a **driver** pin, either an instance output (`u_b/X`, `u_sub/b0/X`)
+  or a top-level input or inout port.
+- `net`: a net of the linked design (`ctrl_a`, `u_sub/local_n`, `y[0]`).
+
+Names are literal, as `get_full_name` spells them: no wildcards or patterns.
+One entry is one electrical net. A buffered tree is covered by listing each
+branch driver; nothing is traversed through a buffer.
+
+The key is accepted only with `request.verilog`; a `def` request that supplies
+it at all, `null` and `[]` included, is a request error. A value that is not a list of such
+objects, or repeats one, is a request error naming the field. Omitting it (or
+`null`, or in `verilog` mode `[]`) leaves the generated script and the response
+unchanged. An older `klt` ignores the key, so a missing `net_electrical` means
+nothing was measured.
+
+### Response: `net_electrical`
+
+On the single-corner response and on every `corners[]` entry, one result per
+selection, in request order:
+
+```json
+{
+  "index": 0,
+  "selection": { "net": "ctrl_a" },
+  "status": "measured",
+  "reason": null,
+  "driver_pin": "u_a/X",
+  "net": "ctrl_a",
+  "load_count": 10,
+  "capacitance_pf": 0.34999,
+  "worst_rise_slew": { "status": "measured", "value_ns": 4.01425, "pin": "load_a0/A" },
+  "worst_fall_slew": { "status": "measured", "value_ns": 1.77476, "pin": "load_a0/A" },
+  "max_capacitance": {
+    "status": "violated", "unit": "pF", "checked_pin_count": 1,
+    "violation_count": 1,
+    "violators": [{ "pin": "u_a/X", "value": 0.34999, "limit": 0.13002 }],
+    "unlimited_pins": [], "skipped_pins": []
+  },
+  "max_transition": {
+    "status": "violated", "unit": "ns", "checked_pin_count": 11,
+    "violation_count": 11,
+    "violators": [{ "pin": "load_a0/A", "value": 4.01425, "limit": 1.5 }],
+    "unlimited_pins": [], "skipped_pins": []
+  }
+}
+```
+
+(`violators` is abbreviated to one row here; the response lists all of them.)
+
+`status` of a result. Every member from `driver_pin` to `max_transition`
+except `net` is `null` unless it is `measured`, and `reason` is then set:
+
+| `status` | Meaning |
+| --- | --- |
+| `measured` | The net was measured. |
+| `not_found` | No pin, port or net has exactly this name. |
+| `not_a_driver` | The `pin` is an instance input or an output port. |
+| `unconnected` | The `pin` is on no net. |
+| `no_driver` | The `net` has no driver. |
+| `multiple_drivers` | The `net` has more than one driver. Select one by `pin`; `reason` lists them. |
+| `unavailable` | The engine's answer for this selection failed or could not be read. |
+
+What the measurements include:
+
+- `load_count`: every instance input pin and every output port on the net,
+  plus any other inout pin, excluding the reported driver. `0` is a measured
+  zero.
+- `capacitance_pf`: the engine's own total for the net at this corner, the
+  largest of rise and fall. It is the sum of the pin capacitances (including
+  `output_load_pf` / `output_loads` on an output port) and the wire
+  capacitance of the session's wire-load model. No SPEF is involved, since the
+  key is `verilog`-only. `null` means it could not be read.
+- `worst_rise_slew` / `worst_fall_slew`: the largest slew over every pin on
+  the net, driver included, with the pin it was measured on (the first by name
+  on a tie). `status` is `measured`, `ideal_clock` (every pin is in an
+  ideal clock's fanout, where timing does not use computed slews), `constant`
+  (the net never switches) or `unavailable`; `value_ns` and `pin` are `null`
+  unless `measured`. An input port with no input transition measures `0.0`.
+
+The two limit checks are the rows of the engine's own design-wide
+`report_check_types` tables for the net's pins and ports, so their violators are
+the ones a direct OpenSTA report lists.
+`max_capacitance` covers the net's driver pins only (OpenSTA has no
+capacitance check on a load pin); `max_transition` covers every pin and port
+on the net. A pin that was not compared is in exactly one of:
+
+- `unlimited_pins`: the Liberty and constraints give it no limit of this
+  class. A sky130 top-level input port has limits only when something such as
+  `constraints.driving_cells` gives it one.
+- `skipped_pins`: the engine does not check it, `{pin, reason}` with `reason`
+  `ideal_clock` or `constant`. OpenSTA compares a constant pin for maximum
+  transition and not for maximum capacitance, so `constant` appears under
+  `max_capacitance`.
+
+| check `status` | Meaning |
+| --- | --- |
+| `violated` | At least one pin exceeds its limit; `violators` lists all of them. |
+| `met` | Every pin of the check was compared and none exceeds its limit. |
+| `partial` | No compared pin exceeds its limit, but `unlimited_pins` or `skipped_pins` is not empty. Not a pass. |
+| `not_checked` | No pin was compared. `violation_count` and `violators` are `null`. |
+| `unavailable` | The engine's table could not be read. Every member but `unit` is `null`. |
+
+A net driven by the clock is skipped by both checks, because `verilog` mode is
+always ideal-clock (see "Limit census"): its result still has `load_count` and
+`capacitance_pf`.
 
 ## Violation counts: check families (issue #2741)
 

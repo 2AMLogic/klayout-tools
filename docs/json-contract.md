@@ -269,6 +269,19 @@ missing `path_group_stages` means the query did not run. See
 [`docs/cli/sta.md`](cli/sta.md#stage-tables-for-every-path-group-constraintsreport_path_group_stages-issue-11855)'s
 "Stage tables for every path group".
 
+`klt sta`'s selected net measurements are another such case (issue #11998):
+the additive request key `constraints.report_nets` (a list of `{"pin": name}`
+/ `{"net": name}` selections, `verilog` mode only) and the additive response key
+`net_electrical`, one result per selection in request order, on the
+single-corner response and on every `corners[]` entry. A measured `0` stays a
+number; anything not measured is `null` next to a `status`, and a limit check
+that compared nothing has `violators: null`, not `[]`. There is no
+`schema_version` bump, and a request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` silently ignores the key, so a
+missing `net_electrical` means nothing was measured. See
+[`docs/cli/sta.md`](cli/sta.md#selected-net-measurements-constraintsreport_nets-issue-11998)'s
+"Selected net measurements".
+
 `klt sta`'s per-path-class report is another (issue #11747): the additive
 request key `constraints.report_path_classes` (a boolean, `false` when
 omitted; an explicit `null` is a request error) and the additive response
@@ -971,6 +984,20 @@ also a `klt pex` `fallback_reason`, for a net that ran past
 also echoed as `extraction.resistance_graph.caps.max_net_seconds` (beside the
 four caps), only when given. Which nets run out can vary between hosts. Output
 without the flag is unchanged. No `schema_version` bump.
+
+**A flag-gated result block is additive.** Issue #12011 added `on_resistance`
+to the `klt extract` report, present only when `--on-resistance-*` (or the
+`on_resistance_*` request fields) is given; without them the key is absent, not
+`null`, and the report is unchanged. Inside the block every key is present in
+both states: `status` (`ok` or `unsupported`), `current_a`, `resistance_ohm`,
+`voltage_v`, `contributions_ohm` (`{channels, conductors, cuts}`), `ports`,
+`model`, `channels`, `open_channels`, `conductors`, `cuts`,
+`unresolved_loads`, `balance`, `network` and `diagnostics`. When `status` is
+`unsupported` the numeric and object results are `null`, the result lists are
+empty and `diagnostics` (`{code, message, detail}`) says why; the command still
+exits 0. Units are Ω, A, V, µm and, for current density, A/µm of conductor
+width. No `schema_version` bump. See `docs/cli/extract.md`'s "Switch
+on-resistance between two ports".
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**

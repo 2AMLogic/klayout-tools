@@ -41,6 +41,8 @@ from ..post_route_sta_clock_propagation import SKEW_NOT_IN_SLACKS
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .sta_group_stages_text import print_path_group_stages
+from .sta_net_electrical_text import print_net_electrical
+from .sta_spef_annotation_text import print_spef_annotation
 
 #: The --check/--rerun outcome (issue #5841) -- the same 0/3 split `klt
 #: place-and-route --check` uses. A fresh run never exits 3, so 3 means, and
@@ -161,7 +163,7 @@ def _print_text(report: dict) -> None:
                 print(f"interconnect_corner: {entry['interconnect_corner']}")
                 print(f"spef_path: {_render_input_path(entry['spef_path'])}")
             _print_slack_fields(entry, indent="  ")
-            _print_spef_annotation(entry.get("spef_annotation"), indent="  ")
+            print_spef_annotation(entry.get("spef_annotation"), indent="  ")
             print()
     else:
         _print_slack_fields(report, indent="")
@@ -178,7 +180,7 @@ def _print_text(report: dict) -> None:
     print(f"spef_path: {_render_input_path(report['spef_path'])}")
 
     if "corners" not in report:
-        _print_spef_annotation(report.get("spef_annotation"), indent="  ")
+        print_spef_annotation(report.get("spef_annotation"), indent="  ")
 
 
 def _render_input_path(value) -> str:
@@ -254,6 +256,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
         )
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
+    print_net_electrical(fields.get("net_electrical"), indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
     print_path_group_stages(fields.get("path_group_stages"), indent=indent)
     _print_path_classes(fields.get("path_classes"), indent=indent)
@@ -461,40 +464,3 @@ def _print_liberty_warnings(block: dict | None, *, indent: str) -> None:
     print(f"{indent}liberty_warnings: count={block['count']} ({counts})")
     for line in block.get("sample") or []:
         print(f"{indent}  {line}")
-
-
-def _print_spef_annotation(annotation: dict | None, *, indent: str) -> None:
-    if annotation is None:
-        return
-    print()
-    print(
-        "spef_annotation: "
-        f"{annotation['design_nets_annotated']}/"
-        f"{annotation['design_nets_total']} design nets annotated "
-        f"(complete={annotation['annotation_complete']})"
-    )
-    print(f"{indent}delay_changed: {annotation.get('delay_changed')}")
-    print(f"{indent}reader_warning_count: {annotation.get('reader_warning_count')}")
-    print(
-        f"{indent}unannotated_driver_count: "
-        f"{annotation.get('unannotated_driver_count')} "
-        f"(partial: {annotation.get('partially_unannotated_driver_count')})"
-    )
-    if annotation["annotation_warning"]:
-        print(f"{indent}warning: {annotation['annotation_warning']}")
-    missing_sample = annotation.get("design_nets_missing_sample")
-    if missing_sample:
-        print(f"{indent}missing nets (sample): {', '.join(missing_sample)}")
-    for key, label in (
-        ("unannotated_driver_sample", "unannotated drivers (sample)"),
-        ("partially_unannotated_driver_sample", "partial drivers (sample)"),
-        ("floating_driver_sample", "floating no-net drivers (sample)"),
-    ):
-        pins = annotation.get(key)
-        if pins:
-            print(f"{indent}{label}: {', '.join(pins)}")
-    warning_sample = annotation.get("reader_warning_sample")
-    if warning_sample:
-        print(f"{indent}reader warnings (sample):")
-        for line in warning_sample:
-            print(f"{indent}  {line}")
