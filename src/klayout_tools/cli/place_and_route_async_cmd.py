@@ -99,6 +99,7 @@ def async_conflict(args: argparse.Namespace) -> str | None:
         ("--rerun", bool(args.rerun)),
         ("--from-def", args.from_def is not None),
         ("--resume", bool(args.resume)),
+        ("--route-checkpoint", getattr(args, "route_checkpoint", None) is not None),
     ):
         if active:
             return f"{first} cannot be combined with {flag}"
