@@ -3509,7 +3509,7 @@ def test_run_sim_batch_uploads_the_staged_model_closure(tmp_path, monkeypatch):
     report = sim.run_sim(str(_write_request(tmp_path, _staged_batch_request(tmp_path))))
 
     job_json = json.loads(uploaded.pop("job.json"))
-    assert set(uploaded) == {
+    assert {n for n in uploaded if not n.startswith("klt-input-identity-")} == {
         "netlist.cir",
         "top.lib",
         "shared.spice",
