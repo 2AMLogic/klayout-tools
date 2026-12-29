@@ -14,16 +14,21 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 from ._netlist_connectivity_lex import (
+    _BLOCK_CLOSERS,
+    _BLOCK_OPENERS,
     NetRef,
     _Bounds,
     _dimensions,
     _expr_refs,
-    _is_attribute,
     _is_name,
     _parameter_names,
-    _skip_attribute,
+    _skip_label,
     _skip_matched,
+    _skip_statement,
+    _skip_to_keyword,
     _split_top_level,
+    _strip_attributes,
+    _terminal_list,
     _Tok,
     _tokenize,
     _top_level_end,
@@ -68,11 +73,8 @@ _STRUCTURAL_KEYWORDS = frozenset(
         "default",
     }
 )
-#: The keywords opening and closing a procedural block, each of which may be
-#: followed by ``: label``; the label is a name, never an instance, so it is
-#: stepped over with its block keyword.
-_BLOCK_OPENERS = ("begin", "fork")
-_BLOCK_CLOSERS = ("end", "join", "join_any", "join_none")
+#: Block keywords, each of which may be followed by ``: label``; the label is a
+#: name, never an instance, so it is stepped over with its block keyword.
 _BLOCK_LABEL_KEYWORDS = frozenset(_BLOCK_OPENERS + _BLOCK_CLOSERS)
 _BEHAVIOURAL_KEYWORDS = frozenset(
     {"always", "always_ff", "always_comb", "always_latch"}
@@ -84,9 +86,9 @@ _PROCESS_BLOCK_END = {"function": "endfunction", "task": "endtask"}
 _PARAMETERS = frozenset({"parameter", "localparam", "specparam"})
 _SKIPPED_TO_SEMICOLON = _PARAMETERS | {"genvar", "defparam", "event", "typedef"}
 _SKIPPED_BLOCK_END = {"specify": "endspecify", "table": "endtable"}
-#: The Verilog gate primitives: a first positional connection that is the
-#: output and later ones that are inputs (their pin roles are the scan's
-#: gate table).
+#: The Verilog gate and unidirectional switch primitives: a first positional
+#: connection that is the output and later ones that are inputs (their pin
+#: roles are the scan's gate table).
 _GATE_PRIMITIVES = frozenset(
     {
         "and",
@@ -101,10 +103,17 @@ _GATE_PRIMITIVES = frozenset(
         "bufif1",
         "notif0",
         "notif1",
+        "nmos",
+        "pmos",
+        "rnmos",
+        "rpmos",
+        "cmos",
+        "rcmos",
     }
 )
 #: Primitives whose connections are bidirectional or a pull: neither side is
-#: a driver or a load to this scan, so every net they touch is left alone.
+#: a driver or a load to this scan, so every net they touch is left alone. A
+#: ``tranif`` control terminal still loads the assignments that feed it.
 _OPAQUE_PRIMITIVES = frozenset(
     {
         "tran",
@@ -144,6 +153,7 @@ class _Module:
     directions: dict[str, str] = field(default_factory=dict)
     declared: dict[str, _Bounds] = field(default_factory=dict)
     signed: set[str] = field(default_factory=set)
+    #: Elaboration constants (parameters and genvars), which are not nets.
     parameters: set[str] = field(default_factory=set)
     port_order: list[str] = field(default_factory=list)
     instances: list[_Instance] = field(default_factory=list)
@@ -337,62 +347,29 @@ def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
 
 
 def _primitive(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
-    """One gate primitive, ``and (y, a, b);`` -- an instance with positional
-    connections only -- or an opaque one, whose nets are left alone."""
+    """One gate or switch primitive statement, such as
+    ``and #1 g1 (y, a, b), (z, c, d);``. Each instance ends in its terminal
+    list; the drive strength, delay, name and range before it are optional. A
+    gate is recorded as an instance with positional connections; an opaque
+    primitive's nets are left alone."""
     keyword = tokens[i].value
-    i += 1
-    if i < len(tokens) and tokens[i].value == "#":
-        i += 1
-    if i >= len(tokens) or tokens[i].value != "(":
-        return i
-    j = _skip_matched(tokens, i, "(")
-    connections = _split_top_level(tokens[i + 1 : j - 1])
-    if keyword in _GATE_PRIMITIVES:
-        module.instances.append(
-            _Instance(keyword, "", tokens[i].line, positional=connections)
-        )
-    else:
-        for connection in connections:
+    end = _top_level_end(tokens, i + 1, {";"})
+    for item in _split_top_level(tokens[i + 1 : end]):
+        start = _terminal_list(item)
+        if start is None:
+            continue
+        line = item[start].line
+        connections = _split_top_level(item[start + 1 : -1])
+        if keyword in _GATE_PRIMITIVES:
+            module.instances.append(
+                _Instance(keyword, "", line, positional=connections)
+            )
+            continue
+        for k, connection in enumerate(connections):
             module.uncertain.update(base for base, _ in _expr_refs(connection))
-    return j
-
-
-def _skip_statement(tokens: Sequence[_Tok], i: int, *, blocks: bool = False) -> int:
-    """Step over the statement at ``tokens[i]``: past the next ``;`` at depth
-    zero, or -- with ``blocks`` -- over a ``begin``/``fork`` body up to its
-    matching ``end``/``join``, which is left in place for the caller (its
-    ``: label``, if any, is the caller's to step over)."""
-    depth = 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok.kind == "ident" and tok.value in _BLOCK_OPENERS:
-            depth += 1
-        elif tok.kind == "ident" and tok.value in _BLOCK_CLOSERS:
-            depth -= 1
-            if depth <= 0:
-                return i
-        elif tok.value == ";" and depth == 0:
-            return i + 1
-        i += 1
-    return i
-
-
-def _skip_to_keyword(tokens: Sequence[_Tok], i: int, keyword: str) -> int:
-    """Step over a block closed by ``keyword``, past that keyword and its
-    optional ``: label``."""
-    while i < len(tokens) and not (
-        tokens[i].kind == "ident" and tokens[i].value == keyword
-    ):
-        i += 1
-    i = min(i + 1, len(tokens))
-    return _skip_label(tokens, i)
-
-
-def _skip_label(tokens: Sequence[_Tok], i: int) -> int:
-    """Step over a ``: label`` at ``tokens[i]``, if that is what is there."""
-    if i + 1 < len(tokens) and tokens[i].value == ":" and _is_name(tokens[i + 1]):
-        return i + 2
-    return i
+            if k == 2 and keyword.endswith(("if0", "if1")):
+                module.load(_expr_refs(connection, read_selectors=True), line)
+    return min(end + 1, len(tokens))
 
 
 def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int | None:
@@ -411,6 +388,10 @@ def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int
         end = _skip_statement(tokens, i)
         if value in _PARAMETERS:
             module.parameters.update(_parameter_names(tokens[i + 1 : end - 1]))
+        elif value == "genvar":
+            # ``genvar i, j;`` or a loop header's ``genvar i = 0;``.
+            items = _split_top_level(tokens[i + 1 : end - 1])
+            module.parameters.update(item[0].value for item in items)
         return end
     if value in _SKIPPED_BLOCK_END:
         return _skip_to_keyword(tokens, i, _SKIPPED_BLOCK_END[value])
@@ -427,9 +408,7 @@ def _scan_body(module: _Module, tokens: Sequence[_Tok]) -> None:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if tok.value == "(" and _is_attribute(tokens, i):
-            i = _skip_attribute(tokens, i)
-        elif tok.kind == "escaped":
+        if tok.kind == "escaped":
             i = _instance(module, tokens, i)
         elif tok.kind != "ident":
             i += 1
@@ -485,7 +464,7 @@ def parse_modules(netlist_text: str) -> dict[str, _Module]:
     definition wins a duplicate name. Text with no ``module`` keyword
     yields nothing."""
     modules: dict[str, _Module] = {}
-    tokens = _tokenize(netlist_text)
+    tokens = _strip_attributes(_tokenize(netlist_text))
     for module, body in _split_modules(tokens):
         if module.name not in modules:
             _scan_body(module, body)

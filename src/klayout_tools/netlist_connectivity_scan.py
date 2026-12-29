@@ -20,8 +20,8 @@ synthesize-time finding and the P&R rejection cannot drift apart. The scan
 is a tolerant structural read of Verilog, deliberately narrower than a
 grammar: it recognises module headers (ANSI and non-ANSI), port/net
 declarations, continuous assignments, named, positional and ``.*`` instance
-connections and the gate primitives, and treats everything else as noise it
-steps over without guessing.
+connections and the gate and switch primitives, and treats everything else as
+noise it steps over without guessing.
 
 What makes a finding, and what deliberately does not:
 
@@ -88,7 +88,7 @@ class CellPins:
 
 
 #: Each Verilog gate primitive as a cell: its first positional connection
-#: the output, up to eight later ones inputs.
+#: the output, later ones inputs.
 _GATE_ORDER = ("o", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8")
 _GATE_PINS: dict[str, CellPins] = {
     name: CellPins(
@@ -131,6 +131,8 @@ def _bind(module: _Module, instance: _Instance, cell: CellPins) -> None:
     connection whose pin role is unknown makes its nets uncertain: they may
     be driven, so they are never reported undriven."""
     order = cell.order or ()
+    if instance.cell in _GATE_PRIMITIVES:  # a gate takes any number of inputs
+        order += order[-1:] * (len(instance.positional) - len(order))
     positional = (
         (order[k] if k < len(order) else None, expression)
         for k, expression in enumerate(instance.positional)

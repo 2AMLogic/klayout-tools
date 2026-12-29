@@ -164,6 +164,85 @@ endmodule
 
 
 @pytest.mark.parametrize(
+    "primitive",
+    [
+        "not (y, alias_bit);",
+        "not u0(y, alias_bit);",
+        "not #1 (y, alias_bit);",
+        "not #(1, 2) u0(y, alias_bit);",
+        "not (strong1, pull0) u0(y, alias_bit);",
+        "not u0[1:0] (y, alias_bit);",
+        "not u0(y, a), u1(z, alias_bit);",
+        "not (y, a), (z, alias_bit);",
+        "and (y, a, a, a, a, a, a, a, a, alias_bit);",
+        "nmos (y, alias_bit, a);",
+        "cmos c0(y, a, alias_bit, a);",
+        "tranif1 (y, z, alias_bit);",
+    ],
+)
+def test_every_primitive_spelling_loads_its_inputs(primitive):
+    text = f"""\
+module top(input a, output y, output z);
+  wire floating;
+  wire alias_bit = floating;
+  {primitive}
+endmodule
+"""
+    scan = _scan(text)
+
+    assert [(f["net"], f["line"]) for f in scan["undriven_nets"]] == [("floating", 3)]
+    assert scan["open_input_pins"] == []
+    assert scan["unchecked_cells"] == []
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        "(* keep = 1 *) output y",
+        "input a, (* keep, depth = 2*4 *) (* top *) output y",
+    ],
+)
+def test_an_attribute_before_a_port_keeps_its_direction(ports):
+    text = f"""\
+module top({ports});
+  wire floating;
+  assign y = floating;
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])
+
+
+def test_the_event_wildcard_is_not_an_attribute():
+    text = """\
+module top(input a, output reg y, output z);
+  always @(*) begin y = a; end
+  nand2 u (.A1(a), .ZN(z));
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([("top", "u", "A2")], [], [])
+
+
+@pytest.mark.parametrize(
+    "declaration, header",
+    [("genvar i, j;", "i=0"), ("", "genvar i=0")],
+)
+@pytest.mark.parametrize("source", ["a[i]", "i[0] ? a[i] : 1'b0"])
+def test_a_genvar_is_a_constant_not_an_undriven_net(declaration, header, source):
+    text = f"""\
+module top(input [3:0] a, output [3:0] y);
+  {declaration}
+  generate for ({header}; i<4; i=i+1) begin : g
+    assign y[i] = {source};
+  end endgenerate
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [], [])
+
+
+@pytest.mark.parametrize(
     "literal",
     [
         "8'b 00111111",

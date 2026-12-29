@@ -63,6 +63,10 @@ _TOKEN_RE = re.compile(
 )
 
 
+#: The keywords opening and closing a procedural block.
+_BLOCK_OPENERS = ("begin", "fork")
+_BLOCK_CLOSERS = ("end", "join", "join_any", "join_none")
+
 #: Opening and closing brackets, paired.
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
 
@@ -149,6 +153,58 @@ def _top_level_end(tokens: Sequence[_Tok], i: int, stop: set[str]) -> int:
         elif value in stop and depth == 0:
             break
         i += 1
+    return i
+
+
+def _terminal_list(item: Sequence[_Tok]) -> int | None:
+    """Where the parenthesised group ending ``item`` opens, if one does."""
+    i = 0
+    while i < len(item):
+        if item[i].value != "(":
+            i += 1
+            continue
+        j = _skip_matched(item, i, "(")
+        if j == len(item):
+            return i
+        i = j
+    return None
+
+
+def _skip_statement(tokens: Sequence[_Tok], i: int, *, blocks: bool = False) -> int:
+    """Step over the statement at ``tokens[i]``: past the next ``;`` at depth
+    zero, or -- with ``blocks`` -- over a ``begin``/``fork`` body up to its
+    matching ``end``/``join``, which is left in place for the caller (its
+    ``: label``, if any, is the caller's to step over)."""
+    depth = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.kind == "ident" and tok.value in _BLOCK_OPENERS:
+            depth += 1
+        elif tok.kind == "ident" and tok.value in _BLOCK_CLOSERS:
+            depth -= 1
+            if depth <= 0:
+                return i
+        elif tok.value == ";" and depth == 0:
+            return i + 1
+        i += 1
+    return i
+
+
+def _skip_to_keyword(tokens: Sequence[_Tok], i: int, keyword: str) -> int:
+    """Step over a block closed by ``keyword``, past that keyword and its
+    optional ``: label``."""
+    while i < len(tokens) and not (
+        tokens[i].kind == "ident" and tokens[i].value == keyword
+    ):
+        i += 1
+    i = min(i + 1, len(tokens))
+    return _skip_label(tokens, i)
+
+
+def _skip_label(tokens: Sequence[_Tok], i: int) -> int:
+    """Step over a ``: label`` at ``tokens[i]``, if that is what is there."""
+    if i + 1 < len(tokens) and tokens[i].value == ":" and _is_name(tokens[i + 1]):
+        return i + 2
     return i
 
 
@@ -246,12 +302,13 @@ def _expr_refs(tokens: Sequence[_Tok], *, read_selectors: bool = False) -> list[
 
 def _is_attribute(tokens: Sequence[_Tok], i: int) -> bool:
     """Whether ``tokens[i]`` opens a ``(* ... *)`` attribute: its ``*`` is
-    adjacent to the ``(``."""
+    adjacent to the ``(``. ``(*)``, the event wildcard, is not one."""
     return (
         tokens[i].value == "("
-        and i + 1 < len(tokens)
+        and i + 2 < len(tokens)
         and tokens[i + 1].value == "*"
         and tokens[i + 1].offset == tokens[i].offset + 1
+        and tokens[i + 2].value != ")"
     )
 
 
@@ -260,12 +317,30 @@ def _skip_attribute(tokens: Sequence[_Tok], i: int) -> int:
     its closing ``*``."""
     j = i + 2
     while j + 1 < len(tokens):
-        if tokens[j].value == "*" and tokens[j + 1].offset == tokens[j].offset + 1:
+        if (
+            tokens[j].value == "*"
+            and tokens[j + 1].value == ")"
+            and tokens[j + 1].offset == tokens[j].offset + 1
+        ):
             return j + 2
         if tokens[j].value == ";":
             return j + 1
         j += 1
     return j
+
+
+def _strip_attributes(tokens: Sequence[_Tok]) -> list[_Tok]:
+    """``tokens`` without their attributes, which carry no connection and may
+    precede a port, a statement, a connection or an operand alike."""
+    kept: list[_Tok] = []
+    i = 0
+    while i < len(tokens):
+        if _is_attribute(tokens, i):
+            i = _skip_attribute(tokens, i)
+        else:
+            kept.append(tokens[i])
+            i += 1
+    return kept
 
 
 __all__ = ["NetRef"]

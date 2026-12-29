@@ -2606,7 +2606,7 @@ named in `unchecked_cells` instead: its pins are not checked and the nets it
 touches are not judged, so a non-empty list means the two counts may be
 incomplete. The scan reads the structural constructs `write_verilog` emits
 and the common hand-written ones (ANSI headers, positional and `.*`
-connections, gate primitives); a module carrying a process (`always`,
+connections, gate and switch primitives); a module carrying a process (`always`,
 `initial`, a function) has drivers the scan cannot see, so its nets are not
 judged while its instances' pins still are. `--check --rerun` compares the
 four fields when the committed report records them and drops them from the
