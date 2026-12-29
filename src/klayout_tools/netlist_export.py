@@ -144,6 +144,8 @@ def export_destination(
     block: bool,
     relative_paths: bool,
     canonical_wrap: bool,
+    *,
+    black_box: bool = False,
 ) -> str:
     """Validate the two destination contracts before xschem runs."""
     if (output is None) == (output_dir is None):
@@ -154,6 +156,7 @@ def export_destination(
     for active, option in (
         (check, "--check"),
         (block, "--block"),
+        (black_box, "--black-box"),
         (relative_paths, "--relative-paths"),
         (canonical_wrap, "--canonical-wrap"),
     ):

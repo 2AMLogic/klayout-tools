@@ -9,10 +9,15 @@ there and Yosys is given those paths. Each ancestor directory links its
 remaining entries to the originals, so a source-relative include or memory
 file can be found at any depth. Removing the ``<root>`` prefix turns any
 mirror path back into the original.
+
+Each file is read through its opened descriptor (:class:`PinnedReads`), so
+the copy is checked against the file actually read rather than against the
+change times of every ancestor directory, which unrelated writers share.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import tempfile
@@ -21,13 +26,68 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ._verilog_params import yosys_filename
 from ._yosys_script import require_literal_path
 from .equiv_errors import EquivError
 
 _RTLIL_STRING_ESCAPES = {ord("\t"): r"\t", ord("\\"): r"\\"}
+
+
+def file_identity(stat: os.stat_result) -> tuple[int, ...]:
+    """What a path and a descriptor opened through it must agree on for the
+    path to name the file that was read."""
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+class PinnedReads:
+    """The files a guarded read opened, each known by its descriptor.
+
+    A descriptor stays bound to the file it opened while directories are
+    renamed around it, so its identity is what was actually read -- which
+    the path alone cannot tell once a directory has been swapped away and
+    back (#10887). Reading through :meth:`open` records that identity;
+    :meth:`named_by` then compares it with what the paths name afterwards.
+    """
+
+    def __init__(self) -> None:
+        self.files: dict[str, tuple[int, ...]] = {}
+
+    def open(self, path: str) -> BinaryIO:
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            identity = file_identity(os.fstat(descriptor))
+            handle = os.fdopen(descriptor, "rb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        self.files[str(Path(path).absolute())] = identity
+        return handle
+
+    def copy(self, source: str, destination: str) -> None:
+        with self.open(source) as src, open(destination, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+    def digest(self, path: str) -> str | None:
+        """``content_hash`` of the file read; ``None`` if it cannot be opened."""
+        digest = hashlib.sha256()
+        try:
+            handle = self.open(path)
+        except OSError:
+            return None
+        with handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        return f"sha256:{digest.hexdigest()}"
+
+    def named_by(self, files: dict[str, tuple[int, ...]]) -> bool:
+        """Whether ``files`` -- each path's :func:`file_identity` first, as
+        ``equiv_aux._file_state`` records it -- still names every file read."""
+        return all(
+            files.get(path, ())[: len(identity)] == identity
+            for path, identity in self.files.items()
+        )
 
 
 class InputSnapshot:
@@ -40,7 +100,7 @@ class InputSnapshot:
         self,
         paths: Iterable[str],
         parent: str | None = None,
-        guard: Callable[[Callable[[], list[str]]], list[str]] | None = None,
+        guard: Callable[[Callable[[PinnedReads], list[str]]], list[str]] | None = None,
     ) -> None:
         files = list(dict.fromkeys(os.path.abspath(path) for path in paths))
         for path in files:
@@ -55,14 +115,14 @@ class InputSnapshot:
                 self.root, "input snapshot directory", EquivError, allow_patterns=True
             )
             copy = partial(self._copy_files, files)
-            copies = guard(copy) if guard else copy()
+            copies = guard(copy) if guard else copy(PinnedReads())
             directories = {parent for path in copies for parent in Path(path).parents}
             for directory in directories:
                 self._link_entries(str(directory))
         except OSError as exc:
             raise EquivError(f"could not copy equivalence inputs: {exc}") from exc
 
-    def _copy_files(self, files: list[str]) -> list[str]:
+    def _copy_files(self, files: list[str], pinned: PinnedReads) -> list[str]:
         """Keep directory symlinks inside the mirror so `link/..` stays physical."""
         self._clear()
         copies: dict[str, str] = {}
@@ -79,7 +139,7 @@ class InputSnapshot:
         for physical, original in copies.items():
             destination = self.path(physical)
             os.makedirs(os.path.dirname(destination), exist_ok=True)
-            shutil.copyfile(original, destination)
+            pinned.copy(original, destination)
         for link, target in aliases.items():
             parent_dir = os.path.dirname(link)
             os.makedirs(parent_dir, exist_ok=True)

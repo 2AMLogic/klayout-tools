@@ -1,0 +1,1 @@
+- **`klt erc --pdk ihp-sg13cmos5l` grades antenna ratios** (#11814). `Metal1`..`Metal4` and `TopMetal1` get the `Ant_b` limit of 200 from CMOS5L's own runset, pinned by commit. Before this the name was rejected as unknown.

@@ -313,14 +313,14 @@ def _execute_members(
     unfinished member into a ``set_interrupted`` entry instead of exiting
     silently.
 
-    Issue #5849: the replacement is admitted only while no abandoned member
-    still holds a ``pending`` job -- the set then holds no more fleet capacity
-    than it has member threads. A job that never launches cannot starve the
-    set: past one more ``launch_budget`` the unstarted members become
-    ``not_launched`` entries instead of being submitted -- but, once no live
-    member remains to run them (#6278); while another member is still running,
-    its worker keeps draining the unstarted members at the reduced
-    concurrency.
+    Issue #5849: a vacated slot is re-filled only once its abandoned member
+    holds no ``pending`` job, slot by slot (#11334) -- the set then holds no
+    more fleet capacity than it has member threads. A job that never launches
+    cannot starve the set: past one more ``launch_budget`` the unstarted
+    members become ``not_launched`` entries instead of being submitted -- but,
+    once no live member remains to run them (#6278); while another member is
+    still running, its worker keeps draining the unstarted members at the
+    reduced concurrency.
 
     Issue #9993: with ``capacity_retries`` a stalled member whose worker can
     still re-submit it is held live instead of being abandoned, until
