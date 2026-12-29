@@ -31,6 +31,10 @@ _WAITING_PARTS = (
     ("vcpus_waiting", "vcpus_reserved"),
     ("waiting_launch_count", "reservation_count"),
 )
+_HOLD_STRINGS = ("id", "kind", "job_id")
+# Present on every row but possibly null; `gate` may also be omitted.
+_HOLD_NULLABLE = ("written_at", "job_state")
+_HOLD_FIELDS = (*_HOLD_STRINGS, "vcpu", "waiting", *_HOLD_NULLABLE, "gate")
 
 
 def _counter(inventory: dict, name: str) -> int:
@@ -48,6 +52,44 @@ def _instant(value: str) -> datetime:
     return stamp
 
 
+def _hold(row: Any) -> dict:
+    """One per-hold row, keeping the known fields the provisioner sent."""
+    if not isinstance(row, dict):
+        raise ValueError("expected a reservation row")
+    for field in _HOLD_STRINGS:
+        if not isinstance(row.get(field), str) or not row[field]:
+            raise ValueError(f"missing or invalid reservation {field}")
+    _counter(row, "vcpu")
+    if not isinstance(row.get("waiting"), bool):
+        raise ValueError("missing or invalid reservation waiting")
+    for field in (*_HOLD_NULLABLE, "gate"):
+        if field not in row:
+            if field == "gate":
+                continue  # not sent by every provisioner
+            raise ValueError(f"missing or invalid reservation {field}")
+        if row[field] is not None and not (isinstance(row[field], str) and row[field]):
+            raise ValueError(f"missing or invalid reservation {field}")
+    if row["written_at"] is not None:
+        _instant(row["written_at"])
+    return {key: value for key, value in row.items() if key in _HOLD_FIELDS}
+
+
+def _holds(inventory: dict) -> list[dict] | None:
+    """The per-hold rows, or None where the provisioner omits or nulls them.
+
+    Beside a known total they are exactly the holds counted."""
+    rows = inventory.get("reservations")
+    if rows is None:
+        return None
+    if not isinstance(rows, list):
+        raise ValueError("expected a reservations array")
+    if inventory.get("vcpus_reserved") is not None and len(rows) != inventory.get(
+        "reservation_count"
+    ):
+        raise ValueError("reservation_count disagrees with the reservation rows")
+    return [_hold(row) for row in rows]
+
+
 def _reservations(inventory: dict) -> dict:
     """Return the launch reservation fields, all null if the vCPU held is unknown.
 
@@ -55,7 +97,8 @@ def _reservations(inventory: dict) -> dict:
     that could not read them sends null. Neither means that no vCPU is held.
     `vcpus_waiting` and `waiting_launch_count` are the share of that held by
     launches still waiting for admission; a provisioner older than the split
-    omits both, so they are null there too.
+    omits both, so they are null there too. `reservations` lists the holds one
+    by one; it is null, never `[]`, where they are not listed.
     """
     held = {name: inventory.get(name) for name in _RESERVATION_FIELDS}
     for name in _COUNTED_FIELDS:
@@ -66,8 +109,9 @@ def _reservations(inventory: dict) -> dict:
         if not isinstance(oldest, str):
             raise ValueError("invalid oldest_reservation_at")
         _instant(oldest)
+    holds = _holds(inventory)
     if held["vcpus_reserved"] is None:
-        return dict.fromkeys(_RESERVATION_FIELDS)
+        return dict.fromkeys((*_RESERVATION_FIELDS, "reservations"))
     if _counter(inventory, "reservation_count") == 0 and (
         held["vcpus_reserved"] or oldest is not None
     ):
@@ -78,7 +122,7 @@ def _reservations(inventory: dict) -> dict:
         value = held[part]
         if value is not None and value > held[total]:
             raise ValueError(f"{part} is larger than {total}")
-    return held
+    return {**held, "reservations": holds}
 
 
 def _group_jobs(rows: list) -> list[dict]:

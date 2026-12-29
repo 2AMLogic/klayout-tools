@@ -315,6 +315,13 @@ class StageTimer:
                 self._count_published = now
                 self._publish({"count": self._current[2]})
 
+    def stage_took(self, seconds: float) -> None:
+        """Have the open stage report ``seconds`` when it closes, for work
+        another process timed and this one only watched (issue #11743)."""
+        if self._current is not None:
+            name, _, count = self._current
+            self._current = (name, time.monotonic() - seconds, count)
+
     def note(self, note: str) -> None:
         """Print one line ``<stage> <note>`` about the open stage.
 

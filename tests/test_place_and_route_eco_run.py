@@ -38,6 +38,10 @@ from test_place_and_route_eco import _document, _write
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _VERSION = "26Q3-771-gdeadbeef"
+_CLEAN_ANTENNA = (
+    "===KLT_ANTENNA_VIOLATIONS_BEGIN===\nFound 0 net violations.\n"
+    "===KLT_ANTENNA_VIOLATIONS_END===\n"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -220,6 +224,7 @@ def _repair_stdout(*, routed: int = 1, drc_lines: int = 0, moves: bool = False) 
         + spef
         + _block("BEFORE_EST", "MAX_TRANSITION", 21)
         + _block("BEFORE_EST", "MAX_CAPACITANCE", 1)
+        + _CLEAN_ANTENNA
         + "KLT_ECO_BUFFERED 1 eco_buf_01 _126_ eco_buf_0_net1\n"
         "KLT_ECO_RESIZED 0 _149_ nor2b_1 nor2b_4\n"
         "KLT_ECO_RESIZED_NET 0 busy\n"
@@ -242,6 +247,7 @@ _AFTER_STDOUT = (
     f"OpenROAD {_VERSION}\n"
     + _block("AFTER_EST", "MAX_TRANSITION", 0)
     + _block("AFTER_EST", "MAX_CAPACITANCE", 0)
+    + _CLEAN_ANTENNA
     + "KLT_ECO_COMPLETE\n"
 )
 
@@ -272,7 +278,7 @@ def _stub_engine(monkeypatch, tmp_path: Path, *, routed: int = 1, moves: bool = 
             )
             (out / "top_eco_route_drc.rpt").write_text("", encoding="utf-8")
             for name in ("top_eco.odb", "top_eco.def", "top_eco.v"):
-                (out / name).write_text("fake\n", encoding="utf-8")
+                (out / name).write_text(f"fake {name}\n", encoding="utf-8")
             return fake_completed(stdout=_repair_stdout(routed=routed, moves=moves))
         assert script_path.endswith("_eco_after.tcl"), script_path
         return fake_completed(stdout=_AFTER_STDOUT)

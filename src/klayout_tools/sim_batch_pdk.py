@@ -233,6 +233,25 @@ def apply_request_gate(
     return request
 
 
+def require_expected_stamp(request: dict[str, Any], deferred: object) -> None:
+    """Refuse a gated run that grading could only fail (issue #11852): with no
+    ``models.pdk_expect`` pin and no PDK stamp on this host, every unit would
+    be ``pdk_stamp_not_comparable`` after the job ran. A truthy ``deferred``
+    refuses nothing: ``--submit-only`` leaves grading to a collector that may
+    hold a pin or an install, and ``--attach`` collects a job already run."""
+    if deferred or not require_pdk_match_requested(request):
+        return
+    if pdk_expectation(request) is None and _client_pdk_stamp(request) is None:
+        raise SimError(
+            "--require-pdk-match/options.require_pdk_match has no expected PDK "
+            "stamp, so every unit would fail as pdk_stamp_not_comparable "
+            "(client_stamp_unavailable). Set models.pdk_expect.stamp_sha256 (a "
+            "known-good worker's pdk.stamp_sha256), or set models.pdk to a "
+            "variant installed on this host with a readable SOURCES or "
+            ".pdk-store.json"
+        )
+
+
 def mark_required(worker: dict[str, Any], request: dict[str, Any] | None) -> None:
     if not require_pdk_match_requested(request):
         return

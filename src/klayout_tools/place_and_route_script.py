@@ -58,6 +58,7 @@ from .place_and_route_layers import (
     _pdn_routing_stack,
     _required_signal_layer_range,
 )
+from .place_and_route_link import link_design_lines
 from .place_and_route_macro_gaps import pin_net_dump_lines
 from .place_and_route_macro_halo import _filler_blockage_lines
 from .place_and_route_macro_halo import (
@@ -711,10 +712,7 @@ def _stage_script_lines(
         ]
         macro_lefs = dict.fromkeys(macro["lef"] for macro in macros)
         lines += [f"read_lef {_tcl_literal(path)}" for path in macro_lefs]
-        lines += [
-            f"read_verilog {_tcl_literal(netlist_path)}",
-            f"link_design {_tcl_literal(hdl_toplevel)}",
-        ]
+        lines += link_design_lines(netlist_path, hdl_toplevel)
         lines += clocks.declaration_lines()
         lines += _design_rule_constraint_lines(
             max_transition_ns, max_capacitance_pf, max_fanout

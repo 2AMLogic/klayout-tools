@@ -49,6 +49,7 @@ def _cell(
     return {
         "name": "demo",
         "area": None,
+        "footprint": None,
         "clock_pin": clock,
         "clock_edge": edge,
         "latch": latch,
@@ -358,6 +359,7 @@ def test_a_combinational_cell_keeps_its_declared_functions():
     cell = {
         "name": "inv",
         "area": None,
+        "footprint": None,
         "clock_pin": None,
         "latch": False,
         "async_pins": (),
