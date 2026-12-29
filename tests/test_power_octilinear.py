@@ -358,6 +358,17 @@ def _turned_polygon(*points) -> kdb.Polygon:
             _merged(_path([(0, 0), (60, 60)], 4), _path([(0, 60), (60, 0)], 4)),
             "branches",
         ),
+        (
+            _polygon(
+                (0, -5), (39.243, -5), (72.121, 27.878),
+                (67.879, 32.12), (40.759, 5), (0, 5),
+            ),
+            "changes width at a bend",
+        ),
+        (
+            _turned_polygon((0, -5), (60, -5), (60, 1), (30, 1), (30, 5), (0, 5)),
+            "a one-sided step or a jog",
+        ),
         # A constant-width dogleg with two right-angle corners, turned 45 degrees.
         (
             _turned_polygon(
@@ -405,7 +416,8 @@ def _turned_polygon(*points) -> kdb.Polygon:
     ],
     ids=[
         "30-degrees", "triangle", "v-notch", "wedge", "tap", "cross",
-        "right-angle-dogleg", "hairpin", "short-run", "taper", "chamfered-end",
+        "bend-width", "one-sided-step", "right-angle-dogleg", "hairpin",
+        "short-run", "taper", "chamfered-end",
         "slanted-end", "short-neck", "thin-bridge",
     ],
 )  # fmt: skip
