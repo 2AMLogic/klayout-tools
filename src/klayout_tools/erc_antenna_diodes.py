@@ -23,18 +23,18 @@ The marked antenna diodes are the subset of it under ``Recog.diode``::
     dpantenna = pactiv_con & Recog.diode & NWell
 
 "Connected" here means a whole diffusion polygon overlapped by a ``Cont``
-that is also under ``Metal1`` on the gate's own net. Unlike the runset,
-diffusion does not itself conduct in ``klt erc``'s graph, so two metal nets
-that meet only in diffusion stay two nets -- and the other net's metal is
-missing from this net's area. A gate whose connected diffusion carries a
-``Cont`` its net does not reach is therefore not credited.
+that is also under ``Metal1`` on the gate's own net.
 
-The runset also measures each metal level *before* connecting the levels above
-it, while ``levels[]`` sums and divides over the completed net. Gates joined
-only higher up therefore dilute a lower level's ratio. A built-in level is
-credited only if its ratio stays within ``Ant_e`` even over the gate area of
-the net's smallest gate-bearing poly polygon (connected at every level, so a
-lower bound on the runset's denominator); otherwise it keeps ``Ant_b``.
+That evidence comes from the ``klt erc`` graph, which follows the spec and so
+can hold less than the runset's net: ``devices[]``/``--deck`` cut device
+bodies out of it, a via or metal the spec omits is not in it, and diffusion
+does not conduct in it. The credit is therefore decided on a second graph,
+:class:`_RunsetNets`, built from the SG13G2 drawn layers alone. The runset
+also measures each metal level *before* connecting the levels above it, so a
+level is credited only if, for every gate-bearing poly polygon on the net, the
+drawn metal reachable from it in that graph stays within ``Ant_e`` over that
+polygon's own gate area (an upper bound on the runset's ratio). Otherwise the
+level keeps ``Ant_b``.
 """
 
 from __future__ import annotations
@@ -65,6 +65,22 @@ _METAL1 = (8, 0)
 _PSD = (14, 0)
 _NWELL = (31, 0)
 _RECOG_DIODE = (99, 31)
+
+#: The runset's stack, bottom up: each metal and the cut layer under it.
+_STACK = (
+    ("Metal1", _METAL1, _CONT),
+    ("Metal2", (10, 0), (19, 0)),
+    ("Metal3", (30, 0), (29, 0)),
+    ("Metal4", (50, 0), (49, 0)),
+    ("Metal5", (67, 0), (66, 0)),
+    ("TopMetal1", (126, 0), (125, 0)),
+    ("TopMetal2", (134, 0), (133, 0)),
+)
+_METAL_NAMES = tuple(name for name, _, _ in _STACK)
+
+#: One gate-bearing poly polygon: its gate area, and the drawn area of each
+#: metal reachable from it (``None``: the runset graph gives it no credit).
+_Reading = tuple[float, "dict[str, float] | None"]
 
 
 def annotate_diode_evidence(
@@ -146,18 +162,82 @@ def _evidence(
     }
 
 
-def _smallest_gate_area_um2(
-    poly_region: Any, active_index: ActiveIndex, dbu2_um2: float
-) -> float:
-    """The gate area of the smallest gate-bearing polygon in ``poly_region``,
-    one net's merged gate-role shapes."""
-    import klayout.db as kdb
+class _RunsetNets:
+    """The runset's completed connectivity, from drawn layers alone: every
+    cut and metal of :data:`_STACK`, conducting diffusion, and neither the
+    spec's ``vias[]`` nor any device-body carve-out."""
 
-    areas = (
-        active_index.intersect(kdb.Region(polygon)).area()
-        for polygon in poly_region.each()
+    def __init__(self, layout: Any, top: Any, diffusion: Any) -> None:
+        import klayout.db as kdb
+
+        self._l2n = l2n = kdb.LayoutToNetlist(top.name, layout.dbu)
+        self._dbu2_um2 = layout.dbu * layout.dbu
+        self._measured: dict[int, dict[str, float] | None] = {}
+
+        def conductor(shapes: Any, name: str) -> Any:
+            l2n.register(shapes, name)
+            l2n.connect(shapes)
+            return shapes
+
+        self._poly = conductor(region(layout, top, _GATPOLY), "GatPoly")
+        diffusion = conductor(diffusion, "diffusion")
+        self._diffusion_index = l2n.layer_index("diffusion")
+        self._metal_indices: dict[str, int] = {}
+        below = None
+        for name, metal_layer, cut_layer in _STACK:
+            cut = conductor(region(layout, top, cut_layer), f"cut_under_{name}")
+            metal = conductor(region(layout, top, metal_layer), name)
+            for landing in (self._poly, diffusion) if below is None else (below,):
+                l2n.connect(landing, cut)
+            l2n.connect(cut, metal)
+            self._metal_indices[name] = l2n.layer_index(name)
+            below = metal
+        l2n.extract_netlist()
+
+    def _area_um2(self, net: Any, layer_index: int) -> float:
+        shapes = self._l2n.polygons_of_net(net, layer_index).merged()
+        return shapes.area() * self._dbu2_um2
+
+    def _measure(self, net: Any) -> dict[str, float] | None:
+        """``net``'s drawn area per metal, or ``None`` without ``has_diode``."""
+        if net.cluster_id not in self._measured:
+            diode = self._area_um2(net, self._diffusion_index)
+            self._measured[net.cluster_id] = (
+                {n: self._area_um2(net, i) for n, i in self._metal_indices.items()}
+                if round(diode, 9) > SG13G2_CREDIT_MIN_DIFFUSION_UM2
+                else None
+            )
+        return self._measured[net.cluster_id]
+
+    def readings(self, poly_region: Any, active_index: ActiveIndex) -> list[_Reading]:
+        """A :data:`_Reading` per gate-bearing polygon of ``poly_region``,
+        one ``klt erc`` net's merged gate-role shapes."""
+        import klayout.db as kdb
+
+        readings: list[_Reading] = []
+        for polygon in poly_region.each():
+            gate = active_index.intersect(kdb.Region(polygon)).area()
+            if gate <= 0:
+                continue
+            net = self._l2n.probe_net(self._poly, next(polygon.each_point_hull()))
+            metals = None if net is None else self._measure(net)
+            readings.append((gate * self._dbu2_um2, metals))
+        return readings
+
+
+def _within_ant_e(level: str, graded: set[str], readings: list[_Reading]) -> bool:
+    """Whether the runset's ratio at ``level`` is provably within ``Ant_e``.
+
+    Metal above ``level`` counts too unless the report grades it (``graded``),
+    so an omitted or unchecked upper level cannot leave a clean report."""
+    top = _METAL_NAMES.index(level)
+    counted = [n for i, n in enumerate(_METAL_NAMES) if i <= top or n not in graded]
+    return all(
+        metals is not None
+        and round(sum(metals[n] for n in counted) / gate_um2, 6)
+        <= SG13G2_ANT_E_MAX_RATIO
+        for gate_um2, metals in readings
     )
-    return min(area for area in areas if area > 0) * dbu2_um2
 
 
 def _annotate_sg13g2(
@@ -194,12 +274,13 @@ def _annotate_sg13g2(
         layout, top, _RECOG_DIODE
     )
     diffusion_index = _PolygonIndex(diffusion)
-    cut_index = _PolygonIndex(region(layout, top, _CONT))
     marked_index = ActiveIndex(marked.merged())
     layer_pairs = [(l2n.layer_index(m), l2n.layer_index(c)) for m, c in pairs]
     poly_index = l2n.layer_index(poly["name"])
     active_index = ActiveIndex(active)
     dbu2_um2 = layout.dbu * layout.dbu
+    layers = {entry["name"]: entry["layer"] for entry in stackup}
+    runset: _RunsetNets | None = None
 
     for gate, net in graded:
         contacts = kdb.Region()
@@ -213,41 +294,35 @@ def _annotate_sg13g2(
             round(marked_index.intersect(connected).area() * dbu2_um2, 9),
         )
         if gate["antenna_diode"]["credit_eligible"]:
-            foreign = cut_index.polygons_under(connected).not_interacting(contacts)
-            smallest_um2 = (
-                _smallest_gate_area_um2(
-                    l2n.polygons_of_net(net, poly_index).merged(),
-                    active_index,
-                    dbu2_um2,
-                )
-                if foreign.is_empty()
-                else None
+            runset = runset or _RunsetNets(layout, top, diffusion)
+            readings = runset.readings(
+                l2n.polygons_of_net(net, poly_index).merged(), active_index
             )
-            _apply_sg13g2_credit(gate, net.name or None, smallest_um2)
+            _apply_sg13g2_credit(gate, net.name or None, layers, readings)
 
 
 def _apply_sg13g2_credit(
-    gate: dict[str, Any], net: str | None, smallest_gate_um2: float | None
+    gate: dict[str, Any],
+    net: str | None,
+    layers: dict[str, tuple[int, int]],
+    readings: list[_Reading],
 ) -> None:
     """Regrade one eligible gate's built-in-limit levels against ``Ant_e``.
 
     A level graded from the spec's ``antenna_limits`` keeps that limit. So
-    does a level within ``Ant_e`` on the completed net but not over
-    ``smallest_gate_um2``: it keeps ``Ant_b`` and is listed as withheld.
-    ``None`` means the net's metal area is itself incomplete (another net
-    shares its diffusion), so every level within ``Ant_e`` is withheld."""
+    does a level within ``Ant_e`` on the ``klt erc`` net but not provably so
+    in the runset's (:func:`_within_ant_e`): it keeps ``Ant_b`` and is listed
+    as withheld. ``layers`` maps a ``stackup`` role to its drawn layer."""
     levels = gate["levels"]
     withheld = gate["antenna_diode"]["credit_withheld_levels"]
+    drawn = {layers[e["layer"]] for e in levels if e["antenna_ratio_max"] is not None}
+    graded = {name for name, metal, _ in _STACK if metal in drawn}
     for level in levels:
         source = level["antenna_ratio_source"]
         if source is None or not source.startswith(_SG13G2_ANTENNA_SOURCE_URL):
             continue
         over = level["antenna_ratio"] > SG13G2_ANT_E_MAX_RATIO
-        bounded = smallest_gate_um2 is not None and (
-            round(level["cumulative_area_um2"] / smallest_gate_um2, 6)
-            <= SG13G2_ANT_E_MAX_RATIO
-        )
-        if not over and not bounded:
+        if not over and not _within_ant_e(level["layer"], graded, readings):
             withheld.append(level["layer"])
             continue
         level["antenna_ratio_max"] = SG13G2_ANT_E_MAX_RATIO

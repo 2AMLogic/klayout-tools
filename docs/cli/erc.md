@@ -3867,30 +3867,33 @@ and reports two different quantities:
   `antenna_ratio_source` citing `'Ant_e'` (except the withheld levels below); a
   ratio above 20000 still violates. When `false` they keep 200 and `'Ant_b'`.
 - **`credit_withheld_levels`** — levels of an eligible gate that keep 200 and
-  `'Ant_b'` because `klt erc` cannot establish their ratio (see "Shared
-  diffusion" and "Stage connectivity" below). Usually empty.
+  `'Ant_b'` because `klt erc` cannot prove their ratio is within 20000 (see
+  "What the credit is measured on" below). Usually empty.
 
-**Shared diffusion.** The runset lets contacted diffusion conduct, so metal on
-another `klt erc` net that contacts the same diffusion polygon counts towards
-the gate's ratio there. `klt erc` does not add that area. If a `Cont` that the
-gate's net does not reach sits on its connected diffusion, the credit is
-withheld from every built-in level within 20000, and those levels are listed in
-`credit_withheld_levels`. This is conservative: the other net's metal may be too
-small to matter.
+**What the credit is measured on.** The `antenna_ratio` of a level comes from
+the `klt erc` graph, which follows the spec. That graph can hold less than the
+runset's net, so it does not decide the credit. `klt erc` builds a second graph
+from the SG13G2 drawn layers alone: `GatPoly`, diffusion (which conducts),
+`Cont` 6/0, `Metal1` 8/0 through `TopMetal2` 134/0 and the vias between them.
+It ignores `vias[]`, `devices[]` and `--deck` device-body cuts. A built-in
+level gets `Ant_e` only if, for **every** gate-bearing `GatPoly` polygon on the
+net:
 
-**Stage connectivity.** The runset measures each metal level before connecting
-the levels above it, so at `Metal1` two gates joined only on `Metal2` are two
-nets, each divided by its own gate area. `klt erc` sums and divides over the
-completed net at every level, which can understate a lower level's ratio. An
-`Ant_e` credit is therefore applied to a level only when its
-`cumulative_area_um2` divided by the gate area of the net's **smallest
-gate-bearing `GatPoly` polygon** is at most 20000. That polygon is connected at
-every level, so, where no other net shares the diffusion (above), the quotient
-is an upper bound on the runset's metal ratio. A level
-whose `antenna_ratio` is within 20000 but whose quotient is not is listed here.
-This is conservative: the runset may pass such a level, for example one where
-the gates are already joined. On a net with a single gate polygon the quotient
-equals `antenna_ratio`, and nothing is withheld.
+- the diffusion reachable from it in that graph is over 0.16 µm², and
+- the drawn metal area reachable from it, `Metal1` up to that level, divided by
+  that polygon's own gate area is at most 20000.
+
+Metal above the level also counts unless the report grades it: a layer the
+`stackup` omits, or names so that no limit applies, is added to every level
+below it.
+
+The quotient is an upper bound on the runset's metal ratio. The runset measures
+each metal level before connecting the levels above it, and lets gates joined
+there divide by their combined area; `klt erc` takes the completed graph over
+one polygon's gate area. So the rule is conservative: the runset may pass a
+level listed here, for example one where gates are already joined. A level
+whose own `antenna_ratio` is above 20000 is not withheld; it violates against
+`Ant_e`.
 
 Only connected geometry counts. A diode that is merely nearby, or that shares a
 label with the gate net without a conductor path, gives no credit. A level
@@ -3917,12 +3920,13 @@ result:
   runset sums metal only. This makes `klt erc` stricter.
 - A level violates when its ratio is strictly above the limit; the runset also
   flags a ratio equal to it.
-- The ratio is taken over the completed net, not stage by stage (see "Stage
-  connectivity" above). The `Ant_e` credit allows for this; a `pass` at `Ant_b`
-  on a net whose gates are joined only on an upper level does not.
-- The runset lets contacted diffusion conduct, so two metal nets that meet only
-  in diffusion are one net there and two here. The `Ant_e` credit is withheld
-  in that case; a `pass` at `Ant_b` does not allow for it.
+- The ratio is taken over the completed net, not stage by stage. The `Ant_e`
+  credit allows for this; a `pass` at `Ant_b` on a net whose gates are joined
+  only on an upper level does not.
+- `antenna_ratio` is measured on the `klt erc` graph: diffusion does not
+  conduct there, device bodies are cut out and only declared layers exist. The
+  `Ant_e` credit allows for this (see "What the credit is measured on" above);
+  a `pass` at `Ant_b` does not.
 - Via area (`Ant.d`/`Ant.f`) is not graded, and the minimum-diode-size,
   well-placement rules (`Ant.g`–`Ant.i`) are not checked — run the runset.
 
