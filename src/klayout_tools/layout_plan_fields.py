@@ -27,7 +27,7 @@ from ._jsonnum import is_number
 _NETLIST_FORMS = ("plain-element", "subckt-call")
 
 #: Allowed keys in ``request.pdk`` -- mirrors
-#: ``klayout_tools.gen_compose._ALLOWED_PDK_KEYS`` (spike section 2): an
+#: ``klayout_tools.gen_compose_request_keys`` (spike section 2): an
 #: unrecognised key (e.g. ``name``, a plausible typo for ``variant``) is a
 #: usage error rather than a silent fallback to ``$PDK``/the default search
 #: order.
