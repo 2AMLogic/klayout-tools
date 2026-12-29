@@ -266,3 +266,63 @@ def test_tie_cell_keys_hint_is_pure_and_bounded():
     # Keys are disclosed in sorted order, independent of the argument's own.
     assert "are: asap7sc7p5t_28_R, sky130_fd_sc_hd --" in hint
     assert synthesize_library_hint.tie_cell_keys_hint("whatever", []) == ""
+
+
+def test_sg13cmos5l_activates_builtin_synthesis_data(tmp_path, monkeypatch):
+    """Issue #11776: `sg13cmos5l_stdcell` had place-and-route data but no
+    synthesis data, so it mapped without `-constr`, tie cells or exclusions.
+    Expected values are literal, not read back from the tables under test."""
+    library = "sg13cmos5l_stdcell"
+    corner = "typ_1p20V_25C"
+    excluded = [
+        "sg13cmos5l_lgcp_1",
+        "sg13cmos5l_sighold",
+        "sg13cmos5l_slgcp_1",
+        "sg13cmos5l_sdfbbp_1",
+        "sg13cmos5l_dfrbp_2",
+    ]
+    _isolate_pdk(monkeypatch, tmp_path)
+    root = tmp_path / "install"
+    _make_pdk_install(
+        root,
+        "ihp-sg13cmos5l",
+        cell_library=library,
+        corners=((corner, 1.0, 25.0, 1.2),),
+        single_underscore_naming=True,
+    )
+    monkeypatch.setenv("PDK_ROOT", str(root))
+    _stub_yosys_success(monkeypatch, hdl_toplevel="regression")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "regression.v").write_text(_RTL)
+    request = _write_request(
+        tmp_path / "request.json",
+        _base_request(
+            sources=["regression.v"],
+            hdl_toplevel="regression",
+            pdk={"cell_library": library, "corner": corner},
+        ),
+    )
+
+    report = synthesize.run_synthesize(request)
+
+    assert report["abc_constr"] == {
+        "source": "builtin",
+        "driving_cell": "sg13cmos5l_buf_4",
+        "load_ff": 6.0,
+    }
+    assert report["cell_exclusions"]["effective"] == excluded
+    script_path = Path(_abs_path(report["script_path"], tmp_path))
+    script = script_path.read_text()
+    assert (
+        "clean\nsetundef -zero\n"
+        "hilomap -hicell sg13cmos5l_tiehi L_HI -locell sg13cmos5l_tielo L_LO\n"
+        "clean\n"
+    ) in script
+    abc_line = next(line for line in script.splitlines() if " abc -liberty" in line)
+    assert " -constr " in abc_line
+    assert re.findall(r"-dont_use (\S+)", abc_line) == excluded
+    assert script_path.with_name("regression_abc.constr").read_text() == (
+        "set_driving_cell sg13cmos5l_buf_4\nset_load 6\n"
+    )
+    assert report["timing"] is not None
+    assert "unsupported_cell_library" not in report["warnings"]["by_category"]
