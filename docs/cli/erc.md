@@ -29,9 +29,10 @@ klt erc --pnr-response <run.json> [--format json]
   exactly one root to analyse, unlike `klt layers`, which defaults to
   summing across every top cell).
 - `--pdk` — select a PDK antenna-ratio limit table (`sky130`, `ihp-sg13g2`,
-  or `gf180mcu`). Without `--pdk`, only non-gate `stackup` levels covered by
-  a spec `antenna_limits` entry are graded (see "Antenna-ratio verdict"). The
-  gate role's own rule is graded only when the spec asks for it (see
+  `ihp-sg13cmos5l`, or `gf180mcu`). Without `--pdk`, non-gate `stackup` levels
+  are graded only where a spec `antenna_limits` entry applies (see
+  "Antenna-ratio verdict"). The gate role's own rule is graded only when the
+  spec asks for it (see
   [Gate-layer perimeter rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774)).
   The command reports `status: "not_checked"` and exits 4 only when
   no level is graded. Gate on `erc_status` for connectivity
@@ -3781,11 +3782,10 @@ is no gate to grade.
 
 **Not covered.** Only the gate role is graded on perimeter: `li1` and the
 metals keep the cumulative-area comparison, although sky130 states their rules
-on perimeter too. gf180mcu's `ANT.1` (the whole Poly2 outline) and SG13G2's
-`Ant.a` (an area ratio over field oxide) are different quantities with no
-built-in here, so those runs report `not_built_in` even when a spec
-`gate_antenna` supplies values — the verdict is then this quantity, not the
-PDK's rule.
+on perimeter too. gf180mcu's `ANT.1` uses the whole Poly2 outline. The `Ant.a`
+rule in SG13G2 and SG13CMOS5L uses an area ratio over field oxide. These runs
+report `not_built_in` for the PDK's gate rule even when the spec supplies
+`gate_antenna` values for the perimeter check.
 
 ### Sky130 antenna-ratio limits
 
@@ -3966,9 +3966,30 @@ with-diode limits) are not used because `klt erc` does not model protection
 diodes. A spec that names its layers differently (e.g. `met1`) leaves those
 levels `unchecked` and rolls up to `clean_partial`.
 
-An unrecognised `--pdk` name (anything other than `sky130`, `ihp-sg13g2` or
-`gf180mcu`) is a clean exit-1 error, checked eagerly before the layout is even
-loaded — see "Exit codes" below.
+An unrecognised `--pdk` name (anything other than `sky130`, `ihp-sg13g2`,
+`ihp-sg13cmos5l` or `gf180mcu`) is a clean exit-1 error, checked eagerly before
+the layout is even loaded — see "Exit codes" below.
+
+### SG13CMOS5L antenna-ratio limits
+
+`--pdk ihp-sg13cmos5l` uses the antenna limit `Ant_b` from CMOS5L's own
+[`ihp-sg13cmos5l/libs.tech/klayout/tech/drc/rule_decks/sg13cmos5l_tech_default.json`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13cmos5l/libs.tech/klayout/tech/drc/rule_decks/sg13cmos5l_tech_default.json)
+(cumulative metal area / gate area, *without* a protection diode). The runset
+that applies it is
+[`rule_decks/antenna.drc`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13cmos5l/libs.tech/klayout/tech/drc/rule_decks/antenna.drc).
+No IHP-Open-PDK release includes SG13CMOS5L yet, so both links are pinned to a
+commit. The `stackup` role names are the IHP layer names:
+
+| `stackup` role name | Limit | Source rule id |
+| -------------------- | ----: | --------------- |
+| `Metal1` … `Metal4`   | 200   | `Ant_b` |
+| `TopMetal1`            | 200   | `Ant_b` |
+
+`Metal5` and `TopMetal2` are forbidden layers in SG13CMOS5L and have no entry,
+so a level with either name stays `unchecked` unless the spec's
+`antenna_limits` supplies a limit. The scope notes under
+[SG13G2](#sg13g2-antenna-ratio-limits) apply here too: `Ant.a`, `Ant.c`,
+`Ant.d` and the with-diode `Ant.e`/`Ant.f` are not modeled.
 
 ### gf180mcu antenna-ratio limits
 
@@ -4016,7 +4037,7 @@ deck's geometry and connectivity rules.
 
 ### Caller-supplied antenna limits (`antenna_limits`, issue #4090)
 
-A process with no built-in `--pdk` table (ASAP7 and sg13cmos5l) can still be antenna-graded, and a
+A process with no built-in `--pdk` table (ASAP7) can still be antenna-graded, and a
 role a built-in table lacks (sky130's `met3` and above — see
 [Sky130 antenna-ratio limits](#sky130-antenna-ratio-limits)) can be filled the same way: the
 spec file takes an optional top-level `antenna_limits` array.
@@ -4203,9 +4224,9 @@ issue #2179 each carries its own roll-up:
 | `erc_status` | The `erc_findings` rules alone: `erc.unconnected_net`, `erc.multiply_driven_net`, `erc.supply_short`, `erc.expected_short_missing`, `erc.unlabelled_conductor`, `erc.missing_conductor`, `erc.unreachable_conductor`, `erc.floating_gate`, `erc.missing_tie`, `erc.supply_domain` (issue #8931) | No |
 
 The distinction is not academic. `--pdk` resolves against a limit table
-**this command carries for sky130, ihp-sg13g2 and gf180mcu only** (see "Sky130
-antenna-ratio limits", "SG13G2 antenna-ratio limits" and "gf180mcu
-antenna-ratio limits" above); any other PDK
+**this command carries for sky130, ihp-sg13g2, ihp-sg13cmos5l and gf180mcu only**
+(see "Sky130 antenna-ratio limits", "SG13G2 antenna-ratio limits", "SG13CMOS5L
+antenna-ratio limits" and "gf180mcu antenna-ratio limits" above); any other PDK
 name is an exit-1 error, so a design on another PDK is run
 with `--pdk` omitted. Its spec can still supply `antenna_limits` for
 individual layers (see "Caller-supplied antenna limits" above).

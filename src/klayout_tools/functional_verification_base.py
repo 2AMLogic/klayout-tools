@@ -40,6 +40,25 @@ SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
 
 
+def _with_root_before_annotator(build_args: list[str], module: str) -> list[str]:
+    """``build_args`` with ``-s module`` placed ahead of the annotation shim's.
+
+    Icarus 13.0 reads every annotated ``INTERCONNECT`` delay in the time unit of
+    the *last* elaboration root, rounded to that root's precision, so a monitor
+    root elaborated after the shim can silently change or zero every net delay
+    (issue #11859). A monitor must not alter the run it watches.
+    """
+    at = next(
+        (
+            index
+            for index in range(len(build_args) - 1)
+            if build_args[index : index + 2] == ["-s", SDF_ANNOTATE_MODULE]
+        ),
+        len(build_args),
+    )
+    return [*build_args[:at], "-s", module, *build_args[at:]]
+
+
 # Icarus 13.0 getopt: "B:c:D:d:Ef:g:hl:I:iL:M:m:N:o:P:p:RSs:T:t:uvVW:y:Y:".
 _OPERAND_OPTIONS = frozenset("BcDdfgIlLMmNoPpsTtWyY")
 
@@ -104,15 +123,14 @@ DEFAULT_SDF_CORNER = "typ"
 #: the SDF carries -- ``IOPATH`` module-path delays and ``INTERCONNECT`` net
 #: delays alike. ``"interconnect"`` drops every non-``INTERCONNECT`` delay
 #: entry from the SDF text before annotation, counted as its own
-#: :data:`SDF_IOPATH_DROPPED_CLASS` ``environment.sdf.dropped`` class: the
-#: net-delay back-annotation configuration #2364's isolation table validated
-#: on a timing-clean sky130A design (positive setup/hold slack, TNS 0), where
-#: ``INTERCONNECT``-only annotation simulates correctly while any SDF
-#: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
-#: period -- an annotation-mechanism kill, not a timing outcome. With no
-#: ``IOPATH`` to override them, the cell models' own ``specify`` path delays
-#: stay in force, which the report discloses
-#: (:func:`model_path_delays_in_force`, issue #11383).
+#: :data:`SDF_IOPATH_DROPPED_CLASS` ``environment.sdf.dropped`` class:
+#: net-delay back-annotation only. #2364 added it for a design that failed
+#: under any ``IOPATH``-bearing SDF at every clock period; #11859 traced that
+#: shape to the bench driving inputs on the edge the annotated clock tree has
+#: not yet delivered (``environment.sdf.input_race``), so it is not a way to
+#: get correct values *with* cell delays. With no ``IOPATH`` to override them,
+#: the cell models' own ``specify`` path delays stay in force, which the report
+#: discloses (:func:`model_path_delays_in_force`, issue #11383).
 SDF_ENTRIES_MODES = ("all", "interconnect")
 
 #: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's

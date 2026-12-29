@@ -4067,12 +4067,11 @@ def test_drop_sdf_zero_delay_alias_port_interconnects_ignores_an_iopath(tmp_path
 
 # --------------------------------------------------------------------------- #
 # Issue #2364: `options.sdf.entries: "interconnect"` -- net-delay
-# back-annotation as a first-class, counted mode. The sky130
-# specify-branch-model mechanism this works around (IOPATH annotation kills
-# a timing-clean design even at a 10x-relaxed clock, while
-# INTERCONNECT-only annotation simulates correctly) is reproduced and cited
-# in `docs/design/sdf-annotate-feasibility-spike.md` §3.8's addendum; these
-# unit tests pin the text-level mechanics of the drop pass itself.
+# back-annotation as a first-class, counted mode. Why IOPATH annotation
+# broke the design that motivated it is in
+# `docs/design/sdf-annotate-feasibility-spike.md` §3.8's addenda (#11859:
+# the bench raced the annotated clock tree). These unit tests pin the
+# text-level mechanics of the drop pass itself.
 # --------------------------------------------------------------------------- #
 
 
@@ -5365,20 +5364,15 @@ def test_integration_real_icarus_sdf_zero_delay_bus_port_input_fanout_is_dropped
 # annotation is broken" from "the annotation worked and the design does not
 # meet this clock".
 #
-# **Scope (issue #2364): this fixture covers only the timing-*violating*
-# design #1854's repro was built from** -- sky130, −2.05 ns worst setup
-# slack at the 1.1 ns target, dead at the violating period and alive again
-# at a relaxed one (row 3 below), which is the signature of a genuine
-# timing failure. It does **not** generalize to timing-*clean* designs: on
-# a design whose SPEF-annotated STA closes both setup and hold with
-# positive slack, the same constant-zero shape is **annotation-class-
-# dependent** -- INTERCONNECT-only annotation simulates correctly while any
-# SDF carrying IOPATH entries kills the design even at a 10x-relaxed clock
-# period, which a genuine timing failure on a positive-slack design cannot
-# produce (§3.8's 2026-09-23 addendum reproduces this live). Do not read
-# this test as contradicting that finding: the two cover disjoint design
-# classes, and the `options.sdf.entries: "interconnect"` mode is the
-# supported configuration for the timing-clean one.
+# **Scope (issues #2364, #11859): this fixture covers only the
+# timing-*violating* design #1854's repro was built from** -- sky130, −2.05 ns
+# worst setup slack at the 1.1 ns target, dead at the violating period and
+# alive again at a relaxed one (row 3 below), which is the signature of a
+# genuine timing failure. The same constant-zero shape that *survives* a
+# relaxed clock has another cause: the bench drives inputs on the active edge
+# and the annotated clock tree delivers that edge later (§3.8's 2026-12-29
+# addendum; `environment.sdf.input_race`,
+# `tests/test_functional_verification_sdf_input_race.py`).
 # --------------------------------------------------------------------------- #
 
 _CONSTANT_ZERO_DUT_V = """\

@@ -257,6 +257,18 @@ See
 [`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
 "Register-to-register paths".
 
+`klt sta`'s per-path-group stage tables are another such case (issue
+#11855): the additive request key `constraints.report_path_group_stages` (a
+boolean, `false` when omitted; an explicit `null` is a request error) and the
+additive response key `path_group_stages`, `{status, reason, setup, hold}` like
+`worst_paths_by_group`, with `path_group` and a `stages` block on every row, on
+the single-corner response and on every `corners[]` entry. There is no
+`schema_version` bump, and a request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` silently ignores the key, so a
+missing `path_group_stages` means the query did not run. See
+[`docs/cli/sta.md`](cli/sta.md#stage-tables-for-every-path-group-constraintsreport_path_group_stages-issue-11855)'s
+"Stage tables for every path group".
+
 `klt sta`'s per-path-class report is another (issue #11747): the additive
 request key `constraints.report_path_classes` (a boolean, `false` when
 omitted; an explicit `null` is a request error) and the additive response
@@ -830,6 +842,14 @@ sees a member appear or disappear. The concrete precedent: issue #1704's
 number when it is. See `docs/cli/extract.md`'s "Top-cell-only hierarchy
 split" section for the full derivation.
 
+**So is a `null`-by-default key on the `parasitics` block.** Issue #11794 adds
+`parasitics.mom_capacitor_metal` (`treatment`, `device_counts`, `nets`), `null`
+unless a recognised MoM capacitor touches a measured net or the exclusion was
+requested; `klt extract
+--parasitics-exclude-mom-cap-metal` changes R/C values only when asked for, so
+`parasitics.model_revision` is unchanged. See `docs/cli/extract.md`'s "MoM
+capacitor metal under `--parasitics`" section.
+
 **Report-only derived fields are additive too.** Issue #9674's `klt extract
 --parasitics-delay DEVICE.TERMINAL` adds `delay_ps`, `delay_model` and
 `delay_driver` to each `parasitics.nets[]` entry, `delay_ps` to each of its
@@ -955,6 +975,13 @@ most 100 of `{net, instance, pin, layer, check, ratio, limit}`, worst first),
 `antenna_report_path`. `antenna_violations` is `[]` only for a route known to
 be clean; an unparsed report is `null`. See `docs/cli/place-and-route.md`'s
 "Which pins violate" section.
+
+`klt place-and-route --eco` reports the same four fields under
+`eco.antenna_checks.before` (the unedited input) and `.after` (the repaired
+design), plus `eco.antenna_checks.new_violating_nets`,
+`fixed_violating_nets` and `persisting_violating_nets` (issue #11829;
+additive, no `schema_version` bump). The three lists are `null` unless both
+sides' violations are known. Antenna violations do not change `status`.
 
 `clock_mode` (`"ideal"` | `"propagated"`) follows the same pattern on both
 commands: `klt sta` has carried it since issue #2739, and `klt
@@ -4419,6 +4446,30 @@ the antenna one needs a PDK limit table. The refusal above is a question
 about the *artifact*, so a consumer reads every scope an envelope declares
 before calling it empty; the exit code still follows the top-level `status`
 alone. See [`cli/erc.md`](cli/erc.md)'s "Two verdicts".
+
+**Summarised `klt sim` coverage** (issue #11820). `request.options.
+summarise_coverage: true` (boolean, default `false`) folds the `sim`
+envelope's per-corner checked-work rows into one group row per
+`(measurement, bound, outcome)`, so a Monte Carlo run's `coverage` block no
+longer grows with `n`: `checked` holds `limit_group:[name, key]` (and
+`measurement_group:[name]/observation`, `corner_group:[]/waveform_capture`)
+instead of one `limit:[corner_index, corner_id, name, key]` per sample;
+`skipped`/`inapplicable` hold one `{"id": "limit_group:[name, key,
+reason]", "reason", "count"}` per group and reason; and the block gains
+`summary: {"checked_units", "skipped_units", "inapplicable_units"}` — the
+three list lengths the unsummarised block has for the same run. Grid-wide
+identities and `corners_simulated`, `measurements_declared`,
+`measurements_with_limits`, `unrecognized_limit_keys`, `known`,
+`nothing_checked`, `nothing_checked_reasons`, `status` and the exit code are
+unchanged, and `klt signoff` grades the two forms identically. An opt-in
+additive field set on the sim (v3) envelope; no `schema_version` bump, and
+a request without the option is byte-identical to before.
+`coverage.schema.json` describes `summary`: exactly those three keys, each a
+non-negative integer. Signoff credit from a summarised block also needs every
+reported corner's own measurement graded `pass`/`fail`.
+Field-level record: [`cli/sim.md`](cli/sim.md), "Summarised coverage for
+large sample sets"; the identity rule is
+[coverage-contract.md](coverage-contract.md)'s "Summarised sample groups".
 
 ### The common rollup rule (#2109)
 

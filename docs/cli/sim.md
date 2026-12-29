@@ -2591,8 +2591,10 @@ record cannot be written is not launched (`batch_receipt_unwritable`). A later
 `--resume`, including a `--batch-set` member's `--retry-interrupted` retry,
 keeps that job ID. It checks both sources again, with the bounded wait
 described below, and collects the job once either confirms it. Until then it
-reports the affected shard's units as errored and launches nothing for them.
-Other shards resume as usual. A single deck job still awaiting confirmation
+reports the affected shard's units as errored and launches nothing for them;
+a corner shard's `lost_shard` diagnostic names the way out above, since
+repeating `--resume` never launches the job. Other shards resume as usual. A
+single deck job still awaiting confirmation
 returns `batch_launch_unknown` and its original job ID. Resume first looks
 once for evidence, and records a confirmed deck launch, after which the usual
 rules for interrupted jobs and edited decks apply. If the job is still
@@ -3069,9 +3071,11 @@ map and submits only the `pending` shards (launched shards are never
 resubmitted; a shard stopped in `launching` is not re-launched. If the client
 was killed while the launch command ran, its row also holds
 `launch_outcome_unknown: true` and `--resume` keeps the job ID until evidence
-confirms it. Otherwise `--attach` or `--resume` bounds its no-`status.json`
-wait to 600 s,
-[#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)).
+confirms it. Otherwise `--attach` bounds its no-`status.json` wait to 600 s
+([#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)), and
+`--resume` launches the recorded job again once nothing shows that launch
+landed
+([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)).
 
 *Sibling requests need distinct `-o` directories.* A directory holds one
 `batch-shards.json`, so each sharded request needs its own `-o` directory.
@@ -3569,7 +3573,16 @@ live-only `batch_jobs` ([signoff](signoff.md)).
 
 Unsharded `--attach <job_id>` checks the supplied request against the
 `request_sha256` in `<artifacts_dir>/batch-receipt.json` when that receipt is
-for the same job id. New corner receipts also record `netlist_sha256`, the
+for the same job id. Corner receipts also record `attach_request_sha256`, the
+same digest without `batch.capacity_retries`, `batch.max_units_per_job`,
+`options.max_workers` and `options.wall_clock_budget_s`, and a request that
+matches it is accepted too. A `--batch-set` flag (`--capacity-retries`,
+`--max-units-per-job`, `--max-workers`, `--budget-s`) writes those settings
+into the request each member submits, so a member's job attaches in its own
+directory with the unchanged request file and no flags. A receipt without
+`attach_request_sha256` (written by an earlier `klt`) needs the original flags
+repeated ([#11816](https://github.com/2AMLogic/klayout-tools/issues/11816)).
+New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
 collection. The receipt's include closure is checked the same way, and a deck
@@ -3731,6 +3744,31 @@ unchanged. [Provisioner source](https://github.com/2AMLogic/2am/blob/b9cab8d26/i
 Both capacity error codes support the same retry options. The client also
 recognizes the older exit-`1` Spot, shared vCPU budget and instance cap
 messages. Unrecognized exit-`1` failures stop immediately.
+
+**The job a refused launch leaves behind**
+([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). The
+descriptor was uploaded before the first launch attempt, and a capacity
+refusal does not withdraw it: the job stays on the fleet, where it may still
+hold a launch reservation. `klt` does not cancel it on the way out -- the
+manual cancel verb also terminates an instance that had started, and the
+queued-only withdrawal is not on every provisioner. Instead, when a launch
+that runs alone (`--submit-only`, the blocking one-job path, a deck list, a
+command list) gives up on a capacity code, stderr names the job before the
+error envelope:
+
+```text
+klt sim: batch job klt-sim-…: launch refused [batch_no_capacity] -- capacity wait budget of 600s exhausted; batch job klt-sim-… left submitted, not launched and not withdrawn by this client -- as far as it observed the job remains queued (pending) and may still hold a launch reservation; check it with klt sim '<request>' --job-status klt-sim-…; cancel it with klt sim '<request>' --cancel klt-sim-… (replace <request> with the original request file path)
+```
+
+The disposition is qualified on purpose: this client's evidence is a submit
+that succeeded and a launch that was refused, not a read of the fleet after
+the refusal. Replace `<request>` with the original request file path so the
+commands resolve the same fleet. Read the job with `--job-status` and cancel
+it with `--cancel` if it is still `pending`. Exit status, the envelope and its
+codes are unchanged; the envelope still does not carry the job id. A sharded run names
+each refused shard as before (`shard left submitted, not launched`), and a
+`--batch-set` member's line is printed by the set when the member ends
+("Capacity refusals" under `--batch-set`).
 
 **An unconfirmed launch reservation** has its own code,
 `batch_reservation_unconfirmed`
@@ -4022,7 +4060,9 @@ until the launch succeeded),
 `allocation_confirmed` (present as `true` when the launch summary or the
 fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
-`request_sha256`, `units_request_sha256` (the same digest without the fields
+`request_sha256`, `attach_request_sha256` (corner receipts only; see
+[Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)),
+`units_request_sha256` (the same digest without the fields
 that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `batch.job_ceiling_check`;
 [#10663](https://github.com/2AMLogic/klayout-tools/issues/10663)),
@@ -4441,7 +4481,9 @@ A job whose launcher was stopped part-way may or may not have launched: read
 `klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
 `batch-shards.json` such a shard stays `launching`; a shard whose launcher
 never started stays `submitted`, so `--resume`, or the same `--submit-only`
-again, launches it.
+again, launches it. A `launching` shard is launched again by `--resume` under
+its recorded id once nothing shows its launch landed
+([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)).
 
 ### Submitting a set of requests (`--batch-set`, [#2869](https://github.com/2AMLogic/klayout-tools/issues/2869))
 
@@ -4576,6 +4618,30 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   outstanding job IDs for recovery. Its error carries the fleet's refusal
   code, or `batch_cancel_failed` when the fleet supplied no code. An
   interruption during backoff leaves that retry unspent.
+  When the member stops waiting for good -- the capacity wait and its
+  `--capacity-retries` spent, with or without a queued-only withdrawal -- a
+  stderr notice for each uncollected job the last attempt staged and left
+  appears as the member ends while its siblings may still be running:
+  `klt sim: notice: <request>: batch job <id> (<code>) left submitted, not
+  launched and not withdrawn by this client -- as far as it observed the job
+  remains queued (pending) and may still hold a launch reservation; check it
+  with klt sim <request> --job-status <id>; cancel it with klt sim <request>
+  --cancel <id>`
+  ([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). A job
+  left earlier without a withdrawal was named when it was left. The notice
+  uses each job's own launch result. If a paid launch timed out and the fleet
+  could not confirm its outcome, the notice names `batch_launch_unknown` and
+  warns that the job may still start. Check it with `--job-status`. Only a
+  shard with a confirmed capacity refusal and no evidence of a launch gets
+  queued-job cancellation advice. Each job with
+  a confirmed allocation, an acknowledged launch, or an observed non-pending
+  state is reported separately as possibly running uncollected, with status
+  advice. Its notice omits the cancel command because the fleet's manual cancel
+  can terminate the instance. The member's entry is unchanged:
+  `error.code` is the capacity code and `job_ids` names the job for
+  recovery; without `--capacity-retries` the slot is released as before and
+  the entry's `job_ids` stay empty (the id is in `shards[]` and in
+  `set-manifest.json`).
 
   On a **sharded single request** (`remote.hosts > 1`, or a split job)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))
@@ -4710,16 +4776,27 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   runner error identifies the shard as `failed`. If another shard of that
   member exceeds its launch budget, the member error names the failed shard
   and uses its runner error code when available, or `batch_job_failed`.
-  Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)):
-  a replacement member is admitted only while no abandoned member still holds a
-  `pending` job, so the set never holds more fleet capacity than
-  `--max-in-flight × --max-concurrent-jobs` plus the abandoned members'
-  already-submitted jobs. Each held job gets a full `--wait-for-capacity`
+  Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)),
+  charged per slot
+  ([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). A live
+  member -- retrying or not -- holds its own slot, and a member that ended
+  with a job that is not terminal (still `pending`, allocated, or a launch
+  acknowledged but unconfirmed) keeps its slot charged to that job, so the
+  set never holds more fleet capacity than `--max-in-flight ×
+  --max-concurrent-jobs` plus the abandoned members' already-submitted jobs.
+  A slot whose ended member's job was withdrawn or reached a terminal state
+  is re-filled from the queue at the next scan while a sibling's held job
+  keeps that sibling's slot closed. While members are queued, an ended member's
+  jobs are checked with bounded, read-only fleet status probes so an external
+  cancellation or other terminal state can release its slot. An unreadable
+  status or nonterminal state keeps the hold, and the reads do not block the
+  other slots' admission scans. Each held job gets a full `--wait-for-capacity`
   window starting at abandonment or at its acceptance, whichever came later
   ([#6324](https://github.com/2AMLogic/klayout-tools/issues/6324)). Once
   that window expires, a live member can still drain the queue at reduced
-  concurrency. When no live member remains, the unstarted members become
-  `not_launched` entries naming the held job, with no job IDs of their own
+  concurrency. When no live member remains and every slot is still held,
+  the unstarted members become `not_launched` entries naming the held job,
+  with no job IDs of their own
   ([#6278](https://github.com/2AMLogic/klayout-tools/issues/6278)).
   An interrupt
   (`KeyboardInterrupt`/`SystemExit`) turns every unfinished member into a
@@ -4982,7 +5059,7 @@ stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",
 | `7` | `unexpected_shard` | a report shares no corner with the plan |
 | `8` | `corner_mismatch` | a report overlaps the plan but is not exactly one shard's corners |
 | `9` | `request_mismatch` | a planned request file is unreadable or not the one the plan pinned |
-| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, the simulated netlist or `schema_version` |
+| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, the simulated netlist, `schema_version` or `coverage.capture_only` |
 
 When several classes apply the exit code is the first in the order `9, 8, 7, 6,
 5, 10`; the message lists every problem. Other exits: `1` could not run, with the usual error envelope on stderr
@@ -5490,11 +5567,11 @@ live (`jobs_prefix`, `region`, `profile`; never the bucket) and per shard its `i
 
 | field | meaning |
 | --- | --- |
-| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown; once a `--resume` or shard-map `--attach` reads a non-empty `state` of the job it becomes `launched`, [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)), `launched`, `collected` |
-| `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached |
+| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown; once a `--resume` or shard-map `--attach` reads a non-empty `state` of the job it becomes `launched`, [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670); a `launching` entry without `launch_outcome_unknown` whose job never got an instance is launched again under its recorded `job_id` by the next `--resume`, [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574), see below), `launched`, `collected` |
+| `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached; `launch_started_at` moves to each new paid attempt |
 | `launch_outcome_unknown` | `true` once the paid launch command has timed out on the client; absent before that. While `state` is `launching`, the job may still start, so no later run replaces it. Cleared to `null` when the job is seen `launched`. [#10665](https://github.com/2AMLogic/klayout-tools/issues/10665) |
 | `interrupted_at` | ISO-8601 UTC, `null` until the poller first observes the job `interrupted` (Spot reclaimed) ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)); additive, schema_version stays 1. It never advances `state` -- a Spot-stalled shard reads `state: "launched"` with `interrupted_at` set, so the stall is visible in the map without reading stderr, and the entry keeps its `job_id` for `--resume` to harvest the fleet's relaunch. A stamp already set by a prior run is kept |
-| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a `launching` shard whose status it could never read. The shard keeps its job ID so a late `done` can still be harvested. If the next resume also cannot read its status, it submits those units again, unless the entry has `launch_outcome_unknown: true`. As soon as the harvest, dispatch poll, or shard-map `--attach` (including `--collect-partial`) reads a state for that job, it saves `state: "launched"` and clears the wait stamp. This survives an interruption during collection or a later shard's probe. A `status.json` with no `state` value records nothing. A failed write of this record is retried; if it keeps failing, the harvest stops with `error.code: "batch_launch_record_failed"` (a dispatched or attached shard is reported lost with the same message), naming the job and the edit to make before the next `--resume`. A re-attach that fails for another reason, such as a throttled `head-object`, does not submit the units again while the job was last seen `running`, `interrupted` or `pending`: the shard is reported lost and the next `--resume` polls the same job. `launched_at` records the first read and `launch_started_at` keeps the original attempt. Later resumes continue polling the recorded job if its status becomes unreadable. [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613), [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670) |
+| `unstarted_waited_at` | Not written since [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574): a `--resume` used to stamp a `launching` shard it had waited out, and the next one submitted its units again under a new job id. Such a shard is now launched again under its recorded `job_id`. A map from an earlier client may still carry the stamp: it is ignored, and cleared when the job is seen `launched`. Recording an observed launch survives an interruption during collection or a later shard's probe. A `status.json` with no `state` value records nothing. A failed write of this record is retried; if it keeps failing, the harvest stops with `error.code: "batch_launch_record_failed"` (a dispatched or attached shard is reported lost with the same message), naming the job and the edit to make before the next `--resume`. A re-attach that fails for another reason, such as a throttled `head-object`, does not submit the units again while the job was last seen `running`, `interrupted` or `pending`: the shard is reported lost and the next `--resume` polls the same job. `launched_at` records the first read and `launch_started_at` the latest paid attempt. Later resumes continue polling the recorded job if its status becomes unreadable. [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613), [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670) |
 
 A map that a `--resume`'s harvest has just rewritten also carries `probed`,
 a top-level object mapping each launched shard's `job_id` to what the harvest
@@ -5511,6 +5588,13 @@ status or a throttled `head-object`. In that case the client keeps a
 `launched` shard's job ID and reports the shard lost for this run. The next
 `--resume` tries the same job again.
 
+If every corner of a shard reports `timeout_budget_unreachable`, raise
+`options.timeout_s` and rerun with `--resume` in the same output directory.
+For a shard that reports `budget_exceeded` throughout, raise or remove
+`options.wall_clock_budget_s`. Resume keeps the finished corners and submits
+the skipped corners in new jobs. Keeping the same limit reports the same
+whole-shard skips without launching another job.
+
 A client stopped mid-run (terminal timeout, session end) therefore leaves a
 durable record of which jobs were never launched; the end-of-run stderr line
 names the map and how many shards are `submitted` but not launched. A re-run
@@ -5520,20 +5604,37 @@ units, so its grouping always matches its recorded digest, and dispatch
 re-attaches through the `--attach` path: a `done` job is collected, a live one
 is polled, a shard still in `state: "submitted"` is **launched** first -- but
 only while the fleet has published no `status.json` for it, and never from
-`launching` or `launched` (a possibly-launched job is polled, not launched
-again; a `launching` shard that never publishes `status.json` times out after
-600 s instead of `batch.poll_timeout_s`,
-[#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), and is then
-stamped `unstarted_waited_at` (a timed-out launch, marked
-`launch_outcome_unknown`, is instead kept until confirmed), whereas one whose status *is* read, by the
-harvest, that poll or a diagnostic probe, becomes `launched` and is never given up,
-[#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)) -- and only
-a shard with no usable job (never submitted, outputs gone, a terminally
+`launching` or `launched` on that ground alone. A `launching` shard whose paid
+launch timed out (`launch_outcome_unknown`) is kept until confirmed. Any other
+`launching` shard -- left by a client older than #10665, or by a launch that
+failed other than by a timeout or a refusal -- follows the rule for a receipt
+in `launching` ([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)):
+`--resume` checks the fleet's inventory and the job's `status.json`, waits
+until the launch can no longer land, and unless an instance is listed, a
+status is published (a stateless one counts) or the entry says
+`allocation_confirmed`, launches the recorded job again under its **own
+`job_id`** -- nothing is uploaded again -- and collects it, all in the same
+`--resume`, for a single request and for a `--batch-set` member alike
+([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)). No second
+`--resume` is needed. The window is 600 s from `launch_started_at`, the bound
+of [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), when the
+inventory is readable and does not list the job, and 1800 s when the
+inventory cannot be read, since then only age is left. A resume that comes
+sooner says so on stderr and looks again every 30 s; that wait is not charged
+to `batch.poll_timeout_s`, and until the window has elapsed the shard's poll
+keeps #9100's 600 s bound instead of `batch.poll_timeout_s`. A resume that
+finds evidence records the shard `launched`, which every later `--resume`
+polls and none launches again ([#10670](https://github.com/2AMLogic/klayout-tools/issues/10670));
+a status read that fails other than "not found" (throttling, `AccessDenied`)
+authorizes no launch: the shard is reported lost with the reason and its
+entry is left as it was. A launch refused for capacity returns the entry to
+`submitted` under the same `job_id`, as any refusal does. `--attach` and
+`--collect-partial` launch nothing for a `launching` shard. Only a shard with
+no usable job (never submitted, outputs gone, a terminally
 `failed` job, one still `interrupted`
 after Spot reclaimed it -- the prior run already waited out
 `interrupted_grace_s`, so the resume reports it after about one poll instead
-of another full window -- or a `launching` one a resume has already waited out
-and the next still cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
+of another full window)
 is submitted again under a new id, overwriting its entry. A shard whose
 `job.json` is confirmed gone is such a shard. The units submitted again are
 split under the hosts the kept shards leave free, so a shard is never launched
@@ -5681,10 +5782,24 @@ because the checkpoint does not record the limits it ran under.
 
 A corner the worker skipped (`budget_exceeded`, `orphaned`,
 `timeout_budget_unreachable`) keeps either sweep open, sharded or not: no
-record is written, the shard map stays, and `--resume` submits only the skipped
+record is created, the shard map stays, and `--resume` submits only the skipped
 corners
 ([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
-"Worker-skipped corners are resumable too" above).
+"Worker-skipped corners are resumable too" above). A single job that orphaned
+every corner it ran is not re-attached, since its report cannot change.
+
+Earlier versions could save a skipped corner as finished in this record.
+`--resume` judges each such skip by the limits submitted to the latest job that
+ran the corner, named by the record's `environment.remote` or run history. If
+neither names it, the run is refused with `resume_fingerprint_mismatch` before anything
+is submitted; delete the record and rerun with `--resume` to run the skipped
+corners. A single-job retry that is skipped again updates the record with its
+own reports, job and run history, so later runs judge the newer limits. A retry
+split over several jobs leaves a shard map instead: the map decides the units it
+lists and the record still decides the rest. A retry from the record counts as a
+new round in `environment.remote.run`. That history is `partial` when the record
+kept none, or when a limit changes again after a retry has left a shard map
+([#10610](https://github.com/2AMLogic/klayout-tools/issues/10610)).
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep
@@ -14888,6 +15003,20 @@ match or mismatch.
 The gate applies to batch corner and deck-list requests. Other backends
 and command-list requests cannot grade a worker revision.
 
+**Refused before launch.** A gated run needs an expected stamp: a
+`models.pdk_expect.stamp_sha256` pin, or a stamp klt can compute on the
+submitting host from a local install of `models.pdk` with a readable
+`SOURCES` or `.pdk-store.json`. With neither (a PDK installed from a source
+tarball, for example), every unit could only end as
+`pdk_stamp_not_comparable` (`client_stamp_unavailable`), so klt refuses the
+run before anything is uploaded or submitted and names both remedies (issue
+[#11852](https://github.com/2AMLogic/klayout-tools/issues/11852)). This covers
+corner and deck-list requests, including under `--dry-run`, `--resume` and
+`--batch-set`, whose preflight refuses the whole set. Two invocations are not
+refused: `--submit-only`, which grades nothing and leaves the expected stamp to
+the collecting invocation, and `--attach`, which collects an already-submitted
+job and fails closed in grading.
+
 **Deck-list requests.** The policy is the submitter's: it is never sent to
 the worker, and `--submit-only` grades nothing — the check runs when the job
 is collected, by a blocking run or by `--attach`. The collected report's
@@ -15972,7 +16101,11 @@ parameters (`AGAUSS`/`GAUSS` calls, e.g. sky130's `mc_mm_switch`/
 
 Each sample is reported as its own `corners[]` entry (raw, per-sample
 values), *and* reduced to a per-measurement statistical verdict under
-`measurements[].monte_carlo` — see "Monte Carlo statistics" below.
+`measurements[].monte_carlo` — see "Monte Carlo statistics" below. The
+`coverage` block lists one checked identity per sample and bound; a large
+`n` that will be kept as committed evidence can fold them with
+`options.summarise_coverage` — see
+[Summarised coverage for large sample sets](#summarised-coverage-for-large-sample-sets-optionssummarise_coverage-11820).
 
 - **`monte_carlo.n`** (integer, required) — number of samples per expanded
   corner point. Must be a positive integer.
@@ -18493,6 +18626,70 @@ It waives only "nothing was checked": a corner `error` (including
 is computed client-side after the corners are collected, so the option
 behaves the same on the `batch` and `remote` backends.
 
+### Summarised coverage for large sample sets (`options.summarise_coverage`, [#11820](https://github.com/2AMLogic/klayout-tools/issues/11820))
+
+The `coverage` block lists one `checked` identity per corner x measurement x
+applied bound (`limit:[corner_index, corner_id, name, key]`). A Monte Carlo
+run reports each sample as its own corner, so an `n: 1000` request of one
+corner with 30 two-sided measurements emits 60,000 identities — a 3 MB
+block, several times the rest of the report's metadata. A harness that keeps
+the envelope as committed evidence can fold those rows with
+`options.summarise_coverage: true` (boolean, default `false`):
+
+```json
+{ "monte_carlo": {"n": 1000, "seed": 20260801, "vary": "mismatch"},
+  "options": {"summarise_coverage": true} }
+```
+
+Every per-corner row is replaced by one **group** row per `(measurement,
+bound, outcome)` — the aggregate identities the
+[coverage contract](../coverage-contract.md#summarised-sample-groups-issue-11820)
+already allows — and the block gains a `summary` object with the unit totals
+the groups stand for:
+
+| Unsummarised | Summarised | Meaning |
+|---|---|---|
+| `limit:[k,"tt/1.80V/27C/mc0","vout","max"]` (one per sample) | `limit_group:["vout","max"]` in `checked` | the bound was applied at **at least one** sample |
+| the same id in `skipped` with a `reason` (one per sample) | `{"id": "limit_group:[\"vout\",\"max\",\"not_reached\"]", "reason": "not_reached", "count": 39}` | 39 samples did not check it, for that reason |
+| `measurement:[k,"…","vout"]/observation`, `…/limits` | `measurement_group:["vout"]/observation`, `measurement_group:["vout","characterization_without_limits"]/limits` | a no-limit characterisation, folded the same way |
+| `corner:[k,"…"]/waveform_capture` | `corner_group:[]/waveform_capture` | a capture-only run |
+
+A checked group carries no count (the common contract allows `count` only on
+`skipped`/`inapplicable` records), so `summary.checked_units`,
+`summary.skipped_units` and `summary.inapplicable_units` hold the totals —
+exactly `checked.length`, `skipped.length` and `inapplicable.length` of the
+unsummarised block for the same run. A skip record's identity ends in its
+reason so two reasons on one group stay distinct. Grid-wide rows (a `derive`
+group's `derived_limit:…`, a `probit_sigma` grid bound, the empty-matrix
+skip) are never per-corner and pass through unchanged. For the n=1000 run
+above the block is ~2 kB whatever `n` is: only the digit count of
+`corners_simulated` and `summary.checked_units` tracks the sample count.
+
+What does **not** change between the forms: `status`, the exit code,
+`nothing_checked`, `nothing_checked_reasons`, `known`, `corners_simulated`,
+`measurements_declared`, `measurements_with_limits`, `unrecognized_limit_keys`
+— the common rollup rule reads the same `checked`/`skipped`/`inapplicable`
+*shape*, so a run with every sample errored is still `not_checked`/`error`
+with its reasons, and a run with some samples unchecked is still
+`pass_partial`. `klt signoff` credits a bound from a summarised block only
+when its group is in `checked`, no sample skipped it **and** every reported
+corner's own measurement was graded `pass`/`fail` (a group alone proves only
+one sample). `klt sim-merge` accepts
+summarised shards and keeps the form when every shard has it (a mixed set
+falls back to per-corner rows); `--regrade` rebuilds its own block and
+`--check` compares like with like. `environment.remote.corner_ids` is left
+as is: it is ~24 kB at n=1000, it is the evidence the `--resume`
+model-library comparison lists per library
+([rule](#resume-models-lib-reuse)), and `corners[]` itself is far larger.
+Any corner request may set the option; a request that does not is unchanged,
+and a non-boolean value is a request error (exit 1). Deck-list (`decks`) and
+command-list (`commands`) requests build no per-corner block: they neither
+read nor validate it. The `summary` counts are described as non-negative
+integers in [`coverage.schema.json`](../schemas/coverage.schema.json).
+`klt sim-merge` carries `capture_only` into the merged block, and refuses
+(`inconsistent_shards`) shards that disagree on it. `klt sim-reassess` keeps
+the source report's form.
+
 ### Complex-valued (`ac`/`sp`) rawfiles
 
 An `ac`/`sp` rawfile declares `Flags: complex` in its header, and ngspice
@@ -19379,6 +19576,11 @@ unavailable measurement values, null bounds, and unrecognized limit keys
 are explicit skips. Only `min` and `max` are applied. A typo such as
 `{"maximum": 1.8}` cannot count as an applied bound. Partial valid bounds
 and skipped bounds remain distinguishable by identity.
+
+By default the block is per corner, so a large Monte Carlo run's grows with
+every sample; `options.summarise_coverage` folds it into sample groups
+without changing anything below — see
+[Summarised coverage for large sample sets](#summarised-coverage-for-large-sample-sets-optionssummarise_coverage-11820).
 
 `klt signoff` does not count an envelope with `measurements_declared > 0` and
 `measurements_with_limits == 0` as passing corner-verification evidence

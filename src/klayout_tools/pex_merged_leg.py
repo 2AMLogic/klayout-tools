@@ -411,6 +411,7 @@ def merged_runset_extract(
                 corr,
                 report,
                 runset_nets,
+                source,
             )
         else:
             _adopt_written_names(report, renames)

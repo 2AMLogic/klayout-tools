@@ -26,6 +26,7 @@ from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque_check import (
     check_planned_instances,
     new_declaration_marker,
+    normalize_declaration_marker,
 )
 from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
@@ -286,6 +287,7 @@ def _plan_in(
     inspect()
     if revision.discover(_PLAN_NAME, log_tokens):
         revision.read(_PLAN_NAME, inspect, log_tokens)
+    normalize_declaration_marker((il for _, il in paths.values()), marker)
     for label, side in captured.items():
         budget.remaining(f"checking {label} declarations")
         refuse_two_state(_side_read_lines(side), logs[label], label)

@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_decks_pool_width, sim_errors
+from . import _warn, sim_batch_pdk, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -402,6 +402,8 @@ def preflight_batch_request(
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
+    sim_batch_pdk.apply_request_gate(request, None)  # refuses gated `commands`
+    sim_batch_pdk.require_expected_stamp(request, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into

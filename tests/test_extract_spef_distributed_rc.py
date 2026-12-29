@@ -170,6 +170,48 @@ def test_distributed_nodes_and_coupling(tmp_path, count, port):
     assert [float(r[3]) for r in resistors] == [float(i + 2) for i in range(count - 1)]
 
 
+def test_distributed_ladder_is_unchanged_when_hub_net_differs(tmp_path):
+    """Issue #11265 changes the lumped model only: a ladder whose report
+    ``hub_net`` spelling differs from ``net`` keeps the node numbering and
+    the coupling hub it had before (``<net>:2`` stays reserved and unused by
+    the ladder, as before)."""
+    legs = [r"\$1__t0", r"\$1", r"\$1__t2"]
+    entry = {
+        "net": r"\$1",
+        "hub_net": "deck",
+        "rc_model": "distributed",
+        "pin_order": 1,
+        "capacitance_ff": 3.0,
+        "terminals": [
+            {"leg_net": leg, "order": i, "capacitance_ff": 1.0}
+            for i, leg in enumerate(legs)
+        ],
+        "segments": [
+            {"net_a": a, "net_b": b, "resistance_ohm": 2.0}
+            for a, b in zip(legs, legs[1:], strict=False)
+        ],
+        "coupled": [{"net": "other", "capacitance_ff": 0.5}],
+    }
+    path = tmp_path / "ladder.spef"
+    _write_spef(
+        str(path),
+        design_name="top",
+        klt_version=None,
+        parasitics_report={
+            "nets": [entry, {"net": "other", "hub_net": "other", "capacitance_ff": 2.0}]
+        },
+        port_names=[],
+    )
+    total, caps, resistors = _cards(path.read_text(), r"\$1")
+    assert total == 3.5
+    assert [c[1] for c in caps[:3]] == [r"\$1:3", r"\$1:1", r"\$1:4"]
+    assert caps[3][1:] == [r"\$1:2", "other:1", "0.500000"]
+    assert [r[1:] for r in resistors] == [
+        [r"\$1:3", r"\$1:1", "2.000000"],
+        [r"\$1:1", r"\$1:4", "2.000000"],
+    ]
+
+
 def test_unknown_rc_model_is_clean_error(tmp_path):
     path = tmp_path / "unknown.spef"
     with pytest.raises(ExtractError, match="rc_model.*future"):
@@ -195,7 +237,13 @@ def test_unknown_rc_model_is_clean_error(tmp_path):
 
 @pytest.mark.parametrize("model", [None, "lumped"])
 @pytest.mark.parametrize("resistance", [0.0, 2.5])
-def test_lumped_and_drop_r_blocks_unchanged(tmp_path, model, resistance):
+def test_lumped_block_drops_the_star_leg_and_keeps_the_total(
+    tmp_path, model, resistance
+):
+    """Issue #11265: a lumped net's per-device-terminal star leg is not
+    written. Its far node was an internal ``<net>:<N>`` node nothing else in
+    the block referenced, so the card read as wire resistance while no
+    current crossed it. The 0.0 row is what ``drop-r`` reports."""
     entry = {
         "net": "n",
         "hub_net": "n",
@@ -213,5 +261,5 @@ def test_lumped_and_drop_r_blocks_unchanged(tmp_path, model, resistance):
         port_names=[],
     )
     assert path.read_text().split("*D_NET", 1)[1] == (
-        f" n 3.000000\n*CAP\n1 n:1 3.000000\n*RES\n1 n:1 n:2 {resistance:.6f}\n*END\n\n"
+        " n 3.000000\n*CAP\n1 n:1 3.000000\n*END\n\n"
     )

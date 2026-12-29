@@ -113,6 +113,21 @@ def test_the_missed_limit_is_skipped_and_named_in_coverage(tmp_path, monkeypatch
     assert grade_view(derived) == grade_view(oracle(tmp_path, opt_in(bounded, OTHER)))
 
 
+def test_a_summarised_archive_stays_summarised(tmp_path, monkeypatch):
+    """The rebuilt block keeps the source report's coverage form (#11820)."""
+    stub_engine(monkeypatch, PLAIN_LOG)
+    bounded = {**TCROSS, "limits": {"max": 1e-9}}
+    options = {"summarise_coverage": True}
+    request = write_request(tmp_path, [bounded, OTHER], options=options)
+    report = archive(tmp_path, request)
+
+    derived = _reassess(tmp_path, request, report, "tcross")
+
+    assert derived["coverage"]["summary"]["skipped_units"] == 1
+    fresh = oracle(tmp_path, opt_in(bounded, OTHER), options=options)
+    assert grade_view(derived) == grade_view(fresh)
+
+
 def test_the_block_names_the_source_the_policy_and_the_outcome(tmp_path, monkeypatch):
     stub_engine(monkeypatch, PLAIN_LOG)
     request = write_request(tmp_path, [TCROSS, OTHER])
