@@ -14,7 +14,13 @@ from __future__ import annotations
 import json
 from typing import Any, TypedDict
 
-from . import sim_derive, sim_derive_rollup, sim_probit_sigma, sim_supply_relative
+from . import (
+    sim_derive,
+    sim_derive_rollup,
+    sim_probit_sigma,
+    sim_supply_relative,
+    sim_terminal_voltage,
+)
 from .coverage import (
     REASON_EMPTY_CORNER_MATRIX,
     REASON_UNRECOGNIZED_LIMIT_KEYS,
@@ -190,6 +196,8 @@ def _corner_without_measurements(
     ran clean counts its waveform capture as checked work; any other corner is a
     ``no_requested_measurements`` skip."""
     corner_work = work_id("corner", corner_index, corner["corner_id"])
+    if sim_terminal_voltage.CHECK_KEY in corner:
+        return [], []  # its own row is this corner's requested work (#12146)
     if capture_only and corner["status"] == "pass":
         return [corner_work + "/waveform_capture"], []
     return [], [{"id": corner_work, "reason": "no_requested_measurements"}]
@@ -263,6 +271,7 @@ def build_coverage(
             skipped.extend(missing)
             inapplicable.extend(irrelevant)
     sim_derive_rollup.attach_coverage(measurements, checked, skipped, inapplicable)
+    sim_terminal_voltage.coverage(corners, checked, skipped)
     reasons = []
     if not corners:
         reasons.append(REASON_EMPTY_CORNER_MATRIX)

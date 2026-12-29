@@ -38,6 +38,7 @@ from .sim_measurement_results import (
 from .sim_measurement_results import (
     unevaluated_diagnostic as unevaluated_diagnostic,
 )
+from .sim_terminal_voltage import raised_by_check
 
 #: ``measurements[].on_absent`` (issue #11903): what an ``optional``
 #: measurement that legitimately produced no value does to its corner.
@@ -132,8 +133,10 @@ def solely_unevaluated(corner: dict[str, Any]) -> bool:
 
 def distrusts_measurements(corner: dict[str, Any]) -> bool:
     """Whether the corner's inconclusive grade disqualifies sibling values."""
-    return corner.get("status") == _INCONCLUSIVE_STATUS and not solely_unevaluated(
-        corner
+    return (
+        corner.get("status") == _INCONCLUSIVE_STATUS
+        and not solely_unevaluated(corner)
+        and not raised_by_check(corner)
     )
 
 
