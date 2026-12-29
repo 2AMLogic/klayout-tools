@@ -88,21 +88,24 @@ verticals and the `ny` trunk. **Every routing coordinate is hand-chosen** (see
 All three on one backend, curated gf180mcu deck, in-process `klayout.db`, no
 standalone KLayout and no PDK install:
 
-- **`klt drc` curated deck: `clean`, 0 violations**, 46 rules checked, 101
+- **`klt drc` curated deck: `clean`, 0 violations**, 48 rules checked, 116
   inapplicable to the geometry. This is **not** full coverage: the report's
-  `coverage.unmodeled_rules` lists 730 rules the deck does not transcribe
+  `coverage.unmodeled_rules` lists 713 rules the deck does not transcribe
   (gf180mcu `DF.*_MV`, `MT.2b`/`MT.3`/`MT.4`, `MT30.*`, `MSLOT<n>.*`, the
   `DF.*_LV` remainder, antenna, dummy fill and density rules, …). Since
   #10165 that list names every id the PDK's own runset emits on the 5LM
   stack that no curated rule transcribes, including the wide-metal and
-  narrow-line end-of-line classes (#3968). The list includes `CO.8` (0.17 µm
+  via narrow-line end-of-line classes (#3968). The list includes `CO.8` (0.17 µm
   spacing from a contact on Poly2 to COMP). The curated deck checks `CO.7`,
-  the COMP contact to gate Poly2 spacing, and this layout clears its 0.15 µm. The
-  conditional via side overlap `V1.3d`/`V1.4c` is transcribed since issue
+  the COMP contact to gate Poly2 spacing, and this layout clears its 0.15 µm.
+  The conditional via side overlap `V1.3d`/`V1.4c` is transcribed since issue
   #10348; the foundry runset reported it at 20 of this layout's via1
   landings (a 0.30 µm Metal1 pad and Metal2 ending 0.01 µm past the 0.26 µm
   via), so a pad is now 0.34 µm and Metal2 runs 0.19 µm beyond a via1's
-  centre, and the runset reports none.
+  centre, and the runset reports none. The contact deck's own end-of-line
+  and adjacent-side rules `CO.6a`/`CO.6b` are transcribed since issue #11309
+  and this layout clears them; its butted-diffusion rules `CO.5a`/`CO.5b`
+  have no butted N+/P+ diffusion here to measure.
 - **`klt extract`**: 14 devices (7 nfet, 7 pfet), 13 nets, 8 pins.
 - **`klt lvs`** (`klayout` engine) against `row_mix_gf180.sp`: `match`. The one
   warning is a `bjt` device class with no devices on either side.

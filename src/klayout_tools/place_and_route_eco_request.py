@@ -24,6 +24,7 @@ from .place_and_route import (
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_eco_edits import EcoRequest
 from .place_and_route_eco_script import EcoSession
 from .place_and_route_layers import (
@@ -84,6 +85,7 @@ class EcoRequestFields:
     multicycle: list[dict[str, Any]] | None
     route_layers: RouteLayerSettings
     route_pin_access: PinAccessSettings
+    route_detailed: DetailedRouteSettings
     seed: int
     threads: int
     timeout_s: float | None
@@ -238,6 +240,7 @@ def resolve_fields(
         root=pdk_root,
         defer_missing_tech=False,
     )
+    route_detailed = DetailedRouteSettings.from_request(request)
     return EcoRequestFields(
         hdl_toplevel=hdl_toplevel,
         cell_library=cell_library,
@@ -256,6 +259,7 @@ def resolve_fields(
         multicycle=multicycle,
         route_layers=route_layers,
         route_pin_access=route_pin_access,
+        route_detailed=route_detailed,
         seed=_validate_seed(request.get("seed", 1)),
         threads=resolve_threads(request.get("threads", 1)),
         timeout_s=request.get("stage_timeout_s"),
@@ -329,6 +333,7 @@ def build_session(
         routing_range=_routing_range(fields.cell_library, fields.library),
         route_layers=fields.route_layers,
         route_pin_access=fields.route_pin_access,
+        route_detailed=fields.route_detailed,
         wire_rc_lines=_wire_rc(fields.io_spec, fields.library),
         filler_lines=_refill_lines(
             fields.power, fields.cell_library, fields.library, fields.macros

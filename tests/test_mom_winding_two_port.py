@@ -15,8 +15,8 @@ the `examples/em/substrate_eddy` wafer: 750 um of `1e4 S/m` silicon with a
 ground plane at its back. The mesh is coarse on purpose (60 um cells, 20 um
 panels): the lossy stack's kernels are integrated per cell or panel pair and
 per frequency, so this module solves a handful of frequencies in a test's
-time and asserts the shape of the result, not converged values (halving the
-cells moves the SRF by 2x: #11726).
+time and checks passivity, reciprocity and the Q peak and SRF brackets at
+that mesh. See `examples/em/spiral_two_port/` for the sensitivity record.
 """
 
 from __future__ import annotations
@@ -221,6 +221,21 @@ def test_spiral_over_a_conductive_wafer_has_a_bracketed_q_peak_and_srf(wafer_rep
     assert reactance[lo_index] > 0.0 >= reactance[lo_index + 1]
     assert all(x > 0.0 for x in reactance[: lo_index + 1])
     assert summary["port_q_peak_frequency_hz"] < summary["self_resonant_frequency_hz"]
+
+
+def test_recorded_spiral_example_matches_wafer_series_impedance_at_1_ghz(wafer_report):
+    # The coarse example and the test share a mesh and a 1 GHz sample.
+    results_path = (
+        Path(__file__).resolve().parents[1] / "examples/em/spiral_two_port/results.json"
+    )
+    recorded = json.loads(results_path.read_text())["coarse"]["points"][0]
+    point = wafer_report["full_wave_sweep"][0]
+    assert point["frequency_hz"] == recorded["frequency_hz"] == 1.0e9
+    winding = _two_port(point)
+    assert recorded["series_impedance_ohm"] == pytest.approx(
+        [winding["series_impedance_real_ohm"], winding["series_impedance_imag_ohm"]],
+        rel=1.0e-7,
+    )
 
 
 def test_winding_without_ports_keeps_the_series_only_result(tmp_path):

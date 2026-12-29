@@ -84,6 +84,7 @@ recorded-call-log discipline on the other side of the same seam.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -95,7 +96,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -105,6 +106,7 @@ from . import (
     _provenance,
     _warn,
     remote_transport,
+    sim_batch_capacity,
     sim_batch_image,
     sim_batch_observer,
     sim_batch_pdk,
@@ -133,20 +135,15 @@ from .sim_batch_failure import (
 )
 from .sim_batch_failure import read_collected_report as read_collected_report
 from .sim_batch_features import (
+    _feature_diagnostic,
     annotate_gap,
     annotate_unrecovered_failure,
     collected_report_env,
     gap_note,
     refusal_diagnostic,
-    warn_unverified_features,
 )
 from .sim_batch_hints import (
-    _BATCH_ENGINE_LOG_HEAD_BYTES,
-    _find_engine_logs,
-    attribute_modelname,
-    engine_log_unavailable_note,
-    hint_existing_fatal,
-    with_runner_hints,
+    _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
 from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
 from .sim_batch_job_lookup import require_recorded_job
@@ -162,12 +159,19 @@ from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
     lost_shard_error,
 )
-from .sim_batch_log import read_collected_log
+from .sim_batch_log import _BATCH_ENGINE_LOG_TAIL_CHARS as _BATCH_ENGINE_LOG_TAIL_CHARS
+from .sim_batch_log import _engine_log_note, _surface_log_fatal
+from .sim_batch_log import _fatal_log_diagnostic as _fatal_log_diagnostic
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_pdk import _compare_staged_model_inputs
+from .sim_batch_prelaunch import (
+    HeldWarning,
+    _enforce_published_runner_features,
+    engine_minimum_diagnostic,
+)
 from .sim_batch_progress import _format_progress, _heartbeat, _progress
 from .sim_batch_reattach import (
     _RESUME_INTERRUPTED_GRACE_S,
@@ -234,6 +238,7 @@ from .sim_remote import (
 from .sim_remote import (
     _shard_corner_points as _shard_corner_points,
 )
+from .sim_report_destination import enable_error_report
 
 if TYPE_CHECKING:
     from .sim_batch_capacity import CapacityWaitObserved
@@ -347,6 +352,13 @@ from .sim_batch_contract_worker import (  # noqa: F401
     runner_ngspice_init,
     runner_threads_per_worker,
 )
+from .sim_batch_corner_jobs import (
+    DISPATCHED,
+    AttachEvidence,
+    _require_shard_environment,
+    _ShardResult,
+    attribute_to_job,
+)
 from .sim_batch_job_timeout import (
     BATCH_POLL_KNOB_CODE,
     _resolve_job_ceiling_check,
@@ -431,6 +443,12 @@ class BatchConfig:
     #: Pre-launch ``warn`` diagnostic for request features the published image's
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
+    #: Pre-launch warning for a minimum ``engine_version`` pin the published
+    #: runner ``klt`` predates or cannot be verified to know (issue #11264);
+    #: reported beside ``feature_diagnostic``.
+    engine_minimum_diagnostic: dict[str, Any] | None = None
+    #: That warning's stderr line, not yet printed; see :meth:`announce_held`.
+    held_warning: HeldWarning | None = field(default=None, compare=False)
     image_pointer_key: str = "images/eda-batch-runner/current.json"
     #: ``request.batch.image_pointer_timeout_s``: the budget for each
     #: attempt to read that key (issue #11336).
@@ -443,6 +461,9 @@ class BatchConfig:
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
     staged_capacity: str | None = None  #: As the request named it, for job.json.
+    #: Lower backoff ceiling (#11352). Keep new fields after existing positional
+    #: arguments so a positional capacity_retries still sets the retry count.
+    capacity_backoff_cap_s: float | None = None
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -487,15 +508,24 @@ class BatchConfig:
             return self.read_runner_pointer(pdk).images
         return self.runner_images
 
+    def announce_held(self) -> None:
+        """Print the held pre-launch warning, once. Call only after every
+        refusal check: :func:`submit_job`, :func:`launch_job` and the dry runs
+        do, so a job that is only collected prints nothing."""
+        if self.held_warning is not None:
+            self.held_warning.announce()
 
-def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
-    """``config`` with the pointer snapshot read into it once -- its runner
-    identities and, when there are none, why -- so every gate and shard of
-    the request reuses it instead of reading again (issue #11336)."""
-    if config.runner_images is not None:
-        return config
-    read = config.read_runner_pointer(pdk)
-    return replace(config, runner_images=read.images, runner_read_reason=read.reason)
+    def prelaunch_diagnostics(self) -> tuple[dict[str, Any], ...]:
+        """The pre-launch ``warn`` results, in report order: the feature
+        finding first, then the engine-version minimum one."""
+        return tuple(
+            diagnostic
+            for diagnostic in (
+                self.feature_diagnostic,
+                self.engine_minimum_diagnostic,
+            )
+            if diagnostic is not None
+        )
 
 
 def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
@@ -628,6 +658,8 @@ def resolve_batch_config(
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
     (#5851). Collection skips these gates (#11251) and the ceiling (#10357).
+    A *minimum* pin a published runner ``klt`` may not parse leaves a held
+    warning on the config (#11264); it never refuses.
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -657,6 +689,7 @@ def resolve_batch_config(
     wait = CapacityWait.resolve(
         batch_spec, budget_s, capacity_wait_flag, env=for_launch and sim_set
     )
+    backoff_cap_s = sim_batch_capacity.resolve_capacity_backoff_cap_s(batch_spec)
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
@@ -695,6 +728,7 @@ def resolve_batch_config(
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=wait.requested_s,
         capacity_wait=wait,
+        capacity_backoff_cap_s=backoff_cap_s,
         max_launch_attempts=max_launch_attempts,
         capacity=capacity,
         staged_capacity=batch_spec.get("capacity") if sim_set else None,
@@ -726,11 +760,18 @@ def _check_published_runner(
     diagnostic = _enforce_published_runner_features(request, assessment, gate)
     _enforce_published_engine_version_pin(request, assessment, gate)
     _validate_batch_pdk_variant(request, assessment["images"], gate)
+    # Issue #11264: found here, printed by `announce_held` once no refusal (deck
+    # support, job ceiling) can still follow. An attach's recovery gets none.
+    minimum = (
+        engine_minimum_diagnostic(request, assessment) if gate is SUBMISSION else None
+    )
     return replace(
         config,
         feature_diagnostic=diagnostic,
         runner_images=assessment["images"],
         runner_read_reason=assessment["reason"],
+        engine_minimum_diagnostic=minimum,
+        held_warning=HeldWarning(minimum) if minimum else None,
     )
 
 
@@ -811,7 +852,7 @@ def _assess_published_runner(
     }
     pdk = (request.get("models") or {}).get("pdk")
     pdk = str(pdk) if pdk else None
-    config = _with_runner_read(config, pdk)
+    config = sim_batch_image._with_runner_read(config, pdk)
     images = config.runner_identities(pdk)
     assessment["images"] = images
     assessment["reason"] = config.runner_read_reason
@@ -838,79 +879,6 @@ def _assess_published_runner(
         "releases differ, so the runner-side version gate would reject the job"
     ) + older_client_remedy(client_release, releases)
     return assessment
-
-
-def _feature_diagnostic(
-    missing: list[str], runner: str, client: str | None, source: str
-) -> dict[str, Any]:
-    """The top-level report diagnostic for request features a runner predates
-    (issue #2901): one entry naming every such feature and the runner
-    version; ``source`` is ``"manifest"`` (known before launch) or
-    ``"runner"`` (read from the job's identity file after the run)."""
-    return {
-        "code": BATCH_RUNNER_FEATURE_PREDATED_CODE,
-        "severity": "warning",
-        "message": (
-            f"the request uses {', '.join(missing)}, which the fleet runner "
-            f"(klt {runner}) predates; the runner may have ignored or "
-            "rejected it"
-        ),
-        "features": list(missing),
-        "runner_klt_version": runner,
-        "client_klt_version": client,
-        "source": source,
-    }
-
-
-def _enforce_published_runner_features(
-    request: dict[str, Any], assessment: dict[str, Any], gate: RunnerGate = SUBMISSION
-) -> dict[str, Any] | None:
-    """Check all features before upload or launch (#3249). A legacy entry, unknown
-    runner version or capable image defers to runner preflight. With no images,
-    warn_unverified_features warns for mandatory features (#7062). If all images lack
-    features, mandatory gaps always refuse. Other gaps refuse under enforce or warn
-    on stderr and return the _feature_diagnostic result under warn (#2901)."""
-    features = _request_features(request)
-    images = assessment["images"]
-    if not images:
-        return warn_unverified_features(
-            sorted(_MANDATORY_RUNNER_FEATURES.intersection(features)),
-            assessment.get("client_klt_version"),
-        )
-    if not features:
-        return None
-    gaps = [
-        _missing_runner_features(features, image["klt_version"]) for image in images
-    ]
-    if any(not gap for gap in gaps):  # unknown (None) or complete (empty)
-        return None
-    missing = sorted({name for gap in gaps for name in gap or ()})
-    mandatory = bool(_MANDATORY_RUNNER_FEATURES.intersection(missing))
-    versions = ", ".join(sorted({str(image["klt_version"]) for image in images}))
-    message = (
-        f"the request uses {', '.join(missing)}, which the fleet runner image "
-        f"(klt {versions}) predates; the submitting client is klt "
-        f"{assessment['client_klt_version']}"
-    )
-    if mandatory:
-        raise SimError(
-            f"{gate.prefix}: {message} -- {gate.outcome}; a "
-            "runner that predates this feature would drop it, so "
-            "runner_version_check does not relax this (rebuild the runner "
-            "image from a release that has the feature; see docs/cli/sim.md)",
-            code=BATCH_RUNNER_FEATURE_CODE,
-        )
-    if assessment["check"] != "enforce":
-        _warn.warn(f"klt sim: warning: {message}; {gate.action} anyway")
-        return _feature_diagnostic(
-            missing, versions, assessment["client_klt_version"], "manifest"
-        )
-    raise SimError(
-        f"{gate.prefix}: {message} -- {gate.outcome} (rebuild the runner "
-        "image from a release that has the feature, or set "
-        'request.batch.runner_version_check to "warn"; see docs/cli/sim.md)',
-        code=BATCH_RUNNER_FEATURE_CODE,
-    )
 
 
 def refuse_hosts_over_units(hosts: int, unit_count: int) -> None:
@@ -1146,6 +1114,8 @@ def submit_job(
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
+    config.announce_held()  # before the first S3 write
+    enable_error_report()  # a no-op in fleet shard threads
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
     if progress:
@@ -1213,6 +1183,8 @@ def launch_job(
     A shared vCPU budget refusal serializes paid launches until one succeeds
     (#11274); backoff ends early once a fleet status fits the named hold
     (#11399). ``abort`` raises before a retry or while queued, once interrupted.
+    ``capacity_backoff_cap_s`` caps each retry delay (#11352).
+    ``capacity_wait_s`` sets the total wait budget.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1234,6 +1206,7 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
+                config.announce_held()  # a retry launches without uploading
                 allocated = run_paid_launch(
                     config, job_id, argv, run, on_phase=on_phase, abort=abort
                 )
@@ -1245,7 +1218,8 @@ def launch_job(
             remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
-            delay = min(_capacity_backoff_s(attempts - 1, jitter), remaining)
+            cap = config.capacity_backoff_cap_s
+            delay = min(_capacity_backoff_s(attempts - 1, jitter, cap), remaining)
             tally.slept(wait.backoff(exc, delay))
 
 
@@ -1794,99 +1768,6 @@ def _read_job_identity(
     }
 
 
-#: Lines/chars kept in the failure tail of an engine log.
-_BATCH_ENGINE_LOG_TAIL_LINES = 12
-_BATCH_ENGINE_LOG_TAIL_CHARS = 1500
-
-
-def _fatal_log_diagnostic(
-    log_text: str, worker_environment: dict[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """Classify an ngspice deck abort and record whether analysis started.
-    For a modelname abort, report the PDK stamp captured by the job's worker.
-    Return None if the log contains no classified fatal diagnostic."""
-    from .sim import (
-        _NGSPICE_FATAL_CODES,
-        _mark_analysis_not_started,
-        classify_diagnostics,
-    )
-
-    for diagnostic in classify_diagnostics(log_text):
-        if diagnostic.get("code") in _NGSPICE_FATAL_CODES:
-            _mark_analysis_not_started([diagnostic], log_text)
-            return with_runner_hints(
-                attribute_modelname(diagnostic, log_text, worker_environment)
-            )
-    return None
-
-
-def _surface_log_fatal(
-    corners: list[dict[str, Any]],
-    collected: str,
-    worker_environment: dict[str, Any] | None = None,
-) -> None:
-    """Add the ngspice deck-abort diagnostic (``missing_include``,
-    ``netlist``, ``model_bin_range``, ``ngspice_fatal``) to every errored
-    corner whose retrieved engine log shows ngspice failing while reading the
-    deck but whose report (written by the runner's own, possibly older,
-    ``klt``) carries no such code -- otherwise the caller sees only
-    ``measurement ... produced no value``. Corners are matched to logs through
-    ``artifacts.log`` (``<$EDA_OUTPUT_DIR>/artifacts/<rel>``); with exactly one
-    log in the tree it applies to every such corner. A no-op when no log was
-    collected. ``worker_environment`` (issue #5593) feeds the modelname
-    attribution of :func:`_fatal_log_diagnostic`."""
-    logs = _find_engine_logs(collected)
-    if not logs:
-        return
-    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
-    for corner in corners:
-        if corner.get("status") != "error":
-            continue
-        diagnostics = corner.setdefault("diagnostics", [])
-        if hint_existing_fatal(diagnostics):
-            continue
-        log_path = None
-        remote = (corner.get("artifacts") or {}).get("log")
-        if isinstance(remote, str) and marker in remote:
-            candidate = os.path.join(
-                collected,
-                BATCH_ARTIFACTS_DIRNAME,
-                remote[remote.index(marker) + len(marker) :],
-            )
-            if os.path.isfile(candidate):
-                log_path = candidate
-        if log_path is None and len(logs) == 1:
-            log_path = logs[0]
-        if log_path is None:
-            continue
-        _, evidence = read_collected_log(log_path, _BATCH_ENGINE_LOG_HEAD_BYTES)
-        found = _fatal_log_diagnostic(evidence, worker_environment)
-        if found is not None:
-            diagnostics.append(found)
-
-
-def _engine_log_note(
-    collected: str,
-    worker_environment: dict[str, Any] | None = None,
-    unit_dirs: set[str] | None = None,
-) -> tuple[str, dict[str, Any] | None]:
-    """Return a readable engine-log tail and its worker-attributed fatal cause.
-    A job without a collected log gets an explanation and no diagnostic."""
-    logs = found = _find_engine_logs(collected)
-    if unit_dirs is not None:
-        logs = [
-            p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
-        ]
-    if not logs:
-        return engine_log_unavailable_note(len(found)), None
-    text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
-    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-    tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])
-    tail = tail[-_BATCH_ENGINE_LOG_TAIL_CHARS:]
-    diagnostic = _fatal_log_diagnostic(evidence, worker_environment)
-    return f"{os.path.basename(logs[0])} tail: {tail}", diagnostic
-
-
 def _recover_failed_job_corners(
     *,
     config: BatchConfig,
@@ -2133,15 +2014,14 @@ def _utc_now() -> str:
 
 
 def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
-    """Atomically (temp + rename) write the submit receipt. A failure to
-    write is a stderr warning, never a failed sweep: the receipt is
-    provenance, not part of the result."""
+    """Atomically write the submit receipt; a failure warns and never raises."""
     from . import sim_batch_shard_map
 
     try:
         sim_batch_shard_map._publish_batch_json(path, receipt)
     except OSError as exc:
-        _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        with contextlib.suppress(OSError):  # stderr may be on the same full disk
+            _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
         return False
     return True
 
@@ -2453,6 +2333,7 @@ def _run_batch_job(
     sleep: Any = time.sleep,
     request_dir: str | None = None,
     attach: bool = False,
+    attach_evidence: AttachEvidence = DISPATCHED,
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     shard_record: tuple[_ShardManifest, int] | None = None,
@@ -2468,9 +2349,8 @@ def _run_batch_job(
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
-    seeds). A single job forwards the original corner matrix. Fleet failures
-    and poll timeouts yield unrun corner reports; transport errors raise
-    :class:`BatchError`.
+    seeds). A single job forwards the original corner matrix. Fleet failures and
+    poll timeouts yield unrun corner reports; transport errors raise BatchError.
 
     Attach verifies job.json before tracking stalls and polling (#2978). It
     launches only a recorded unlaunched job with no status.json (#3896).
@@ -2478,9 +2358,7 @@ def _run_batch_job(
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
-
-    The environment records client-observed phase times via ``now``.
-    A phase that was not reached is ``None``, never fabricated.
+    Client-observed phase times come from ``now``, or are ``None`` if unreached.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
@@ -2493,6 +2371,7 @@ def _run_batch_job(
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         require_recorded_job(config, job_id, runner)
         submitted = _submitted_job_config(config, job_id, runner)
+        enable_error_report()
         sim_batch_observer.notify_attached(
             config,
             job_id,
@@ -2524,7 +2403,7 @@ def _run_batch_job(
         def attached_include_sources() -> dict[str, str]:
             return sim_batch_receipt.staged_include_sources(snapshot.staged)
 
-        return _poll_and_collect(
+        collected = _poll_and_collect(
             config=submitted,
             attach_target=attach_target,
             job_id=job_id,
@@ -2546,6 +2425,7 @@ def _run_batch_job(
             capacity_wait=observed,
             recorded_submission=recorded_submission,
         )
+        return attribute_to_job(collected, job_id, attach_evidence)
     spec = _prepare_batch_job_spec(
         request,
         netlist_path,
@@ -2609,7 +2489,7 @@ def _run_batch_job(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )
-    return _poll_and_collect(
+    collected = _poll_and_collect(
         config=config,
         attach_target=attach_target,
         job_id=job_id,
@@ -2630,6 +2510,7 @@ def _run_batch_job(
         on_state=on_state,
         capacity_wait=observed,
     )
+    return attribute_to_job(collected, job_id)
 
 
 def _poll_and_collect(
@@ -2661,11 +2542,10 @@ def _poll_and_collect(
     ``timestamps`` records the client's submit or recovery launch, if any.
     The terminal and collection times are filled in here.
 
-    ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
-    submit wrote; ``--attach`` can read the path and writes no receipt.
-    ``on_state`` is called on each observed state change, before the progress
-    line. ``capacity_wait`` (issue #9729) is what the submitting launch
-    waited through; ``None`` (a job this client only collected) omits the key."""
+    ``receipt_path``/``receipt`` (issue #3065) are a fresh submit's receipt;
+    ``--attach`` reads the path and writes none. ``on_state`` runs on each
+    state change, before the progress line. ``capacity_wait`` (issue #9729)
+    is what the launch waited through; ``None`` for a job only collected."""
     try:
         status = _poll_status_interruptibly(
             config,
@@ -2756,6 +2636,7 @@ def _poll_and_collect(
             corner_points,
             measurements_spec,
             status,
+            attach_dir=artifacts_dir if attach else None,
         )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
@@ -2842,6 +2723,7 @@ def _run_batch(
     probe_abort: dict[str, Any] | None = None,
     request_dir: str | None = None,
     attach_job_id: str | None = None,
+    attach_evidence: AttachEvidence = DISPATCHED,
     collect_partial: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
     netlist_sha256: str | None = None,
@@ -2853,9 +2735,10 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
-    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
-    2am's launch script to acquire diversified Spot capacity for it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key,
+    and needs no ``RunInstances`` authority: it writes an S3 job contract
+    and asks 2am's launch script to acquire diversified Spot capacity for
+    it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
@@ -2903,6 +2786,7 @@ def _run_batch(
         return attach_recorded_job(
             config=config,
             job_id=attach_job_id,
+            attach_evidence=attach_evidence,
             corner_points=corner_points,
             netlist_path=netlist_path,
             batch_netlist=job_netlist(
@@ -2957,7 +2841,6 @@ def _run_batch(
                 **environment,
                 "job_ceiling": job_ceiling,
                 "image_profile": config.image_profile or "sim",
-                **_feature_diagnostic_field(config),
             }
         return corners, engine_version, environment
     # Issue #8400: the receipt's closure key decides whether --resume may re-attach.
@@ -2996,6 +2879,7 @@ def _run_batch(
             "job_ceiling": job_ceiling,
             "image_profile": config.image_profile or "sim",
             **_feature_diagnostic_field(config),
+            **_engine_minimum_diagnostic_field(config),
         }
     return corners, engine_version, environment
 
@@ -3008,6 +2892,30 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     if config.feature_diagnostic is None:
         return {}
     return {"request_feature_diagnostic": config.feature_diagnostic}
+
+
+def _engine_minimum_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
+    """``environment.remote.engine_minimum_diagnostic`` for the pre-launch
+    minimum-pin warning (issue #11264), hoisted like
+    :func:`_feature_diagnostic_field`; empty when there is none."""
+    if config.engine_minimum_diagnostic is None:
+        return {}
+    return {"engine_minimum_diagnostic": config.engine_minimum_diagnostic}
+
+
+def _with_prelaunch_fields(
+    config: BatchConfig,
+    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None],
+) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    """A fleet ``result`` whose environment carries the pre-launch warnings."""
+    corners, engine_version, environment = result
+    if environment is not None:
+        environment = {
+            **environment,
+            **_feature_diagnostic_field(config),
+            **_engine_minimum_diagnostic_field(config),
+        }
+    return corners, engine_version, environment
 
 
 def _prerecord_shards(
@@ -3040,15 +2948,6 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
             remaining -= step
 
     return _sleep
-
-
-_ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-
-
-def _require_shard_environment(result: _ShardResult) -> _ShardResult:
-    if result[2] is None:
-        raise BatchError("batch shard returned no remote environment")
-    return result
 
 
 def _credential_corners(
@@ -3480,7 +3379,7 @@ def _run_batch_fleet(
         attach_only=attach_only,
     )
     if followed is not None:
-        return followed
+        return _with_prelaunch_fields(config, followed)
     manifest = open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
@@ -3520,6 +3419,7 @@ def _run_batch_fleet(
     in_main = threading.current_thread() is threading.main_thread()
     if in_main:
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
+    enable_error_report()
     try:
         corners, engine_version, environment = _run_sharded(
             shard_runner=launch_process.scoped(fleet.run_shard_points),
@@ -3550,11 +3450,10 @@ def _run_batch_fleet(
             environment = sim_batch_shards.with_unfinished(
                 environment, fleet.unfinished, manifest
             )
-        return (
-            corners,
-            engine_version,
-            sim_batch_resume_receipt.with_replaced_launch(environment, replaced_launch),
+        environment = sim_batch_resume_receipt.with_replaced_launch(
+            environment, replaced_launch
         )
+        return _with_prelaunch_fields(config, (corners, engine_version, environment))
     finally:
         if in_main:
             _signal_handlers_restore(prev_handlers)

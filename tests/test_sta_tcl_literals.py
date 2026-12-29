@@ -8,6 +8,7 @@ import pytest
 
 from klayout_tools import place_and_route_script, place_and_route_sta, post_route_sta
 from klayout_tools._openroad_engine import write_sdf_line
+from klayout_tools._openroad_io import script_stem
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.post_route_sta import run_sta
 from test_place_and_route import (
@@ -271,7 +272,14 @@ def test_stubbed_paramod_toplevel_reaches_link_design_literal(tmp_path, monkeypa
     and every generated path that embeds the name (`read_verilog` netlist is
     ordinary, but `write_db`'s checkpoint filename is
     `{hdl_toplevel}_{stage}.odb`) must be quoted the same way -- Tcl would
-    otherwise substitute `$paramod` before OpenROAD saw it."""
+    otherwise substitute `$paramod` before OpenROAD saw it."
+
+    The stage script itself is named after the top with its Tcl
+    metacharacters percent-encoded (issue #11679): OpenROAD splices its
+    script argument into Tcl source, so a `pnr_$paramod\\...tcl` name would
+    be refused before launch. The netlist, checkpoints and DEF keep the
+    caller's spelling: they are only ever quoted paths inside the script.
+    """
     paramod_top = r"$paramod\some_module\N=s32'00000000000000000000000000000010"
     paramod_tcl = r"\$paramod\\some_module\\N=s32'00000000000000000000000000000010"
 
@@ -284,7 +292,9 @@ def test_stubbed_paramod_toplevel_reaches_link_design_literal(tmp_path, monkeypa
     assert report["stage_reached"] == "route"
     assert Path(report["def_path"]).is_file()
     assert Path(report["verilog_path"]).is_file()
-    floorplan_script = _stage_script(request_path, "floorplan", paramod_top)
+    stem = paramod_top.replace("$", "%24").replace("\\", "%5C")
+    assert script_stem(paramod_top) == stem
+    floorplan_script = _stage_script(request_path, "floorplan", stem)
     lines = _script_lines(floorplan_script)
     link_design_line = f"link_design {paramod_tcl}"
     assert link_design_line in lines

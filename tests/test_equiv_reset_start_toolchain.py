@@ -107,9 +107,14 @@ def _assert_replay_is_the_solver_from(counterexample: dict, first: int) -> None:
 
 
 @requires_toolchain
-def test_issue_pair_is_a_counterexample_from_the_named_reset(tmp_path, capsys):
+@pytest.mark.parametrize("directory", ["plain", "run dir; #1"])
+def test_issue_pair_is_a_counterexample_from_the_named_reset(
+    tmp_path, capsys, directory
+):
     """Through the CLI: exit ``3``, not ``4``, with the trace reproduced."""
-    request = _request(tmp_path, _ISSUE_GOLD_RTL, _ISSUE_GATE_RTL, reset=_RESET)
+    proof_dir = tmp_path / directory
+    proof_dir.mkdir()
+    request = _request(proof_dir, _ISSUE_GOLD_RTL, _ISSUE_GATE_RTL, reset=_RESET)
 
     assert main(["equiv", request, "--format", "json"]) == 3
     report = json.loads(capsys.readouterr().out)
@@ -312,6 +317,21 @@ module seq (input wire clk, input wire rst, input wire [3:0] d,
 endmodule
 """
 _CUT_RESET_GATE_RTL = _CUT_RESET_GOLD_RTL.replace("y <= q;", "y <= ~q;")
+
+
+@pytest.mark.skipif(not HAVE_YOSYS, reason="yosys not installed")
+def test_an_uncut_macro_stops_a_proof_with_a_named_reset(tmp_path):
+    request = _cut_request(
+        tmp_path, rtl=_CUT_RESET_GOLD_RTL, gate_rtl=_CUT_RESET_GATE_RTL, reset=_RESET
+    )
+
+    report = run_equiv(request, resume=True)
+
+    assert report["status"] == "inconclusive"
+    assert report["reset"] == _RESET
+    assert report["counterexample"] is None
+    assert report["artifacts"]["netlist_path"] is None
+    assert [d["code"] for d in report["diagnostics"]] == ["opaque_cell_unprovable"] * 2
 
 
 @requires_toolchain

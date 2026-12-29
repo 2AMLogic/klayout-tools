@@ -17,11 +17,11 @@ values are the model's own output, cross-checked against the closed-form
 limits of `native/mom/src/two_port/tests/`.
 
 ```bash
-uv sync --extra dev --group mom      # klt_mom_native
-uv run python examples/em/spiral_two_port/driver.py --out results.json
+uv run --extra dev --group mom python examples/em/spiral_two_port/driver.py \
+    --out examples/em/spiral_two_port/results.json
 ```
 
-`--only <preset>` runs one preset; `--list` prints them.
+`--only <preset>` runs one preset.
 """
 
 from __future__ import annotations
@@ -70,13 +70,14 @@ STACKUP = [
 ]
 
 #: Mesh presets. The lossy stack's kernels are integrated per cell or panel
-#: pair and per frequency, so both are coarse on purpose: `coarse` is the
-#: mesh the tests use, `fine` halves the cells for the sensitivity record.
+#: pair and per frequency. `coarse` uses the test mesh, `fine` halves the
+#: axial cell size, and both use the same frequency grid.
 PRESETS = {
-    "coarse": {"segment_size_um": 60.0, "panel_size_um": 20.0, "count": 12},
-    "fine": {"segment_size_um": 30.0, "panel_size_um": 20.0, "count": 6},
+    "coarse": {"segment_size_um": 60.0, "panel_size_um": 20.0},
+    "fine": {"segment_size_um": 30.0, "panel_size_um": 20.0},
 }
 SWEEP_HZ = (1.0e9, 1.0e11)
+SWEEP_COUNT = 12
 
 
 def log_sweep(count: int, lo_hz: float = SWEEP_HZ[0], hi_hz: float = SWEEP_HZ[1]):
@@ -104,7 +105,7 @@ def _complex(re: float, im: float) -> list[float]:
 def run(preset: str, workdir: Path) -> dict[str, Any]:
     """One `klt mom` solve of the fixture at `preset`'s mesh."""
     params = PRESETS[preset]
-    frequencies_hz = log_sweep(params["count"])
+    frequencies_hz = log_sweep(SWEEP_COUNT)
     gds, spec_path = (
         workdir / f"spiral_{preset}.gds",
         workdir / f"spiral_{preset}.mom.json",
@@ -151,6 +152,7 @@ def run(preset: str, workdir: Path) -> dict[str, Any]:
     return {
         "params": {
             **params,
+            "count": len(frequencies_hz),
             "width_um": WIDTH_UM,
             "thickness_um": THICKNESS_UM,
             "conductivity_s_per_m": CONDUCTIVITY_S_PER_M,

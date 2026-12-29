@@ -21,21 +21,20 @@ the [MoM validation guide](../../../docs/design/mom-validation.md#two-port-windi
   mesh and writes the per-frequency quantities, the sweep summary and the run
   parameters to `results.json`. Both presets are coarse on purpose: the lossy
   stack's kernels are integrated per cell or panel pair and per frequency.
-  `coarse` is the mesh the tests use; `fine` halves the cells, for the
-  sensitivity record.
-- `results.json` is the recorded evidence of both presets. **Neither is
-  mesh-converged**: halving the cell size lowers the 1 GHz series inductance
-  by 47% (3.44 to 1.81 nH) and moves the Q peak from 23.6 at 5.3 GHz to 14.4
-  at 6.3 GHz and the SRF from 17 to 35 GHz. The sweep's thin-wire self term
-  needs cells about the wire radius, and the eddy kernel is integrated per
-  cell pair, so a converged mesh is out of reach here
-  ([#11726](https://github.com/2AMLogic/klayout-tools/issues/11726)). The
-  tests assert the shape of the result at a stated mesh; these values are
-  not the spiral's.
+  `coarse` uses the test mesh. `fine` halves the axial cell size from 60 to
+  30 µm. Both use the same panel size and 12 frequencies to measure axial
+  mesh sensitivity.
+- `results.json` records both presets with the corrected same-run kernel
+  ([#11726](https://github.com/2AMLogic/klayout-tools/issues/11726)). At
+  1 GHz, the series inductance including the substrate correction rises
+  from 0.588 to 0.602 nH with axial refinement. The sampled Q peak rises
+  from 5.11 to 5.44 at 8.11 GHz, and the interpolated SRF moves from 35.68
+  to 36.11 GHz. See the validation guide for the brackets and the remaining
+  mesh and frequency sensitivity.
 
 ```bash
-uv sync --extra dev --group mom      # klt_mom_native
-uv run python examples/em/spiral_two_port/driver.py --out results.json
+uv run --extra dev --group mom python examples/em/spiral_two_port/driver.py \
+    --out examples/em/spiral_two_port/results.json
 ```
 
 Pass `--only coarse` to replay one preset. The comparison with an

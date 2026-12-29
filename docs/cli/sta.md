@@ -1861,6 +1861,7 @@ accepted anything:
   "nets_total": 1356,
   "design_nets_annotated": 537,
   "design_nets_total": 537,
+  "design_nets_exempt": 0,
   "design_nets_missing_sample": [],
   "reader_warning_count": 0,
   "reader_warning_sample": [],
@@ -1868,6 +1869,8 @@ accepted anything:
   "partially_unannotated_driver_count": 4,
   "floating_driver_count": 0,
   "floating_driver_sample": [],
+  "loadless_input_driver_count": 0,
+  "loadless_input_driver_sample": [],
   "unannotated_driver_sample": [],
   "partially_unannotated_driver_sample": ["u3/Y"],
   "delay_changed": true,
@@ -1883,18 +1886,36 @@ accepted anything:
   intra-standard-cell nodes the gate-level design never has, so this ratio
   is expected to sit below 1 even on a perfectly-correlated run.
 - `design_nets_annotated`/`design_nets_total` — design-side **name-match
-  count**: how many eligible linked nets are named by the SPEF. A confirmed
-  internal net with no pins or just one instance output, and no port, is excluded
-  from both counts and the missing-net sample, even if it appears in the SPEF.
-  A physical terminal count from OpenDB confirms a zero-pin net is empty.
-  Nets with a sink or any connected top-level port count. When OpenSTA cannot
-  establish connectivity, the verifier keeps the net in the comparison. It is
-  not evidence that parasitics were applied to the timing; the
+  count**: how many eligible linked nets are named by the SPEF. A linked net
+  is **exempt** — excluded from both counts and the missing-net sample, even
+  if it appears in the SPEF — when it has no interconnect a SPEF could or
+  should describe (issues #6970, #7367, #11618):
+  - an internal net with no pins or just one instance output, and no port —
+    a physical terminal count from OpenDB confirms a zero-pin net is empty;
+  - a **supply net**, by the linked design's own type: OpenDB marks the net
+    `POWER` or `GROUND` from the DEF `+ USE` of a `NETS` or `SPECIALNETS`
+    entry. STA never times it, so an omitted one is not a coverage
+    shortfall. A *signal* net that merely carries a supply-like name (`VDD`
+    with `USE SIGNAL`) is ordinary and still counts;
+  - a **loadless input**: a single top-level input port on a net with no
+    instance terminal and no other port. The port is the net's only driver
+    and there is no load for a SPEF to describe. The same input once it
+    drives an instance load, or once it has a second port (an input-to-output
+    feedthrough), is uncovered signal interconnect and must fail.
+  Any other port or sink, and any net whose connectivity, direction or
+  supply type OpenSTA cannot establish, keeps the net in the comparison.
+  `place-and-route`'s in-flow `spef_sta` report applies the same exemptions.
+  The pair is not evidence that parasitics were applied to the timing; the
   machine-checkable signal for that is `annotation_complete` (below).
+- `design_nets_exempt` — how many linked nets those exemptions dropped from
+  the pair, so the raw design-side count stays derivable as
+  `design_nets_total + design_nets_exempt`. `null` when the run never
+  reported it.
 - `design_nets_missing_sample` — a capped sample (at most 20) of the
   design's own net names (`get_full_name`'s spelling — never SPEF's
   backslash-escaped one) that did **not** correlate against the SPEF's
-  declared name set. Always `[]` when the design-side pair is equal; a
+  declared name set — actual coverage shortfalls only; exempt nets never
+  appear here. Always `[]` when the design-side pair is equal; a
   diagnostic aid for spotting *why* annotation is incomplete (e.g. a
   systematic naming-convention mismatch) without a separate DEF/SPEF
   cross-check. Not exhaustive on a design with more than 20 uncorrelated
@@ -1953,8 +1974,9 @@ them". The three checks below answer the latter.
 
 - `unannotated_driver_count` — `report_parasitic_annotation`'s own count of
   driver pins OpenSTA holds *no* parasitics for after `read_spef`. This is
-  OpenSTA's raw count and includes floating no-net drivers (below); the count
-  **less** `floating_driver_count` forces `annotation_complete: false`.
+  OpenSTA's raw count and includes the floating no-net drivers and the
+  loadless input ports (below); the count **less** `floating_driver_count`
+  and `loadless_input_driver_count` forces `annotation_complete: false`.
   `null` when the running OpenSTA build
   has no `report_parasitic_annotation` (the call is `catch`-guarded and the
   field degrades to `null` rather than failing the run).
@@ -1977,19 +1999,30 @@ them". The three checks below answer the latter.
   pin per line after each `Found N ... drivers.` line; on a routed gf180mcu
   design the floating set was exactly its 7 `clkload` cells and
   `annotation_complete` was `true`.
+- `loadless_input_driver_count` / `loadless_input_driver_sample` (issue
+  #11618) — how many of the unannotated drivers are **loadless input
+  ports**: a top-level input port whose net has no instance terminal and no
+  other port, with a capped sample of the port names. OpenSTA counts such a
+  port as a driver with no parasitics (a one-flop design with an otherwise
+  unconnected input reports `Found 1 unannotated drivers.` naming the port),
+  but the net has no load for a SPEF to describe, so the port is excluded
+  from the completeness predicate on the same footing as a floating driver.
+  The raw `unannotated_driver_count` still shows it. `null` under the same
+  conditions as the floating pair.
 - `unannotated_driver_sample` — capped sample (at most 20) of the unannotated
-  drivers that are *not* floating, i.e. the ones that gate. `null` when pins
-  cannot be listed.
+  drivers that gate, after applying the proven floating and loadless-input
+  exemptions. `null` when pins cannot be listed.
 - `unannotated_driver_detail` (issue #3668) — one `{pin, net_status, net}`
-  entry per pin in `unannotated_driver_sample`, saying *why* it lacks
-  parasitics as far as the netlist shows: `net_status` is `single_pin_net`
-  (the pin's net has no other instance pin — an unconnected stub or a net
-  that only reaches a port; `net` names it) or `net_with_other_pins` (a real
-  net the SPEF failed to cover; `net` is `null`). Evidence only: a
-  `single_pin_net` driver still gates, because its net may reach a timed
-  port. `null` when pins cannot be listed. Pin names are matched
-  spelling-insensitively (escape backslashes ignored) between OpenSTA's
-  unannotated listing and the floating-pin query.
+  entry per pin in `unannotated_driver_sample`. When OpenSTA counts one
+  instance pin on the driver's net, `net_status` is `single_pin_net` and
+  `net` names the net. With two or more instance pins, `net_status` is
+  `net_with_other_pins` and `net` is `null`. Top-level ports and pins with
+  missing measurements have `null` for both fields. Pin names are matched
+  with escape backslashes ignored. If that spelling can refer to multiple
+  drivers, including two top-level ports, every listed row with that name
+  still gates and its connectivity is unknown.
+  A `single_pin_net` driver still gates, because its net may reach a timed
+  port. The whole field is `null` when pins cannot be listed.
   Measured on OpenROAD 26Q3 (issue #3668, reduced DEF): an output pin on no
   net and one on a single-pin net are both classified floating; the
   evidence query tolerates the NULL net OpenSTA returns for a no-net pin.
@@ -2003,7 +2036,9 @@ them". The three checks below answer the latter.
   never gate `annotation_complete`.
 
 All the fields above are additive; none of the existing fields changed meaning
-except that `unannotated_driver_count` now gates net of the floating drivers.
+except that `unannotated_driver_count` now gates net of the floating drivers
+and the loadless input ports, and the design-side pair exempts supply nets
+and loadless inputs alongside empty and driver-only nets (issue #11618).
 
 ### Complete lists (`full_lists`, opt-in)
 
@@ -2018,27 +2053,32 @@ Each `spef_annotation` block (one per `corners[]` entry) then also carries:
   "unannotated_drivers": {
     "names": ["clk", "unused[0]"],
     "complete": true,
-    "floating_excluded": true
+    "floating_excluded": true,
+    "loadless_input_excluded": true
   }
 }
 ```
 
 - `design_nets_missing.names` — every design net counted in
-  `design_nets_total` but not in `design_nets_annotated`.
-- `unannotated_drivers.names` — every unannotated driver that is not floating,
-  i.e. the ones that gate.
+  `design_nets_total` but not in `design_nets_annotated`. Exempt nets are in
+  neither count, so they are never listed: this is the actual coverage
+  shortfall, distinguished from exempt connectivity by `design_nets_exempt`.
+- `unannotated_drivers.names` — every unannotated driver that gates, after
+  applying the proven floating and loadless-input exemptions.
 - Names are in engine order, so each `*_sample` field is the first 20 of its
   full list. No bound applies to the full lists.
-- `complete` is `true` only when the listing agrees with the engine's own
-  count (`design_nets_total - design_nets_annotated`, and
-  `unannotated_driver_count`). Check it before reading an empty list as
-  "nothing missing": when it is `false`, `names` is either a partial listing or
-  `null` (nothing could be listed, e.g. an OpenSTA build without
+- `complete` is `true` only when the listing accounts for the full population
+  (`design_nets_total - design_nets_annotated` for design nets, and
+  `unannotated_driver_count` minus proven exemptions for drivers). Check it
+  before reading an empty list as "nothing missing". When it is `false`,
+  `names` is either a partial listing or `null` (e.g. an OpenSTA build without
   `report_parasitic_annotation -report_unannotated`).
 - `floating_excluded` is `false` when the floating split is unknown
-  (`floating_driver_count: null`); `names` may then include floating drivers.
+  (`floating_driver_count: null`); `loadless_input_excluded` is `false` when
+  the loadless-input split is unknown (`loadless_input_driver_count: null`).
+  `names` may then include those drivers.
 
-The other samples (`floating_driver_sample`,
+The other samples (`floating_driver_sample`, `loadless_input_driver_sample`,
 `partially_unannotated_driver_sample`, `unannotated_driver_detail`,
 `reader_warning_sample`) have no complete form, and `annotation_complete` is
 decided exactly as without the field.
@@ -2048,9 +2088,11 @@ decided exactly as without the field.
 - `annotation_complete` — `true` only when *all* of: the design-side name
   pair is equal and non-zero, `reader_warning_count` is 0,
   `delay_changed` is not `false`, and `unannotated_driver_count` minus
-  `floating_driver_count` is not greater than 0. A `null` (unknown) piece of evidence never forces `false`
+  `floating_driver_count` minus `loadless_input_driver_count` is not greater
+  than 0. A `null` (unknown) piece of evidence never forces `false`
   on its own — but it never manufactures a `true` either, because the
-  name-correlation gate still applies.
+  name-correlation gate still applies, and an exemption whose own evidence
+  a run did not report is simply not applied: its drivers keep gating.
 - `annotation_warning` — `null` when complete, otherwise a sentence naming
   every failing check and stating that `worst_slack_ns`/etc. are not a
   real-parasitics measurement to the extent annotation is missing. When the
@@ -4569,6 +4611,26 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
   and the system temp directory read-write, so keep `DIR` under one of them;
   a `DIR` outside every mount is not visible inside the container (see the
   mount-gap note under [Retained OpenROAD logs](#retained-openroad-logs)).
+- **No whitespace or Tcl metacharacter in the path** (issue #11679). OpenROAD
+  splices its script argument into Tcl source instead of opening it as a
+  file, so a script under a path holding a space, tab, newline, `;`, `$`,
+  `[` or `\` never reaches the engine: before `klt sta` the same run failed
+  inside OpenROAD with `wrong # args: should be "sta::include_file filename
+  echo verbose"`. Such a path is now refused before anything is launched,
+  exit 1, with `could not launch openroad: the script path '<DIR>/sta_<top>.tcl'
+  contains ' ', which OpenROAD re-evaluates as Tcl in its script argument;
+  keep the run's files in a directory whose path has no whitespace or Tcl
+  metacharacters ...`. The default `.klt/sta/` beside a request in `checkout
+  a b/` needs this flag; the request's own files may stay there, since the
+  script quotes the paths it reads and the wrapper mounts them. `"`, `{`,
+  `}`, `]` and `#` are not refused: Tcl gives them a meaning only at the
+  start of a word or command, never where OpenROAD puts the path. Nor is a
+  script `klt sta` names itself: a `def`/`verilog` stem holding a
+  metacharacter or `%` is percent-encoded in the *script* names only
+  (`top$x.v` runs `sta_top%24x.tcl`; `chip%20a.def` runs
+  `sta_chip%2520a.tcl`, apart from `chip a.def`'s `sta_chip%20a.tcl`), while
+  the metrics and SDF files keep the stem as written
+  (`<def stem>.<corner>.sdf`).
 - **`--check`.** `--check REPORT --rerun --work-dir DIR` runs the analysis in
   `DIR`; a plain `--check REPORT` runs nothing, so it accepts the flag and
   creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).

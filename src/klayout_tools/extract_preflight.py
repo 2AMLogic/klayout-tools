@@ -8,6 +8,16 @@ resolution, the FinFET option refusal and the declared-pin-set requirement.
 Nothing writes, and no device or connectivity extraction happens -- reading
 the stream to resolve ``--top`` is a file read, not an extraction.
 
+The label settings are graded here too, since this is the one place that
+holds the resolved deck, the stream and the request's ``label_layers``
+together before anything mutates the layout: ``label_scope`` is validated
+first, the LVS coverage block (``ignored_layers``/``warnings``/
+``substrate_net``, issue #6900) is written into a caller's ``coverage``
+mapping, and the issue #11715 entries for a ``metal<i>`` override whose
+conductor the hierarchy never draws are returned as
+:attr:`LayoutPreflight.label_override_warnings` for ``klt extract``'s own
+``warnings[]``.
+
 One helper, two callers: :func:`klayout_tools.extract.extract_netlist_from_layout`
 (which then goes on to extract) and
 :func:`klayout_tools.pex_dry_run.run_pex_dry_run` (which stops here). The
@@ -34,6 +44,8 @@ from .decks import (
     UnknownExtractionDeckError,
 )
 from .decks.parasitics import resolve_parasitic_corner
+from .extract_label_scope import dangling_label_override_warnings, validate_label_scope
+from .extract_layer_coverage import capture_layout_coverage
 from .extract_progress import stage
 from .extract_spef import ExtractError
 
@@ -45,11 +57,14 @@ if TYPE_CHECKING:  # pragma: no cover -- typing only
 
 class LayoutPreflight(NamedTuple):
     """What :func:`preflight_layout` resolved: the extraction ``deck``, the
-    read-in ``layout``, and the resolved ``top_cell``."""
+    read-in ``layout``, the resolved ``top_cell``, and the issue #11715
+    ``warnings[]`` entries for ``label_layers`` overrides that cannot take
+    effect (``[]`` when every override can, or none was given)."""
 
     deck: ExtractionDeck
     layout: kdb.Layout
     top_cell: kdb.Cell
+    label_override_warnings: list[str]
 
 
 def resolve_extract_top(layout: kdb.Layout, top: str | None, path: str) -> kdb.Cell:
@@ -132,6 +147,8 @@ def preflight_layout(
     top: str | None = None,
     deck_options: Mapping[str, str] | None = None,
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
+    label_scope: str | None = None,
+    coverage: dict[str, Any] | None = None,
     refuse_options: Mapping[str, Any] | None = None,
     deck: ExtractionDeck | None = None,
 ) -> LayoutPreflight:
@@ -143,6 +160,12 @@ def preflight_layout(
     builds from its ``layers`` block, which no deck name identifies. The
     label-layer overrides are its caller's to have applied.
 
+    ``label_scope`` is validated before anything is read; ``coverage``, when
+    given, is ``klt lvs``'s coverage block, filled by
+    :func:`~klayout_tools.extract_layer_coverage.capture_layout_coverage`
+    from the stream as read -- before any abstraction or inlining changes it
+    -- and left untouched for ``None`` (``klt extract`` and ``klt pex``).
+
     ``refuse_options`` is the ``{flag: requested}`` mapping
     :func:`klayout_tools.extract_finfet.refuse_layout_options` grades -- a
     FinFET deck runs its own recogniser and implements none of the
@@ -150,40 +173,50 @@ def preflight_layout(
     half-applied (issue #2761). A caller that can set none of them passes
     ``None``.
 
-    Raises :class:`ExtractError` for a missing/unreadable file, an unknown
-    deck, an invalid ``deck_options``/``label_layers`` entry, or a
-    missing/ambiguous top cell. Errors identify the layout path, deck name,
-    top cell, rejected deck option or unknown label-layer role for text
-    rendering (issues #10766, #10859, #10875).
+    Raises :class:`ExtractError` for an invalid ``label_scope``, a
+    missing/unreadable file, an unknown deck, an invalid
+    ``deck_options``/``label_layers`` entry, or a missing/ambiguous top
+    cell. Errors identify the layout path, deck name, top cell, rejected
+    deck option or unknown label-layer role for text rendering (issues
+    #10766, #10859, #10875).
     """
+    validate_label_scope(label_scope, error_cls=ExtractError)
     if not os.path.exists(path):
         raise ExtractError(f"file not found: {path}", carried=(path,))
     if os.path.isdir(path):
         raise ExtractError(f"not a file: {path}", carried=(path,))
 
-    if deck is not None:
-        return _finish_preflight(path, deck, top, deck_name, refuse_options)
+    if deck is None:
+        # Resolved through :mod:`klayout_tools.extract`'s own module
+        # attribute, not a direct ``decks`` import:
+        # ``extract.get_extraction_deck`` is the single seam the deck
+        # factory is reached through (the same late-bound lookup
+        # ``extract_validate`` uses), so a caller that substitutes a deck
+        # there sees it here too. Imported inside the function because
+        # `extract` imports this module at load time.
+        from . import extract as _extract
 
-    # Resolved through :mod:`klayout_tools.extract`'s own module attribute,
-    # not a direct ``decks`` import: ``extract.get_extraction_deck`` is the
-    # single seam the deck factory is reached through (the same late-bound
-    # lookup ``extract_validate`` uses), so a caller that substitutes a deck
-    # there sees it here too. Imported inside the function because `extract`
-    # imports this module at load time.
-    from . import extract as _extract
+        # No deck and no name is a caller error the registry lookup names.
+        name = deck_name if deck_name is not None else ""
+        try:
+            deck = _extract.get_extraction_deck(name, deck_options, label_layers)
+        except (
+            UnknownExtractionDeckError,
+            InvalidDeckOptionError,
+            InvalidLabelLayerError,
+        ) as exc:
+            raise extraction_deck_error(exc, name) from exc
 
-    # No deck and no name is a caller error the registry lookup names.
-    name = deck_name if deck_name is not None else ""
-    try:
-        deck = _extract.get_extraction_deck(name, deck_options, label_layers)
-    except (
-        UnknownExtractionDeckError,
-        InvalidDeckOptionError,
-        InvalidLabelLayerError,
-    ) as exc:
-        raise extraction_deck_error(exc, name) from exc
-
-    return _finish_preflight(path, deck, top, deck_name, refuse_options)
+    layout, top_cell = _finish_preflight(path, deck, top, deck_name, refuse_options)
+    capture_layout_coverage(
+        coverage, layout, top_cell, deck, label_scope, label_layers=label_layers
+    )
+    return LayoutPreflight(
+        deck,
+        layout,
+        top_cell,
+        dangling_label_override_warnings(layout, top_cell, deck, label_layers),
+    )
 
 
 def _finish_preflight(
@@ -192,7 +225,7 @@ def _finish_preflight(
     top: str | None,
     deck_name: str | None,
     refuse_options: Mapping[str, Any] | None,
-) -> LayoutPreflight:
+) -> tuple[kdb.Layout, kdb.Cell]:
     """The half of :func:`preflight_layout` that needs the KLayout database:
     the layout read, the top cell and the FinFET option refusal (a no-op for
     a file-built deck, which names no FinFET family)."""
@@ -219,4 +252,4 @@ def _finish_preflight(
 
     refuse_layout_options(deck, deck_name or "", **dict(refuse_options or {}))
 
-    return LayoutPreflight(deck, layout, top_cell)
+    return layout, top_cell
