@@ -15,6 +15,7 @@ from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import _ShardManifest
+    from .sim_batch_capacity import CapacityWaitObserved
 
 #: Shard map row field: the request digests of the upload that made the job.
 RECEIPT_REQUEST_FIELD = "receipt_request"
@@ -31,7 +32,7 @@ def retain_receipt_request(entry: dict[str, Any], request: dict[str, Any]) -> No
 def record_launch(
     record: tuple[str, tuple[_ShardManifest, int] | None],
     receipt: dict[str, Any] | None,
-    allocated: bool,
+    observed: CapacityWaitObserved | None,
 ) -> None:
     """Complete ``receipt`` in place with a recovery launch that started its
     job, and write it; ``None`` is a caller that keeps no receipt here.
@@ -39,7 +40,8 @@ def record_launch(
     ``receipt`` is built from this run's request, so what the submission
     recorded wins over it: the digests on the job's shard map row, or the
     receipt already on disk. The caller polls with this same document, so the
-    completion write makes good a failed write here.
+    completion write makes good a failed write here. ``observed`` is what the
+    launcher reported; ``None`` confirms no instance.
     """
     if receipt is None:
         return
@@ -55,7 +57,7 @@ def record_launch(
     current = sim_batch_receipt._read_receipt_file(path)
     if current is not None and current.get("job_id") == job_id:
         receipt.update(current)
-    if allocated:
+    if observed is not None and observed.allocated:
         receipt["allocation_confirmed"] = True
     launched = sim_batch_launch_record.LaunchRecord(
         path, receipt, sim_batch_observer.ignore_phase, before_launch=False

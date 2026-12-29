@@ -317,6 +317,32 @@ def test_attaching_the_map_launches_a_submitted_shard_and_records_it(
     )
 
 
+def test_a_recovery_launch_that_returns_no_observation_still_writes_the_receipt(
+    tmp_path, monkeypatch, capsys
+):
+    runner = _runner()
+    runner.queue("launch", fake_completed(returncode=1, stderr=_NO_CAPACITY))
+    dispatch, artifacts = _refusing_fleet(
+        tmp_path, monkeypatch, runner, capacity_retries=0
+    )
+    dispatch()
+    recovered, _ = (entry["job_id"] for entry in _shards(artifacts))
+    capsys.readouterr()
+    launch = sb.launch_job
+
+    def unobserved(*args, **kwargs):
+        launch(*args, **kwargs)
+
+    monkeypatch.setattr(sb, "launch_job", unobserved)
+
+    dispatch(resume=True)
+
+    assert _RELUNCHED in capsys.readouterr().err
+    receipt = _receipt(artifacts, recovered)
+    assert (receipt["job_id"], receipt["state"]) == (recovered, "done")
+    assert receipt["launched_at"] and receipt["completed_at"]
+
+
 # -- A write of the launch failed ------------------------------------------- #
 
 
