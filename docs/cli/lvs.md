@@ -3910,8 +3910,9 @@ LVS reference has to state the extents `klt extract` reports (`W=30.01U
 L=31.2U` for that cell with `feed=double`).
 
 The PCell rounds `w`/`l` down to whole tiles and draws the marker around the
-tiles and the feed pads, with `nx = max(1, floor(l/0.84))` and
-`ny = max(2, floor(w/0.89))`:
+tiles and the feed pads, using `nx = max(1, floor(l/0.84 + 1e-6))` and
+`ny = max(2, floor(w/0.89 + 1e-6))`. The epsilon protects exact pitch
+multiples from floating-point rounding.
 
 | `feed`   | `l_um`            | `w_um`            |
 |----------|-------------------|-------------------|
@@ -3938,19 +3939,17 @@ marker extent, both in its `description` and in `details.marker_extent`:
 }
 ```
 
-`layout_tiles` is `nx` (`ny` on a `w_um` entry), and the layout value is
-`layout_tiles * tile_um + overhang_um`. `reference_as_pcell_tiles` is what the
-reference's value would draw **if it is a PCell `w`/`l`**: equal to
-`layout_tiles` means the reference names this very cell and only needs the
-marker extents, different means it names another size. It is omitted when the
-reference does not state the dimension. The verdict and `property` values are
-the same with or without this explanation.
+`layout_tiles` is the inferred PCell column count `nx` on an `l_um` entry
+or row count `ny` on a `w_um` entry. The layout value is
+`layout_tiles * tile_um + overhang_um`. When the reference supplies a
+positive dimension, `reference_as_pcell_tiles` gives the count it would draw if
+interpreted as a PCell `w` or `l`. Compare these counts per axis to see
+whether the reference would draw the same number of tiles.
 
-Nothing is said about PCell parameters when the layout's `feed` was not
-measured (a hand-drawn marker), or when either extent is not one the PCell
-draws for that variant (hand-drawn, or rotated by 90°/270°). An entry the
-comparer could not turn into `device.property` (`device.unmatched` alone)
-carries no explanation either.
+The explanation requires a measured `feed` and extents that fit the PCell
+axes as labelled. A 90° or 270° rotation swaps the extents. If both axis
+assignments fit and imply different tile counts, the report gives the
+standard `device.property` mismatch.
 
 ### Migrating a plain-element sg13cmos5l reference from 0.6 (issue #4424)
 

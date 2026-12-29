@@ -3,8 +3,9 @@
   marker's extents, not the PCell's `w`/`l`, so a reference carrying the cell's
   own parameters mismatches. On the `klayout` engine, such a `device.property`
   entry now says so in `description` and gives the relation and tile counts in
-  `details.marker_extent`, when the layout's feed variant was measured. Extracted
-  values, the written card and verdicts are unchanged. The docs now give the
-  per-`feed` relation and correct the claim that an extracted card's `W`/`L` are
-  value-accurate: simulating a `cap_cmomi` card with `feed=double` or `same`
+  `details.marker_extent` when a measured feed and the marker extents give
+  unambiguous PCell-axis counts. The explanation includes the PCell's floor
+  epsilon and tile minimums. The docs give the per-`feed` relation and show
+  how marker extents affect simulation. For a marker aligned with the PCell
+  axes, simulating an extracted `cap_cmomi` card with `feed=double` or `same`
   reads more columns than were drawn.

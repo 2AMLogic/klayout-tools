@@ -55,13 +55,11 @@ def _mom_marker_extent_notes(a: Any, b: Any) -> dict[str, tuple[str, dict[str, A
         relation = f"{display_name} = n*{axis.tile_um:g}"
         if axis.overhang_um:
             relation += f" + {axis.overhang_um:g}"
-        floor = f"floor({pcell_name}/{axis.tile_um:g})"
-        if axis.min_tiles > 1:
-            floor = f"max({axis.min_tiles}, {floor})"
         note = (
             "; the layout value is the cap_cmomi recognition marker's extent, "
             f"not the PCell's '{pcell_name}' (feed={MOM_FEED_TOKENS[feed]}: "
-            f"{relation}, n = {floor}; this layout has n={axis.tiles}"
+            f"{relation}, n = {axis.tile_count_formula(pcell_name)}; "
+            f"this layout has n={axis.tiles}"
         )
         extent = {
             "feed": MOM_FEED_TOKENS[feed],

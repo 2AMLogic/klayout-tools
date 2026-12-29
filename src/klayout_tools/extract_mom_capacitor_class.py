@@ -37,6 +37,7 @@ def mom_capacitor_has_feed(name: str) -> bool:
 #: ``f7bca326``: ``ihp-sg13cmos5l``'s ``cap_cmomi_code.py`` and
 #: ``ihp-sg13g2``'s ``cmomi_code.py``, which draw the same geometry.
 _MOM_TILES = {"L": (0.84, 1), "W": (0.89, 2)}
+_MOM_TILE_EPSILON = 1e-6
 
 #: Per ``FEED`` code, how far that PCell's recognition marker extends past its
 #: tiles, in um (feed pads and bar overhang).
@@ -57,9 +58,17 @@ class MomMarkerAxis(NamedTuple):
     min_tiles: int
 
     def requested_tiles(self, value_um: float) -> int:
-        """Tiles the PCell draws for a requested ``w``/``l`` of ``value_um``
-        (same epsilon floor as the PCell and the compact model)."""
-        return max(self.min_tiles, math.floor(value_um / self.tile_um + 1e-6))
+        """Tiles the PCell draws for a requested ``w``/``l`` of ``value_um``."""
+        return max(
+            self.min_tiles, math.floor(value_um / self.tile_um + _MOM_TILE_EPSILON)
+        )
+
+    def tile_count_formula(self, parameter: str) -> str:
+        """Render the same rule as :meth:`requested_tiles` for a report."""
+        return (
+            f"max({self.min_tiles}, "
+            f"floor({parameter}/{self.tile_um:g} + {_MOM_TILE_EPSILON:g}))"
+        )
 
 
 def mom_marker_axes(
@@ -68,13 +77,27 @@ def mom_marker_axes(
     """Read a ``cap_cmomi`` marker's ``{"W": ..., "L": ...}`` extents back as
     PCell tile counts, keyed the same way (issue #11789).
 
-    Returns ``{}`` -- assert nothing about PCell parameters -- when ``feed`` is
-    unmeasured, or when either extent is not (within 1 nm) what the PCell
-    draws for that variant: a hand-drawn or rotated marker.
+    Return counts when the feed is measured and both extents fit their
+    labelled axes within 1 nm. If swapping the extents also fits and yields
+    different counts, return an empty mapping because the axes are ambiguous.
     """
     overhangs = _MOM_MARKER_OVERHANG_UM.get(feed)
     if overhangs is None:
         return {}
+    axes = _fit_mom_marker_axes(extents_um, overhangs)
+    if not axes:
+        return {}
+    swapped_axes = _fit_mom_marker_axes(
+        {"W": extents_um["L"], "L": extents_um["W"]}, overhangs
+    )
+    if swapped_axes and swapped_axes != axes:
+        return {}
+    return axes
+
+
+def _fit_mom_marker_axes(
+    extents_um: Mapping[str, float], overhangs: Mapping[str, float]
+) -> dict[str, MomMarkerAxis]:
     axes: dict[str, MomMarkerAxis] = {}
     for name, (tile_um, min_tiles) in _MOM_TILES.items():
         overhang_um = overhangs[name]
