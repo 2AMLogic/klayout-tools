@@ -1283,25 +1283,30 @@ coverage. Ordinary runs without SDF do not acquire this requirement.
 An `SDF`-marked line counts only when it is **well-formed** — shaped
 `SDF WARNING:`/`SDF ERROR:` followed by Icarus's own `<file>:<line>:`
 locator. A marker-bearing line without that shape is a *corrupted* line, not
-a diagnostic, and is ignored: Icarus's C-level diagnostic output and cocotb's
-Python logging share one stdout file descriptor, so under a non-tty capture
-(a caller piping this verb's output without `PYTHONUNBUFFERED=1`) a flush
-from one can land mid-line inside a not-yet-flushed line from the other and
-splice them together. Before this check, such a splice could eat the
-`TIMINGCHECK` substring off a benign warning and fail a run whose annotation
-had applied perfectly. Ignoring the spliced line cannot hide a real problem:
-Icarus emits one diagnostic *per failing SDF entry*, so a real failure
-arrives in volume while a splice corrupts only the single line the
-interleaved flush landed in.
+a diagnostic, and is ignored.
 
-The splice does not reach the reported `timingcheck` count (issue #10257).
-Ignoring the spliced line used to drop it from the benign count as well, and
-since every warning echoes the SDF's absolute path, whether a line was split
-followed the length of the run directory: the same project reported 299 or
-300 of 300 sections depending only on where it sat. `count` is now the
-number of `TIMINGCHECK` sections in the files `$sdf_annotate` reads (see the
-class table below); the transcript's own warning count only raises it, and
-no `stdbuf` workaround is needed.
+**Icarus transcripts are written unbuffered, so lines stay whole (issue
+#11810).** `vvp`'s stdout, its stderr and, on the cocotb path, cocotb's
+embedded Python all write one file. Redirected stdout is block-buffered, so a
+stderr record such as `VPI error: Could not insert intermodpath!` used to land
+in the middle of whichever stdout line straddled a buffer boundary. That split
+diagnostics and bench `$display` output. Every Icarus run, on both paths, now
+gets `vvp -i` (unbuffered stdout), and a cocotb run also gets
+`PYTHONUNBUFFERED=1` in the simulator's environment unless `request.env` or
+the caller's own environment already sets that variable. Neither needs an
+external tool such as `stdbuf`, or anything from the caller. The cost is a
+write call per print, which only a bench printing a very large volume will
+notice.
+
+The well-formed rule above stays as a guard against a line corrupted some
+other way. It does not by itself make a split line safe to ignore: a failure
+Icarus reports per SDF entry arrives in volume, but a single `VPI error:`
+rejection has no sibling, which is why the lines are kept whole at the source.
+
+The reported `timingcheck` count does not depend on the transcript (issue
+#10257): `count` is the number of `TIMINGCHECK` sections in the files
+`$sdf_annotate` reads (see the class table below), and the transcript's own
+warning count only raises it.
 
 **Known limitation, inherited from Icarus**: no `$setuphold`-driven `X`
 propagation on a violated flop — it models delays only, so this path is
@@ -2995,6 +3000,11 @@ around `klt`:
 The bench reads `os.environ["EXPECTED_SUM"]`; the report's
 `environment.env` records `{"EXPECTED_SUM": "5"}`. Values are echoed
 verbatim, so keep credentials out of `env`.
+
+On `engine: "icarus"` the test process also sees `PYTHONUNBUFFERED=1`, which
+`klt` sets so transcript lines stay whole (issue #11810). It is a default:
+set the variable in `env` to override it. It is not echoed in
+`environment.env`.
 
 ### External toolchains: `requires_tools`
 

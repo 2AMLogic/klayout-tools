@@ -371,7 +371,7 @@ def test_probe_sees_the_request_env_timescale_and_import_path(tmp_path, monkeypa
     assert (build["timescale"], test["timescale"]) == (("10ns", "1ps"),) * 2
     assert test["test_module"] == test["hdl_toplevel"] == rt.PROBE_MODULE
     assert test["testcase"] is None and test["plusargs"] == []
-    assert test["extra_env"] == {"MY_VAR": "1"}
+    assert test["extra_env"] == {"PYTHONUNBUFFERED": "1", "MY_VAR": "1"}
     # ``vvp`` starts where the user's run starts (a relative PATH entry resolves
     # from there); the probe's own artifacts stay in the scratch directory.
     assert test["test_dir"] == runner.test_kwargs["test_dir"] != str(workdir)

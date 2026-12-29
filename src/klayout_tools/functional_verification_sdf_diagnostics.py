@@ -87,12 +87,12 @@ def _sdf_located_first(diagnostics: list[str]) -> list[str]:
     order.
 
     A refusal message quotes only the first few diagnostics. In a merged
-    transcript the ``VPI error:`` records come first -- ``vvp``'s stderr is
-    unbuffered where its stdout is not -- and name bare port names, which in
-    a large netlist thousands of pins share; the ``<file>:<line>:`` locator
-    on the conventional line is what finds the entry in the SDF, so the
-    sample stays made of those (issue #10067). The count a message reports
-    is of ``diagnostics`` itself, which this does not change.
+    transcript each ``VPI error:`` record precedes its companion ``SDF
+    ERROR`` line, and names bare port names, which in a large netlist
+    thousands of pins share; the ``<file>:<line>:`` locator on the
+    conventional line is what finds the entry in the SDF, so the sample stays
+    made of those (issue #10067). The count a message reports is of
+    ``diagnostics`` itself, which this does not change.
     """
     return sorted(
         diagnostics,
@@ -139,39 +139,30 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
     ``<file>:<line>:`` shape Icarus gives every diagnostic it writes. One
     that carries the marker but not the shape is a *corrupted* line, not a
-    diagnostic (issue #1136): Icarus's own C-level ``printf`` output and
-    cocotb's Python logging share one stdout fd, and under a non-tty capture
-    both are commonly fully- rather than line-buffered, so a flush from one
-    can land mid-line inside a not-yet-flushed line from the other. The
-    observed splice ate the tail of a benign ``TIMINGCHECK`` warning -- and
-    with it the very substring the benign exemption keys on -- turning a
-    fully-applied annotation into a reported failure.
+    diagnostic (issue #1136), and is dropped from *both* buckets rather than
+    counted in either: nothing after the marker survived, so it is no more
+    evidence of a real problem than of a benign one. The same applies to a
+    line that matches the shape but also contains an embedded cocotb log-line
+    header (:data:`SDF_SPLICED_LOG_HEADER_RE`, issue #2996): the cut landed
+    after the locator -- inside the message, or inside the path with the
+    other line's own locator -- so the message is cut (``TIM`` rather than
+    ``TIMINGCHECK``) and equally untrustworthy. Its orphaned tail
+    (``INGCHECK not supported.``) carries no marker and is already ignored.
 
-    Such a line is dropped from *both* buckets rather than counted in
-    either: nothing after the marker survived the splice, so it is no more
-    evidence of a real problem than of a benign one. That cannot mask a real
-    failure in practice, because Icarus emits one diagnostic **per failing
-    SDF entry** -- the failure modes this gate exists to catch arrive in the
-    dozens-to-hundreds (spike §3.3's 50-flop netlist annotated 0 flops and
-    logged 50 ``SDF ERROR`` lines), while a splice corrupts only the single
-    line an interleaved flush lands in, leaving every sibling intact and the
-    gate firing on those.
+    Those two rules are a guard; they are not what keeps the gate sound.
+    Ignoring a split line is harmless only where a failure arrives in volume
+    (spike §3.3's 50-flop netlist annotated 0 flops and logged 50 ``SDF
+    ERROR`` lines). A single rejected entry reports one ``VPI error:`` line
+    and has no sibling. So the transcript is kept whole at the source (issue
+    #11810, :func:`functional_verification_base._unbuffered_test_kwargs`):
+    Icarus runs write it unbuffered. Before that, block-buffered stdout was
+    flushed mid-line and ``vvp``'s unbuffered stderr, or cocotb's Python,
+    landed inside the line.
 
-    Dropping the line from ``dropped`` too did cost the reported
-    ``timingcheck`` count one per splice, so a run could report 299 of 300
-    sections depending on the length of its directory (issue #10257). That
-    count is now read from the SDF text the simulator was given
-    (``functional_verification_sdf_timingcheck._reconcile_sdf_dropped``) and
-    this scan's is only a floor on it; the classification here is unchanged,
-    and a spliced line still counts in neither bucket.
-
-    The same applies to a line that matches the shape but also contains an
-    embedded cocotb log-line header (:data:`SDF_SPLICED_LOG_HEADER_RE`,
-    issue #2996): the splice landed after the locator -- inside the message,
-    or inside the path with the spliced-in line's own locator -- so the
-    message is cut (``TIM`` rather than ``TIMINGCHECK``) and equally
-    untrustworthy. Its orphaned tail (``INGCHECK not supported.``) carries no
-    marker and is already ignored.
+    The reported ``timingcheck`` count does not rest on this scan (issue
+    #10257): it is read from the SDF text the simulator was given
+    (``functional_verification_sdf_timingcheck._reconcile_sdf_dropped``), and
+    this scan's count is only a floor on it.
 
     Every supplied transcript must be successfully read. Missing, unreadable,
     or incompletely read logs raise ``FunctionalVerificationError``: this scan

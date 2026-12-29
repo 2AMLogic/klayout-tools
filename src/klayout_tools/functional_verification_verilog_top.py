@@ -17,6 +17,7 @@ from typing import Any
 from ._artifact_envelope import hashed_output_envelope
 from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
 from ._verilog_top import require_module_declared
+from .functional_verification_base import _VVP_UNBUFFERED_OPTIONS
 from .functional_verification_hdl_units import (
     _active_sources,
     _build_system_verilog,
@@ -273,7 +274,7 @@ def _run_bench(vvp_path: str, spec: dict[str, Any], build_dir: str) -> tuple[int
     try:
         with open(spec["test_log"], "w", encoding="utf-8") as handle:
             ran = subprocess.run(
-                ["vvp", vvp_path, *spec["plusargs"]],
+                ["vvp", *_VVP_UNBUFFERED_OPTIONS, vvp_path, *spec["plusargs"]],
                 stdout=handle,
                 stderr=subprocess.STDOUT,
                 cwd=build_dir,

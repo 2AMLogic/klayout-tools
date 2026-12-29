@@ -765,7 +765,7 @@ def test_stubbed_run_forwards_env_to_test_only_and_echoes_it(tmp_path, monkeypat
 
     response = run_functional_verification(request_path)
 
-    assert runner.test_kwargs["extra_env"] == env
+    assert runner.test_kwargs["extra_env"] == {"PYTHONUNBUFFERED": "1", **env}
     assert "extra_env" not in runner.build_kwargs
     assert response["environment"]["env"] == env
 
@@ -777,7 +777,7 @@ def test_stubbed_run_without_env_echoes_an_empty_mapping(tmp_path, monkeypatch):
 
     response = run_functional_verification(request_path)
 
-    assert runner.test_kwargs["extra_env"] == {}
+    assert runner.test_kwargs["extra_env"] == {"PYTHONUNBUFFERED": "1"}
     assert response["environment"]["env"] == {}
 
 
