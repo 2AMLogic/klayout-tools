@@ -51,7 +51,6 @@ from __future__ import annotations
 from typing import Any
 
 from . import _warn, env_provenance, env_provenance_repo, erc_gate_population
-from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
     conductor_role_layers,
     cut_device_bodies,
@@ -90,6 +89,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _resolve_antenna_limits,
     _skipped_accumulation_levels,
 )
+from .erc_antenna_diodes import annotate_diode_evidence
 from .erc_antenna_gate import (
     GATE_KEY,
     grade_gate_antenna,
@@ -1925,7 +1925,7 @@ def _accumulate_gates(
     # directly off the connectivity graph on the `findings_only` one (issue
     # #2219). Same answer either way; see `_gate_is_floating`.
     gate_floating: list[bool] = []
-    gf180_violations: list[tuple[dict[str, Any], Any]] = []
+    graded: list[tuple[dict[str, Any], Any]] = []
     candidate_count = len(candidates)
     for reached, net in enumerate(candidates, start=1):
         stage_count(reached, candidate_count, unit="nets")
@@ -1984,11 +1984,11 @@ def _accumulate_gates(
         gates.append(gate)
         gate_regions.append(gate_poly_region)
         gate_floating.append(is_floating)
-        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
-            gf180_violations.append((gates[-1], net))
+        if exemption is None and not findings_only:
+            graded.append((gate, net))
 
-    _gf180.annotate_contacted_diffusion(
-        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    annotate_diode_evidence(
+        pdk, graded, layout, top_cell, stackup, vias, active_region, l2n
     )
     return gates, gate_regions, gate_floating
 
@@ -2503,18 +2503,10 @@ def run_erc(
     # `erc_status`/`erc_coverage` (issue #2179) -- the connectivity half's own
     # roll-up, beside the antenna-driven `status` rather than folded into it.
     #
-    # `status` above is a roll-up of *both* questions, and its coverage input
-    # is antenna-only, so on a PDK with no antenna-ratio table (any PDK other
-    # than sky130, ihp-sg13g2 and gf180mcu, or `--pdk` omitted entirely) it is
-    # `"not_checked"`/exit 4 no matter what the connectivity rules found: a
-    # run whose connectivity rules all passed is then indistinguishable, by
-    # `status` and by exit code, from a run that checked nothing at all. That
-    # is the right answer *for the antenna question* -- so it is left exactly
-    # as it was -- but it leaves the connectivity verdict, the only thing
-    # `klt erc` can report on such a PDK, readable only by hand-rolling this
-    # same roll-up off `erc_finding_count`. Every caller that wants the
-    # structural supply read as a CI gate reimplemented it; this field is
-    # that roll-up, computed once, here.
+    # `status` uses antenna coverage for a run without findings. A run with
+    # no graded antenna level then reports `"not_checked"`/exit 4, even if
+    # its connectivity checks ran and passed. `erc_status` gives those checks
+    # their own verdict for callers such as structural supply CI gates.
     #
     # Deliberately *not* a copy of `status` minus the coverage input: it is
     # graded on `erc_findings` alone, so an antenna violation on an unrelated

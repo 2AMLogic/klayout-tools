@@ -29,7 +29,7 @@ Preservation contract (the point of this module):
   ``.lib <file> <section>`` model reference -- is instead staged inside
   the unit's own directory at the path each file has relative to the
   deck's, the files being the ones ngspice loads for the deck where it
-  lies (:func:`_scan_deck_closure`), so the unmodified directives resolve
+  lies (:mod:`sim_decks_closure`), so the unmodified directives resolve
   there. A target that cannot be staged that way -- absolute paths
   outside the PDK roots, files loaded from above the deck's directory,
   files that resolve nowhere on the submitting host -- is a named error
@@ -74,6 +74,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from typing import Any
@@ -93,7 +94,9 @@ from . import (
     sim_decks_timeout,
     sim_decks_unit_files,
     sim_decks_unit_ids,
+    sim_include_env,
     sim_memory_cap,
+    sim_provenance,
     sim_staging,
     sim_xspice_bridge,
 )
@@ -286,6 +289,8 @@ def plan_deck_units(
     # Issue #11730: refused by name on every off-host submit, before staging.
     sim_decks_unit_files.refuse(options, allow_worker_form=allow_worker_form)
     roots = sim_staging.host_resolved_roots(request)
+    # Issue #11826: pinned only where the units run (never on an off-host submit).
+    pdk_root = sim_provenance.request_pdk_root(request) if allow_worker_form else None
     seen_ids = sim_decks_unit_ids.DeckIdClaims()
     units: list[dict[str, Any]] = []
     for index, entry in enumerate(decks):
@@ -300,6 +305,7 @@ def plan_deck_units(
                 unit_id,
                 where=where,
                 roots=roots,
+                pdk_root=pdk_root,
                 request_dir=request_dir,
                 default_timeout=default_timeout,
                 allow_worker_form=allow_worker_form,
@@ -333,6 +339,7 @@ def _plan_one_unit(
     *,
     where: str,
     roots: tuple[str, ...],
+    pdk_root: str | None,
     request_dir: str,
     default_timeout: float,
     allow_worker_form: bool = True,
@@ -360,8 +367,10 @@ def _plan_one_unit(
             request_dir=request_dir,
             where=where,
             roots=roots,
+            pdk_root=pdk_root,
         )
     unit["id"] = unit_id
+    unit["pdk_root"] = pdk_root
     unit["timeout_s"] = timeout_s
     occupied = {unit["deck"]["name"], *(item["name"] for item in unit["inputs"])}
     occupied |= {item["name"] for item in unit["includes"]}
@@ -408,6 +417,7 @@ def _plan_caller_unit(
     request_dir: str,
     where: str,
     roots: tuple[str, ...],
+    pdk_root: str | None,
 ) -> dict[str, Any]:
     """Normalize one caller-form unit: resolve local paths, validate
     destinations, and resolve the deck's include closure."""
@@ -447,13 +457,15 @@ def _plan_caller_unit(
         sim_decks_closure.claim_destination(occupied, name, path, where=input_where)
         inputs.append({"staged": path, "name": name})
 
-    includes, host_resolved, host_paths, unsplit, above = _scan_deck_closure(
+    scan = sim_decks_closure.scan_deck_closure(
         deck_path,
         deck_name,
         roots=roots,
         occupied=occupied,
         where=f"{where}.deck",
+        pdk_root=pdk_root,
     )
+    includes, host_resolved, host_paths, unsplit, above = scan
     return {
         "deck": {"staged": deck_path, "name": deck_name},
         "inputs": inputs,
@@ -534,42 +546,6 @@ def _worker_ref(value: Any, *, request_dir: str, where: str) -> dict[str, Any]:
     # Resolved against request_dir here, so the copy step never reads it
     # relative to the process cwd.
     return {"staged": path, "name": name}
-
-
-def _scan_deck_closure(
-    deck_path: str,
-    deck_name: str,
-    *,
-    roots: tuple[str, ...],
-    occupied: dict[str, str],
-    where: str,
-) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None, list[str]]:
-    """Resolve the deck's ``.include``/``.inc``, ``.lib <file> <section>``
-    and ``pre_osdi`` closure *without modifying the deck*: every stageable
-    file ships at the path it has relative to the deck's directory inside
-    the unit directory, where the unmodified directive finds it as it did
-    where the deck lay.
-
-    A nested relative include follows ngspice's search order (issue #10464),
-    not the carrying file's directory: the engine keeps the directory of
-    every file it has read, in read order, and loads the first existing
-    match among the working directory (the unit's, which holds the deck at
-    its top) and those directories. :mod:`klayout_tools.sim_decks_closure`
-    walks the deck in that read order -- includes depth-first in text
-    order, each library file whole once the deck is read, and the selected
-    section's own ``.lib`` references after it.
-
-    Per target: ``$VAR`` targets and paths under the executing host's roots
-    (``models.pdk_root``/``$PDK_ROOT``) are left to the executing host
-    (returned as ``host_resolved``, with ``host_paths`` giving, position for
-    position, the file each names on this host or ``None``, #10656); any other
-    absolute target, any file loaded from above the deck's directory, and any
-    file that resolves nowhere here is rejected by name before anything
-    billable. Bounded by ``sim_staging``'s per-closure file/byte caps.
-    """
-    return sim_decks_closure.scan_deck_closure(
-        deck_path, deck_name, roots=roots, occupied=occupied, where=where
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -734,6 +710,7 @@ def run_deck_unit(
         timeout_s=unit["timeout_s"],
         diagnostics=diagnostics,
         binary=ngspice_binary,
+        env=sim_include_env.engine_env(unit.get("pdk_root")),
     )
     duration_s = round(time.monotonic() - started, 3)
     if spawn.timed_out:  # the streams are final: put their observation on it
@@ -850,6 +827,7 @@ def _spawn_engine(
     timeout_s: float,
     diagnostics: list[dict[str, str]],
     binary: str,
+    env: Mapping[str, str] | None = None,
 ) -> _EngineSpawn:
     """Run ``ngspice -b <deck>`` in ``unit_dir``, its stdout and stderr going
     straight into the unit's ``stdout.bin`` / ``stderr.bin`` (issue #10199):
@@ -869,7 +847,9 @@ def _spawn_engine(
         open(os.path.join(unit_dir, DECK_STDERR_FILENAME), "wb") as err,
     ):
         try:
-            process = spawn_engine_process(argv, cwd=unit_dir, stdout=out, stderr=err)
+            process = spawn_engine_process(
+                argv, cwd=unit_dir, stdout=out, stderr=err, env=env
+            )
         except FileNotFoundError as exc:
             fail("engine_not_found", f"could not launch ngspice ({binary}): {exc}")
             return _EngineSpawn(stdout=b"", stderr=b"", exit_code=None, timed_out=False)
@@ -1126,16 +1106,19 @@ def _pull_unit_trees(
     job: remote_transport.JobDescription,
     transport: dict[str, Any],
     outdir: str,
+    report: dict[str, Any] | None = None,
 ) -> None:
     """Pull the remote job's unit trees into a fresh temp directory and
     install them via :func:`_install_unit_trees`. Every unit directory in
     ``outdir`` is cleared *before* the pull, so a pull that fails (and
-    raises ``RemoteTransportError``) leaves no stale tree behind either."""
+    raises ``RemoteTransportError``) leaves no stale tree behind either.
+    A worker ``report`` is completed from that same directory (#11902)."""
     _install_unit_trees(units, outdir=outdir, source_root=None)
     with tempfile.TemporaryDirectory(prefix="klt-sim-decks-pull-") as pulled:
         remote_transport.pull_artifacts(
             **transport, local_artifacts_dir=pulled, job=job
         )
+        sim_decks_record.fill_missing_row_hashes(report, units, collected_root=pulled)
         _install_unit_trees(units, outdir=outdir, source_root=pulled)
 
 
@@ -1239,7 +1222,9 @@ def _run_decks_remote(
                         "deck-list report -- is the runner image's klt new "
                         "enough to know deck-list requests?"
                     )
-                _pull_unit_trees(units, job=job, transport=transport, outdir=outdir)
+                _pull_unit_trees(
+                    units, job=job, transport=transport, outdir=outdir, report=report
+                )
                 remote_transport.cleanup_job(**transport)
     except (RemoteLaunchError, remote_transport.RemoteTransportError) as exc:
         raise SimError(f"remote backend failed: {exc}") from exc
@@ -1404,7 +1389,7 @@ def _deck_dry_run_report(
     its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040);
     each ``staged_files[]`` entry also names its client source and sha256
     (#11335)."""
-    from . import sim_decks_batch, sim_provenance
+    from . import sim_decks_batch
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
@@ -1515,11 +1500,6 @@ def _run_decks_offhost(
             capacity_wait_flag=capacity_wait_flag,
             resume=resume,
         )
-    # An older worker can return a complete report with paths alone.
-    for result in report.get("units", []):
-        if "output_sha256" not in result:
-            names = [*result.get("outputs", ()), *result.get("missing_outputs", ())]
-            result.update(sim_decks_record.content_hashes(names))
     if resume:
         from . import sim_decks_resume
 

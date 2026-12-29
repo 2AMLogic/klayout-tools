@@ -62,6 +62,17 @@ _JOB_GROUPING_FIELDS = (
     ("batch", "job_ceiling_check"),
 )
 
+#: Execution settings that ``--batch-set`` flags (``--capacity-retries``,
+#: ``--max-units-per-job``, ``--max-workers``, ``--budget-s``) write into the
+#: request a member submits. A later ``--attach <job_id>`` loads the request
+#: file without them (issue #11816).
+_FLAG_WRITTEN_FIELDS = (
+    ("batch", "capacity_retries"),
+    ("batch", "max_units_per_job"),
+    ("options", "max_workers"),
+    ("options", "wall_clock_budget_s"),
+)
+
 # Private dispatch result field consumed by sim_batch_history before reporting.
 REPLACED_RECEIPT_LAUNCH = "_replaced_receipt_launch"
 
@@ -74,7 +85,7 @@ def with_replaced_launch(
     return {**(environment or {}), REPLACED_RECEIPT_LAUNCH: launch}
 
 
-def _without_grouping(
+def _without_fields(
     request: dict[str, Any], fields: Sequence[tuple[str, str]]
 ) -> dict[str, Any]:
     kept = dict(request)
@@ -91,16 +102,25 @@ def _without_grouping(
 def units_request_sha256(request: dict[str, Any]) -> str:
     """Digest of what the units run, independent of their job grouping."""
     return sim_batch_shards.receipt_request_sha256(
-        _without_grouping(request, _JOB_GROUPING_FIELDS)
+        _without_fields(request, _JOB_GROUPING_FIELDS)
+    )
+
+
+def attach_request_sha256(request: dict[str, Any]) -> str:
+    """Digest ``--attach <job_id>`` also accepts: the request without the
+    settings a set flag may have written (:data:`_FLAG_WRITTEN_FIELDS`)."""
+    return sim_batch_shards.receipt_request_sha256(
+        _without_fields(request, _FLAG_WRITTEN_FIELDS)
     )
 
 
 def request_digests(request: dict[str, Any]) -> dict[str, Any]:
-    """The request digests a submit receipt records: the one ``--attach``
-    verifies, and the one ``--resume`` finds the job by whatever the grouping
-    (:func:`runs_units_of`)."""
+    """The request digests a submit receipt records: the two ``--attach``
+    verifies against, and the one ``--resume`` finds the job by whatever the
+    grouping (:func:`runs_units_of`)."""
     return {
         "request_sha256": sim_batch_shards.receipt_request_sha256(request),
+        "attach_request_sha256": attach_request_sha256(request),
         "units_request_sha256": units_request_sha256(request),
     }
 
@@ -140,7 +160,7 @@ def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
     if digest in _accepted_digests(receipt, request):
         return True
     for fields in ((("remote", "hosts"),), _JOB_GROUPING_FIELDS):
-        original = _without_grouping(request, fields)
+        original = _without_fields(request, fields)
         one_host = {
             **original,
             "remote": {**(original.get("remote") or {}), "hosts": 1},

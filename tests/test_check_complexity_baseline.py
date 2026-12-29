@@ -15,10 +15,7 @@ Four things are asserted here:
    improvements/removals (never fail).
 2. **Baseline/config consistency** -- the committed `complexity-baseline.json`
    is internally consistent with the script's own `MAX_COMPLEXITY`, and that
-   constant is kept in sync with `pyproject.toml`'s own recorded threshold
-   (this project's floor is Python 3.10, where `tomllib` does not exist --
-   see `tests/test_design_evidence_tiers.py` for the same
-   importorskip-on-3.11+ tradeoff made elsewhere in this repo).
+   constant is kept in sync with `pyproject.toml`'s own recorded threshold.
 3. **Workflow wiring** -- `.github/workflows/ci.yml`'s `lint` job actually
    runs this script, so a future edit that silently drops the step loses
    this ratchet without any test noticing here instead.
@@ -33,9 +30,8 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
-
-import pytest
 
 REPO_ROOT = Path(__file__).parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "check_complexity_baseline.py"
@@ -213,12 +209,6 @@ def test_baseline_has_no_duplicate_keys():
 
 
 def test_pyproject_max_complexity_matches_script_constant():
-    # `tomllib` is stdlib only from Python 3.11 (PEP 680) and this project's
-    # floor is 3.10 (pyproject.toml's own `requires-python`) -- scoped to
-    # this one test rather than a module-level import, same tradeoff
-    # tests/test_design_evidence_tiers.py makes for the same reason.
-    tomllib = pytest.importorskip("tomllib")
-
     pyproject = tomllib.loads(
         (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )

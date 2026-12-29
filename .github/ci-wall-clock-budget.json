@@ -14,6 +14,8 @@
     "pool-contention factor measured from runs that overlapped this one's",
     "window on other commits. Nothing in the `jobs` map is consulted for a",
     "job that has `rolling_window.min_samples` samples of real history.",
+    "The one exception is a job named in `fixed_basis_jobs`, whose `jobs`",
+    "row is always the gate (#11924, below).",
     "",
     "OVERFLOW POOL: `Tests` and the native extraction cross-checks can run on a",
     "self-hosted pool when a repository variable says so (the comment on",
@@ -222,7 +224,7 @@
     "* The unsharded 'Tests (Python 3.1x)' names run on the daily schedule",
     "  and on uncovered pushes. The baseline reads merge groups only, so they",
     "  have no rolling history and are judged on these fixed ceilings. All",
-    "  five are 8100 (#11928): the 7500s CI_PYTEST_DEADLINE plus 600s for warm",
+    "  four are 8100 (#11928): the 7500s CI_PYTEST_DEADLINE plus 600s for warm",
     "  setup and the steps after pytest (~160s on 3.12 in run 52341990138;",
     "  cold rebuilds are not counted), below the job's 9600s timeout so that a",
     "  breach can still be reported. A slower suite meets pytest's deadline",
@@ -231,7 +233,16 @@
     "* 'Tests (coverage)' measured 60s; 300 leaves room for a slow artifact",
     "  download.",
     "* total_job_budget_seconds is 26000, ~1.8x that run's 14501s. It is only",
-    "  read when there is no history."
+    "  read when there is no history.",
+    "",
+    "'Native engines (Rust)' is 480 and listed in fixed_basis_jobs (#11924,",
+    "2026-12-29). Sample: 17 successful runs of the job on 2026-12-29 (5",
+    "merge_group, 12 pull_request attempts), GitHub-hosted ubuntu-24.04,",
+    "seconds as this gate counts them: median 210, p90 300, max 316. 480 is",
+    "~1.5x the slowest, so twice the slowest (632) still fails on any pool.",
+    "It is pinned because the job is skipped unless native paths changed, so",
+    "the window can hold fewer than min_samples of it (4 of 15 at about",
+    "06:31Z that day) and the limit moved between 240 and a rolling figure."
   ],
   "rolling_window": {
     "enabled": true,
@@ -255,21 +266,21 @@
   "exclude_jobs": [
     "CI wall-clock budget"
   ],
+  "fixed_basis_jobs": [
+    "Native engines (Rust)"
+  ],
   "default_job_budget_seconds": 600,
   "total_job_budget_seconds": 26000,
   "run_wall_clock_budget_seconds": 1800,
   "jobs": {
     "Lint (ruff)": 120,
-    "Native engines (Rust)": 240,
+    "Native engines (Rust)": 480,
     "Native engines (Rust) — yield statistics": 120,
     "Native engines (Rust) — static timing": 150,
     "Native engines (Rust) — technology mapping": 120,
     "Native engines (Rust) — waveform build/query": 120,
     "examples/signoff round-trip": 120,
     "site/ (tsc + vitest)": 120,
-    "Tests (Python 3.10)": 8100,
-    "Tests (Python 3.10, shard 1/2)": 2800,
-    "Tests (Python 3.10, shard 2/2)": 2800,
     "Tests (Python 3.11)": 8100,
     "Tests (Python 3.11, shard 1/2)": 2800,
     "Tests (Python 3.11, shard 2/2)": 2800,

@@ -46,8 +46,8 @@ Invariants that live only in code, and must be preserved:
   names a reset (``request.reset``, issue #11563) starts that search from
   the reset's state instead, never by forcing a register: see
   ``equiv_reset_start``.
-- ``--resume`` skips stage 1 only for a fully corroborated stage record
-  (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
+- ``--resume`` adopts only a fully corroborated stage-1 record, after any
+  requested early transition proof. A discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
 - An unselected declared macro stops both engines before proof (#10887).
 - Engines and replay tools write to a unique attempt directory (#11349).
@@ -87,6 +87,7 @@ from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public h
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
     SUPPORTED_SIM_BACKENDS,
+    check_replay_compile_timeout_s,
     confirm_counterexample,
     replay_evidence_is_untrustworthy,
     resolve_sim_backend,
@@ -265,13 +266,16 @@ def run_equiv(
 
     effective_sim_backend = resolve_sim_backend(sim_backend, request_doc)
     effective_timeout_s = _effective_timeout_s(timeout_s, request_doc)
+    # #11624: refuse a malformed replay compile budget before any proof runs,
+    # not only once a counterexample reaches the replay compile that reads it.
+    check_replay_compile_timeout_s(request_doc)
 
     # The checks above run in this fixed order on purpose (engine, then the
-    # yosys binary, then sim backend, then timeout, then the sides -- with
-    # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`, `fsm_encoding`, `reset` and the engine paths): it decides
-    # which error a request with several problems reports, so it must not be
-    # reshuffled by a tidy-up.
+    # yosys binary, then sim backend, then timeout, then the replay compile
+    # budget, then the sides -- with the top-level `pdk` selector resolved
+    # first, issue #10194 -- then `port_map`, `fsm_encoding`, `reset` and the
+    # engine paths): it decides which error a request with several problems
+    # reports, so it must not be reshuffled by a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )

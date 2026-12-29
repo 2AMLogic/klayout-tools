@@ -13,6 +13,8 @@ import re
 import subprocess
 from typing import Any
 
+from ._engine_proc import run_in_group
+from ._jsonnum import is_finite_number
 from ._paths import resolve_tool_binary
 from .equiv_errors import EquivError
 
@@ -57,11 +59,13 @@ SIM_BACKEND_LABEL = {"iverilog": "iverilog/vvp", "verilator": "verilator"}
 #: tolerated -- see :func:`compare_replay_outputs`.
 SIM_BACKEND_FOUR_STATE = {"iverilog": True, "verilator": False}
 
-#: Compile-step budget for the ``iverilog`` replay backend. Unchanged
-#: (30s); named only so the diagnostic text stays in sync with it.
+#: Default compile-step budget for the ``iverilog`` replay backend, used when
+#: the request does not set ``replay_compile_timeout_s`` (#11624). A large
+#: netlist's parse depends on host load, so a request can raise it.
 _IVERILOG_COMPILE_TIMEOUT_S = 30
 
-#: Compile-step budget for the ``verilator`` replay backend. Verilator
+#: Default compile-step budget for the ``verilator`` replay backend, used when
+#: the request does not set ``replay_compile_timeout_s`` (#11624). Verilator
 #: front-ends *and then C++-compiles* the design, so its one-off build cost
 #: is much larger than Icarus's parse -- that upfront cost is exactly what
 #: the per-vector speedup pays back on a long run. Generous enough for a
@@ -70,6 +74,16 @@ _VERILATOR_COMPILE_TIMEOUT_S = 300
 
 #: Run-step budget, shared by both replay backends.
 _REPLAY_RUN_TIMEOUT_S = 30
+
+#: Request field that overrides both compile-step defaults (#11624): a
+#: positive number of seconds up to :data:`MAX_REPLAY_COMPILE_TIMEOUT_S`, or
+#: ``null``/omitted for the defaults above.
+REPLAY_COMPILE_TIMEOUT_FIELD = "replay_compile_timeout_s"
+
+#: The longest accepted compile budget, in seconds (about 23 days). The OS
+#: wait behind it counts milliseconds in a C ``int`` and raises
+#: ``OverflowError`` a little above this.
+MAX_REPLAY_COMPILE_TIMEOUT_S = 2_000_000
 
 #: Replay-binary env overrides / PATH names (issue #2423), resolved like
 #: ``KLT_YOSYS_BINARY`` in ``equiv.py``.
@@ -110,6 +124,37 @@ def replay_backends(sim_backend: str) -> tuple[str, str | None]:
     if sim_backend == "both":
         return (CANONICAL_SIM_BACKEND, CROSS_CHECK_SIM_BACKEND)
     return (sim_backend, None)
+
+
+def replay_compile_timeout_s(backend: str, request_doc: dict[str, Any]) -> float:
+    """The compile-step budget, in seconds, for replay ``backend`` (#11624):
+    ``request.replay_compile_timeout_s`` when the request sets it, else the
+    backend's own default (:data:`_IVERILOG_COMPILE_TIMEOUT_S` or
+    :data:`_VERILATOR_COMPILE_TIMEOUT_S`) -- so a request that sets nothing
+    gets exactly the budget it always had. Raises :class:`EquivError` for a
+    value that is not a positive finite number of at most
+    :data:`MAX_REPLAY_COMPILE_TIMEOUT_S`; ``null`` is the same as omitted.
+    """
+    requested = request_doc.get(REPLAY_COMPILE_TIMEOUT_FIELD)
+    if requested is None:
+        if backend == "verilator":
+            return _VERILATOR_COMPILE_TIMEOUT_S
+        return _IVERILOG_COMPILE_TIMEOUT_S
+    if not is_finite_number(requested) or not (
+        0 < requested <= MAX_REPLAY_COMPILE_TIMEOUT_S
+    ):
+        raise EquivError(
+            f"request.{REPLAY_COMPILE_TIMEOUT_FIELD} must be a positive finite "
+            f"number, at most {MAX_REPLAY_COMPILE_TIMEOUT_S}"
+        )
+    return requested
+
+
+def check_replay_compile_timeout_s(request_doc: dict[str, Any]) -> None:
+    """Fail fast (exit ``1``) on a malformed ``request.replay_compile_timeout_s``
+    before any proof runs, as ``timeout_s`` is checked -- rather than only
+    when a counterexample happens to reach the replay compile that reads it."""
+    replay_compile_timeout_s(CANONICAL_SIM_BACKEND, request_doc)
 
 
 def resolve_iverilog_binary(
@@ -178,7 +223,11 @@ def run_replay_backend(
     "vvp_binary": ...}`` for the ``iverilog`` backend (``None`` for whichever
     of the two never got resolved/attempted), or ``{}`` for ``verilator``
     (issue #2423 adds no override for that backend -- see this module's own
-    docstring, "Replay backend").
+    docstring, "Replay backend"). The compile step runs under
+    :func:`replay_compile_timeout_s` of ``backend`` and ``request_doc``, and
+    a compile that exceeds that budget is reported naming it (#11624). The
+    compile is stopped as a process group, so ``verilator``'s ``make``/C++
+    compiler children do not outlive the attempt.
 
     Never raises for a plain "not installed" absence -- an unavailable
     backend is reported as unavailable, never fabricated, per this repo's
@@ -212,7 +261,7 @@ def run_replay_backend(
             tb_path,
         ]
         compile_tool = "verilator"
-        compile_timeout_s = _VERILATOR_COMPILE_TIMEOUT_S
+        compile_timeout_s = replay_compile_timeout_s(backend, request_doc)
         run_cmd = [os.path.join(mdir, exe_name)]
         run_tool = "the verilator --binary executable"
         binaries: dict[str, str | None] = {}
@@ -242,7 +291,7 @@ def run_replay_backend(
             tb_path,
         ]
         compile_tool = "iverilog"
-        compile_timeout_s = _IVERILOG_COMPILE_TIMEOUT_S
+        compile_timeout_s = replay_compile_timeout_s(backend, request_doc)
         if vvp_binary is None:
             return (
                 None,
@@ -254,7 +303,7 @@ def run_replay_backend(
         run_tool = "vvp"
 
     try:
-        compiled = subprocess.run(
+        compiled = run_in_group(
             compile_cmd,
             capture_output=True,
             text=True,

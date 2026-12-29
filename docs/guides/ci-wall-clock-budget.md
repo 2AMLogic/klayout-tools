@@ -45,8 +45,10 @@ Read the `basis` column in the job's step summary first, then:
    red. (Pool contention caused by workloads *outside* this repo's Actions
    history is invisible to the pool factor — this is the case that path
    exists for.)
-3. **`fixed ceiling`** — that job has fewer than `min_samples` runs of history
-   (it is new, or was renamed) and is on the committed fallback. Those numbers
+3. **`fixed ceiling`** — the job is listed in `fixed_basis_jobs` (see
+   [Jobs gated on their committed ceiling](#jobs-gated-on-their-committed-ceiling)),
+   or it has fewer than `min_samples` runs of history (it is new, was renamed,
+   or is usually skipped) and is on the committed fallback. Those numbers
    *are* editable, and a first estimate for a new job belongs there. A job
    that has been *failing* in the merge queue can land here too, because a
    run it failed in is not a sample of it (see
@@ -243,7 +245,8 @@ sensitivity = max(job_ratio x median,  median + job_mad_multiplier x MAD,  job_f
   every job to accommodate the worst one. **`job_floor_seconds` (180)** is the
   successor to the old 120 s floor: a tight threshold on a 12-second job
   measures the runner, not the code.
-- **Fewer than `min_samples` (5) observations ⇒ the committed fixed ceiling.**
+- **Fewer than `min_samples` (5) observations, or a job listed in
+  `fixed_basis_jobs`, ⇒ the committed fixed ceiling.**
   That is what the `jobs` map in the budget file is now *for*: covering a job
   on the day it lands, and covering every job when no history could be
   fetched at all.
@@ -387,6 +390,43 @@ so that a breach can still be reported. A slower suite meets pytest's deadline
 before these rows, so they give no early warning of a slowdown; the rolling rows
 of the merge-group shards do. `tests/test_ci_pytest_deadline.py` ties the rows
 to the deadline and the timeout.
+
+### Jobs gated on their committed ceiling
+
+`ci.yml` skips the five `Native engines (Rust)` jobs unless a path they depend
+on changed, so most `merge_group` runs hold no sample of them. The window can
+then hold fewer than `min_samples` of one however long the job has existed,
+and it is on its fixed ceiling. So for these jobs that ceiling is a
+**standing gate**, not only a new job's stopgap. On 2026-12-29, at about
+06:31Z, only 4 of 15 baseline runs held `Native engines (Rust)` (and 4 held
+`— static timing`).
+
+For `Native engines (Rust)` that moved the limit between the 240 s ceiling,
+which the job had outgrown, and a rolling figure (#11924). It is therefore
+listed in the budget file's `fixed_basis_jobs`: its `jobs` row is the limit
+whatever the history says, with no pool factor and no `UNCONFIRMED` downgrade.
+It still votes in the pool-contention estimate for the other jobs. A listed job
+does not absorb a justified cost increase by itself; re-measure it and edit the
+row. The field is optional. When present it must be an array of job names that
+each have a `jobs` row; anything else is a hard error (exit 2), so a typo cannot
+quietly unpin a job.
+
+| Measured 2026-12-29, `ubuntu-24.04`, successful runs | n | median | p90 | max | ceiling |
+|---|---:|---:|---:|---:|---:|
+| Native engines (Rust) | 17 | 210 | 300 | 316 | 480 |
+| Native engines (Rust) — yield statistics | 17 | 60 | 72 | 95 | 120 |
+| Native engines (Rust) — static timing | 17 | 67 | 71 | 74 | 150 |
+| Native engines (Rust) — technology mapping | 16 | 14.5 | 18 | 19 | 120 |
+| Native engines (Rust) — waveform build/query | 17 | 20 | 25 | 30 | 120 |
+
+Seconds are what the check compares (checkout and cache-miss time excluded), in
+`merge_group` and `pull_request` runs together. 480 s is about 1.5x the slowest
+run, so a run at twice the slowest (632 s) still fails. The old 240 s came from
+a 136 s maximum on Blacksmith. Since then the job has moved to hosted runners
+and gained tests, most recently `tests/test_mom_winding_two_port.py` (about
+90 s of a 132 s pytest step in run 52445960464). The other four jobs are not
+listed: their ceilings hold the measured runs, and when the window has enough
+samples they get the usual rolling threshold.
 
 ### Where the history comes from
 
@@ -646,7 +686,8 @@ to hand-tune. The same goes for a deliberate, justified increase in a job's cost
   [Where the history comes from](#where-the-history-comes-from)). For #2624 it
   is `2026-09-30T15:06:07Z`. Until `min_samples` usable `merge_group` runs exist
   after the cutoff, jobs are judged on their fixed ceilings.
-- **Re-measure the fixed fallback.** The `jobs` ceilings,
+- **Re-measure the fixed fallback.** The `jobs` ceilings (other than
+  `Native engines (Rust)`, measured on hosted runners for #11924),
   `total_job_budget_seconds` and the `baseline` block describe the pool they
   were measured on. The rolling window does not replace them: they are what
   every job is judged against while the new pool has too little history, and
@@ -662,7 +703,8 @@ Beyond a pool change, three things still need a human:
 1. **A new or renamed job** — it has no history, so it runs on
    `default_job_budget_seconds` (600 s) or on a row you add to `jobs`. Give it
    a deliberately conservative first estimate and delete nothing; once it has
-   `min_samples` runs the rolling window takes over and the row becomes inert.
+   `min_samples` runs the rolling window takes over and the row becomes inert,
+   unless the job is listed in `fixed_basis_jobs`.
 2. **The `baseline` block** in the budget file, which records the 2026-09-29
    profiling and is asserted against the fallback ceilings by
    `tests/test_ci_wall_clock.py::test_repo_budgets_leave_headroom_over_the_measured_baseline`

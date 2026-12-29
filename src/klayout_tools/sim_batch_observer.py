@@ -148,6 +148,8 @@ class JobObserver:
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
     on_job_planned: Callable[[str], None] | None = None
+    #: Keep the launch result separate from the job's last observed fleet state.
+    on_launch_error: Callable[[str, str | None], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -336,6 +338,13 @@ def notify_attached(
         observer.on_attached(job_id)
         if observer.on_inventory is not None:
             observer.on_inventory(config, set())
+
+
+def report_launch_error(job_id: str, code: str | None) -> None:
+    """Forward the job's own launch error before the shard reports are merged."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_launch_error is not None:
+        observer.on_launch_error(job_id, code)
 
 
 def report_launched(job_id: str, allocated: bool) -> None:

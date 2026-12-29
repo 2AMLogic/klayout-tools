@@ -151,6 +151,48 @@ def test_second_instance_in_one_declaration_is_monitored(tmp_path: Path) -> None
 
 @SKIP_NO_ICARUS
 @pytest.mark.parametrize(
+    ("stimulus", "violation_count"),
+    [("#12.95 D = 1;", 1), ("#5 D = 1;", 0)],
+    ids=["violating", "clean"],
+)
+def test_escaped_instance_with_brackets_is_monitored(
+    tmp_path: Path, stimulus: str, violation_count: int
+) -> None:
+    """Issue #11880: a literal ``\\ff[0] `` is one escaped identifier, not
+    element 0 of an instance ``ff``. Data moving 0.05 ns before the 25 ns
+    edge violates the 0.1 ns setup limit; data moving at 17 ns does not."""
+    request = _stage(tmp_path, path_delay="0.4", stimulus=stimulus)
+    top = tmp_path / "top.v"
+    top.write_text(
+        top.read_text().replace(
+            "dfxr u2(.CLK(CLK), .D(n1)", "dfxr \\ff[0] (.CLK(CLK), .D(D)"
+        )
+    )
+    sdf = tmp_path / "t.sdf"
+    sdf.write_text(
+        sdf.read_text()
+        .replace("(INSTANCE u2)", r"(INSTANCE ff\[0\])")
+        .replace(
+            "(HOLD (posedge D) (posedge CLK) (0.4:0.5:0.6))",
+            "(SETUPHOLD (posedge D) (posedge CLK) (0.1) (0.02))",
+        )
+    )
+    report = _run(request, timing_checks=True)
+    assert report["status"] == ("fail" if violation_count else "pass")
+    block = _timing(report)
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        1,
+        1,
+        violation_count,
+    )
+    assert [
+        (v["instance"], v["violation"], v["limit_ns"], v["observed_ns"])
+        for v in block["violations"]
+    ] == [(r"ff\[0\]", "setup", 0.1, 0.05)] * violation_count
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
     ("vector", "bit", "evaluated"),
     [
         ("", 4, False),

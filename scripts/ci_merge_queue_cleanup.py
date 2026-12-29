@@ -47,7 +47,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 EXIT_OK = 0
 EXIT_CANCEL_REFUSED = 1
@@ -439,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
         _summary(gh, started, cancelled=0, preserved=0, refused=0, undetermined=True)
         return EXIT_UNDETERMINED
     candidates, deferred = split_candidates(
-        runs, live, repo, args.queue, args.min_age_seconds, datetime.now(timezone.utc)
+        runs, live, repo, args.queue, args.min_age_seconds, datetime.now(UTC)
     )
     print(
         f"queue={args.queue} entries={len(heads)} built_groups={len(live)} "

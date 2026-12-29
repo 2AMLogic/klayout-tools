@@ -191,7 +191,7 @@ time and a missing install is a clear, actionable error -- exactly the
 posture ``klt synthesize`` takes toward a missing ``yosys`` binary. (Until
 issue #2593 the extra also carried a ``python_version < "3.14"`` marker,
 because cocotb 2.0.1 refused to run on 3.14+; cocotb 2.1.0 added 3.14
-support, the marker is gone, and CI now covers 3.10 through 3.14.)
+support, the marker is gone, and CI now covers 3.11 through 3.14.)
 """
 
 from __future__ import annotations
@@ -284,6 +284,10 @@ from .functional_verification_sdf import (
     _write_sdf_dut_wrapper,  # noqa: F401
 )
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
+from .functional_verification_sdf_input_race import (
+    prepare_sdf_monitors,
+    sdf_monitor_verdicts,
+)
 from .functional_verification_sdf_pipeline import (
     SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
     _sdf_annotate_scope,  # noqa: F401 -- tests reach it as fv._sdf_annotate_scope
@@ -296,11 +300,7 @@ from .functional_verification_sdf_steps import (
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
     _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
-from .functional_verification_sdf_timing_monitors import prepare_timing_checks
-from .functional_verification_sdf_timing_report import (
-    sdf_timing_checks_verdict,
-    timing_check_runs,
-)
+from .functional_verification_sdf_timing_report import timing_check_runs
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
     _reject_sdf_option_conflicts,
@@ -311,6 +311,7 @@ from .functional_verification_tools import (
     _check_required_tool,
 )
 from .functional_verification_verilator_python import verilator_build_python
+from .functional_verification_visibility import public_in_effect, resolve_build_args
 from .request_paths import RequestPaths, resolve_request_path
 from .verilog_cell_models import sequential_elements
 
@@ -558,7 +559,7 @@ def _resolve_options(
         )
 
     defines = _resolve_defines(options.get("defines"))
-    build_args = _resolve_build_args(options.get("build_args"))
+    build_args = resolve_build_args(options, engine)
     includes = _resolve_includes(
         options.get("includes"), request_dir, require_dirs=require_include_dirs
     )
@@ -960,26 +961,6 @@ def _write_scoped_define_wrappers(
         if source_dir not in include_dirs:
             include_dirs.append(source_dir)
     return build_sources, include_dirs
-
-
-def _resolve_build_args(build_args: Any) -> list[str]:
-    """Validate the optional ``request.options.build_args`` array and return
-    it unchanged (or ``[]`` when omitted).
-
-    Composed with -- never replacing -- the fixed :data:`COVERAGE_BUILD_ARGS`
-    list when ``options.coverage: true``: the caller appends these *after*
-    the coverage args, so a user-supplied flag can still override a coverage
-    default if the two conflict (see :func:`run_functional_verification`).
-    """
-    if build_args is None:
-        return []
-    if not isinstance(build_args, list) or not all(
-        isinstance(entry, str) and entry for entry in build_args
-    ):
-        raise FunctionalVerificationError(
-            "request.options.build_args must be an array of non-empty strings"
-        )
-    return list(build_args)
 
 
 def _resolve_includes(
@@ -1735,7 +1716,7 @@ def run_functional_verification(
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
-        sources, build_args = prepare_timing_checks(
+        sources, build_args = prepare_sdf_monitors(
             sdf, sources, build_args, hdl_toplevel, verilog_tb, output_dir
         )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
@@ -1923,6 +1904,7 @@ def run_functional_verification(
                 # Additive (issue #5697): `request.parameters` echo; `{}` when absent.
                 "parameters": parameters,
                 "plusargs": plusargs,  # additive, issue #6906; `[]` when absent
+                "public": public_in_effect(options, user_build_args),  # #11911
                 # Additive (#2998): `null` unless `options.initial_state` was set;
                 # `seeds` the effective seeds (empty for mode "x"), `runs` one per seed.
                 "initial_state": _initial_state_echo(
@@ -1950,7 +1932,7 @@ def run_functional_verification(
             },
         }
     )
-    sdf_timing_checks_verdict(sdf, report, run_specs, bench=module, repo_root=repo_root)
+    sdf_monitor_verdicts(sdf, report, run_specs, bench=module, repo_root=repo_root)
     with_run_inputs(report, run_inputs)
     report.local_paths = {
         "coverage_info_path": coverage_info_path,

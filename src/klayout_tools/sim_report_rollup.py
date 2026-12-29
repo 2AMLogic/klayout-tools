@@ -6,30 +6,19 @@ from typing import Any
 
 from . import (
     sim_corner_extremes,
-    sim_derive,
     sim_derive_rollup,
+    sim_on_absent,
     sim_population_limits,
-    sim_probit_sigma,
     sim_steps,
-    sim_supply_relative,
 )
-from .coverage import (
-    REASON_EMPTY_CORNER_MATRIX,
-    REASON_UNRECOGNIZED_LIMIT_KEYS,
-    build_check_coverage,
-    coverage_rollup,
-    rollup_status,
-    work_id,
-)
+from .coverage import coverage_rollup, rollup_status
 from .metrics import is_registered
+from .sim_coverage_block import build_coverage as build_coverage
 from .sim_measurement_grading import (
     _ABSENT_STATUS,
     _INCONCLUSIVE_STATUS,
-    _RECOGNISED_LIMIT_KEYS,
-    IMPLAUSIBLE_DIAGNOSTIC_CODE,
     NOT_REACHED_STATUS,
 )
-from .sim_measurement_results import MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE
 from .sim_monte_carlo_rollup import _monte_carlo_rollup
 
 # These registered count metrics supplement the individual report fields.
@@ -138,189 +127,9 @@ def grade_corners(
     }
 
 
-def _measurement_coverage(
-    spec: dict[str, Any], corner: dict[str, Any], corner_index: int
-) -> tuple[list[str], list[dict[str, str]], list[dict[str, str]]]:
-    """Count actual observations or applied bounds, never corner declarations.
-
-    ``corner_index`` (this corner's position in the report's own ``corners`` list)
-    scopes every identity built here -- ``corner_id`` alone is a *display* label (e.g.
-    supply voltage rounded to 3 decimals) and distinct corners can legitimately round to
-    the same one, which would otherwise collide as the same "unique" work identity and
-    make :func:`~klayout_tools.coverage.build_check_coverage` reject two genuinely
-    separate checks as a duplicate.
-    """
-    name = spec["name"]
-    identity = work_id("measurement", corner_index, corner["corner_id"], name)
-    limits = sim_supply_relative.coverage_bounds(spec.get("limits"))
-    measurement: dict[str, Any] = next(
-        (m for m in corner.get("measurements", []) if m["name"] == name), {}
-    )
-    has_value = measurement.get("value") is not None
-    # Issue #2493: a measurement graded `_INCONCLUSIVE_STATUS` is a real
-    # observation (a value was produced) that the plausibility pre-check
-    # deliberately kept out of the `limits` comparison -- distinct from
-    # `measured` below, which is specifically "produced a value *and* was
-    # actually graded against `limits`". Such an observation still counts
-    # for the `/observation` row (something was measured), but never for a
-    # `/limit/...` row (that bound was never applied to it).
-    #
-    # Only the plausibility route reaches this: issue #2492's
-    # `options.fail_on_diagnostic` disqualifies the *corner*, leaving each
-    # measurement's own `pass`/`fail` (and so its coverage rows) intact --
-    # correctly, since coverage answers "was this bound evaluated?", which
-    # it was. Whether the evaluated result is trustworthy is what `status`
-    # and the top-level `inconclusive` count report, and conflating the two
-    # would make a distrusted corner look uncovered instead.
-    implausible = measurement.get("status") == _INCONCLUSIVE_STATUS
-    measured = has_value and measurement.get("status") in {"pass", "fail"}
-    # Issue #3108: an unreached target is an answered question (an
-    # observation) but no bound was applied to it, like `implausible`.
-    not_reached = measurement.get("status") == NOT_REACHED_STATUS
-    checked = []
-    skipped = []
-    inapplicable = []
-    if not limits:
-        inapplicable.append(
-            {"id": identity + "/limits", "reason": "characterization_without_limits"}
-        )
-        if measured or implausible or not_reached:
-            checked.append(identity + "/observation")
-        else:
-            skipped.append(
-                {"id": identity + "/observation", "reason": "unavailable_measurement"}
-            )
-    for key, value in limits.items():
-        bound_id = work_id("limit", corner_index, corner["corner_id"], name, key)
-        if key not in _RECOGNISED_LIMIT_KEYS:
-            skipped.append({"id": bound_id, "reason": "unrecognized_limit_key"})
-        elif value is None:
-            skipped.append({"id": bound_id, "reason": "missing_limit_value"})
-        elif implausible:
-            # The skip *reason* keeps naming the plausibility violation
-            # specifically (not the merged `inconclusive` status), because
-            # that is the question a coverage reader is asking: which bound
-            # was never applied, and why.
-            # Issue #3088: an ambiguous AC band (not a plausibility bound) is
-            # the other route here, and its skip names the real cause.
-            detail = measurement.get("transfer") or measurement.get("tian") or {}
-            reason = (
-                MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE
-                if detail.get("verdict") == "ambiguous"
-                else IMPLAUSIBLE_DIAGNOSTIC_CODE
-            )
-            skipped.append({"id": bound_id, "reason": reason})
-        elif not_reached:
-            skipped.append({"id": bound_id, "reason": NOT_REACHED_STATUS})
-        elif not measured:
-            skipped.append({"id": bound_id, "reason": "unavailable_measurement"})
-        else:
-            checked.append(bound_id)
-    return checked, skipped, inapplicable
-
-
-def _corner_without_measurements(
-    corner: dict[str, Any], corner_index: int, capture_only: bool
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Coverage for one corner of a request that declares no measurements.
-
-    Returns ``(checked, skipped)``. Under ``capture_only`` (issue #3158) a corner that
-    ran clean counts its waveform capture as checked work; any other corner is a
-    ``no_requested_measurements`` skip."""
-    corner_work = work_id("corner", corner_index, corner["corner_id"])
-    if capture_only and corner["status"] == "pass":
-        return [corner_work + "/waveform_capture"], []
-    return [], [{"id": corner_work, "reason": "no_requested_measurements"}]
-
-
-def _summarise_limits(
-    measurements_spec: list[dict[str, Any]],
-) -> tuple[int, int, list[dict[str, Any]]]:
-    """Count declared limits and collect unrecognised limit keys per measurement.
-    Returns ``(limits_declared, measurements_with_limits, unrecognized)``."""
-    unrecognized: list[dict[str, Any]] = []
-    limits_declared = 0
-    measurements_with_limits = 0
-    for spec in measurements_spec:
-        limits = sim_supply_relative.coverage_bounds(spec.get("limits"))
-        if not limits:
-            continue
-        limits_declared += 1
-        unknown = sorted(limits.keys() - _RECOGNISED_LIMIT_KEYS)
-        if unknown:
-            unrecognized.append({"measurement": spec.get("name"), "keys": unknown})
-        if any(limits.get(k) is not None for k in _RECOGNISED_LIMIT_KEYS):
-            measurements_with_limits += 1
-
-    return limits_declared, measurements_with_limits, unrecognized
-
-
-def build_coverage(
-    measurements: list[dict[str, Any]],
-    corners: list[dict[str, Any]],
-    *,
-    capture_only: bool = False,
-    grid_stats: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Build checked-work coverage from rolled-up measurements and their corners.
-
-    ``capture_only`` (issue #3158) is the request's declared intent to capture waveforms
-    with no measurements: each corner that ran clean then counts its capture as the
-    checked work, and ``capture_only: true`` is recorded on the block. A corner that did
-    not pass stays a skip, so a run failure is never waived.
-    """
-    limits_declared, measurements_with_limits, unrecognized = _summarise_limits(
-        measurements
-    )
-
-    grid_stats = grid_stats or []
-    checked: list[str] = []
-    skipped: list[dict[str, str]] = []
-    sim_probit_sigma.coverage(grid_stats, checked, skipped)
-    inapplicable = []
-    for corner_index, corner in enumerate(corners):
-        if not measurements:
-            corner_checked, corner_skipped = _corner_without_measurements(
-                corner, corner_index, capture_only
-            )
-            checked.extend(corner_checked)
-            skipped.extend(corner_skipped)
-        for entry in sim_derive.per_corner_measurements(measurements):
-            actual, missing, irrelevant = _measurement_coverage(
-                entry, corner, corner_index
-            )
-            checked.extend(actual)
-            skipped.extend(missing)
-            inapplicable.extend(irrelevant)
-    sim_derive_rollup.attach_coverage(measurements, checked, skipped, inapplicable)
-    reasons = []
-    if not corners:
-        reasons.append(REASON_EMPTY_CORNER_MATRIX)
-        skipped.append(
-            {"id": "simulation:corner_matrix", "reason": REASON_EMPTY_CORNER_MATRIX}
-        )
-    if limits_declared and not measurements_with_limits and unrecognized:
-        reasons.append(REASON_UNRECOGNIZED_LIMIT_KEYS)
-
-    block = {
-        "corners_simulated": len(corners),
-        "measurements_declared": len(measurements) + len(grid_stats),
-        "measurements_with_limits": measurements_with_limits + len(grid_stats),
-        "unrecognized_limit_keys": unrecognized,
-        **build_check_coverage(
-            checked=checked,
-            skipped=skipped,
-            inapplicable=inapplicable,
-            nothing_checked_reasons=reasons,
-        ),
-    }
-    if capture_only:
-        block["capture_only"] = True
-    return block
-
-
 def _aggregate_measurement_status(
     entries: list[tuple[dict[str, Any], dict[str, Any]]],
+    opted: bool = False,
 ) -> str:
     """One measurement's aggregate status across every corner that reported
     it: ``error > inconclusive > fail > pass``.
@@ -340,13 +149,13 @@ def _aggregate_measurement_status(
     measurements are themselves ``error`` (``_run_corner`` writes that status
     on every measurement it could not extract), so ``error`` already
     propagates through ``m["status"]`` and a second path would be redundant.
+    An ``absent`` entry of a measurement that opted into ``on_absent:
+    "inconclusive"`` (``opted``, issue #11903) counts as ``inconclusive``; a
+    corner inconclusive only because other measurements were absent under that
+    opt-in lends its siblings nothing (:func:`sim_on_absent.rollup_pair_status`).
     """
     statuses = {
-        (
-            _INCONCLUSIVE_STATUS
-            if corner.get("status") == _INCONCLUSIVE_STATUS
-            else m["status"]
-        )
+        sim_on_absent.rollup_pair_status(corner, m, opted=opted)
         for corner, m in entries
     }
     if "error" in statuses:
@@ -388,22 +197,18 @@ def rollup_measurements(
     both of which outrank it); without a declared ``k_sigma`` nothing about
     the existing rollup changes.
 
-    A corner graded ``inconclusive`` contributes ``inconclusive`` to the aggregate
-    regardless of what its own measurement-vs-``limits`` comparison said -- so one
-    distrusted corner masks a concurrent clean ``fail`` at *this* aggregate, exactly as
-    one errored corner already does. That is deliberate (the aggregate reports the
-    strongest claim about trustworthiness, not the union of every corner's verdict);
-    ``corners[]`` and the top-level ``failed``/``inconclusive`` counts retain the
-    per-corner detail. ``worst_case`` still scans every corner, distrusted ones
-    included: it is a pointer to the corner worth looking at, and hiding the worst
-    margin would make an inconclusive rollup harder to debug, not easier.
+    A distrusted corner contributes ``inconclusive`` to each measurement's
+    aggregate. The per-corner verdicts remain in ``corners[]`` and the top-level
+    counts. ``worst_case`` includes distrusted values so the worst margin remains
+    visible in the report.
     """
     rollup: list[dict[str, Any]] = []
     for spec in measurements_spec:
         name = spec["name"]
         entries = sim_corner_extremes.corner_entries(name, corners)
 
-        agg_status = _aggregate_measurement_status(entries)
+        opted = sim_on_absent.opted(spec)
+        agg_status = _aggregate_measurement_status(entries, opted)
 
         worst_case = None
         worst_margin = None
@@ -426,6 +231,7 @@ def rollup_measurements(
             "limits": spec.get("limits"),
             "status": agg_status,
             "worst_case": worst_case,
+            **({"on_absent": spec["on_absent"]} if opted else {}),
             **sim_corner_extremes.corner_extremes(entries),  # issue #5221
             # Additive/optional (issue #2482): `step`/`derived_from` for an
             # `analysis_steps[]` measurement; nothing for any other one.
