@@ -960,12 +960,14 @@ so a report without them is from a strict proof.
 | Field | Type | Description |
 | --- | --- | --- |
 | `ignore_gold_x` | boolean | `true`: the verdict treats gold `x` bits as don't-care. |
-| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete, or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
+| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887) stops it), or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
 
 The scan is a second Yosys run over the proof's own miter, one `sat` query per
 gold output (`equiv_gold_x.ys` / `equiv_gold_x.log` beside the other
-artifacts). It has its own `timeout_s` budget, so a run with the option can
-take up to twice that; an incomplete scan leaves `status` as the proof set it.
+artifacts). It has its own `timeout_s` budget, so the proof and the scan can
+take up to twice that, not counting the
+[opaque-instance check](#opaque-instances-issues-9652-10887) of a request that
+declares a blackbox; an incomplete scan leaves `status` as the proof set it.
 
 **Counterexamples.** The replay applies the same rule: it confirms only on a
 bit that neither the replayed gold value nor the solver's model holds `x`,
@@ -1230,7 +1232,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `three_valued` | boolean | **Present only when the request set `three_valued: true`** (#11739), and then `true`: `x` was compared as a value. |
 | `ignore_gold_x` / `gold_x_outputs` | boolean / array\<string\> \| null | **Present only when the request set `ignore_gold_x: true`** (#11742): the verdict is relaxed, and these are the gold outputs that can be `x`. `null` is "not established", unlike `[]`. See [Don't-care `x` on the gold side](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742). |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
-| `elapsed_s` | number | Wall-clock time the Yosys subprocesses actually ran, in seconds: the proof's own stages, plus the opaque-instance check (#10887) or the `opaque_cut` planning pass (#10869) that includes it. |
+| `elapsed_s` | number | Wall-clock time the Yosys subprocesses actually ran, in seconds: the proof's own stages, plus the opaque-instance check (#10887) or the `opaque_cut` planning pass (#10869) that includes it, and the `ignore_gold_x` output scan (#11742). |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below), or an `assume` no input satisfies (`assumption_unsatisfiable`, severity `error`, issue #11739). Empty on a clean `"equivalent"`/`"counterexample"` run. |
@@ -1866,8 +1868,8 @@ to the same budget as a defense-in-depth inner bound (surfaces as
 outer process-level timeout above is authoritative and is what every
 caller should rely on.
 
-Under `"yosys"` with `ignore_gold_x`, the output scan is a second run with
-the same budget; if it times out, `gold_x_outputs` is `null` and `status`
+Under `"yosys"` with `ignore_gold_x`, the output scan is a separate run after
+the proof with the same budget; if it times out, `gold_x_outputs` is `null` and `status`
 stays as the proof left it.
 
 Under `"yosys-sequential"` the budget is per stage — stage 1, the
