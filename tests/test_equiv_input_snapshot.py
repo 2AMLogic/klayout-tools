@@ -15,6 +15,8 @@ from klayout_tools import equiv, equiv_coverage, equiv_sequential
 from klayout_tools._digest import sha256_file
 from klayout_tools._verilog_params import yosys_filename
 from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_aux import read_at_one_revision
+from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_snapshot import InputSnapshot
 
 needs_yosys = pytest.mark.skipif(
@@ -63,7 +65,13 @@ def test_yosys_filename_is_literal(path, argument):
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("named", "decoy"),
-    [("lane[0].v", "lane0.v"), ("lane?.v", "lane1.v"), ("my lanes/a*.v", "my")],
+    [
+        ("lane[0].v", "lane0.v"),
+        ("lane[[:digit:]].v", "lane1.v"),
+        ("lane?.v", "lane1.v"),
+        ("my lanes/a*.v", "my lanes/ab.v"),
+        (r"lane\0.v", "lane0.v"),
+    ],
 )
 def test_pattern_characters_in_a_source_name_are_read_literally(
     tmp_path, engine, named, decoy
@@ -140,6 +148,18 @@ endmodule
     assert check_equiv_report(str(committed), request)["status"] == "match"
 
 
+def test_an_input_edited_during_a_guarded_read_is_not_retried(tmp_path):
+    source = _write(tmp_path / "top.v", BUFFER)
+    reads = []
+
+    def read():
+        reads.append(source.write_text(BUFFER + "\n"))
+
+    with pytest.raises(EquivError, match="read at one revision"):
+        read_at_one_revision([source], None, read)
+    assert len(reads) == 1
+
+
 def test_mirror_links_to_undeclared_neighbours_are_relative(tmp_path):
     source = _write(tmp_path / "rtl" / "top.v", BUFFER)
     neighbour = _write(tmp_path / "rtl" / "near.vh", "")
@@ -185,7 +205,7 @@ def test_unnameable_source_is_refused_before_a_verdict(tmp_path):
     _write(tmp_path / 'say"cheese.v', BUFFER)
     request = _request(tmp_path, "yosys", "gold.v", 'say"cheese.v')
 
-    with pytest.raises(equiv.EquivError, match="literally"):
+    with pytest.raises(equiv.EquivError, match="literal file name"):
         run_equiv(request)
 
 

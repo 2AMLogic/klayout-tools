@@ -23,12 +23,20 @@ See ``docs/cli/fill.md`` for field types, defaults and placement rules.
   pairs to split fill by lattice column.
 - ``spacing_um`` and ``fill_size_um`` are required. Size and gap accept
   scalars or ``[x, y]`` pairs. ``fill_gap_um`` defaults to ``spacing_um``.
+- ``fill_size_um`` may instead list pairs, ``[[w, l], ...]``, tried in the
+  order written, so list the largest first.
 - ``grid_um`` sets an origin-aligned ``[x, y]`` pitch at least as large as
-  the rectangle plus its gap on each axis, including after DBU rounding.
+  each listed rectangle plus its gap on each axis, including after DBU
+  rounding.
 - ``exclude_layers`` gives marker pairs, or objects with ``layer`` and
   ``spacing_um`` to keep fill farther away.
 - ``spacing_to`` gives distances to neighbouring drawing layers by ``"l/d"``.
 - ``min_density`` / ``max_density`` set per-window limits in ``(0, 1]``.
+- ``min_window_um`` / ``min_step_um`` and ``max_window_um`` / ``max_step_um``
+  give a limit its own window and step.
+- ``exempt_layers`` names markers whose windows are held to no limit.
+- ``sum_min_density`` is a minimum on the summed density of named layers and
+  the entry's own.
 - ``enclosed_by`` gives groups the entry's fill must lie inside by a margin.
 
 Each ``enclosed_by`` group names one fill layer of another entry (its
@@ -71,7 +79,8 @@ repeated on its own lattice and placed as a whole (``FillPattern``)::
     }
 
 A level's ``exclude_layers`` takes the same forms as an entry's. A level
-takes no ``spacing_to`` or ``enclosed_by``, though a ``layers`` entry's
+takes no window, step, exempt or summed-minimum key and no ``spacing_to`` or
+``enclosed_by``, though a ``layers`` entry's
 ``spacing_to`` naming a level's drawing layer holds for that level too.
 
 A file needs a ``layers`` array, a ``patterns`` array or both. A drawing
@@ -93,17 +102,28 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from .fill import FillError
+from .fill_rules_order import check_dependencies
+from .fill_rules_order import fill_order as fill_order
 from .fill_rules_pattern import FillPattern, PatternLevel, _parse_pattern
 from .fill_rules_values import (
+    SummedMinimum,
+    _check_grid,
+    _check_sum,
+    _check_windows,
+    _fill_layers,
     _keep_outs,
     _kind,
     _layer,
     _layers,
     _limits_of,
     _number,
+    _optional_number,
     _pair,
     _refuse_unknown,
+    _size_name,
+    _sizes,
     _spacing_to,
+    _sum,
 )
 
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
@@ -115,6 +135,12 @@ _OPTIONAL = (
     "min_density",
     "max_density",
     "enclosed_by",
+    "min_window_um",
+    "min_step_um",
+    "max_window_um",
+    "max_step_um",
+    "exempt_layers",
+    "sum_min_density",
 )
 _GROUP_KEYS = ("fill_layer", "drawn_layers", "margin_um")
 
@@ -140,7 +166,7 @@ class FillRule:
     layer: tuple[int, int]
     fill_layers: tuple[tuple[int, int], ...]
     spacing_um: float
-    fill_size_um: tuple[float, float]
+    fill_sizes_um: tuple[tuple[float, float], ...]
     fill_gap_um: tuple[float, float]
     grid_um: tuple[float, float] | None
     exclude_layers: tuple[tuple[int, int], ...]
@@ -148,6 +174,12 @@ class FillRule:
     spacing_to: dict[tuple[int, int], float]
     min_density: float | None
     max_density: float | None
+    min_window_um: float | None
+    min_step_um: float | None
+    max_window_um: float | None
+    max_step_um: float | None
+    exempt_layers: tuple[tuple[int, int], ...]
+    sum_min: SummedMinimum | None
     enclosed_by: tuple[EnclosureGroup, ...] = ()
 
     @property
@@ -159,6 +191,15 @@ class FillRule:
     def fill_names(self) -> list[str]:
         """Each fill layer as ``layer/datatype``, in file order."""
         return [f"{layer}/{datatype}" for layer, datatype in self.fill_layers]
+
+    @property
+    def fill_size_um(self) -> tuple[float, float]:
+        """The first listed rectangle, the one fill is tried with first."""
+        return self.fill_sizes_um[0]
+
+    def size_name(self, index: int) -> str:
+        """How an error names the ``index``-th listed rectangle."""
+        return _size_name(len(self.fill_sizes_um), index)
 
 
 class FillRules(NamedTuple):
@@ -214,7 +255,7 @@ def parse_fill_rules(data: Any) -> FillRules:
             raise FillError(f"--rules names drawing layer {rule.name} twice")
         seen.add(rule.layer)
     _check_fill_layers(rules, tiles)
-    _check_dependencies(rules)
+    check_dependencies(rules)
     return FillRules(rules, tiles)
 
 
@@ -267,12 +308,20 @@ def _owners(
 def _read_layers(
     entry: FillRule | PatternLevel,
 ) -> list[tuple[str, tuple[int, int]]]:
-    """The layers an entry or level reads, by key. A group's ``fill_layer`` is
-    not among them: naming another entry's is what it is for."""
+    """The layers an entry or level reads, by key, that may not be another's
+    fill layer. A group's ``fill_layer`` is not among them: naming another
+    entry's is what it is for. ``spacing_to`` has its own rule."""
     read = [("layer", entry.layer)]
     read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(entry.exclude_layers)]
-    groups = entry.enclosed_by if isinstance(entry, FillRule) else ()
-    for gi, group in enumerate(groups):
+    if not isinstance(entry, FillRule):
+        return read
+    read += [(f"exempt_layers[{i}]", m) for i, m in enumerate(entry.exempt_layers)]
+    if entry.sum_min is not None:
+        read += [
+            (f"sum_min_density.layers[{i}]", m)
+            for i, m in enumerate(entry.sum_min.layers)
+        ]
+    for gi, group in enumerate(entry.enclosed_by):
         read += [
             (f"enclosed_by[{gi}].drawn_layers[{i}]", m)
             for i, m in enumerate(group.drawn_layers)
@@ -297,54 +346,6 @@ def _check_neighbours(
             )
 
 
-def _check_dependencies(rules: list[FillRule]) -> None:
-    """Each ``enclosed_by`` group names the fill layer of another entry, and
-    the entries' dependencies form no cycle, so every entry can be filled
-    after the entries whose fill it must lie inside."""
-    writers = {
-        layer: index for index, rule in enumerate(rules) for layer in rule.fill_layers
-    }
-    for index, rule in enumerate(rules):
-        for gi, group in enumerate(rule.enclosed_by):
-            layer, datatype = group.fill_layer
-            if writers.get(group.fill_layer) == index:
-                raise FillError(
-                    f"--rules layers[{index}]: enclosed_by[{gi}] fill_layer "
-                    f"{layer}/{datatype} is this entry's own fill_layer"
-                )
-            if group.fill_layer not in writers:
-                raise FillError(
-                    f"--rules layers[{index}]: enclosed_by[{gi}] fill_layer "
-                    f"{layer}/{datatype} is no entry's fill_layer"
-                )
-    fill_order(rules)
-
-
-def fill_order(rules: list[FillRule]) -> list[FillRule]:
-    """``rules`` in the order to fill them: at each step the first entry, in
-    file order, whose ``enclosed_by`` producers are all placed. Raises
-    :class:`~klayout_tools.fill.FillError` when a cycle leaves none."""
-    order: list[FillRule] = []
-    placed: set[tuple[int, int]] = set()
-    pending = list(rules)
-    while pending:
-        ready = next(
-            (
-                i
-                for i, rule in enumerate(pending)
-                if all(g.fill_layer in placed for g in rule.enclosed_by)
-            ),
-            None,
-        )
-        if ready is None:
-            names = ", ".join(rule.name for rule in pending)
-            raise FillError(f"--rules: enclosed_by forms a cycle among {names}")
-        rule = pending.pop(ready)
-        order.append(rule)
-        placed.update(rule.fill_layers)
-    return order
-
-
 def _parse_rule(entry: Any, where: str) -> FillRule:
     if not isinstance(entry, dict):
         raise FillError(f"--rules {where} must be a JSON object, got {entry!r}")
@@ -352,16 +353,31 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
     missing = [key for key in _REQUIRED if key not in entry]
     if missing:
         raise FillError(f"--rules {where}: missing {', '.join(missing)}")
-    size = _pair(entry["fill_size_um"], where, "fill_size_um", False)
+    sizes = _sizes(entry["fill_size_um"], where)
     gap = _pair(
         entry.get("fill_gap_um", entry["spacing_um"]), where, "fill_gap_um", True
     )
     grid = entry.get("grid_um")
     if grid is not None:
         grid = _pair(grid, where, "grid_um", False)
-        _check_grid(grid, size, gap, where)
+        _check_grid(grid, sizes, gap, where)
     low, high = _limits_of(entry, where)
+    windows = {
+        kind: (
+            _optional_number(
+                entry.get(f"{kind}_window_um"), where, f"{kind}_window_um"
+            ),
+            _optional_number(entry.get(f"{kind}_step_um"), where, f"{kind}_step_um"),
+        )
+        for kind in ("min", "max")
+    }
+    exempt = _layers(entry.get("exempt_layers", []), where, "exempt_layers")
+    sum_min = _sum(entry.get("sum_min_density"), where)
     layer = _layer(entry["layer"], where, "layer")
+    fill_layers = _fill_layers(entry["fill_layer"], where)
+    _check_windows(where, windows, exempt, low is not None, high is not None, sum_min)
+    if sum_min is not None:
+        _check_sum(sum_min, where, layer, fill_layers)
     spacing_to = _spacing_to(entry.get("spacing_to", {}), where)
     if layer in spacing_to:
         raise FillError(
@@ -371,9 +387,9 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
     keep_outs = _keep_outs(entry.get("exclude_layers", []), where)
     return FillRule(
         layer=layer,
-        fill_layers=_fill_layers(entry["fill_layer"], where),
+        fill_layers=fill_layers,
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
-        fill_size_um=size,
+        fill_sizes_um=sizes,
         fill_gap_um=gap,
         grid_um=grid,
         exclude_layers=tuple(marker for marker, _spacing in keep_outs),
@@ -381,29 +397,14 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         spacing_to=spacing_to,
         min_density=low,
         max_density=high,
+        min_window_um=windows["min"][0],
+        min_step_um=windows["min"][1],
+        max_window_um=windows["max"][0],
+        max_step_um=windows["max"][1],
+        exempt_layers=exempt,
+        sum_min=sum_min,
         enclosed_by=_enclosures(entry.get("enclosed_by", []), where),
     )
-
-
-def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
-    """``fill_layer``: one ``[layer, datatype]`` pair, or a list of exactly
-    two, the level's two fill destinations."""
-    if isinstance(value, list) and value and all(isinstance(v, list) for v in value):
-        if len(value) != 2:
-            raise FillError(
-                f"--rules {where}: fill_layer must be a [layer, datatype] pair or "
-                f"a list of two pairs, got {value!r}"
-            )
-        fill_layers = tuple(
-            _layer(pair, where, f"fill_layer[{i}]") for i, pair in enumerate(value)
-        )
-        if fill_layers[0] == fill_layers[1]:
-            layer, datatype = fill_layers[0]
-            raise FillError(
-                f"--rules {where}: fill_layer names {layer}/{datatype} twice"
-            )
-        return fill_layers
-    return (_layer(value, where, "fill_layer"),)
 
 
 def _enclosures(value: Any, where: str) -> tuple[EnclosureGroup, ...]:
@@ -438,19 +439,3 @@ def _group(value: Any, where: str, index: int) -> EnclosureGroup:
             allow_zero=True,
         ),
     )
-
-
-def _check_grid(
-    grid: tuple[float, float],
-    size: tuple[float, float],
-    gap: tuple[float, float],
-    where: str,
-) -> None:
-    """Each axis of the alignment pitch fits the rectangle plus its gap."""
-    for axis in (0, 1):
-        needed = size[axis] + gap[axis]
-        if grid[axis] < needed - 1e-9:
-            raise FillError(
-                f"--rules {where}: grid_um[{axis}] {grid[axis]} is below "
-                f"fill_size_um[{axis}] + fill_gap_um[{axis}] ({needed})"
-            )

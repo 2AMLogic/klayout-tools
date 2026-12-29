@@ -56,6 +56,7 @@ from typing import Any
 from ._drc_gf180_3lm import prelude_files
 from ._provenance import build_provenance
 from .drc import SCHEMA_VERSION, DrcError
+from .drc_deck_define import derive_deck, validate_deck_defines
 from .drc_klayout_app import (
     _preflight_klayout_version,
     _recorded_klayout_binary,
@@ -65,14 +66,13 @@ from .drc_klayout_app import (
 from .drc_klayout_engine import (
     KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S,
     _check_klayout_run,
-    _cleanup_klayout_drc_work_dir,
     _missing_deck_globals_warning,
     _parse_klayout_rdb_report,
     _preflight_deck_host_tools,
     _resolve_provenance_pdk,
     _with_deck_tree,
 )
-from .drc_klayout_launch import launch_klayout_deck
+from .drc_klayout_launch import _cleanup_klayout_drc_work_dir, launch_klayout_deck
 
 #: ``mode`` discriminator of the listing payload (``docs/json-contract.md``):
 #: a listing, never a verdict -- it carries no ``status``/``violations``/
@@ -113,8 +113,9 @@ _LIMITATIONS: tuple[dict[str, str], ...] = (
         "category": "deck_var_dependent",
         "text": (
             "This listing is valid only for the --deck-var set recorded in "
-            "`deck_vars`. A variable that selects rule groups, a metal "
-            "stack or feature switches changes the declared set."
+            "`deck_vars` and for any --deck-define override recorded under "
+            "`provenance.deck.defines`. A variable that selects rule groups, "
+            "a metal stack or feature switches changes the declared set."
         ),
     },
     {
@@ -168,6 +169,7 @@ def list_klayout_deck_rule_categories(
     *,
     timeout_s: float = KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S,
     deck_vars: dict[str, str] | None = None,
+    deck_defines: dict[str, str] | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     deck_name: str | None = None,
@@ -181,6 +183,11 @@ def list_klayout_deck_rule_categories(
     Runs the deck against a tool-generated empty layout and reports the
     ``<category>`` names its report declares -- see this module's docstring
     for why that is the derivation, and what it does and does not establish.
+    ``deck_defines`` (``--deck-define``, issue #11721) is honoured the way a
+    run honours it: the listed deck is the derived copy, ``deck_file`` and
+    ``provenance.deck.content_hash`` stay the installed deck's, and the
+    change is recorded under ``provenance.deck.defines`` -- so a manifest for
+    an overridden section is derived under the same override a run uses.
 
     Returns a **listing**, not a verdict: ``mode``, the sorted
     ``rule_categories`` and their ``rule_category_count``, the resolved
@@ -200,6 +207,7 @@ def list_klayout_deck_rule_categories(
 
     if not os.path.isfile(deck_file):
         raise DrcError(f"deck file not found: {deck_file}")
+    validate_deck_defines(deck_file, deck_defines)
 
     # Same two preflights a run does, in the same order: a vendor driver's
     # host assumptions and the application-version floor abort the deck
@@ -213,10 +221,11 @@ def list_klayout_deck_rule_categories(
     try:
         report_path = os.path.join(work_dir, "report.lyrdb")
         input_path = _write_empty_layout(os.path.join(work_dir, "empty.gds"))
+        derived = derive_deck(deck_file, deck_defines, work_dir)
         try:
             completed = launch_klayout_deck(
                 klayout_exe,
-                deck_file,
+                derived.path,
                 input_path=input_path,
                 report_path=report_path,
                 deck_vars=deck_vars,
@@ -260,6 +269,7 @@ def list_klayout_deck_rule_categories(
         ),
         deck_file,
         native_deck,
+        derived,
     )
     _warn_binary_mismatch(provenance)
     return {
