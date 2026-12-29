@@ -46,8 +46,8 @@ Invariants that live only in code, and must be preserved:
   names a reset (``request.reset``, issue #11563) starts that search from
   the reset's state instead, never by forcing a register: see
   ``equiv_reset_start``.
-- ``--resume`` skips stage 1 only for a fully corroborated stage record
-  (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
+- ``--resume`` adopts only a fully corroborated stage-1 record, after any
+  requested early transition proof. A discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
 - An unselected declared macro stops both engines before proof (#10887).
 - Engines and replay tools write to a unique attempt directory (#11349).
@@ -296,6 +296,9 @@ def run_equiv(
         resume_block = _build_resume_block(engine, str(workspace.root), resume)
 
         if engine == "yosys-sequential":
+            transition_first = request_doc.get("transition_first", False)
+            if not isinstance(transition_first, bool):
+                raise EquivError("request.transition_first must be a boolean")
             induction_depth = request_doc.get(
                 "induction_depth", DEFAULT_INDUCTION_DEPTH
             )
@@ -318,6 +321,7 @@ def run_equiv(
                 request_dir=request_dir,
                 fsm_encoding=fsm_encoding,
                 reset=reset,
+                transition_first=transition_first,
             )
         else:
             report = _run_combinational(

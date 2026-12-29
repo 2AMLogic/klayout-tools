@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv
+from klayout_tools import equiv, equiv_sequential
 from klayout_tools.cli import main
+from klayout_tools.equiv_transition import ANALYSIS_SCRIPT
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
 from test_equiv_declared_modules import _BLACKBOX as _SYNTH_BLACKBOX
 from test_equiv_declared_modules import _MACRO_SEQ as _SYNTH_MACRO_SEQ
@@ -439,9 +440,10 @@ endmodule
 
 
 @needs_yosys
+@pytest.mark.parametrize("transition_first", [False, True])
 @pytest.mark.parametrize("gate_input", ["constant", "different-init", "matching-init"])
 def test_cut_checks_the_macro_input_from_the_first_edge_even_on_resume(
-    tmp_path, gate_input
+    tmp_path, gate_input, transition_first, monkeypatch
 ):
     gold = """\
 module seq(input clk, output reg [3:0] y);
@@ -459,13 +461,28 @@ endmodule
         "different-init": gold.replace("armed = 0", "armed = 1"),
         "matching-init": gold,
     }[gate_input]
-    request = _request(tmp_path, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
+    request = _request(
+        tmp_path,
+        rtl=gold,
+        gate_rtl=gate,
+        opaque_cut="u_sram",
+        transition_first=transition_first,
+    )
+    scripts = []
+    real = equiv_sequential._run_yosys_subprocess
 
-    fresh = equiv.run_equiv(request)
-    resumed = equiv.run_equiv(request, resume=True)
+    def record(script, *args, **kwargs):
+        scripts.append(Path(script).name)
+        return real(script, *args, **kwargs)
 
-    assert resumed["resume"]["resumed_stage"] == 1
-    for report in (fresh, resumed):
+    monkeypatch.setattr(equiv_sequential, "_run_yosys_subprocess", record)
+    for resume in (False, True):
+        scripts.clear()
+        report = equiv.run_equiv(request, resume=resume)
+        assert scripts.count(ANALYSIS_SCRIPT) == 1
+        if resume:
+            skipped = transition_first and gate_input == "matching-init"
+            assert report["resume"]["resumed_stage"] == (0 if skipped else 1)
         if gate_input == "matching-init":
             assert report["status"] == "equivalent"
             assert report["transition_check"]["status"] == "proven"

@@ -3,9 +3,9 @@
 Register-correspondence sequential equivalence via ``equiv_make`` /
 ``equiv_simple`` / ``equiv_induct`` / ``equiv_status``, with a bounded-SAT
 fallback (stage 2) to extract a confirmable counterexample when stage 1 leaves
-cells unproven, and -- before that fallback -- the register-transition
-correspondence proof of :mod:`klayout_tools.equiv_transition` (#8185), which
-decides a pair whose registers the name-based pairing cannot match. See
+cells unproven. The register-transition proof in :mod:`klayout_tools.equiv_transition`
+can run before stage 1 on request or after an undecided induction proof.
+It checks the correspondence of outputs and next-state inputs. See
 :mod:`klayout_tools.equiv`'s own docstring, "Engine: yosys-sequential", for
 the full rationale. This module re-exports the replay, report, stage, trace,
 and Yosys helpers at their historical import paths.
@@ -214,6 +214,7 @@ def _run_sequential(
     planning_inputs: PlanningInputs | None = None,
     fsm_encoding: FsmEncodingInput | None = None,
     reset: dict[str, Any] | None = None,
+    transition_first: bool = False,
 ) -> dict[str, Any]:
     """Run or resume the sequential proof with one report context for all stages.
 
@@ -294,6 +295,20 @@ def _run_sequential(
     if stopped is not None:
         return stopped
     checked_s = stop.elapsed_s if stop else 0.0
+    total_elapsed_s = round(preparation_elapsed + checked_s, 3)
+    if transition_first:
+        # Re-prove before consulting any stage-1 checkpoint, as on a fresh run.
+        early, total_elapsed_s, proven = _run_transition_stage(
+            report_ctx=report_ctx,
+            diagnostics=[],
+            total_elapsed_s=total_elapsed_s,
+            stage1_blacklist_path=None,
+            before_stage1=True,
+        )
+        if proven is not None:
+            return proven
+        report_ctx = replace(report_ctx, early_transition=early)
+
     elaboration_hash = report_ctx.inputs.hashes.get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
         gold=inputs.gold,
@@ -324,7 +339,6 @@ def _run_sequential(
     # Stage 1 refines only internal cut points (#1353).
     blacklisted: set[str] = set()
     refinements = 0
-    total_elapsed_s = round(preparation_elapsed + checked_s, 3)
     active_blacklist_path: str | None = None
 
     if stage1_record is not None:
@@ -334,7 +348,7 @@ def _run_sequential(
         workspace.adopt(stage1_record)
         validate_reset_input(netlist_path, reset)
         (
-            resumed_report,
+            finished,
             blacklisted,
             refinements,
             active_blacklist_path,
@@ -345,15 +359,13 @@ def _run_sequential(
             resume_diagnostics=resume_diagnostics,
             elapsed_s=total_elapsed_s,
         )
-        if resumed_report is not None:
-            return resumed_report
     else:
         (
             stage1,
             blacklisted,
             refinements,
             active_blacklist_path,
-            total_elapsed_s,
+            stage1_elapsed_s,
         ) = _run_stage1_refinement(
             script1_path=script1_path,
             log1_path=log1_path,
@@ -370,26 +382,18 @@ def _run_sequential(
             protected=frozenset(fsm_encoding.encoding.signals if fsm_encoding else ()),
             run_yosys=run_yosys,
         )
-        total_elapsed_s = round(total_elapsed_s + preparation_elapsed + checked_s, 3)
+        total_elapsed_s = round(total_elapsed_s + stage1_elapsed_s, 3)
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
             refinements, blacklisted
         )
 
         if stage1.timed_out:
-            # Stage 1 never reached a classified outcome, so nothing is
-            # committed for a later resume (issue #2280): the on-disk record is
-            # (re)written as a `partial: true` marker documenting the failed
-            # attempt -- which `load_committed_stage1` can never adopt.
+            # Partial logs are diagnostic only. Resume must re-run the stage.
             write_partial_stage_record(
                 record_path, fingerprint, reason="process_timeout"
             )
             report_ctx = replace(report_ctx, stage1_completed=False)
-            # A timed-out stage supplies no evidence either way, so the pair
-            # is exactly where a completed stage 1 with unproven cells left
-            # it: the transition proof gets its own full budget (#8204). The
-            # marker above is written first and no transition record is
-            # committed, so a resumed run still re-runs stage 1.
             diagnostics = refinement_diagnostics + [
                 {
                     "severity": "error",
@@ -419,8 +423,6 @@ def _run_sequential(
                 transition=transition,
             )
 
-        if stage1.returncode == 0:
-            validate_reset_input(netlist_path, reset)
         finished = _finish_stage1(
             stage1,
             report_ctx,
@@ -433,26 +435,15 @@ def _run_sequential(
             refinement_diagnostics,
             evidence_dir=workspace.reference,
         )
-        if finished is not None:
-            return finished
+    if finished is not None:
+        return finished
 
-    # `refinement_diagnostics` is (re)built here for whichever fall-through
-    # path reached this point: a live stage-1 run that left cells unproven,
-    # or a resumed run whose committed record said `unproven_cells` (in
-    # which case the reconstruction comes from the record's committed
-    # blacklist/refinement count, not a Yosys run).
+    # A resumed checkpoint and a live refinement report the same fallback.
     refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
         refinements, blacklisted
     )
 
-    # Stage 1 left one or more $equiv cells unproven. Before the bounded
-    # search, the register-transition correspondence proof (issue #8185, see
-    # `equiv_transition`) tries to decide the pair from its transition
-    # relation instead of from wire names: it runs on a resumed `unproven_cells`
-    # record exactly as on a live stage-1 outcome, so the resumed envelope
-    # re-proves the same netlists and matches the uninterrupted one. Only
-    # `proven` ends the run; anything else (unsupported, a found model, a
-    # timeout) falls through to stage 2 unchanged.
+    # An unproven cell permits a bounded search if transition did not prove.
     transition, total_elapsed_s, proven = _run_transition_stage(
         report_ctx=report_ctx,
         diagnostics=refinement_diagnostics,
