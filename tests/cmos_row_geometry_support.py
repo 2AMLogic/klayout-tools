@@ -1,13 +1,17 @@
 """Builders for the completed CMOS row geometry tests.
 
-``pair`` is the sky130 SPICE ``pair`` leaf (mixed sizes, one aligned pair, an
+``pair`` is a family's SPICE ``pair`` leaf (mixed sizes, one aligned pair, an
 unpaired n gate on the same net, a well net and a substrate net of their own);
-``nand`` is a two-input NAND shape (an n chain, two p islands, two pairs) and
-``broken`` an n chain with an explicit diffusion break, both naming the rails
-as their bodies. ``build`` completes a row through the scheduler, ``written``
-writes it as GDS and reads it back, and ``reach`` follows conductors through
-shapes and cuts.
+``nand`` is a two-input NAND shape (an n chain, two p islands, two pairs),
+``chain`` a three-device gf180mcu chain whose narrow channels sit between
+taller ones and ``broken`` an n chain with an explicit diffusion break, all
+naming the rails as their bodies. ``cases`` are the sky130 rows and
+``gf180mcu_cases`` the gf180mcu ones. ``build`` completes a row through the
+scheduler, ``written`` writes it as GDS and reads it back, and ``reach``
+follows conductors through shapes and cuts.
 """
+
+import copy
 
 import klayout.db as kdb
 
@@ -38,14 +42,39 @@ SIZES = {
     "P1": (1200, 180),
     "P2": (840, 150),
 }
-CONDUCTORS = (
-    "diff.drawing",
-    "tap.drawing",
-    "poly.drawing",
-    "li1.drawing",
-    "met1.drawing",
+CHAIN = cell(
+    {"N1": ("a", "A", "VSS"), "N2": ("b", "B", "a"), "N3": ("Z", "C", "b")},
+    {"P1": ("Z", "A", "VDD"), "P2": ("VDD", "B", "Z"), "P3": ("Z", "C", "VDD")},
 )
-LOWER = ("diff.drawing", "tap.drawing", "poly.drawing")
+CHAIN_PLAN = layout(
+    "N1[S-D] N2[S-D] N3[S-D]",
+    "P1[S-D] P2[S-D] P3[S-D]",
+    [("N1", "P1", "A"), ("N2", "P2", "B"), ("N3", "P3", "C")],
+)
+#: gf180mcu (w, l): every L is at least PL.2's 280; 220 is DF.2a's channel.
+GF_SIZES = {
+    "N1": (1000, 280),
+    "N2": (220, 280),
+    "N3": (600, 350),
+    "P1": (500, 350),
+    "P2": (1200, 280),
+    "P3": (220, 600),
+}
+#: A conductor stack: its diffusion, its poly and what each cut layer joins.
+SKY130_STACK = (
+    "diff.drawing",
+    "poly.drawing",
+    {
+        "licon1.drawing": (
+            "diff.drawing",
+            "tap.drawing",
+            "poly.drawing",
+            "li1.drawing",
+        ),
+        "mcon.drawing": ("li1.drawing", "met1.drawing"),
+    },
+)
+GF180MCU_STACK = ("Comp", "Poly2", {"Contact": ("Comp", "Poly2", "Metal1")})
 
 
 def sized(row):
@@ -72,6 +101,27 @@ def cases():
         ("pair", pair, plan_row(pair)),
         ("nand", sized(tied(NAND)), NAND_PLAN),
         ("broken", sized(tied(BROKEN)), BROKEN_PLAN),
+    ]
+
+
+def gf180mcu(row, kind):
+    """A copy of a hand-built row on gf180mcu, with ``kind`` generic MOS names."""
+    row = copy.deepcopy(row)
+    row["pdk"] = "gf180mcu"
+    for device in row["devices"]:
+        device["model"] = device["polarity"] + kind
+        device["w_dbu"], device["l_dbu"] = GF_SIZES[device["id"]]
+        device["w_um"], device["l_um"] = device["w_dbu"] * 1e-3, device["l_dbu"] * 1e-3
+    return row
+
+
+def gf180mcu_cases():
+    """The three unrouted gf180mcu fixtures as ``(name, row, plan)``."""
+    pair = fixture("gf180mcu")
+    return [
+        ("pair", pair, plan_row(pair)),
+        ("chain", gf180mcu(tied(copy.deepcopy(CHAIN)), "mos"), CHAIN_PLAN),
+        ("broken", gf180mcu(tied(copy.deepcopy(BROKEN)), "fet"), BROKEN_PLAN),
     ]
 
 
@@ -105,32 +155,28 @@ def placed(document, pol):
     return [d for s in document["strips"][pol]["segments"] for d in s["devices"]]
 
 
-def reach(loaded, top, layers, seed_layer, seed_box):
+def reach(loaded, top, layers, seed_layer, seed_box, stack=SKY130_STACK):
     """Every conductor shape reachable from one seed through overlaps and cuts.
 
-    Conductors are diffusion outside poly (a gate cuts it), tap, poly, li1 and
-    met1; a licon joins the first three to li1 and an mcon joins li1 to met1.
-    Returns ``{layer name: Region}`` of the whole reached shapes.
+    Conductors are those the stack's cuts join, with the diffusion taken outside
+    poly (a gate cuts it). Returns ``{layer name: Region}`` of the whole reached
+    shapes.
     """
-    shapes = {name: region(loaded, top, layers[name]) for name in CONDUCTORS}
-    shapes["diff.drawing"] -= shapes["poly.drawing"]
-    licon = region(loaded, top, layers["licon1.drawing"])
-    mcon = region(loaded, top, layers["mcon.drawing"])
-    found = {name: kdb.Region() for name in CONDUCTORS}
+    diffusion, poly, cuts = stack
+    conductors = dict.fromkeys(name for joined in cuts.values() for name in joined)
+    shapes = {name: region(loaded, top, layers[name]) for name in conductors}
+    shapes[diffusion] -= shapes[poly]
+    found = {name: kdb.Region() for name in conductors}
     found[seed_layer] += single(seed_box)
     while True:
         before = sum(r.count() for r in found.values())
-        for name in CONDUCTORS:
+        for name in conductors:
             found[name] = shapes[name].interacting(found[name])
-        hot = licon.interacting(sum((found[k] for k in LOWER), kdb.Region()))
-        hot += licon.interacting(found["li1.drawing"])
-        for k in LOWER:
-            found[k] |= shapes[k].interacting(hot)
-        found["li1.drawing"] |= shapes["li1.drawing"].interacting(hot)
-        bridges = mcon.interacting(found["li1.drawing"])
-        bridges += mcon.interacting(found["met1.drawing"])
-        for k in ("li1.drawing", "met1.drawing"):
-            found[k] |= shapes[k].interacting(bridges)
+        for cut, joined in cuts.items():
+            every = sum((found[k] for k in joined), kdb.Region())
+            hot = region(loaded, top, layers[cut]).interacting(every)
+            for k in joined:
+                found[k] |= shapes[k].interacting(hot)
         if sum(r.count() for r in found.values()) == before:
             return found
 

@@ -29,6 +29,7 @@ def discard_checkpoint_skips(
             del pre_completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
+            checkpoint.worker_ngspice_init.pop(unit, None)
 
 
 def holds_skips(path: str) -> bool:
@@ -50,46 +51,62 @@ def _names_request(path: str) -> bool:
 
 def restore_record(
     path: str,
-    loaded: tuple[Any, ...],
+    loaded: tuple[Any, ...] | None,
     pre_completed: dict[str, dict[str, Any]],
     checkpoint: Any,
-    request: dict[str, Any],
-    timeout_s: float,
-) -> bool:
-    """Apply the completion record ``sim_batch_complete.load`` read. ``False``
-    when a retained shard map must be harvested before the dispatch is known."""
-    corners, version, remote, history, libraries = loaded
+    corner_points: list[Any],
+    harvest_kwargs: dict[str, Any],
+) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None] | None:
+    """Apply the completion record ``sim_batch_complete.load`` read and return
+    the engine version, remote environment and history the resume reports, the
+    last only when every unit is accounted for. ``None`` when there is no record
+    or a retained shard map must be harvested before the dispatch is known."""
+    if loaded is None:
+        return None
+    corners, version, remote, history, libraries, inits = loaded
     ran = {u: c for u, c in corners.items() if sim_batch_resume._corner_ran(c)}
     if len(ran) == len(corners):
         pre_completed.update(corners)
         # The record covers every corner, so it also replaces whatever a
         # leftover checkpoint.json said about them (issue #10653).
         checkpoint.worker_models_lib = libraries
+        checkpoint.worker_ngspice_init = inits
         print_diagnostic(
             f"klt sim: --resume reused all {len(corners)} unit(s) of a "
             f"completed run from {path}; nothing submitted"
         )
-        return True
+        return version, remote, history
     recovered = [(u, c) for u, c in ran.items() if u not in pre_completed]
     pre_completed.update(recovered)
     # The rewritten record may name a request only if this one did.
     if not _names_request(path):
         checkpoint.request_sha256 = None
     checkpoint.record_many(
-        recovered, version, {u: libraries[u] for u, _ in recovered if u in libraries}
+        recovered,
+        version,
+        {u: libraries[u] for u, _ in recovered if u in libraries},
+        inits,
     )
     # A later retry may have published a new map. Harvest its jobs before
     # deciding whether any of the old skips still applies.
     directory = os.path.dirname(path)
     if os.path.isfile(os.path.join(directory, sim_batch.BATCH_SHARDS_FILENAME)):
-        return False
+        return None
     retire_orphaned_job(directory, list(corners.values()), remote)
     # A later retry may already have finished a unit the record shows skipped.
     unfinished = {u: c for u, c in corners.items() if u not in pre_completed}
     pre_completed.update(
-        legacy_probe_skips(unfinished, remote, history, request, timeout_s, path)
+        legacy_probe_skips(
+            unfinished,
+            remote,
+            history,
+            harvest_kwargs["request"],
+            harvest_kwargs["timeout_s"],
+            path,
+        )
     )
-    return True
+    whole = len(pre_completed) == len(corner_points)
+    return version, remote, history if whole else None
 
 
 def retire_orphaned_job(
@@ -146,8 +163,15 @@ def note_skipped_retry(
     document.update(corners=corners, remote=remote)
     if checkpoint is not None:
         units = {corner["corner_id"] for corner in corners}
+        # Replace the evidence whole: an entry left from the earlier attempt
+        # would be read as this one's (issues #10653, #11663).
+        document.pop(sim_batch_reuse.RECORDED_LIBRARIES, None)
+        document.pop(sim_batch_reuse.RECORDED_NGSPICE_INIT, None)
         document.update(
             sim_batch_reuse.recorded_payload(checkpoint.worker_models_lib, units)
+        )
+        document.update(
+            sim_batch_reuse.recorded_init_payload(checkpoint.worker_ngspice_init, units)
         )
     try:
         _publish_batch_json(path, document)

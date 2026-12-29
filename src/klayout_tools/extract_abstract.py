@@ -242,9 +242,8 @@ def _abstract_cell_mask_layers(deck: ExtractionDeck) -> set[tuple[int, int]]:
     device-recognition/marker layer any current or future deck declares,
     including resistor/bipolar/diode markers and capacitor plates) *minus*:
 
-    - the routing/interconnect layers (``contact``, ``metals``, ``vias``) --
-      a parent's connection to a black-boxed cell's pin must still reach
-      through the cell's own local interconnect, so these are left intact;
+    - routing (``contact`` and ``deck.merge_layers``), so a parent can still
+      reach a black-boxed pin through the cell's own interconnect;
     - the label layers (``well_label``, ``poly_label``, ``metal_labels``) --
       :func:`_resolve_abstract_cell_pins` reads a pin's name and access point
       directly off these, in the cell's own (otherwise-erased) definition.
@@ -266,7 +265,7 @@ def _abstract_cell_mask_layers(deck: ExtractionDeck) -> set[tuple[int, int]]:
     ``poly``/``active``/a dedicated plate layer, never directly on
     ``metals``, so this does not affect ``sky130``/``gf180mcu`` today.
     """
-    routing = {deck.contact, *deck.metals, *deck.vias}
+    routing = {deck.contact, *deck.merge_layers}
     labels = {deck.well_label, deck.poly_label, *deck.metal_labels}
     return {
         layer

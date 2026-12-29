@@ -85,7 +85,8 @@ def attach_substrate_globals(
     }
     joined = []
     for row in report["nets"]:
-        row["substrate_globals"] = by_id[row["net_id"]]
+        # Coupled substrate references have no ground-R/C measurement.
+        row["substrate_globals"] = by_id.get(row["net_id"], [])
         if row["substrate_globals"]:
             joined.append(f"'{row['net']}' ({', '.join(row['substrate_globals'])})")
     if not joined:

@@ -215,7 +215,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
+from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -523,6 +523,8 @@ from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
+from .sim_staging_data import DataFileLink, data_file_links, link_data_files
+from .sim_staging_data import mark_data_files as _mark_data_files
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_param_targets,
@@ -1914,6 +1916,7 @@ def _prepare_sim_request(
     netlist_path = resolve_relative(netlist_ref, request_dir)
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}", carried=(netlist_path,))
+    request = _mark_data_files(request, netlist_path, backend)
 
     netlist_source = request.get("netlist_source")
     if netlist_source is not None and netlist_source not in SUPPORTED_NETLIST_SOURCES:
@@ -2642,7 +2645,6 @@ def _run_sim_corners(
     budget_s = resolved.budget_s
     capture_only = resolved.capture_only
     convergence_retry = resolved.convergence_retry
-    corner_points = shard_scoped_points(resolved, attach_job_id)
     corner_section_libs = resolved.corner_section_libs
     deadline = resolved.deadline
     dispatch_netlist_path = resolved.dispatch_netlist_path
@@ -2702,8 +2704,7 @@ def _run_sim_corners(
     # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
     # never re-dispatched. The backend persists each newly-completed corner to
     # `checkpoint`, so an interrupted run loses only the corners completed here.
-    # Issue #2770: own every persistent artifact root before the first write to
-    # it. Temporary-only local runs never touch `artifacts_dir`, so no lock.
+    # Lock persistent artifact roots before reading or writing them (#2770).
     sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
@@ -2716,6 +2717,7 @@ def _run_sim_corners(
     sim_report_destination.protect_corner_recovery(
         artifacts_dir, checkpoint_path, backend, resume, dry_run, attach_job_id
     )
+    corner_points, attach_evidence = shard_attach_scope(resolved, attach_job_id)
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
         "netlist_path": dispatch_netlist_path,
@@ -2976,10 +2978,10 @@ def _run_sim_corners(
     )
     if dry_run:
         published_runner: dict[str, Any] = {}
-        feature_diagnostic: dict[str, Any] | None = None
+        prelaunch_diagnostics: list[dict[str, Any]] = []
         job_ceiling: dict[str, Any] | None = None
         if backend == "batch":
-            feature_diagnostic, job_ceiling = dry_run_job_ceiling(
+            prelaunch_diagnostics, job_ceiling = dry_run_job_ceiling(
                 request,
                 corner_count=len(dispatch_points),
                 timeout_s=timeout_s,
@@ -2988,7 +2990,7 @@ def _run_sim_corners(
             )
         return _build_dry_run_report(
             request,
-            feature_diagnostic=feature_diagnostic,
+            prelaunch_diagnostics=prelaunch_diagnostics,
             instance_refusal=instance_refusal,
             job_ceiling=job_ceiling,
             bin_range_diagnostic=bin_diagnostic,
@@ -3068,6 +3070,7 @@ def _run_sim_corners(
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
                     "capacity_wait_flag": capacity_wait_s,
+                    "attach_evidence": attach_evidence,
                     "explicit_points": dispatch_points if resume_subset else None,
                 }
                 if backend == "batch"
@@ -3207,6 +3210,14 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
+    ngspice_init_env = sim_spiceinit.observe_batch_init(  # Issue #11663
+        ngspice_init_env,
+        resolved,
+        backend,
+        remote_environment,
+        pre_completed,
+        checkpoint,
+    )
     # Issue #10653: the worker libraries, read before the checkpoint is cleared.
     reuse = sim_batch_reuse.models_lib_reuse(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
@@ -3245,17 +3256,9 @@ def _run_sim_corners(
         signals_by_name, hints_by_signal = sim_plot.prepare_annotations(
             measurements_spec
         )
-        os.makedirs(plot_dir, exist_ok=True)
-        for corner in corners:
-            corner_plots = sim_plot.write_corner_plots(
-                corner=corner,
-                plot_dir=plot_dir,
-                analysis_kind=analysis.get("kind"),
-                hints_by_signal=hints_by_signal,
-            )
-            if corner_plots:
-                corner["artifacts"]["plots"] = corner_plots
-                plots_by_corner[corner["corner_id"]] = corner_plots
+        plots_by_corner = sim_plot.write_all_corner_plots(
+            corners, plot_dir, analysis.get("kind"), hints_by_signal
+        )
 
     measurements_rollup = _rollup_measurements(
         measurements_spec, corners, monte_carlo_stats
@@ -3538,7 +3541,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
-    + [sim_mismatch_sensitivity.REQUEST_KEY]
+    + [sim_mismatch_sensitivity.REQUEST_KEY, "_staged_data_files"]
 )
 
 
@@ -3553,7 +3556,7 @@ def _build_dry_run_report(
     corner_points: list[CornerPoint],
     monte_carlo_info: dict[str, Any] | None,
     staged_model_environment: dict[str, Any],
-    feature_diagnostic: dict[str, Any] | None = None,
+    prelaunch_diagnostics: Sequence[dict[str, Any]] = (),
     job_ceiling: dict[str, Any] | None = None,
     bin_range_diagnostic: dict[str, Any] | None = None,
     save_diagnostic: dict[str, Any] | None = None,
@@ -3566,14 +3569,13 @@ def _build_dry_run_report(
 
     Built from the same ``corner_points`` / ``monte_carlo_info`` the real run
     dispatches, so the per-sample seeds are exactly the ones a real run uses.
-    ``job_ceiling`` (issue #5674) is the submit path's own whole-job-ceiling
-    assessment, emitted additively under the ``environment.remote.job_ceiling``
-    name and shape; ``None`` leaves the field out. ``report_warnings`` are the
-    report-level advisories the real report also carries (the #9463
-    ``supply_v_near_miss`` and #10314 ``model_option_excluded`` records).
-    ``instance_refusal`` (issue #11404) is the
-    ``monte_carlo_instances_offhost`` entry: the dry run gated a request a
-    real run on the resolved backend refuses.
+    ``prelaunch_diagnostics`` are batch warnings (#2901, #11264).
+    ``job_ceiling`` is the submit assessment (#5674), reported under
+    ``environment.remote.job_ceiling`` when present. ``report_warnings`` carries
+    the report-level advisories a real run emits: ``supply_v_near_miss`` (#9463)
+    and ``model_option_excluded`` (#10314). ``instance_refusal`` is the
+    ``monte_carlo_instances_offhost`` entry (#11404) for a dry-run request
+    the resolved backend would refuse on submission.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3619,7 +3621,7 @@ def _build_dry_run_report(
         report["published_runner"] = published_runner
     gate_diag = gate_level_caveat(request, netlist_path, engine, None)
     diags = (
-        feature_diagnostic,
+        *prelaunch_diagnostics,
         bin_range_diagnostic,
         save_diagnostic,
         gate_diag,
@@ -4144,9 +4146,8 @@ def _run_local(
     """The ``local`` backend -- and, since issue #6896, the one shared local
     entry point both local backends bind their corner runner at.
 
-    Both schedulers call the same runner with the resolved options. A batch
-    worker publishes each graded result after its convergence retries finish.
-    A calibration probe may cancel the sweep before scheduling.
+    Both schedulers share the resolved options and filesource links. A batch
+    worker publishes each result after retries. A probe may cancel the sweep.
     """
     workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
     if probe_abort is not None:
@@ -4165,7 +4166,7 @@ def _run_local(
 
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
     memory_kill_context = sim_memory_kill.bind_context(workers, request)
-
+    data_links = data_file_links(netlist_path)
     identity = os.environ.get(corner_recovery.IDENTITY_ENV)
 
     def run_corner(point: CornerPoint) -> tuple[dict[str, Any], str | None]:
@@ -4173,6 +4174,7 @@ def _run_local(
             point=point,
             measure_peak_rss=measure_peak_rss,
             memory_kill_context=memory_kill_context,
+            data_links=data_links,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -4817,13 +4819,12 @@ def _run_corner(
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
     memory_kill_context: sim_memory_kill.Context | None = None,
+    data_links: Sequence[DataFileLink] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Run one corner point through the selected engine's batch binary and
-    classify the result.
-
-    Returns ``(corner_report, engine_version_or_none)``. A missing executable,
-    timeout or unsuccessful engine exit is recorded in the corner report.
-    Unexpected exceptions propagate after the scratch directory is released.
+    """Run one corner point through the selected engine's batch binary, classify
+    the result, and return ``(corner_report, engine_version_or_none)``. A missing
+    executable, timeout or unsuccessful engine exit is recorded in the corner
+    report. Unexpected exceptions propagate after the scratch directory is released.
 
     ``ngspice -b`` reads a deck with a control block from ``_write_corner_deck``.
     Xyce accepts ``-b`` for compatibility and reads ``_write_xyce_deck``'s
@@ -4834,21 +4835,17 @@ def _run_corner(
     ``fail_on_diagnostic`` (issue #2492, the already-validated
     ``options.fail_on_diagnostic`` codes -- see
     :func:`_validate_fail_on_diagnostic`) grades this corner
-    ``status: "inconclusive"`` when it emitted any listed code. The match is
-    taken on the diagnostic's ``code`` **before** the recovered-stepping
-    severity downgrade below, so a ``singular_matrix`` that ngspice's own
-    gmin/source stepping recovered from -- and which is therefore about to
-    be demoted to ``severity: "warning"`` and would otherwise grade
-    ``pass`` -- still counts. That is the whole point of the option: it is
-    how a caller says "I do not trust a solve that needed stepping to
-    converge". Empty (the default) leaves grading byte-identical to before.
+    ``status: "inconclusive"`` when it emitted any listed code. The match is taken
+    on the diagnostic's ``code`` **before** the recovered-stepping severity
+    downgrade below, so a ``singular_matrix`` that ngspice's own gmin/source
+    stepping recovered from -- about to be demoted to ``severity: "warning"``
+    and otherwise grading ``pass`` -- still counts. That is the whole point of
+    the option: it is how a caller says "I do not trust a solve that needed
+    stepping to converge". Empty (the default) leaves grading byte-identical.
 
-    ``_prepare_corner_run`` writes the validated ``ngspice_init`` lines to
-    the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
-    that directory as its cwd, so init and relative include paths resolve
-    there for both retained artifacts and temporary runs.
-
-    ``memory_kill_context`` (issue #8357): see :mod:`sim_memory_kill`.
+    The corner directory is the simulator's cwd for retained and temporary
+    runs alike. It holds ``.spiceinit`` (#2520) and the ``filesource`` data
+    links (#11656). For ``memory_kill_context`` see :mod:`sim_memory_kill` (#8357).
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -4865,6 +4862,7 @@ def _run_corner(
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
             run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
+        link_data_files(netlist_path, corner_dir, links=data_links)
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,
             netlist_path=run_netlist_path,

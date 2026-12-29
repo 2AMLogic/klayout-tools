@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_complete, sim_batch_shards
+from klayout_tools import sim, sim_batch_complete, sim_batch_reuse, sim_batch_shards
 from klayout_tools.cli import main
 from test_sim_batch import _status
 from test_sim_batch_corner_recovery import setup_job
@@ -224,3 +224,42 @@ def test_wholly_orphaned_unsharded_job_is_replaced(tmp_path, monkeypatch):
     fleet.default = fake_completed(_status("done"))
     assert main(argv) == 0
     assert _launches(fleet) == 2
+
+
+@pytest.mark.parametrize("skipped_again", [False, True], ids=["passes", "skips"])
+def test_rewritten_record_keeps_the_worker_evidence_of_recovered_corners(
+    legacy_unsharded_probe_record,  # noqa: F811
+    monkeypatch,
+    skipped_again,
+):
+    """What ran the recovered corners survives the rewrite (#10653, #11663)."""
+    fleet, request, local, record = legacy_unsharded_probe_record
+    units = [corner["corner_id"] for corner in record["corners"]]
+    ran = units[:3]
+    init = {"source": "home", "lines": None, "sha256": "sha256:" + "a" * 64}
+    library = "sha256:" + "b" * 64
+    # The entry for the skipped unit must not outlive the rewrite.
+    record.update(
+        sim_batch_reuse.recorded_init_payload(dict.fromkeys(units, init), set(units))
+    )
+    record.update(
+        sim_batch_reuse.recorded_payload(dict.fromkeys(units, library), set(units))
+    )
+    path = local / sim_batch_complete.COMPLETE_FILENAME
+    path.write_text(json.dumps(record))
+    (local / "checkpoint.json").unlink(missing_ok=True)
+
+    if skipped_again:
+        _skip_retry(fleet, request, monkeypatch, local, _CODE)
+    else:
+        edit_options(request, timeout_s=999)
+        fleet.default = fake_completed(_status("done"))
+        assert main(["sim", str(request), "--resume", "-o", str(local)]) == 0
+
+    rewritten = _record(local)
+    inits = sim_batch_reuse.recorded_ngspice_init(rewritten)
+    libraries = sim_batch_reuse.recorded_libraries(rewritten)
+    assert {unit: inits.get(unit) for unit in ran} == dict.fromkeys(ran, init)
+    assert {unit: libraries.get(unit) for unit in ran} == dict.fromkeys(ran, library)
+    assert inits.get(units[3]) != init
+    assert libraries.get(units[3]) != library

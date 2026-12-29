@@ -868,19 +868,17 @@ def _write_initial_state_shim(
 
 
 def _resolve_source_defines(
-    options: Any, sources: list[str], request_dir: str
+    options: Any, sources: list[str], request_dir: str, moved: dict | None = None
 ) -> dict[str, dict[str, str | None]]:
     """Validate ``request.options.source_defines`` (issue #3290) and return it
-    keyed by the **resolved absolute path** of the ``request.sources`` entry
-    it names (``{}`` when omitted).
-
-    Each key must name an entry of ``request.sources`` (matched after the same
-    path resolution :func:`_resolve_sources` applies); each value is validated
-    like ``options.defines``. The defines apply to that one source only, via a
-    generated wrapper (:func:`_write_scoped_define_wrappers`), so a vendor
-    hard-macro model can take ``FUNCTIONAL`` while the PDK std-cell sources --
-    and the ``options.sdf`` + global ``FUNCTIONAL`` rejection that protects
-    them -- are untouched.
+    keyed by the **resolved absolute path** of the compiled source it names
+    (``{}`` when omitted). Each key must name a ``request.sources`` entry
+    (resolved as :func:`_resolve_sources` does); ``moved`` carries an entry that
+    ``request.pdk`` folded into a cell model onto that model (#11760). Values
+    are validated like ``options.defines`` and apply to that one source, via a
+    wrapper (:func:`_write_scoped_define_wrappers`), so a hard-macro model can
+    take ``FUNCTIONAL`` while the PDK std-cell sources -- and the
+    ``options.sdf`` + global ``FUNCTIONAL`` rejection -- are untouched.
     """
     raw = (options or {}).get("source_defines") if isinstance(options, dict) else None
     if raw is None:
@@ -899,7 +897,7 @@ def _resolve_source_defines(
         path = os.path.abspath(
             _rpath(key, request_dir, "request.options.source_defines key")
         )
-        if path not in sources:
+        if (path := (moved or {}).get(path, path)) not in sources:
             raise FunctionalVerificationError(
                 f"request.options.source_defines names '{key}', which is not "
                 f"an entry of request.sources"
@@ -920,7 +918,7 @@ def _resolve_source_defines(
                     f"request.options.source_defines[{key!r}][{name!r}] must "
                     f"be a string or null -- got a {type(define_value).__name__}"
                 )
-        resolved[path] = value
+        resolved[path] = {**resolved.get(path, {}), **value}
     return resolved
 
 
@@ -1700,7 +1698,9 @@ def run_functional_verification(
     parameters = _resolve_parameters(request_doc.get("parameters"))
     env = _resolve_env(request_doc.get("env"), verilog_top=verilog_tb is not None)
     tools = _resolve_requires_tools(request_doc.get("requires_tools"), env)
-    source_defines = _resolve_source_defines(options, sources, request_dir)
+    source_defines = _resolve_source_defines(
+        options, sources, request_dir, run_inputs.moved_sources
+    )
 
     build_dir = os.path.join(output_dir, f"sim_build_{engine}")
     results_xml = os.path.join(output_dir, f"results_{engine}.xml")

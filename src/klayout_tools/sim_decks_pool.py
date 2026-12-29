@@ -111,6 +111,8 @@ def hoist_batch_diagnostics(
     prelaunch_diagnostic: dict[str, Any] | None = None,
     prelaunch_init: dict[str, Any] | None = None,
     request: dict[str, Any] | None = None,
+    *,
+    prelaunch_minimum: dict[str, Any] | None = None,
 ) -> None:
     """Lift the batch runner's request-feature diagnostics out of a collected
     deck report's ``environment.remote`` into a top-level ``diagnostics[]``,
@@ -119,15 +121,19 @@ def hoist_batch_diagnostics(
     identity predates a request feature, and ``prelaunch_diagnostic`` -- a
     submit path's config's pre-launch ``warn`` result; ``--attach`` has none
     -- which replaces it, as ``sim_batch._feature_diagnostic_field`` does for
-    corners. The deck-list init-recording gap (issue #11353) is judged here,
-    from the collected block: :func:`klayout_tools.sim_deck_init_provenance
-    .collected` over the job's ``request`` -- the staged layout the collector
-    grades -- and the submit's manifest finding ``prelaunch_init``. Additive:
-    ``diagnostics`` appears only when an entry was lifted."""
+    corners. ``prelaunch_minimum`` is the pre-launch minimum-pin warning
+    (issue #11264), lifted the same way. The deck-list init-recording gap
+    (issue #11353) is judged here, from the collected block:
+    :func:`klayout_tools.sim_deck_init_provenance.collected` over the job's
+    ``request`` -- the staged layout the collector grades -- and the submit's
+    manifest finding ``prelaunch_init``. Additive: ``diagnostics`` appears
+    only when an entry was lifted."""
     environment = report.setdefault("environment", {})
     remote = environment.setdefault("remote", {})
     if prelaunch_diagnostic is not None:
         remote["request_feature_diagnostic"] = prelaunch_diagnostic
+    if prelaunch_minimum is not None:
+        remote["engine_minimum_diagnostic"] = prelaunch_minimum
     diagnostics = pop_remote_diagnostics(remote)
     if diagnostic := deck_init_gap.collected(request, environment, prelaunch_init):
         diagnostics.append(diagnostic)
