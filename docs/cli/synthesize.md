@@ -2130,9 +2130,10 @@ instead of failing to elaborate (`Module ... is not part of the design`):
   To prove the logic *around* an instantiated macro, run `klt equiv` on the
   request this gate wrote (`equiv_request_<hdl_toplevel>.json` in the run
   directory, kept with the other artifacts) with `"engine":
-  "yosys-sequential"` and `"opaque_cut": "<instance name>"` added -- see
-  [`klt equiv`](equiv.md)'s "Proving around one macro". The gate itself does
-  not pass `opaque_cut` through.
+  "yosys-sequential"` and `"opaque_cut": "<instance name>"` (a list of
+  names for several macros, issue #11639) added -- see
+  [`klt equiv`](equiv.md)'s "Proving around one macro or several". The gate
+  itself does not pass `opaque_cut` through.
 
 A request with neither a library cell named in its RTL nor a `macros[]` entry
 produces the same equivalence request and scripts as before.
