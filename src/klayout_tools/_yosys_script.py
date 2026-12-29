@@ -21,6 +21,7 @@ and writers, which handle backslashes differently.
 
 from __future__ import annotations
 
+import os
 import re
 
 #: What splits a bare token, ends its command or starts a comment.
@@ -28,9 +29,13 @@ _TOKEN_SPLIT_RE = re.compile(r"[\s;#]")
 _SCRIPT_UNSAFE_RE = re.compile(r'["\r\n]')
 _UNESCAPED_UNSAFE_RE = re.compile(r'["\r\n\\*?\[]')
 
-#: Above any ``$...$<n>`` name an earlier run can have made up, with room below
-#: the 32-bit limit for the names the current run adds.
-_RESERVED_AUTOIDX = 1_000_000_000
+#: The ``<n>`` of a ``$...$<n>`` name, no longer than a 32-bit number. The
+#: lookahead skips digits that only start a longer word, as in the hash of
+#: ``$paramod$<sha1>\name``.
+_NUMBERED_RE = re.compile(r"\$([0-9]{1,10})(?![0-9A-Za-z])")
+#: Yosys's name counter is a signed 32-bit number. A larger ``<n>`` than this
+#: is not followed: starting there would leave too little room for new names.
+_AUTOIDX_LIMIT = 2**31 - 2**24
 
 _UNSAFE_NAMES = {
     '"': "a double quote",
@@ -58,21 +63,28 @@ def yosys_path_token(path: object) -> str:
     return f'"{text}"' if yosys_path_needs_quoting(text) else text
 
 
-def read_json_lines(path: object) -> list[str]:
+def read_json_lines(path: str | os.PathLike[str]) -> list[str]:
     """Load the design JSON at ``path`` for passes that make up new names.
 
     Yosys numbers those names (``$auto$...$<n>``) from a counter. Yosys 0.72's
     JSON reader does not move it past the numbers it imports, so a later pass
     can make the same name again and abort on ``Assert `count_id(id) == 0'``
-    (issue #11953). An RTLIL ``autoidx`` statement raises the counter and never
-    lowers it.
+    (issue #11953). An RTLIL ``autoidx`` statement raises the counter, never
+    lowers it, so ask for one above every number in the file.
+
+    The file is read here: write it before composing the script. An unreadable
+    one adds nothing, as ``read_json`` cannot load it either.
     """
-    return [
-        f"read_json {yosys_path_token(path)}",
-        "read_rtlil <<EOT",
-        f"autoidx {_RESERVED_AUTOIDX}",
-        "EOT",
-    ]
+    lines = [f"read_json {yosys_path_token(path)}"]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            numbers = map(int, _NUMBERED_RE.findall(handle.read()))
+    except OSError:
+        return lines
+    highest = max((n for n in numbers if n < _AUTOIDX_LIMIT), default=None)
+    if highest is not None:
+        lines += ["read_rtlil <<EOT", f"autoidx {highest + 1}", "EOT"]
+    return lines
 
 
 def literal_path_problem(path: str, *, allow_patterns: bool = False) -> str | None:

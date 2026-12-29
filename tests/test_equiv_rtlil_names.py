@@ -14,7 +14,12 @@ import subprocess
 
 import pytest
 
-from klayout_tools import equiv, equiv_fsm_reset, equiv_opaque_interface
+from klayout_tools import (
+    equiv,
+    equiv_fsm_reset,
+    equiv_fsm_sync,
+    equiv_opaque_interface,
+)
 from klayout_tools._yosys_script import read_json_lines
 from klayout_tools.equiv_artifacts import publish_cut_design
 from klayout_tools.equiv_errors import EquivError
@@ -179,52 +184,79 @@ def test_a_cut_reads_tabled_dumps(tmp_path, monkeypatch, gold, gate, refusal):
     assert read
 
 
-def test_the_reset_proof_raises_the_name_counter_before_clk2fflogic():
-    plan = ProofPlan(signals=[], resets={}, reset_nets={}, faithful=[], implied_nets={})
-    lines = equiv_fsm_reset._proof_lines("design.json", plan, 4, 60)
+def _registers(tmp_path, *names, earlier):
+    """A design JSON with one ``$dff`` per name and a wire named ``earlier``."""
+    cells = {
+        name: {
+            "type": "$dff",
+            "parameters": {"CLK_POLARITY": 1, "WIDTH": 1},
+            "port_directions": {"CLK": "input", "D": "input", "Q": "output"},
+            "connections": {"CLK": [2], "D": [3], "Q": [4 + index]},
+        }
+        for index, name in enumerate(names)
+    }
+    ports = {"clk": {"direction": "input", "bits": [2]}}
+    ports["d"] = {"direction": "input", "bits": [3]}
+    for index, name in enumerate(names):
+        ports[f"q_{name}"] = {"direction": "output", "bits": [4 + index]}
+    module = {"ports": ports, "cells": cells, "netnames": {earlier: {"bits": [3]}}}
+    design = tmp_path / "design.json"
+    design.write_text(json.dumps({"modules": {"m": module}}), encoding="utf-8")
+    return design
 
-    loaded = lines[: lines.index("clk2fflogic")]
-    assert loaded[0] == "read_json design.json"
-    assert "autoidx 1000000000" in loaded
+
+@pytest.mark.parametrize(
+    "compose",
+    [
+        lambda path, plan: equiv_fsm_reset._proof_lines(path, plan, 4, 60),
+        equiv_fsm_sync.search_lines,
+    ],
+    ids=["proof", "search"],
+)
+def test_the_name_counter_is_raised_before_clk2fflogic(tmp_path, compose):
+    design = _registers(tmp_path, "a", earlier="$auto$earlier$1000000028")
+    plan = ProofPlan(signals=[], resets={}, reset_nets={}, faithful=[], implied_nets={})
+
+    lines = compose(str(design), plan)
+
+    assert "autoidx 1000000029" in lines[: lines.index("clk2fflogic")]
+
+
+def test_the_name_counter_ignores_what_it_cannot_have_given_out(tmp_path):
+    design = tmp_path / "design.json"
+    design.write_text(
+        r'["$paramod$93847561029a\\m", "$x$4294967296", "$y$2147483647", "$z$7_Y"]',
+        encoding="utf-8",
+    )
+
+    assert "autoidx 8" in read_json_lines(design)
+
+
+@pytest.mark.parametrize("content", [None, '{"modules": {}}'], ids=["absent", "none"])
+def test_a_design_with_no_numbered_name_is_only_loaded(tmp_path, content):
+    design = tmp_path / "design.json"
+    if content is not None:
+        design.write_text(content, encoding="utf-8")
+
+    assert read_json_lines(design) == [f"read_json {design}"]
 
 
 @needs_yosys
-def test_names_made_after_a_json_load_are_above_any_imported_one(tmp_path):
-    register = {
-        "modules": {
-            "m": {
-                "ports": {
-                    "clk": {"direction": "input", "bits": [2]},
-                    "d": {"direction": "input", "bits": [3]},
-                    "q": {"direction": "output", "bits": [4]},
-                },
-                "cells": {
-                    "$auto$earlier$7": {
-                        "type": "$dff",
-                        "parameters": {"CLK_POLARITY": 1, "WIDTH": 1},
-                        "port_directions": {
-                            "CLK": "input",
-                            "D": "input",
-                            "Q": "output",
-                        },
-                        "connections": {"CLK": [2], "D": [3], "Q": [4]},
-                    }
-                },
-                "netnames": {},
-            }
-        }
-    }
-    design = tmp_path / "design.json"
-    design.write_text(json.dumps(register), encoding="utf-8")
-    dump = tmp_path / "out.il"
-    script = tmp_path / "load.ys"
-    lines = [*read_json_lines(design), "clk2fflogic", f"write_rtlil {dump}"]
-    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+def test_a_second_load_does_not_repeat_the_names_of_the_first(tmp_path):
+    design = _registers(tmp_path, "a", "b", earlier="$auto$earlier$1000000028")
+    first, dump = tmp_path / "first.json", tmp_path / "out.il"
 
-    subprocess.run(["yosys", "-q", "-s", str(script)], check=True, timeout=60)
+    def run(*lines):
+        script = tmp_path / "load.ys"
+        script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        subprocess.run(["yosys", "-q", "-s", str(script)], check=True, timeout=60)
+
+    lower_one = ["select m/a", "clk2fflogic", "select -clear"]
+    run(*read_json_lines(design), *lower_one, f"write_json {first}")
+    run(*read_json_lines(first), "clk2fflogic", f"write_rtlil {dump}")
 
     made = re.findall(
         r"clk2fflogic\.cc\S*\$(\d+)", resolve_names(dump.read_text(encoding="utf-8"))
     )
     assert made
-    assert min(map(int, made)) >= 1_000_000_000
+    assert min(map(int, made)) > 1_000_000_028
