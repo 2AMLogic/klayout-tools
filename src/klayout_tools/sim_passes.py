@@ -16,10 +16,12 @@ An AC ``analysis`` may carry ``passes``::
                                    {"target": "IINJ", "value": 1}]}]}
 
 The base ``kind``/``args`` are shared. Each ``alter`` entry sets a top-level
-independent source's **AC magnitude** (``field: "ac"``, the default --
-``alter VINJ ac = 1``) or, with ``field: "dc"``, a source's or passive
-element's value (``alter R1 = 2k``); the target and value are validated by the
-same rules as ``analysis_steps[].alter``.
+element's **AC value** (``field: "ac"``: an independent source's AC magnitude,
+``alter VINJ ac = 1``, or a resistor's AC-only resistance, ``alter R1 ac =
+2k``) or, with ``field: "dc"``, a source's or passive element's value (``alter
+R1 = 2k``); the target and value are validated by the same rules as
+``analysis_steps[].alter``. ``field`` defaults to ``"ac"`` for a source only: a
+resistor must state it.
 
 Generated ``.control`` block, per pass in declaration order::
 
@@ -50,7 +52,7 @@ from typing import Any
 
 from . import sim_measurement_kind, sim_raw, sim_steps
 from ._jsonnum import is_finite_number
-from .sim_alter_scan import AlterNetlistScan
+from .sim_alter_scan import AlterNetlistScan, has_ac_value
 from .sim_errors import SimError
 from .sim_expr_log import expr_control_lines
 
@@ -171,13 +173,28 @@ def _resolve_alter_entry(item: Any, name: str) -> tuple[str, Any, str]:
             f"pass {name!r}: alter field for {target!r} must be one of "
             f"{list(FIELDS)} (got {field!r})"
         )
-    if field == "ac" and target[0].upper() not in "VI":
-        raise SimError(
-            f"pass {name!r}: alter target {target!r} has no AC magnitude -- "
-            'only an independent source (V/I) does; use "field": "dc" to '
-            "change a passive element's value"
-        )
+    if field == "ac":
+        _check_ac_field(target, name, stated="field" in item)
     return target, value, field
+
+
+def _check_ac_field(target: str, name: str, *, stated: bool) -> None:
+    """Refuse an ``ac`` field on an element with no AC value, and a resistor
+    that only got it by default: ``"R1"`` with no ``field`` reads as "change
+    this resistance", while ``ac`` would leave the operating point alone."""
+    if not has_ac_value(target):
+        raise SimError(
+            f"pass {name!r}: alter target {target!r} has no AC value -- only an "
+            'independent source (V/I) or a resistor (R) does; use "field": "dc" '
+            "to change a capacitor or inductor"
+        )
+    if not stated and target[0].upper() == "R":
+        raise SimError(
+            f'pass {name!r}: alter target {target!r} is a resistor, so "field" '
+            'is required: "dc" changes its value (and the operating point), '
+            '"ac" only its AC value -- the "ac" default applies to V/I '
+            "sources only"
+        )
 
 
 def _require_complete_alter_sets(passes: list[dict[str, Any]]) -> None:

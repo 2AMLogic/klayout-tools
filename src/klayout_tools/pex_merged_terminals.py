@@ -20,7 +20,10 @@ The join is by evidence, never by name or order alone. A curated
   refusal; a terminal on a net the correspondence left unmatched, or on an
   ambiguous curated label, verifies nothing and contradicts nothing.
 
-A pairing is used only when it is unique on both sides. Everything else is
+A pairing is used only when it is unique on both sides -- or, for parallel
+units nothing can tell apart, when their whole group pairs uniquely with a
+group of the same size, each unit then taking an even share of the group's leg
+R (:mod:`klayout_tools.pex_merged_groups`, issue #11908). Everything else is
 reported as unmapped and keeps its place on the hub: the device stays
 connected (no floating node), and the leg resistance the curated star gave
 its counterpart is simply not written (``unwritten_resistance_ohm``).
@@ -36,6 +39,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .pex_merged_groups import Group, group_devices, group_shares, pair_groups
+from .pex_merged_unmapped import curated_rows, leg_resistance, runset_rows
+
 #: The merged leg puts R in a signal path: every mapped terminal sits on its
 #: own leg node, one series resistor per leg.
 STAR = "star"
@@ -45,23 +51,15 @@ SHIELDING = "shielding"
 #: The curated net carries no series resistance.
 NO_RESISTANCE = "none"
 
-#: Why a runset terminal stayed on the hub. ``card_mismatch`` and
-#: ``child_circuit_pin`` are the writer's (it alone reads the netlist text).
-NO_CURATED_TERMINAL = "no_curated_terminal"
-NO_RUNSET_TERMINAL = "no_runset_terminal"
-NO_RESISTANCE_REASON = "no_resistance"
-DEVICE_MISMATCH = "device_mismatch"
-AMBIGUOUS_DEVICE = "ambiguous_device"
-CARD_MISMATCH = "card_mismatch"
-CHILD_CIRCUIT_PIN = "child_circuit_pin"
-
 
 @dataclass
 class Leg:
     """One runset device terminal moved onto its own node, with the curated
     star's own leg resistance. ``index`` is the terminal's position in the
     curated net's ``terminals[]``, which the leg node is named after;
-    ``node`` is filled in by the writer."""
+    ``node`` is filled in by the writer. ``group`` is set on a leg paired as
+    one of a group of interchangeable units: the resistance is then the
+    group's even share, and the curated device only names the leg slot."""
 
     device: str
     terminal: str
@@ -70,6 +68,7 @@ class Leg:
     curated_terminal: str
     resistance_ohm: float
     node: str = ""
+    group: dict[str, Any] | None = None
 
 
 @dataclass
@@ -149,6 +148,7 @@ class NetResistance:
                     "resistance_ohm": leg.resistance_ohm,
                     "curated_device": leg.curated_device,
                     "curated_terminal": leg.curated_terminal,
+                    **({"group": dict(leg.group)} if leg.group else {}),
                 }
                 for leg in self.legs
             ],
@@ -162,10 +162,6 @@ def _unique_net_ids(nets: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     for net in nets:
         seen[net["name"]].add(net["net_id"])
     return {name: ids.pop() for name, ids in seen.items() if len(ids) == 1}
-
-
-def _leg_resistance(terminal: Mapping[str, Any]) -> float:
-    return float(terminal.get("resistance_ohm") or 0.0)
 
 
 @dataclass(frozen=True)
@@ -207,12 +203,23 @@ class _Join:
             },
         )
 
+    def curated_cluster(self, device: str, terminal: str, net: str) -> int | None:
+        """The curated cluster under a device terminal, ``None`` when neither
+        its star leg nor its label says which."""
+        cluster = self.leg_clusters.get((device, terminal))
+        return self.curated_net_ids.get(net) if cluster is None else cluster
+
+    def runset_cluster(self, device: str, terminal: str, net: str) -> int | None:
+        """The runset cluster a net name stands for, ``None`` for a name on
+        several nets."""
+        return self.runset_net_ids.get(net)
+
     def runset_terminals(self, devices: Sequence[Mapping[str, Any]], cluster: int):
         """``[(device name, terminal key)]`` of the runset devices on the
-        runset net ``cluster``, in report order."""
+        runset net ``cluster``, in device-name order."""
         return [
             (device["name"], terminal)
-            for device in devices
+            for device in sorted(devices, key=lambda device: device["name"])
             for terminal, net in device["nets"].items()
             if net is not None and self.runset_net_ids.get(net) == cluster
         ]
@@ -234,9 +241,9 @@ class _Join:
                 if (curated_net is None) != (runset_net is None):
                     return False
                 continue
-            cluster = self.leg_clusters.get((curated_device["name"], terminal))
-            if cluster is None:
-                cluster = self.curated_net_ids.get(curated_net)
+            cluster = self.curated_cluster(
+                curated_device["name"], terminal, curated_net
+            )
             if cluster is None:
                 continue  # an ambiguous curated label verifies nothing
             runset_cluster = self.curated_to_runset.get(cluster)
@@ -256,7 +263,7 @@ def _pairs(
     the two indexes a pairing must be unique in."""
     pairs = []
     for index, terminal in curated_terms:
-        if _leg_resistance(terminal) <= 0.0:
+        if leg_resistance(terminal) <= 0.0:
             continue
         curated_device = join.curated_by_name.get(terminal["device"])
         if curated_device is None:
@@ -277,7 +284,6 @@ def _pairs(
 
 
 def _mapped_legs(
-    join: _Join,
     curated_terms: Sequence[tuple[int, Mapping[str, Any]]],
     pairs: Sequence[tuple[int, tuple[str, str]]],
     by_curated: Mapping[int, Sequence[Any]],
@@ -296,104 +302,79 @@ def _mapped_legs(
                 index=index,
                 curated_device=terminal["device"],
                 curated_terminal=terminal["terminal"],
-                resistance_ohm=_leg_resistance(terminal),
+                resistance_ohm=leg_resistance(terminal),
             )
         )
     return legs
 
 
-def _runset_rows(
-    curated_terms: Sequence[tuple[int, Mapping[str, Any]]],
-    runset_terminals: Sequence[tuple[str, str]],
-    mapped: set[tuple[str, str]],
-    by_runset: Mapping[tuple[str, str], Sequence[Any]],
-) -> list[dict[str, Any]]:
-    """Every runset terminal left on the hub, with why nothing paired."""
-    rows = []
-    for runset_terminal in runset_terminals:
-        if runset_terminal in mapped:
-            continue
-        same = [
-            terminal
-            for _, terminal in curated_terms
-            if terminal["terminal"].lower() == runset_terminal[1]
-        ]
-        if not same:
-            reason = NO_CURATED_TERMINAL
-        elif all(_leg_resistance(terminal) <= 0.0 for terminal in same):
-            reason = NO_RESISTANCE_REASON
-        elif not by_runset.get(runset_terminal):
-            reason = DEVICE_MISMATCH
-        else:
-            reason = AMBIGUOUS_DEVICE
-        rows.append(
-            {
-                "side": "runset",
-                "device": runset_terminal[0],
-                "terminal": runset_terminal[1],
-                "reason": reason,
-                "candidates": [
-                    f"{terminal['device']}.{terminal['terminal']}" for terminal in same
-                ],
-            }
+@dataclass
+class _NetJoin:
+    """One matched net's join: its curated star legs, its runset terminals and
+    the pairs the evidence allows between them."""
+
+    net: NetResistance
+    curated_terms: list[tuple[int, Mapping[str, Any]]]
+    runset_terminals: list[tuple[str, str]]
+    pairs: list[tuple[int, tuple[str, str]]]
+    by_curated: dict[int, list[tuple[str, str]]]
+    by_runset: dict[tuple[str, str], list[int]]
+
+    @classmethod
+    def over(
+        cls,
+        join: _Join,
+        net: NetResistance,
+        entry: Mapping[str, Any],
+        runset_terminals: list[tuple[str, str]],
+    ) -> _NetJoin:
+        curated_terms = list(enumerate(entry.get("terminals") or ()))
+        return cls(
+            net,
+            curated_terms,
+            runset_terminals,
+            *_pairs(join, curated_terms, runset_terminals),
         )
-    return rows
 
-
-def _curated_rows(
-    curated_terms: Sequence[tuple[int, Mapping[str, Any]]],
-    runset_terminals: Sequence[tuple[str, str]],
-    mapped: set[int],
-    by_curated: Mapping[int, Sequence[Any]],
-) -> list[dict[str, Any]]:
-    """Every curated star leg with no runset terminal to move, with why,
-    and the leg R that leaves the netlist without it."""
-    rows = []
-    for index, terminal in curated_terms:
-        if index in mapped or _leg_resistance(terminal) <= 0.0:
-            continue
-        same = [
-            item for item in runset_terminals if item[1] == terminal["terminal"].lower()
+    def allowed_devices(self) -> list[tuple[str, str]]:
+        """``[(curated device, runset device)]`` over the allowed pairs."""
+        return [
+            (self.curated_terms[index][1]["device"], runset_terminal[0])
+            for index, runset_terminal in self.pairs
         ]
-        if not same:
-            reason = NO_RUNSET_TERMINAL
-        elif not by_curated.get(index):
-            reason = DEVICE_MISMATCH
-        else:
-            reason = AMBIGUOUS_DEVICE
-        rows.append(
-            {
-                "side": "curated",
-                "device": terminal["device"],
-                "terminal": terminal["terminal"],
-                "resistance_ohm": _leg_resistance(terminal),
-                "reason": reason,
-                "candidates": [f"{device}.{name}" for device, name in same],
-            }
+
+    def assign(self, pairings: Sequence[tuple[Group, Group]]) -> None:
+        """Set the net's legs -- the unique pairings and the paired groups'
+        even shares -- and list every terminal left out."""
+        legs = _mapped_legs(
+            self.curated_terms, self.pairs, self.by_curated, self.by_runset
         )
-    return rows
-
-
-def _join_net(
-    net: NetResistance,
-    entry: Mapping[str, Any],
-    runset_terminals: Sequence[tuple[str, str]],
-    join: _Join,
-) -> None:
-    # A net with no series R has nothing to put in a signal path: nothing to
-    # map, and nothing to report as left out.
-    if net.resistance_ohm <= 0.0:
-        return
-    curated_terms = [
-        (index, terminal) for index, terminal in enumerate(entry.get("terminals") or ())
-    ]
-    pairs, by_curated, by_runset = _pairs(join, curated_terms, runset_terminals)
-    net.legs = _mapped_legs(join, curated_terms, pairs, by_curated, by_runset)
-    taken = {(leg.device, leg.terminal) for leg in net.legs}
-    net.unmapped = _runset_rows(curated_terms, runset_terminals, taken, by_runset)
-    net.unmapped += _curated_rows(
-        curated_terms, runset_terminals, {leg.index for leg in net.legs}, by_curated
-    )
+        for index, (device, key), ohm, group in group_shares(
+            pairings, self.curated_terms, self.runset_terminals
+        ):
+            terminal = self.curated_terms[index][1]
+            legs.append(
+                Leg(
+                    device=device,
+                    terminal=key,
+                    index=index,
+                    curated_device=terminal["device"],
+                    curated_terminal=terminal["terminal"],
+                    resistance_ohm=ohm,
+                    group=group,
+                )
+            )
+        self.net.legs = sorted(legs, key=lambda leg: leg.index)
+        taken = {(leg.device, leg.terminal) for leg in self.net.legs}
+        self.net.unmapped = runset_rows(
+            self.curated_terms, self.runset_terminals, taken, self.by_runset
+        )
+        self.net.unmapped += curated_rows(
+            self.curated_terms,
+            self.runset_terminals,
+            {leg.index for leg in self.net.legs},
+            self.by_curated,
+        )
 
 
 def map_terminals(
@@ -423,6 +404,7 @@ def map_terminals(
     )
     parasitic = {entry["net_id"]: entry for entry in parasitic_nets}
     plan: dict[int, NetResistance] = {}
+    joins: list[_NetJoin] = []
     for row in matched:
         entry = parasitic.get(row["cluster_id"])
         if entry is None:
@@ -434,11 +416,19 @@ def map_terminals(
             cluster_id=row["cluster_id"],
             resistance_ohm=float(entry["resistance_ohm"]),
         )
-        _join_net(
-            net,
-            entry,
-            join.runset_terminals(runset_devices, row["runset_cluster_id"]),
-            join,
-        )
         plan[row["cluster_id"]] = net
+        # A net with no series R has nothing to put in a signal path: nothing
+        # to map, and nothing to report as left out.
+        if net.resistance_ohm > 0.0:
+            terminals = join.runset_terminals(runset_devices, row["runset_cluster_id"])
+            joins.append(_NetJoin.over(join, net, entry, terminals))
+    # Groups pair once over every net, so a unit never takes one group's value
+    # on one net and another's on the next.
+    pairings = pair_groups(
+        group_devices(curated_devices, join.curated_cluster),
+        group_devices(runset_devices, join.runset_cluster),
+        (pair for joined in joins for pair in joined.allowed_devices()),
+    )
+    for joined in joins:
+        joined.assign(pairings)
     return plan

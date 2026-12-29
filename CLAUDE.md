@@ -26,7 +26,7 @@ Python API). Public repo, MIT, built in the open by 2AM Logic.
   `docs/json-contract.md` (`schema_version`, error shape, exit codes).
 - **Open PDKs only** (sky130 first). Never vendor proprietary PDK data or
   reference NDA'd design rules.
-- Python 3.10+, `pyproject.toml`/uv, pytest. CLI entry point is `klt`.
+- Python 3.11+, `pyproject.toml`/uv, pytest. CLI entry point is `klt`.
 - Site lives in `site/` and deploys to Cloudflare Pages (project
   `klayout-tools`, personal account, custom domain klayout-tools.org) via
   `scripts/deploy-site.sh`.

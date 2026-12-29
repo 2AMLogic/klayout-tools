@@ -8,6 +8,10 @@ from klayout_tools import equiv, equiv_opaque
 from test_equiv_opaque_cut import needs_yosys
 from test_equiv_opaque_cut_multi import _BOTH, _TWO, _stage1_script, _two
 
+#: A planning budget that only the fake clock exhausts: each planning yosys run
+#: also gets what is left of it as a real wall-clock timeout (issue #11976).
+_UNREACHED_TIMEOUT_S = 600
+
 
 @needs_yosys
 @pytest.mark.parametrize(
@@ -31,12 +35,12 @@ def test_python_validation_spends_the_planning_budget(
         result = validate(*args)
         calls += 1
         if calls == after:
-            now += 2.0
+            now += _UNREACHED_TIMEOUT_S + 1.0
         return result
 
     monkeypatch.setattr(equiv_opaque, "_clock", lambda: now)
     monkeypatch.setattr(equiv_opaque, hook, slow_validation)
-    request = _two(tmp_path, _TWO, opaque_cut=_BOTH, timeout_s=1)
+    request = _two(tmp_path, _TWO, opaque_cut=_BOTH, timeout_s=_UNREACHED_TIMEOUT_S)
     with pytest.raises(
         equiv.EquivError, match=f"planning exhausted its timeout before {phase}"
     ):

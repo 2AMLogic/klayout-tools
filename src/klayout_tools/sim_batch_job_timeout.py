@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract import (
+    _BATCH_LAUNCH_TIMEOUT_S,
     _BATCH_PROVISION_SLACK_S,
     BATCH_MAX_UNITS_CODE,
     DEFAULT_POLL_INTERVAL_S,
@@ -67,6 +68,29 @@ def resolve_job_timeout_s(batch_spec: dict[str, Any]) -> float | None:
         raise SimError(
             "request.batch.job_timeout_s must be a positive number of "
             f"seconds (got {value!r})"
+        )
+    return float(value)
+
+
+#: Upper bound of ``request.batch.launch_timeout_s`` (one day). The value goes
+#: to a subprocess wait, which raises ``OverflowError`` above about 24.8 days --
+#: after the paid launcher has started.
+_MAX_LAUNCH_TIMEOUT_S = 86_400.0
+
+
+def resolve_launch_timeout_s(batch_spec: dict[str, Any]) -> float:
+    """``request.batch.launch_timeout_s`` (issue #11162): how long one paid
+    ``launch --apply`` command may run before the client stops it -- a positive
+    number of seconds up to :data:`_MAX_LAUNCH_TIMEOUT_S` (default
+    :data:`~klayout_tools.sim_batch_contract._BATCH_LAUNCH_TIMEOUT_S`), else
+    :class:`~klayout_tools.sim.SimError` before any S3 write. A ``bool`` is
+    refused. It bounds each call by itself: ``capacity_wait_s`` bounds the
+    loop around the calls and does not change it."""
+    value = batch_spec.get("launch_timeout_s", _BATCH_LAUNCH_TIMEOUT_S)
+    if not is_finite_number(value) or not 0 < value <= _MAX_LAUNCH_TIMEOUT_S:
+        raise SimError(
+            "request.batch.launch_timeout_s must be a positive number of seconds, "
+            f"at most {_MAX_LAUNCH_TIMEOUT_S:g} (got {value!r})"
         )
     return float(value)
 

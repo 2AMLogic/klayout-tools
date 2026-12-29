@@ -14,6 +14,7 @@ from typing import Any
 from . import (
     remote_transport,
     sim_batch,
+    sim_batch_launch_receipt,
     sim_batch_launch_record,
     sim_batch_receipt,
     sim_batch_shard_map,
@@ -121,6 +122,7 @@ def retain_submission(
     An identity already on the row is kept."""
     if SUBMISSION_FIELD in entry:
         return
+    sim_batch_launch_receipt.retain_receipt_request(entry, request)
     prefix = f"export {IDENTITY_ENV}="
     first, _, _ = str(cmd).partition("\n")
     if first.startswith(prefix) and (
@@ -150,6 +152,8 @@ def record_submission(
             return
         entry = manifest._entries.setdefault(key, dict(entry))
         retain_submission(entry, spec.cmd, spec, request)
+        # A row uploaded again keeps its identity, but job.json is this request's.
+        sim_batch_launch_receipt.retain_receipt_request(entry, request)
         manifest._flush_locked()
 
 

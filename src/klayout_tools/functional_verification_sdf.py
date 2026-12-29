@@ -65,9 +65,11 @@ from .functional_verification_base import (
     _CarriedMessageError,
 )
 from .functional_verification_sdf_instance import (
+    _ANSI_PORT_TOKEN_RE,
     _describe_sdf_unresolvable_endpoints,
     _find_gate_level_module,
     _load_sdf_scope_context,
+    _non_ansi_gate_level_chunk,
 )
 from .functional_verification_sdf_rename import (
     _sdf_divider,
@@ -282,22 +284,6 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
             f"  initial begin\n{calls}\n  end\n"
             "endmodule\n"
         )
-
-
-#: Two Verilog module-header conventions :func:`_parse_toplevel_ports`
-#: supports: non-ANSI (``module <name>(<bare port names>);``, directions
-#: declared separately in the body -- what both `klt synthesize`'s Yosys
-#: ``write_verilog`` and `klt place-and-route`'s OpenROAD ``write_verilog``
-#: emit, verified against ``tests/corpus/statime/gcd_netlist.v``) and
-#: ANSI-style (``module <name>(input wire a, output [7:0] y);``, direction
-#: inline per port -- what this module's own hand-authored integration-test
-#: fixtures use). A *mixed* header (some ports carry an inline direction,
-#: others don't -- Verilog's "inherit the previous port's direction" rule)
-#: is rejected rather than guessed at.
-_ANSI_PORT_TOKEN_RE = re.compile(
-    r"^(input|output|inout)\b(?:\s+(?:reg|wire|signed))*\s*(\[[^\]]+\])?\s*"
-    r"([A-Za-z_$][A-Za-z0-9_$]*)$"
-)
 
 
 def _balanced_group(text: str, start: int) -> tuple[str, int] | None:
@@ -809,20 +795,11 @@ def _gate_level_output_aliases(chunk: str, module: str) -> set[str]:
     """Find explicit bit aliases in a gate-level module."""
     from .verilog_netlist import VerilogNetlistError, collect_gate_level_port_aliases
 
-    header, _, body = chunk.partition(";")
-    port_list = re.fullmatch(r"module\s+\S+?\s*\(([^()]*)\)\s*", header, re.DOTALL)
-    if port_list is None:
+    body = chunk.partition(";")[2]
+    normalized = _non_ansi_gate_level_chunk(chunk, module)
+    if normalized is None:
         return set()
-    tokens = [token.strip() for token in port_list[1].split(",")]
-    ansi = [_ANSI_PORT_TOKEN_RE.fullmatch(token) for token in tokens]
-    is_ansi = all(ansi)
-    if is_ansi:
-        ports = [match.groups() for match in ansi if match is not None]
-        names = ", ".join(name for _, _, name in ports)
-        declarations = " ".join(
-            f"{direction} {width or ''} {name};" for direction, width, name in ports
-        )
-        chunk = f"module {module} ({names}); {declarations}\n{body}"
+    chunk, is_ansi = normalized
     try:
         aliases = collect_gate_level_port_aliases(chunk).get(module, {})
     except VerilogNetlistError:

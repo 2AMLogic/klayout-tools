@@ -15,7 +15,7 @@ is never a candidate. The unreadable and incomplete snapshots live in
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -329,9 +329,7 @@ def test_a_run_whose_age_cannot_be_read_is_left_alone(cleanup, created):
 
 
 def test_a_run_dated_in_the_future_is_left_alone(cleanup):
-    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     result, made = cleanup(
         ok(queue(A)), ok(listing(run(1, OBSOLETE, created=tomorrow))), ok(listing())
     )

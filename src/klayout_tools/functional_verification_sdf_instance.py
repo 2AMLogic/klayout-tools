@@ -34,6 +34,44 @@ if TYPE_CHECKING:
     from .verilog_netlist import ParsedVerilogModule
 
 
+#: Two Verilog module-header conventions
+#: :func:`functional_verification_sdf._parse_toplevel_ports` supports: non-ANSI
+#: (``module <name>(<bare port names>);``, directions declared separately in the
+#: body -- what both `klt synthesize`'s Yosys ``write_verilog`` and `klt
+#: place-and-route`'s OpenROAD ``write_verilog`` emit, verified against
+#: ``tests/corpus/statime/gcd_netlist.v``) and ANSI-style (``module
+#: <name>(input wire a, output [7:0] y);``, direction inline per port -- what
+#: the hand-authored SDF integration-test fixtures use). A *mixed* header (some
+#: ports carry an inline direction, others don't -- Verilog's "inherit the
+#: previous port's direction" rule) is rejected rather than guessed at.
+_ANSI_PORT_TOKEN_RE = re.compile(
+    r"^(input|output|inout)\b(?:\s+(?:reg|wire|signed))*\s*(\[[^\]]+\])?\s*"
+    r"([A-Za-z_$][A-Za-z0-9_$]*)$"
+)
+
+
+def _non_ansi_gate_level_chunk(chunk: str, module: str) -> tuple[str, bool] | None:
+    """``(chunk, was_ansi)``: a ``module ... endmodule`` chunk with an all-ANSI
+    header rewritten to the non-ANSI form the gate-level parser reads, else
+    unchanged. ``None`` when the header has no plain port list."""
+    header, _, body = chunk.partition(";")
+    port_list = re.fullmatch(r"module\s+\S+?\s*\(([^()]*)\)\s*", header, re.DOTALL)
+    if port_list is None:
+        return None
+    ansi = [
+        _ANSI_PORT_TOKEN_RE.fullmatch(token.strip())
+        for token in port_list[1].split(",")
+    ]
+    if not all(ansi):
+        return chunk, False
+    ports = [match.groups() for match in ansi if match is not None]
+    names = ", ".join(name for _, _, name in ports)
+    declarations = " ".join(
+        f"{direction} {width or ''} {name};" for direction, width, name in ports
+    )
+    return f"module {module} ({names}); {declarations}\n{body}", True
+
+
 def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
     """Read cell instances even when a continuous assignment cannot be resolved.
 
