@@ -26,8 +26,12 @@ matched one to one with an SDF entry whose condition is equivalent
 (:mod:`functional_verification_sdf_cond_model`, decided in
 :mod:`functional_verification_sdf_cond_plan`); and the instance is a plain
 single instance of a flat structural scope module that is provably
-elaborated once (:mod:`functional_verification_sdf_cond_placement`). Every
-other shape is recorded as *uncovered*,
+elaborated once (:mod:`functional_verification_sdf_cond_placement`). The
+instance's ``INSTANCE`` may be one escaped identifier -- ``u_blk\\/_1_``,
+``q_reg\\[0\\]``, the shape a flattened netlist gives a leaf cell, which
+Icarus resolves as it does a plain name -- but never a hierarchical path;
+it is kept as declared and only the wrapper's name is made plain (issue
+#11653). Every other shape is recorded as *uncovered*,
 with its reason, and the refusal stands unchanged for it. ``INTERCONNECT``
 entries onto and from the instance are untouched: the instance keeps its
 name, and the wrapper's ports carry the cell's own port names.
@@ -55,7 +59,6 @@ from .functional_verification_base import (
 )
 from .functional_verification_hdl_units import _non_system_verilog_generation
 from .functional_verification_sdf import (
-    _SDF_CELLTYPE_RE,
     _read_sdf_text,
     _sdf_cell_entry_removals,
 )
@@ -74,7 +77,9 @@ from .functional_verification_sdf_cond_plan import (
     _Uncovered,
 )
 from .functional_verification_sdf_cond_twin import _reject_twinless_cond_arcs
+from .functional_verification_sdf_rename import _sdf_divider
 from .functional_verification_sdf_unit_syntax import (
+    _SDF_CELLTYPE_RE,
     _sdf_matching_paren,
     _sdf_syntax,
     _sdf_timescale,
@@ -202,6 +207,7 @@ def _apply_sdf_cond_wrapper(
         [raw for _, _, raw in pairs], scope, allowed, build_args
     )
     unit = _sdf_timescale(_sdf_syntax(text))
+    divider = _sdf_divider(text)
     models: dict[str, _Model] = {}
     plans: list[tuple[_Plan, tuple[int, int, int]]] = []
     uncovered: list[dict[str, str]] = []
@@ -210,7 +216,7 @@ def _apply_sdf_cond_wrapper(
         try:
             if isinstance(ready, str):
                 raise _Uncovered(ready)
-            plan = _plan(cell, stripped, declared, models)
+            plan = _plan(cell, stripped, declared, models, divider)
             precision = _precision(
                 unit, [d for entry in cell.entries for d in entry.delays or ()]
             )
@@ -219,7 +225,7 @@ def _apply_sdf_cond_wrapper(
                     "a COND delay operand is negative or finer than 1fs, which "
                     "the wrapper cannot represent"
                 )
-            location = _locate(ready, cell.celltype, cell.instance)
+            location = _locate(ready, cell.celltype, cell.instance, divider)
             plans.append((plan._replace(precision=precision), location))
             # Two cell/instance pairs can spell one wrapper name.
             declared.add(plan.wrapper)
@@ -273,14 +279,15 @@ def _sdf_edits(
     instance's module against the ``CELLTYPE`` even for a cell left with no
     delay entry."""
     edits: list[tuple[int, int, str | None]] = []
+    syntax = _sdf_syntax(text)  # same offsets; an escaped `)` ends no clause
     for plan, _ in plans:
         start = plan.cell.start
         edits.extend(
             (span[0], span[1], None)
-            for span in _sdf_cell_entry_removals(text, text, start, _carried)[0]
+            for span in _sdf_cell_entry_removals(text, syntax, start, _carried)[0]
         )
         celltype = _SDF_CELLTYPE_RE.search(
-            text, start, _sdf_matching_paren(text, start)
+            syntax, start, _sdf_matching_paren(syntax, start)
         )
         if celltype is not None:
             edits.append((celltype.start(1), celltype.end(1), plan.wrapper))

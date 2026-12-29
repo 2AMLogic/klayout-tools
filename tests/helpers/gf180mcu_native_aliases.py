@@ -18,7 +18,7 @@ whose population is a *derived* layer is not aliased: ``DF.4d_LV`` checks
 NCOMP (COMP inside Nplus), which ``nwell.enclosing.comp.1`` approximates with
 all of COMP, so it stays listed, as ``ct.1`` does for sky130. So does every
 rule the deck approximates with a looser threshold or without the native
-context (``V1.2b``'s 4x4 via array, ``V1.3c``'s end-of-line, ``CO.6a``).
+context (``V1.2b``'s 4x4 via array, ``V1.3c``'s end-of-line).
 """
 
 from __future__ import annotations

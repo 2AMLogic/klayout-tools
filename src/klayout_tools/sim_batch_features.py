@@ -14,7 +14,10 @@ from typing import Any
 from . import _warn
 from ._digest import normalize_sha256
 from ._jsonnum import is_int
-from .sim_batch_contract import BATCH_RUNNER_FEATURE_UNVERIFIED_CODE
+from .sim_batch_contract import (
+    BATCH_RUNNER_FEATURE_PREDATED_CODE,
+    BATCH_RUNNER_FEATURE_UNVERIFIED_CODE,
+)
 from .sim_batch_corner_libs import (
     _compare_corner_section_libs,
     _lib_pairs,
@@ -60,6 +63,28 @@ def warn_unverified_features(
         "runner_klt_version": None,
         "client_klt_version": client,
         "source": "manifest",
+    }
+
+
+def _feature_diagnostic(
+    missing: list[str], runner: str, client: str | None, source: str
+) -> dict[str, Any]:
+    """The top-level report diagnostic for request features a runner predates
+    (issue #2901): one entry naming every such feature and the runner
+    version; ``source`` is ``"manifest"`` (known before launch) or
+    ``"runner"`` (read from the job's identity file after the run)."""
+    return {
+        "code": BATCH_RUNNER_FEATURE_PREDATED_CODE,
+        "severity": "warning",
+        "message": (
+            f"the request uses {', '.join(missing)}, which the fleet runner "
+            f"(klt {runner}) predates; the runner may have ignored or "
+            "rejected it"
+        ),
+        "features": list(missing),
+        "runner_klt_version": runner,
+        "client_klt_version": client,
+        "source": source,
     }
 
 
@@ -132,7 +157,8 @@ def refusal_diagnostic(
 
 
 def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
-    """Lift ``request_feature_diagnostic`` (#2901) and
+    """Lift ``request_feature_diagnostic`` (#2901), the pre-launch
+    ``engine_minimum_diagnostic`` (#11264) and
     ``runner_version_diagnostic`` (#5061) out of ``environment.remote`` and
     every ``remote.fleet[]`` member, one entry per kind so a sharded run
     reports a single diagnostic, not one per shard."""
@@ -141,7 +167,11 @@ def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
     members = remote.get("fleet")
     blocks = [remote, *(members if isinstance(members, list) else [])]
     lifted = []
-    for key in ("request_feature_diagnostic", "runner_version_diagnostic"):
+    for key in (
+        "request_feature_diagnostic",
+        "engine_minimum_diagnostic",
+        "runner_version_diagnostic",
+    ):
         found = [b.pop(key, None) for b in blocks if isinstance(b, dict)]
         lifted.extend([d for d in found if d][:1])
     return lifted

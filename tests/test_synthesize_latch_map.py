@@ -298,6 +298,10 @@ def test_cli_accidental_latch_exits_three_on_every_yosys(tmp_path, monkeypatch, 
         "unexpected_latches": 1,
         "comb_loops": 0,
         "multi_driven": 0,
+        "open_input_pins": 0,
+        "undriven_nets": 0,
+        "unchecked_cells": [],
+        "open_inputs": [],
         "has_critical": True,
     }
     counts = report["instance_counts_by_type"]

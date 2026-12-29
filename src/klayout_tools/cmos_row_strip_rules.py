@@ -54,12 +54,13 @@ class RowScheduleError(RowError):
 #: not(gate).separation(diff, 0.075, projection)``, sky130A.lydrc; Magic's
 #: ``sky130A.tech`` holds 75 under the same id) asks 0.075 um there, more
 #: than the pad-to-gate clearance :meth:`Rules.offset` reserves alone. The
-#: sky130 column is published for both classes. gf180mcu's ``PL.5a``/``PL.5b``
-#: (0.10 um LV, 0.30 um MV) join with its geometry mapping (#11298); until
-#: then no floor is applied and its schedules are unchanged.
+#: sky130 column is published for both classes. gf180mcu's ``PL.5a`` and
+#: ``PL.5b`` (field Poly2 to unrelated and related COMP; ``poly2.rb`` of the
+#: foundry runset at open-pdks ``f6eeac7d``) ask 0.10 um for 3.3V and 0.30 um
+#: under Dualgate, above the 0.08 um the contact-to-gate floor reserves.
 _FIELD_POLY_SPACE_UM: dict[str, dict[bool, str]] = {
     "sky130": {False: "0.075", True: "0.075"},
-    "gf180mcu": {False: "0", True: "0"},
+    "gf180mcu": {False: "0.10", True: "0.30"},
 }
 
 
@@ -71,7 +72,7 @@ class Rules:
     drawn under gf180mcu's Dualgate mark (``pdk_models._MOS_MODEL_FLAVOURS``
     flavours ``06v0*`` and ``10v0_asym_*``); sky130 has one column. ``field``
     is keyed the same way: the field-poly clearance a gate keeps from an
-    adjoining S/D region taller than its channel, 0 where none applies.
+    adjoining S/D region taller than its channel.
     """
 
     dbu: Fraction

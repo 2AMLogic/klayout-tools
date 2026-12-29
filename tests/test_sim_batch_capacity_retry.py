@@ -209,12 +209,13 @@ def test_an_unset_request_recovers_a_refused_shard_by_default(tmp_path, monkeypa
     assert sleeps == [5.0]
     assert len(runner.argvs_matching("launch")) == 4  # 1 refused + 3 launched
     assert not environment.get("unlaunched_shards")
-    # The report is that of a run that never lost the shard, and a run with
-    # no refusal makes no retry pass.
+    # A run that never lost the shard (bar job ids, #11576), with no retry pass.
     clean = tmp_path / "clean"
     clean.mkdir()
     _, clean_sleeps, (never_lost, _, _) = _fleet(clean, monkeypatch, retries=None)
-    assert corners == never_lost
+    assert [c | {"job_id": None} for c in corners] == [
+        c | {"job_id": None} for c in never_lost
+    ]
     assert clean_sleeps == []
 
 

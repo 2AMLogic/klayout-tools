@@ -15,6 +15,34 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --backend batch` warns before submitting a minimum
+  `engine_version` pin to a runner that may not know the form** (#11264,
+  additive — `schema_version` unchanged). A `">=MAJOR"` / `">=MAJOR.MINOR"`
+  pin (#11215) is forwarded unchanged, and a runner `klt` built before the
+  form rejects it as an invalid request after launch: the job is paid for, no
+  corner simulates, and the post-run check fails closed with
+  `engine_version_unreported`. The submit now reads the runner identities the batch
+  image pointer already published (no second read) and, under either
+  `batch.runner_version_check`, warns on stderr before any S3 write or
+  launch (under `--format json` the line is deferred until the report, as
+  every warning is; `--dry-run` shows the finding first), naming the published `klt` version, the support boundary and the
+  remedy; the same finding is a top-level `diagnostics[]` entry on the
+  `--dry-run` report, the `--submit-only` payload and the collected report:
+  `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
+  released `klt` known to predate the form) or
+  `batch_runner_engine_version_minimum_unverified` (no published identity, an
+  unreadable version or a development build, whose version does not show its
+  ancestry), each listing the old or unknown
+  candidates under `images[]` with their `support` -- a current candidate
+  does not clear the request, since the fleet chooses the image. The form
+  first shipped in 0.10.14 (`first_supporting_release`), so released runners
+  through 0.10.13 warn. A retry that only
+  launches already-uploaded inputs warns before that launch, and a split deck
+  list describes every image its per-job pointer reads returned. Advisory only:
+  the submission proceeds, the existing refusals come first, and exact pins,
+  unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
+  and `--job-cancel` are unchanged.
+
 ## 0.10.15 (2026-12-28)
 
 - **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and

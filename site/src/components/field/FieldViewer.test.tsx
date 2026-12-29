@@ -40,7 +40,7 @@ function scalarData(): FieldViewerData {
 }
 
 function mockWebglAvailable() {
-  installFakeGLContext();
+  return installFakeGLContext();
 }
 
 /**
@@ -85,16 +85,28 @@ describe("FieldViewer — WebGL available", () => {
     expect(screen.getByTestId("field-viewer-parameter-label")).toHaveTextContent("5.0 GHz");
   });
 
-  it("orbit drag and wheel zoom do not throw", () => {
-    mockWebglAvailable();
+  // jsdom recognizes its simulated mouse (1) and rejects an inactive pointer (42).
+  it.each([
+    { pointerId: 1, orbitRedraws: 1 },
+    { pointerId: 42, orbitRedraws: 0 },
+  ])("handles orbit drag and wheel zoom for pointer $pointerId", ({ pointerId, orbitRedraws }) => {
+    const gl = mockWebglAvailable();
+    const draw = vi.fn();
+    gl.drawElements = draw;
     render(<FieldViewer data={scalarData()} />);
     const canvas = screen.getByTestId("field-viewer-canvas");
-    expect(() => {
-      fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100 });
-      fireEvent.pointerMove(canvas, { clientX: 120, clientY: 80 });
-      fireEvent.pointerUp(canvas, { clientX: 120, clientY: 80 });
-      fireEvent.wheel(canvas, { deltaY: 10 });
-    }).not.toThrow();
+    draw.mockClear();
+
+    fireEvent.pointerDown(canvas, { pointerId, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(canvas, { pointerId, clientX: 120, clientY: 80 });
+    expect(draw).toHaveBeenCalledTimes(orbitRedraws);
+
+    draw.mockClear();
+    fireEvent.pointerCancel(canvas, { pointerId });
+    fireEvent.pointerMove(canvas, { pointerId, clientX: 140, clientY: 60 });
+    expect(draw).not.toHaveBeenCalled();
+    fireEvent.wheel(canvas, { deltaY: 10 });
+    expect(draw).toHaveBeenCalled();
   });
 
   it("reset view button does not throw", () => {
