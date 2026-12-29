@@ -192,6 +192,7 @@ primary clock’s ideal slew during analysis.
 | `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
 | `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
+| `sdf_preset_clear_arcs` | boolean \| omitted | Additive field (issue #12089). **Requires `sdf: true`** for `true`. `true` writes the characterised delays of asynchronous set/reset arcs (`IOPATH RESET_B Q` and the like), which are otherwise written as **`0.000`**. No response timing field changes. Omitted or `false` (the default) leaves the generated Tcl and the SDF as before. A non-boolean value, or `true` without `sdf: true`, is a request error (exit 1). See "Set/reset arcs in the SDF" below. |
 | `spef_annotation_full_lists` | boolean \| omitted | Additive field (issue #11187). **Requires `spef`.** `true` adds `spef_annotation.full_lists`: every uncorrelated design net and every gating unannotated driver, where the `*_sample` fields stop at 20. Omitted or `false` (the default) adds nothing and leaves the generated Tcl and the response unchanged. Any non-boolean value, and `true` without `spef`, is a request error (exit 1). See "Complete lists" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
@@ -1728,7 +1729,8 @@ timing numbers that corner's session reports:
 - **Same command and flags as `post_route_sdf`** — one shared helper emits
   `write_sdf -divider . -include_typ <path>` in both verbs, immediately after
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
-  never counted as SPEF reader warnings) and before every report command. See
+  never counted as SPEF reader warnings) and before every report command
+  (`sdf_preset_clear_arcs` moves it: see "Set/reset arcs in the SDF"). See
   [`place-and-route.md` "SDF export"](place-and-route.md#sdf-export-post_route_sdf-issue-1002)
   for why each flag is there, and its
   [SDF `min:typ:max` members](place-and-route.md#sdf-mintypmax-members-issue-11545)
@@ -1748,7 +1750,57 @@ timing numbers that corner's session reports:
   stamps a `(DATE ...)` line into the header, so two runs of the same request
   write different bytes; cite the hash of the file you actually consume.
 - **The file is in the Liberty `time_unit`** unless `sdf_time_unit` asks
+  otherwise — see [below](#explicit-sdf-time-unit-sdf_time_unit-issue-8332).
+- **Set/reset arcs are written as zero** unless `sdf_preset_clear_arcs` asks
   otherwise — see the next section.
+
+## Set/reset arcs in the SDF (`sdf_preset_clear_arcs`, issue #12089)
+
+OpenSTA disables a flip-flop's asynchronous preset/clear arcs by default, so
+`write_sdf` writes them as zero even though the Liberty file characterises
+them:
+
+```
+(IOPATH RESET_B Q () (0.000:0.000:0.000))
+```
+
+A gate-level run annotated from that file applies **no set/reset delay**, and
+`klt functional-verification` still reports `annotated: true`. This covers
+`RESET_B`/`SET_B` on sky130 and `RN`/`SETN` on gf180mcu.
+
+`"sdf_preset_clear_arcs": true` here, or
+`"post_route_sdf_preset_clear_arcs": true` on `klt place-and-route` (with
+`post_route_sdf: true`), writes the characterised values:
+
+```
+(IOPATH RESET_B Q () (0.150:0.150:0.150))
+```
+
+- **Timing results do not change.** Enabling the arcs also adds paths through
+  them (`reset port -> RESET_B -> Q -> ...`), which can become the worst setup
+  path. So the arcs are enabled for the export only: the session runs every
+  report first, then sets OpenSTA's `sta_preset_clear_arcs_enabled`, writes
+  the SDF, and clears it again. `worst_slack_ns`, TNS, violation counts, fmax
+  and the path records are those of a run without the field.
+- **Other values in the SDF can move by a few ps.** With the arcs enabled, the
+  set/reset arcs' output slew also takes part in the flop output's slew, which
+  downstream delays and checks see.
+- **Recovery and removal checks** are unaffected, in the report and the SDF.
+- Conditional entries are written non-zero too. Icarus applies the
+  unconditional `IOPATH`, not its `COND` variants
+  ([`functional-verification.md`](functional-verification.md)).
+
+Measured on 2026-12-29 with OpenROAD `26Q3-1510-g6cb3f2b704` and Icarus
+Verilog 13.0, taking each SDF through `klt functional-verification`:
+
+| Flow and cells | Simulated set/reset-to-`Q` delay without the field | with it |
+|---|---|---|
+| `klt sta`, two `sky130_fd_sc_hd__dfrtp_1` | 0.000 ns (`RESET_B`) | 0.150 ns |
+| `klt place-and-route`, gf180mcu 9-track `dffrnq_1` | 0.000 ns (`RN`) | 0.264 ns |
+| `klt place-and-route`, gf180mcu 9-track `dffsnq_1` | 0.000 ns (`SETN`) | 0.514 ns |
+
+The sky130 STA half is a `live_openroad` test in
+`tests/test_sdf_preset_clear_arcs.py`.
 
 ## Explicit SDF time unit (`sdf_time_unit`, issue #8332)
 

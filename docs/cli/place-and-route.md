@@ -903,7 +903,7 @@ The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage`, `threads`,
 `stage_timeout_s`, `pin_audit_timeout_s`, `fail_on_skipped_lef_rule` and the `post_route_spef`
 pass's own keys (`post_route_spef`, `post_route_sdf`,
-`post_route_sdf_time_unit`), the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
+`post_route_sdf_time_unit`, `post_route_sdf_preset_clear_arcs`), the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
 LEF, liberty, and any macro LEF/liberty. For the `floorplan` stage of a
 `def`-method floorplan it also covers the DEF at `floorplan.def_path`
 (issue #10279): the request and the Tcl name only its pathname, so without
@@ -970,9 +970,10 @@ klt place-and-route request.json --resume    # post_route_spef removed or false
 Every stage is reused (`resume.resumed_stages` lists them all), nothing is
 re-routed, no extraction runs, and the report is the complete report with
 `spef_sta: null` — the same report a run that never asked for the pass
-produces. Take `post_route_sdf` and `post_route_sdf_time_unit` out with it:
+produces. Take `post_route_sdf`, `post_route_sdf_time_unit` and
+`post_route_sdf_preset_clear_arcs` out with it:
 `post_route_sdf` without `post_route_spef` is a request error. The pass's
-three keys are not part of the input hash, so the stage records survive in
+four keys are not part of the input hash, so the stage records survive in
 both directions: putting the pass back and resuming again still re-runs no
 stage, and only the merge and the pass run.
 
@@ -5543,6 +5544,17 @@ read_spef  .../gcd_route.spef
 write_sdf -divider . -include_typ .../gcd_route.sdf
 ```
 
+**Asynchronous set/reset arcs are written as zero** (issue #12089): OpenSTA
+disables preset/clear arcs by default, so `IOPATH RN Q`, `IOPATH RESET_B Q`
+and the like read `0.000` although the Liberty file characterises them, and a
+simulation annotated from the file applies no set/reset delay. Set
+`"post_route_sdf_preset_clear_arcs": true` to write their delays. The
+`write_sdf` then moves behind every report of this session (and behind the
+`macro_views` timing model), with `sta_preset_clear_arcs_enabled` set only
+around it, so `spef_sta`'s timing values are unchanged. Details, and what else
+in the file can move:
+[`sta.md` "Set/reset arcs in the SDF"](sta.md#setreset-arcs-in-the-sdf-sdf_preset_clear_arcs-issue-12089).
+
 The written file is reported as **`spef_sta.sdf_path`** (`null` when not
 requested, mirroring `spef_path`'s own shape). Its delays are the ones that
 session computed from the design's own resolved liberty (`request.pdk.corner`)
@@ -5980,6 +5992,7 @@ live re-measurement above.
 | `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
 | `post_route_sdf` | boolean \| omitted | Default `false`. **Requires `post_route_spef: true`** (exit 1 otherwise). Adds one `write_sdf` call to that same post-`read_spef` OpenSTA session and reports the written file as `spef_sta.sdf_path` — see "SDF export" above (issue #1002). Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |
 | `macro_views` | boolean \| omitted | Additive field (issue #11141). Default `false`. At stage `route`, also writes an abstract LEF and a Liberty timing model of the routed block, plus one model per corner `pdk.sweep_corners` covers (issue #11290) — see [Abstract LEF and timing model of the routed block](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141). |
+| `post_route_sdf_preset_clear_arcs` | boolean \| omitted | Additive (issue #12089). **Requires `post_route_sdf: true`** for `true` (exit 1 otherwise, and for a non-boolean). `true` writes the characterised delays of asynchronous set/reset arcs, which are otherwise `0.000`, without changing `spef_sta`'s timing values. Omitted or `false` (the default) leaves the generated Tcl and the SDF as before. See "SDF export" above. Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |
 | `post_route_sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive (issue #8332). **Requires `post_route_sdf: true`** (exit 1 otherwise, and for any other value). Rewrites the written SDF exactly into this unit and adds `spef_sta.sdf_time_unit`, `sdf_converted_from` and `sdf_content_hash`. Omitted (the default) leaves the SDF in the Liberty `time_unit` and the report unchanged. See "SDF time unit" above. Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |
 | `outputs` | object \| omitted | Additive field (issue #4231), mirroring `klt synthesize`'s `outputs.dir`. `{"dir": "<path>"}` replaces `.klt/place-and-route/` as the directory every artifact (DEF/GDS/Verilog/SPEF, Tcl, ODB, metrics) is written to; relative paths resolve against the request file's directory. Multi-corner requests write `<dir>/<corner>/` and `corner_runs[].output_dir` names it. Response paths are produced from this directory, so they name the committed location and `portable_paths` rewrites them as usual. Unknown keys and a non-string/empty `dir` are rejected, as is a `dir` that already exists and is non-empty (prior evidence is retained); an existing empty directory is accepted. The output-dir lock is held on this directory. `--check --rerun` reuses the directory in place (overwriting its own artifacts), so the non-empty refusal does not apply to a re-run. Not supported with `--backend batch` (rejected with an error). Omitting `outputs` leaves behaviour and JSON unchanged. |
 | `output_dbu_um` | number \| omitted | Additive field (issue #4482; default changed in issue #11211). The dbu (um) the merged `gds_path` is written at. Default unset: the family's **required stream dbu** when it declares one -- `0.001` for gf180mcu, whose native DRC runset marks any other dbu with a whole-cell `DBU` violation -- and otherwise the tech LEF's `DATABASE MICRONS` dbu (sky130, asap7: byte-identical to before). The DEF is still read and every repair pass still runs at the tech LEF's own dbu; only the finished stream is rescaled, just before it is written, the same way `klt gen` and `klt gen-compose` write it. A positive value (um) overrides that default: finer than the native dbu (`0.001` → `0.00025`, so a deck written for a finer grid such as the packaged ASAP7 deck sees no rounding artefacts) is a lossless integer refinement, refused with a `PlaceAndRouteError` naming the cell and coordinate, and no GDS written, when a scaled value would leave the signed 32-bit coordinate range; coarser (`0.001` from gf180mcu's native `0.0005`) is an exact rescale, accepted only when every stored value is a whole multiple of the ratio -- otherwise a `PlaceAndRouteError` names the cell, layer and offending coordinate and writes no GDS. This is also how to keep a gf180mcu stream at `0.0005`: request it explicitly. A ratio that is non-integer at stream precision or outside KLayout's database-unit range raises `PlaceAndRouteError` before any repair pass runs. Not a positive number → `PlaceAndRouteError`. The effective dbu is reported as `gds_dbu_um`. No `schema_version` bump. |
@@ -6099,7 +6112,7 @@ silence — a misspelt `post_route_spef` can no longer pass for a deliberate
 default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
 `route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `fail_on_skipped_lef_rule`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `route_detailed_iterations`, `route_disable_via_gen`, `max_antenna_repair_iterations`, `antenna_repair_ratio_margin`, `library`,
-`post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `via_pad_max_placements`, `backend`, `batch`, `outputs`,
+`post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `post_route_sdf_preset_clear_arcs`, `portable_paths`, `output_dbu_um`, `via_pad_max_placements`, `backend`, `batch`, `outputs`,
 `instance_groups`, `macro_views`, `utilization_search`, `dont_touch`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
 `floorplan`, …) are not yet checked for unknown keys.

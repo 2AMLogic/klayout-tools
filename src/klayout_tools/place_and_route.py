@@ -871,7 +871,7 @@ def _run_single_corner(
         merge_options,
         post_route_sdf,
         multicycle,
-        post_route_sdf_time_unit,
+        post_route_sdf_options,
         timing_margins,
         route_pin_access,
         route_detailed,
@@ -1328,9 +1328,9 @@ def _run_single_corner(
                     macros=macros,
                     pdk_info=pdk_info,
                     cell_lef=cell_lef,
-                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
+                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
                     write_sdf=post_route_sdf,
-                    sdf_time_unit=post_route_sdf_time_unit,
+                    **post_route_sdf_options._asdict(),
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )

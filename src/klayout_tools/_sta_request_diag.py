@@ -33,6 +33,7 @@ KNOWN_REQUEST_FIELDS = (
     "spef",
     "sdf",
     "sdf_time_unit",
+    "sdf_preset_clear_arcs",
     "spef_annotation_full_lists",
     "geometry_source",
     "macros",
