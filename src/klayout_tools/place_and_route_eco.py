@@ -21,7 +21,7 @@ from typing import Any
 
 from . import output_lock
 from . import place_and_route_warnings as _pnr_warnings
-from ._digest import content_hash_required
+from ._digest import content_hash, content_hash_required
 from ._openroad_engine import OpenRoadResult, container_runtime_hint, run_openroad
 from ._openroad_io import format_engine_error, write_script
 from ._openroad_mount_hint import mount_namespace_hint
@@ -229,7 +229,9 @@ def _run_sessions(
         "corner": fields.corner,
         "status": _status(report),
         "odb_path": session.odb_path,
+        "odb_content_hash": content_hash(session.odb_path),
         "def_path": session.def_path,
+        "def_content_hash": content_hash(session.def_path),
         "verilog_path": session.verilog_path,
         "eco": report,
         "engine_logs": engine_logs,

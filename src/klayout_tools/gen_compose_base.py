@@ -24,13 +24,20 @@ _DIRECTION_VECTORS: dict[int, tuple[int, int]] = {
 #: right-edge port moves to its left edge, and vice versa; this is the
 #: minimum case that unblocks a CMOS inverter's shared-drain net, per
 #: #1164's root cause #1), ``"mirror_y"`` negates local ``y`` (a vertical
-#: flip), ``"rotate_180"`` negates both. See :func:`_apply_orientation_um`
+#: flip), ``"rotate_180"`` negates both, and ``"rotate_90"``/``"rotate_270"``
+#: turn the block counterclockwise by that angle (#11831), which swaps its
+#: width and height. See :func:`_apply_orientation_um`
 #: for the point transform and :data:`_ORIENTATION_KDB_ARGS` for the
 #: equivalent ``kdb.Trans`` construction every geometry-writing consumer
 #: (:func:`_write_composed_gds`, :func:`read_block_layer_geometry`) applies
 #: to actually-drawn shapes, so a block's reported metadata (``bbox_um``,
 #: ``ports[]``) never disagrees with its drawn geometry.
-ORIENTATIONS = frozenset({"none", "mirror_x", "mirror_y", "rotate_180"})
+ORIENTATIONS = frozenset(
+    {"none", "mirror_x", "mirror_y", "rotate_90", "rotate_180", "rotate_270"}
+)
+
+#: The orientations that move a block's x extent onto its y axis (#11831).
+QUARTER_TURN_ORIENTATIONS = frozenset({"rotate_90", "rotate_270"})
 
 #: ``kdb.Trans(rot, mirrx, x, y)`` arguments -- ``rot`` a 0..3 count of
 #: 90-degree CCW rotation steps, ``mirrx`` whether to mirror at the x-axis
@@ -38,13 +45,16 @@ ORIENTATIONS = frozenset({"none", "mirror_x", "mirror_y", "rotate_180"})
 #: transform as :func:`_apply_orientation_um` for each orientation. Verified
 #: against ``klayout.db.Trans``'s own semantics: ``rot=0, mirrx=True`` maps
 #: ``(x, y) -> (x, -y)`` (``"mirror_y"``), ``rot=2, mirrx=True`` maps
-#: ``(x, y) -> (-x, y)`` (``"mirror_x"``), and ``rot=2, mirrx=False`` maps
-#: ``(x, y) -> (-x, -y)`` (``"rotate_180"``).
+#: ``(x, y) -> (-x, y)`` (``"mirror_x"``), and with ``mirrx=False`` ``rot``
+#: 1/2/3 maps ``(x, y)`` to ``(-y, x)`` (``"rotate_90"``), ``(-x, -y)``
+#: (``"rotate_180"``) and ``(y, -x)`` (``"rotate_270"``).
 _ORIENTATION_KDB_ARGS: dict[str, tuple[int, bool]] = {
     "none": (0, False),
     "mirror_x": (2, True),
     "mirror_y": (0, True),
+    "rotate_90": (1, False),
     "rotate_180": (2, False),
+    "rotate_270": (3, False),
 }
 
 #: ``direction_deg`` -> ``direction_deg`` remap for each orientation
@@ -59,7 +69,9 @@ _ORIENTATION_DIRECTION_MAP: dict[str, dict[int, int]] = {
     "none": {0: 0, 90: 90, 180: 180, 270: 270},
     "mirror_x": {0: 180, 90: 90, 180: 0, 270: 270},
     "mirror_y": {0: 0, 90: 270, 180: 180, 270: 90},
+    "rotate_90": {0: 90, 90: 180, 180: 270, 270: 0},
     "rotate_180": {0: 180, 90: 270, 180: 0, 270: 90},
+    "rotate_270": {0: 270, 90: 0, 180: 90, 270: 180},
 }
 
 
@@ -73,9 +85,63 @@ def _apply_orientation_um(x: float, y: float, orientation: str) -> tuple[float, 
         return -x, y
     if orientation == "mirror_y":
         return x, -y
+    if orientation == "rotate_90":
+        return -y, x
     if orientation == "rotate_180":
         return -x, -y
+    if orientation == "rotate_270":
+        return y, -x
     return x, y
+
+
+def orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, float]:
+    """``bbox_um``, transformed by a block's own ``orientation`` (#1166),
+    still pre-translation (in the block's own local frame).
+
+    Every supported orientation is a flip and/or a quarter turn (never a
+    diagonal rotation), so transforming the two opposite corners
+    ``(x0, y0)``/``(x1, y1)`` and re-sorting into ``min``/``max`` is enough
+    to get the new axis-aligned bbox -- e.g. ``"mirror_x"`` negates both
+    corners' ``x``, which swaps which one is now the smaller (``x0``), and
+    ``"rotate_90"``/``"rotate_270"`` swap width and height.
+    """
+    x0, y0 = _apply_orientation_um(bbox_um["x0"], bbox_um["y0"], orientation)
+    x1, y1 = _apply_orientation_um(bbox_um["x1"], bbox_um["y1"], orientation)
+    return {
+        "x0": min(x0, x1),
+        "y0": min(y0, y1),
+        "x1": max(x0, x1),
+        "y1": max(y0, y1),
+    }
+
+
+_orient_bbox_um = orient_bbox_um
+
+
+#: The side of the placed block each ring side lands on under a quarter turn
+#: (#11831), keyed by the side the ring's port names carry.
+_QUARTER_TURN_RING_SIDES: dict[str, dict[str, str]] = {
+    "rotate_90": {"E": "N", "N": "W", "W": "S", "S": "E"},
+    "rotate_270": {"E": "S", "S": "W", "W": "N", "N": "E"},
+}
+
+
+def ring_side_as_placed(side: str, orientation: str) -> str:
+    """Which side of the placed block holds the ring side that a
+    ``TAP_``/``COLL_``/``GAP_`` port names ``side``.
+
+    The ring checks only need the axis a side lies on, which mirrors and 180
+    degrees preserve, so for those the port name's own side is returned. Only a
+    quarter turn moves a side onto the other axis.
+    """
+    return _QUARTER_TURN_RING_SIDES.get(orientation, {}).get(side, side)
+
+
+def ring_side_as_generated(side: str, orientation: str | None) -> str:
+    """Inverse of :func:`ring_side_as_placed`: the generator's own name for
+    ``side`` (what ``params.ring_gap_side`` takes)."""
+    turned = _QUARTER_TURN_RING_SIDES.get(orientation or "none", {})
+    return next((name for name, now in turned.items() if now == side), side)
 
 
 #: Via-drop square side (um, issue #454) -- the same generic contact/via
@@ -162,7 +228,11 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
     (#1166): its ``x_um``/``y_um`` (if both are usable numbers -- mirrors
     :func:`_port_has_geometry`'s own tolerance for a port that reports none)
     via :func:`_apply_orientation_um`, and its ``direction_deg`` (if present)
-    via :data:`_ORIENTATION_DIRECTION_MAP`. Every other field (``name``,
+    via :data:`_ORIENTATION_DIRECTION_MAP`. A quarter turn remaps a
+    decimal-encoded direction (``180.0``) too; the other orientations leave
+    one as reported, keeping their earlier results. A quarter turn also swaps a
+    ``via_array``'s ``rows``/``cols`` (#11831): the cuts were fitted to the
+    block's own metal, which turns with it. Every other field (``name``,
     ``width_um``, ``layer``, ...) is copied unchanged -- orientation moves a
     port's *position*, it never changes its *identity* or contact size.
     """
@@ -173,10 +243,17 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
             float(x_um), float(y_um), orientation
         )
     direction_deg = port.get("direction_deg")
+    quarter_turn = orientation in QUARTER_TURN_ORIENTATIONS
+    if quarter_turn and is_finite_number(direction_deg) and direction_deg % 90 == 0:
+        direction_deg = int(direction_deg)
     if is_int(direction_deg):
         oriented["direction_deg"] = _ORIENTATION_DIRECTION_MAP[orientation].get(
             direction_deg, direction_deg
         )
+    array = port.get("via_array")
+    if quarter_turn and isinstance(array, dict):
+        swapped = {"rows": array.get("cols"), "cols": array.get("rows")}
+        oriented["via_array"] = {**array, **swapped}
     return oriented
 
 

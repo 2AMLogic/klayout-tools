@@ -65,6 +65,7 @@ from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
+from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
 from .place_and_route_base import (
@@ -148,6 +149,7 @@ from .place_and_route_gds_merge import (
 )
 from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
 from .place_and_route_hints import antenna_repair_failure
+from .place_and_route_layer_floor import preflight_layer_floor
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -878,7 +880,7 @@ def _run_single_corner(
         strict_lef,
         post_route_spef,
         portable_paths,
-        output_dbu_um,
+        merge_options,
         post_route_sdf,
         multicycle,
         post_route_sdf_time_unit,
@@ -947,6 +949,7 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    layer_floor = preflight_layer_floor(cell_library, library, corner_override)
     # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
@@ -963,8 +966,7 @@ def _run_single_corner(
     resumed_stages: list[str] = []
     released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
-    # Issue #7411: the deduplicated STA-1253/STA-1311 lines accumulated
-    # across the stage loop below, for the response's `warnings` entry.
+    # Issue #7411: deduplicated STA-1253/STA-1311 lines, for `warnings`.
     liberty_warning_lines: list[str] = []
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
@@ -1283,7 +1285,7 @@ def _run_single_corner(
             hdl_toplevel=hdl_toplevel,
             macros=macros,
             out_path=gds_path,
-            output_dbu_um=output_dbu_um,
+            **merge_options,
         )
         check = audit_pin_connectivity(
             def_path,
@@ -1354,36 +1356,17 @@ def _run_single_corner(
     else:
         def_path = None
 
-    # Additive field (issue #1826): a pre-route DEF, populated only when `target_stage`
-    # itself is `"place"` or `"cts"` -- the same "only when this is the actual, final
-    # target" convention `def_path` above follows (never populated "along the way" to a
-    # later stage a caller didn't actually ask for). Points at the deterministic
-    # `write_def` path each of those two stages' own Tcl already writes unconditionally
-    # (`"place"` since issue #785; `"cts"` newly added by this issue) -- see
-    # `_stage_script_lines`'s own comments for why those paths are safe to recompute
-    # here rather than threaded back out, exactly like `def_path`/the DRC report path
-    # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
-    # (the routed `def_path` above is the right artifact there; this field never doubles
-    # up with it). Issue #1826 resolves gap 1 by reusing the DEF
-    # `_stage_script_lines` already writes, instead of adding a from-scratch
-    # netlist-input mode to `klt sta` (issue #1825).
-    unrouted_def_path = (
-        os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
-        if target_stage in ("place", "cts")
-        else None
-    )
+    unrouted_def = unrouted_def_path(output_dir, hdl_toplevel, target_stage)
 
-    # Additive field (issue #1091): the `power` echo -- what `request.power` drove
-    # and what the row-rail fallback emitted -- is built in
-    # :mod:`klayout_tools.place_and_route_power_echo`; `power.placed` follows here.
+    # Issue #1091: :mod:`klayout_tools.place_and_route_power_echo` builds the
+    # `power` echo (request and row-rail fallback); `power.placed` follows here.
     power_info, row_rail_info = power_response_block(
         power, cell_library, library, target_stage, macros, stages
     )
 
-    # Additive field (issue #2086): what this run's own DEF says was
-    # *actually placed*, as opposed to the configured fields above. A
-    # `request.power`-less run completes with zero tapcells, PDN and fillers;
-    # `power.placed` counts them and `warnings` below says so in the artifact.
+    # Issue #2086: what this run's own DEF says was *actually placed*, unlike the
+    # configured fields above. A `request.power`-less run completes with zero
+    # tapcells, PDN and fillers; `power.placed` counts them and `warnings` says so.
     # See :mod:`klayout_tools.place_and_route_power_audit`.
     #
     # The masters are the *library's*, not `power_info`'s (which are
@@ -1399,7 +1382,7 @@ def _run_single_corner(
     audit_tap_master, audit_endcap_master = _audit_tapcell_masters(
         cell_library, library
     )
-    audited_def_path = def_path or unrouted_def_path
+    audited_def_path = def_path or unrouted_def
     power_info["placed"] = audit_power_delivery(
         def_path=audited_def_path,
         unavailable_reason=(
@@ -1434,9 +1417,10 @@ def _run_single_corner(
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     lib_model = views.run_corner_model(target_stage)
     warnings.extend(views.warnings(spef_sta, timing_models, lib_model))
-    warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
-    # Additive producer (issue #7411): one entry when any stage's Liberty read
-    # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
+    warnings.extend(
+        [*layer_floor, *pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)]
+    )
+    # Issue #7411: one entry when any Liberty read discarded a timing model.
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
@@ -1512,6 +1496,8 @@ def _run_single_corner(
             for macro in macros
         ],
         "def_path": def_path,
+        # Additive fields (issue #11872): the routed ODB and its digest.
+        **routed_odb_fields(checkpoint_path, target_stage),
         # Additive field (issue #3885): final edge/coordinates of every
         # top-level pin, read from the DEF above (`null` at "floorplan").
         "pins": read_def_pins(audited_def_path) if audited_def_path else None,
@@ -1529,10 +1515,9 @@ def _run_single_corner(
         "instance_groups": final_group_reports(
             audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),
-        # Additive field (issue #1826): see this function's own comment
-        # above (right before `unrouted_def_path` is computed) for the
-        # "when is this populated" contract.
-        "unrouted_def_path": unrouted_def_path,
+        # Additive field (issue #1826): see `unrouted_def_path`'s docstring
+        # for the "when is this populated" contract.
+        "unrouted_def_path": unrouted_def,
         "gds_path": gds_path,
         # PDK source map and its resolution; null before route (#1029).
         # No map means sequential default layer numbers, not PDK assignments.

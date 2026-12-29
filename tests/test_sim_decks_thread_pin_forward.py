@@ -446,6 +446,23 @@ class TestPrelaunch:
         assert pin.MARKER_FILENAME not in fleet.spec.cmd
         assert "diagnostics" not in report
 
+    def test_busy_single_worker_records_its_own_pin(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(os, "cpu_count", lambda: 4)
+        monkeypatch.setattr(os, "getloadavg", lambda: (5.0, 0.0, 0.0))
+        _publish(monkeypatch, CLIENT)
+        request = batch_deck_request(tmp_path)
+        request["options"]["max_workers"] = 1
+
+        report, fleet = _submit(tmp_path, monkeypatch, request)
+
+        assert report["status"] == "pass"
+        assert report["environment"]["max_workers"] == 1
+        assert pin.MARKER_FILENAME not in fleet.spec.cmd
+        remote = report["environment"]["remote"]
+        assert "deck_thread_pin" not in remote
+        assert remote["worker_environment"]["threads_per_worker"] == 1
+        assert remote["worker_environment"]["ngspice_init"]["source"] == "thread_pin"
+
     def test_resume_still_matches_the_units_a_pinned_job_ran(
         self, tmp_path, monkeypatch
     ):
