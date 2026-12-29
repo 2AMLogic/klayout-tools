@@ -142,8 +142,10 @@ def read_routed_def(
         lefdef_config.dbu = 1.0 / database_microns
 
     if routes_only:
-        # Read only wires and via masters. The placed source owns every device
-        # and the caller binds its formal ports on physical conductors.
+        # Skip device and annotation geometry: the placed source owns every
+        # device and the caller binds its formal ports on physical conductors.
+        # A layer map overrides these flags for the purposes it declares (a
+        # `PIN` line still draws `PINS`, issue #11938).
         lefdef_config.produce_pins = False
         lefdef_config.produce_labels = False
         lefdef_config.produce_lef_pins = False

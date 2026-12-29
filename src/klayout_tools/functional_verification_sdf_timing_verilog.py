@@ -83,22 +83,31 @@ def _monitor_text(checks: Sequence[_Declared], log_path: str) -> str:
             log=escaped,
         ).rstrip()
     ]
+    carried: dict[int, list[int]] = {}
     for check in checks:
-        if not check.refs:
+        if check.refs and check.carried_by is not None:
+            carried.setdefault(check.carried_by, []).append(check.ident)
+    for check in checks:
+        if not check.refs or check.carried_by is not None:
             continue
         if check.kind == "WIDTH":
             lines += _width_monitor(check)
+        elif check.window:
+            lines += _shifted_monitor(check, carried.get(check.ident, []))
         else:
             lines += _pair_monitor(check)
     return "\n".join([*lines, "endmodule", ""])
 
 
+def _evaluated(i: int, covered: Sequence[int] = ()) -> str:
+    """The once-only ``E`` line of check ``i`` and of those its monitor covers."""
+    evals = " ".join(f"eval({ident});" for ident in (i, *covered))
+    return f"      if (!n{i}) begin n{i} = 1; {evals} end"
+
+
 def _first(i: int, statement: str) -> list[str]:
     """``statement``, preceded by the once-only ``E`` line of check ``i``."""
-    return [
-        f"      if (!n{i}) begin n{i} = 1; eval({i}); end",
-        f"      {statement};",
-    ]
+    return [_evaluated(i), f"      {statement};"]
 
 
 def _pair_monitor(check: _Declared) -> list[str]:
@@ -161,6 +170,64 @@ def _pair_monitor(check: _Declared) -> list[str]:
         f"  reg [127:0] {d}, {c}; reg {pd}, {pc}; reg n{i} = 0;",
         *_block("d", f"{check.pins[0].edge} " if check.pins[0].edge else "", data),
         *_block("c", f"{check.pins[1].edge} " if check.pins[1].edge else "", clock),
+    ]
+
+
+def _shifted_monitor(check: _Declared, covered: Sequence[int]) -> list[str]:
+    """A monitor for a window a negative limit shifts wholly before or after
+    the clock edge (issue #11858): a violation is an ``early`` pin event and a
+    later ``late`` pin event separated by strictly more than ``near`` and less
+    than ``far``. A negative hold or removal limit makes the data pin the
+    early one, a negative setup or recovery limit the clock.
+
+    The last early event may be too close to count while an older one is in
+    the window, so early events wait in a queue until they are more than
+    ``near`` old, and each late event is compared with the newest that is. No
+    event at the late event's own time can be, so the order the scheduler
+    runs the two blocks in does not matter. The violation is reported under
+    the positive limit; ``covered`` are the entries this monitor also
+    evaluates."""
+    i = check.ident
+    assert check.window is not None
+    before, after = check.window
+    data_on, clock_on = (
+        f"{pin.edge} {ref}" if pin.edge else ref
+        for pin, ref in zip(check.pins, check.refs, strict=True)
+    )
+    # A negative limit under 1 fs has rounded up to 0; its pair is positive.
+    if after <= 0:
+        early, late, near, far = data_on, clock_on, -after, before
+    else:
+        early, late, near, far = clock_on, data_on, -before, after
+    sub = check.limits_fs.index(far)
+    q, a, held, pe, pl = (f"{name}{i}" for name in ("q", "a", "h", "pe", "pl"))
+    age = [
+        f"    while ({q}.size() > 0 && now_fs() - {q}[0] > {near}) begin",
+        f"      {a} = {q}.pop_front(); {held} = 1;",
+        "    end",
+    ]
+    return [
+        f"  // {i}: {check.kind} {check.instance} "
+        + " ".join(pin.sdf for pin in check.pins)
+        + f" (shifted window: {near} fs to {far} fs)",
+        f"  reg [127:0] {q}[$];",
+        f"  reg [127:0] {a}; reg {held}, {pe}, {pl}; reg n{i} = 0;",
+        f"  always @({early}) begin",
+        f"    {q}.push_back(now_fs()); {pe} = 1;",
+        *age,
+        f"    if ({pl}) begin",
+        _evaluated(i, covered),
+        "    end",
+        "  end",
+        f"  always @({late}) begin",
+        f"    {pl} = 1;",
+        *age,
+        f"    if ({pe}) begin",
+        _evaluated(i, covered),
+        f"      if ({held} && now_fs() - {a} < {far})",
+        f"        viol({i}, {sub}, now_fs() - {a});",
+        "    end",
+        "  end",
     ]
 
 

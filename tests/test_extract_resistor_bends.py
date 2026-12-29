@@ -5,8 +5,10 @@ KLayout's ``DeviceExtractorResistor`` values any body as a straight bar
 the sg13g2 and sg13cmos5l poly resistors) a body with corners is instead
 measured per IHP-Open-PDK v0.3.0's own LVS runset and valued through the
 PDK's closed form, so a PCell-convention serpentine matches its schematic
-card. These tests pin the measurements, the model value, the unchanged
-straight body, the no-bend-model disclosure, and the ``klt lvs`` compare.
+card. The bend term's width offset differs per deck, following the compact
+model at each deck's PDK pin (issue #11970). These tests pin the measurements,
+the model value, the unchanged straight body, the no-bend-model disclosure,
+and the ``klt lvs`` compare.
 """
 
 from __future__ import annotations
@@ -47,6 +49,14 @@ _PIN_LABEL = {"sg13g2": (8, 25), "sg13cmos5l": (8, 2)}
 
 _DECKS = ("sg13g2", "sg13cmos5l")
 
+#: What the compact model's ``weff`` adds to the drawn ``w`` in the bend term
+#: at the typical corner (issue #11970). sg13g2's v0.3.0 model adds the
+#: width offset; sg13cmos5l's later model adds nothing.
+_BEND_OFFSET_UM = {
+    "sg13g2": {flavour: values[2] for flavour, values in _RESISTORS.items()},
+    "sg13cmos5l": dict.fromkeys(_RESISTORS, 0.0),
+}
+
 #: The issue's two reproducer bodies, in the PCell's own construction: every
 #: run ``run_l`` long over the same span, each bend a ``(2w + ps) x w`` box
 #: beyond it. ``(flavour, w, ps, run_l, runs, bends, vendor l)``.
@@ -84,16 +94,20 @@ def _serpentine(w: float, ps: float, run_l: float, runs: int) -> kdb.Region:
     return body
 
 
-def _model_leff(flavour: str, w: float, run_l: float, bends: int, ps: float) -> float:
-    """The PDK's closed form (``resistors_mod.lib``, ``CbResCalc``)."""
-    _, _, width_offset, kappa = _RESISTORS[flavour]
-    weff = w + width_offset
+def _model_leff(
+    deck: str, flavour: str, w: float, run_l: float, bends: int, ps: float
+) -> float:
+    """The closed form of ``resistors_mod.lib`` at ``deck``'s PDK pin."""
+    kappa = _RESISTORS[flavour][3]
+    weff = w + _BEND_OFFSET_UM[deck][flavour]
     return (bends + 1) * run_l + (2.0 / kappa * weff + ps) * bends
 
 
-def _model_r_ohm(flavour: str, w: float, run_l: float, bends: int, ps: float) -> float:
+def _model_r_ohm(
+    deck: str, flavour: str, w: float, run_l: float, bends: int, ps: float
+) -> float:
     rho, end_term, width_offset, _ = _RESISTORS[flavour]
-    leff = _model_leff(flavour, w, run_l, bends, ps)
+    leff = _model_leff(deck, flavour, w, run_l, bends, ps)
     return rho * leff / (w + width_offset) + end_term / w
 
 
@@ -182,10 +196,10 @@ def test_folded_poly_resistor_extracts_vendor_bends_and_model_value(
     assert params["w_um"] == pytest.approx(w)
     # `l_um` is reported rounded to the JSON contract's six decimals.
     assert params["l_um"] == pytest.approx(
-        _model_leff(flavour, w, vendor_l, bends, ps), abs=1e-6
+        _model_leff(deck, flavour, w, vendor_l, bends, ps), abs=1e-6
     )
     assert params["r_ohm"] == pytest.approx(
-        _model_r_ohm(flavour, w, vendor_l, bends, ps), rel=1e-9
+        _model_r_ohm(deck, flavour, w, vendor_l, bends, ps), rel=1e-9
     )
     assert report["resistor_bend_approximations"] == []
 
@@ -223,7 +237,7 @@ def test_straight_poly_resistor_is_unchanged(tmp_path, deck):
     }
     assert straight["params"]["l_um"] == pytest.approx(6.0)
     assert straight["params"]["r_ohm"] == pytest.approx(
-        _model_r_ohm("rppd", 1.0, 6.0, 0, 0.0), rel=1e-9
+        _model_r_ohm(deck, "rppd", 1.0, 6.0, 0, 0.0), rel=1e-9
     )
     assert folded_device["params"]["b"] == 5
     assert report["resistor_bend_approximations"] == []
@@ -320,10 +334,12 @@ def _property_findings(report: dict) -> dict[str, tuple]:
 
 
 _RHIGH = _FOLDED_BODIES[0]
-_RHIGH_CARD = (
-    f"R1 R1A R1B {_model_r_ohm('rhigh', 1.0, 42.535, 31, 0.54):.12g} rhigh "
-    f"L={_model_leff('rhigh', 1.0, 42.535, 31, 0.54):.12g}U W=1U"
-)
+
+
+def _rhigh_card(deck: str) -> str:
+    r_ohm = _model_r_ohm(deck, "rhigh", 1.0, 42.535, 31, 0.54)
+    leff = _model_leff(deck, "rhigh", 1.0, 42.535, 31, 0.54)
+    return f"R1 R1A R1B {r_ohm:.12g} rhigh L={leff:.12g}U W=1U"
 
 
 @pytest.mark.parametrize("deck", _DECKS)
@@ -334,7 +350,7 @@ def test_folded_body_lvs_matches_its_schematic_card(tmp_path, deck):
     report = _lvs(
         gds,
         deck,
-        _RHIGH_CARD,
+        _rhigh_card(deck),
         tmp_path,
         compare_parameters={"rhigh": ["R", "L", "W"]},
     )
@@ -343,18 +359,21 @@ def test_folded_body_lvs_matches_its_schematic_card(tmp_path, deck):
     assert not [m for m in report["mismatches"] if m["severity"] == "error"]
 
 
-def test_issue_card_matches_within_the_reporters_rounding(tmp_path):
-    """The issue's own card (``L=1411.3U``, sized with ``w`` in the bend
-    term where the compact model uses ``weff``: 0.09 % off) matches under an
-    opted-in ``parameter_tolerance`` of 0.1 %."""
-    gds = _write_folded(tmp_path / "folded.gds", "sg13g2", "rhigh", _RHIGH)
+@pytest.mark.parametrize(
+    ("deck", "tolerance"), [("sg13g2", 1e-3), ("sg13cmos5l", 1e-4)]
+)
+def test_issue_card_matches_within_the_reporters_rounding(tmp_path, deck, tolerance):
+    """Issue #9428's own card (``L=1411.3U``, sized with the drawn ``w`` in
+    the bend term) is 0.09 % off sg13g2's convention and 0.005 % off
+    sg13cmos5l's, and matches under an opted-in ``parameter_tolerance``."""
+    gds = _write_folded(tmp_path / "folded.gds", deck, "rhigh", _RHIGH)
     report = _lvs(
         gds,
-        "sg13g2",
+        deck,
         "R1 R1A R1B 1999501.666667 rhigh L=1411.3U W=1U",
         tmp_path,
         compare_parameters={"rhigh": ["R", "L", "W"]},
-        parameter_tolerance=1e-3,
+        parameter_tolerance=tolerance,
     )
     assert report["status"] == "match"
     tolerated = {
@@ -394,7 +413,7 @@ def test_lvs_compares_bend_parameters_only_when_the_card_states_them(
 ):
     """``b``/``ps`` are compared when the card states them and only then."""
     gds = _write_folded(tmp_path / "folded.gds", "sg13g2", "rhigh", _RHIGH)
-    report = _lvs(gds, "sg13g2", _RHIGH_CARD + card_suffix, tmp_path)
+    report = _lvs(gds, "sg13g2", _rhigh_card("sg13g2") + card_suffix, tmp_path)
     findings = _property_findings(report)
     if expected == "match":
         assert report["status"] == "match"
@@ -409,7 +428,7 @@ def test_compare_parameters_scope_wins_over_stated_bend_parameters(tmp_path):
     report = _lvs(
         gds,
         "sg13g2",
-        _RHIGH_CARD + " b=30 ps=0.54U",
+        _rhigh_card("sg13g2") + " b=30 ps=0.54U",
         tmp_path,
         compare_parameters={"rhigh": ["R", "L", "W"]},
     )
@@ -419,8 +438,8 @@ def test_compare_parameters_scope_wins_over_stated_bend_parameters(tmp_path):
 def test_x_card_bend_parameters_are_compared_too(tmp_path):
     """The ``X`` card form (issue #1157) carries ``b``/``ps`` the same way."""
     gds = _write_folded(tmp_path / "folded.gds", "sg13g2", "rhigh", _RHIGH)
-    r_ohm = _model_r_ohm("rhigh", 1.0, 42.535, 31, 0.54)
-    leff = _model_leff("rhigh", 1.0, 42.535, 31, 0.54)
+    r_ohm = _model_r_ohm("sg13g2", "rhigh", 1.0, 42.535, 31, 0.54)
+    leff = _model_leff("sg13g2", "rhigh", 1.0, 42.535, 31, 0.54)
     matching = _lvs(
         gds,
         "sg13g2",

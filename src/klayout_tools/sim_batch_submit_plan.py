@@ -5,11 +5,10 @@ submitted to; the location check is shared with the split deck-list retry."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -31,6 +30,7 @@ from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
     _canonical_sha256,
+    corner_request_sha256,
     refuse_capped_submit,
     resolve_fingerprint,
     shard_map_mismatch,
@@ -317,26 +317,6 @@ def receipt_unit_starts(
     return starts
 
 
-@contextlib.contextmanager
-def staged_job(
-    spec: BatchJobSpec, artifacts_dir: str | None
-) -> Iterator[dict[str, Any]]:
-    """Make a one-job submit's upload copy and yield the upload arguments of
-    ``launch_prepared_job``. The completed run is discarded by its
-    ``before_upload``, so any earlier local failure leaves it recoverable."""
-    from .sim_batch_complete import discard_record
-
-    with tempfile.TemporaryDirectory(prefix="klt-batch-submit-") as staging:
-        try:
-            root = sim_batch_transport.stage_job_inputs(spec, staging)
-        except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        yield {
-            "submit_extra": {"staged_inputs_root": root},
-            "before_upload": partial(discard_record, artifacts_dir),
-        }
-
-
 def submit_batch_shards(
     *,
     config: sim_batch.BatchConfig,
@@ -442,7 +422,13 @@ def submit_batch_shards(
         discard_record(os.path.dirname(manifest.path))
         enable_error_report()  # also when every upload is already there
         return _dispatch_shards(
-            config, manifest, shards, unit_starts, upload_copies, runner
+            config,
+            manifest,
+            shards,
+            unit_starts,
+            upload_copies,
+            corner_request_sha256(request),
+            runner,
         ), manifest.path
 
 
@@ -452,6 +438,7 @@ def _dispatch_shards(
     shards: list[list[CornerPoint]],
     unit_starts: list[int],
     upload_copies: dict[int, tuple[BatchJobSpec, str]],
+    request_sha256: str,
     runner: remote_transport.CommandRunner | None,
 ) -> list[dict[str, Any]]:
     """Dispatch a published plan with every new upload already staged locally."""
@@ -478,6 +465,7 @@ def _dispatch_shards(
                         runner=runner,
                         staged_inputs_root=root,
                         unit_count=identity["unit_count"],
+                        shard=(index, len(shards)),
                     )
                 manifest.mark(index, "submitted")
                 state = "submitted"
