@@ -53,7 +53,17 @@ def _cli(capsys, *argv):
 class _Submitted:
     """A job (or two shard jobs) submitted and not yet collected."""
 
-    def __init__(self, tmp_path, monkeypatch, capsys, sharded, submit_only, **request):
+    def __init__(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        sharded,
+        submit_only,
+        *,
+        timeout_s="600",
+        **request,
+    ):
         if sharded:
             monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
             self.runner, _ = _split_runner(monkeypatch)
@@ -68,7 +78,7 @@ class _Submitted:
         self.write(**request)
         self.out = tmp_path / "out"
 
-        flags = ["--timeout-s", "600"]
+        flags = ["--timeout-s", timeout_s]
         flags += ["--hosts", "2"] if sharded else []
         flags += ["--submit-only"] if submit_only else []
         _cli(capsys, self.path, *flags, "-o", self.out)
@@ -121,18 +131,21 @@ def _is_blocking_map(sharded, submit_only):
     return sharded and not submit_only
 
 
+@pytest.mark.parametrize("timeout_s", ["600", "600.5"])
 @pytest.mark.parametrize(("sharded", "submit_only"), SUBMITS)
 def test_attach_without_the_flag_collects_or_names_it(
-    tmp_path, monkeypatch, capsys, sharded, submit_only
+    tmp_path, monkeypatch, capsys, sharded, submit_only, timeout_s
 ):
-    job = _Submitted(tmp_path, monkeypatch, capsys, sharded, submit_only)
+    job = _Submitted(
+        tmp_path, monkeypatch, capsys, sharded, submit_only, timeout_s=timeout_s
+    )
 
     code, report = job.attach()
 
     if _is_blocking_map(sharded, submit_only):
         job.assert_collected(code, report)
     else:
-        assert "--timeout-s 600" in job.assert_refused(code, report)
+        assert f"pass --timeout-s {timeout_s}" in job.assert_refused(code, report)
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["recorded", "older-record"])

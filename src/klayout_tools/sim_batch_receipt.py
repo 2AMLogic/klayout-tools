@@ -17,7 +17,7 @@ from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
-from .sim_batch_request_identity import timeout_hint
+from .sim_batch_request_identity import receipt_request_sha256, timeout_hint
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
@@ -135,15 +135,6 @@ def request_sha256(request: dict[str, Any]) -> str:
     return hashlib.sha256(
         json.dumps(request, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
-
-
-def receipt_request_sha256(request: dict[str, Any]) -> str:
-    """Digest used by single-job corner receipts: submission-only batch
-    fields (``capacity_wait_s``, ...) are excluded so a flag-less ``--attach``
-    of the original request verifies (issue #5194)."""
-    from . import sim_batch_shards
-
-    return sim_batch_shards.receipt_request_sha256(request)
 
 
 def corner_receipt_identity(
