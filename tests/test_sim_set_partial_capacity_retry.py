@@ -9,7 +9,9 @@ from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch_reattach, sim_set
 from klayout_tools import sim_batch as sb
+from klayout_tools.cli import main
 from klayout_tools.sim_batch_observer import FleetAllocations, observe_batch_jobs
+from klayout_tools.sim_corners import expand_corners
 from klayout_tools.sim_set_tracker import _ShardTracker
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
@@ -24,6 +26,7 @@ from test_sim_batch import (
     job_id_of,
 )
 from test_sim_batch_fleet_status import inventory
+from test_sim_batch_init_observed import HOME, NONE
 from test_sim_batch_launch_credentials import _sharded_request
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request, _staged_ids
@@ -137,7 +140,7 @@ def test_legacy_withdrawal_only_probes_the_current_attempt(
     )
 
 
-def _corner_fleet(tmp_path, monkeypatch, retries):
+def _corner_fleet(tmp_path, monkeypatch, retries, *, worker_init=None):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     submitted = {}
@@ -151,9 +154,19 @@ def _corner_fleet(tmp_path, monkeypatch, retries):
             source, dest = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
             job = job_id_of(dest)
             worker = json.loads((Path(source) / "request.json").read_text())
-            points = sim._corner_points_from_wire(worker["_explicit_points"])
+            wire = worker.get("_explicit_points")  # absent for a whole grid
+            points = (
+                sim._corner_points_from_wire(wire)
+                if wire
+                else expand_corners(worker["corners"], [])
+            )
             submitted[job] = [point.corner_id for point in points]
-            runner.outputs_by_job[job] = {"report.json": _sim_report(submitted[job])}
+            environment = {} if worker_init is None else {"ngspice_init": worker_init}
+            if options := worker.get("options", {}).get("ngspice_options"):
+                environment["ngspice_options"] = options
+            runner.outputs_by_job[job] = {
+                "report.json": _sim_report(submitted[job], **environment)
+            }
         if argv[1] == "launch" and "--apply" in argv:
             jobs.append(argv[3])
             if 2 <= len(jobs) <= retries + 1:
@@ -182,9 +195,11 @@ def _corner_fleet(tmp_path, monkeypatch, retries):
 
 @pytest.mark.parametrize("retries", [1, 2])
 def test_split_corner_retry_preserves_the_collected_sibling(
-    tmp_path, monkeypatch, retries
+    tmp_path, monkeypatch, capsys, retries
 ):
-    path, submitted, jobs, cancelled = _corner_fleet(tmp_path, monkeypatch, retries)
+    path, submitted, jobs, cancelled = _corner_fleet(
+        tmp_path, monkeypatch, retries, worker_init=NONE
+    )
     envelope = sim_set.run_sim_set(
         [str(path)],
         outdir=str(tmp_path / "out"),
@@ -208,6 +223,64 @@ def test_split_corner_retry_preserves_the_collected_sibling(
         *submitted[jobs[0]],
         *submitted[jobs[1]],
     ]
+    # The first attempt kept no checkpoint, so its own jobs are the evidence.
+    assert report["environment"]["ngspice_init"]["observed"] == NONE
+    assert capsys.readouterr().err.count("read no init file") == 1
+
+
+@pytest.mark.parametrize(
+    "worker_init, warnings", [(NONE, 2), (HOME, 0)], ids=["none", "home"]
+)
+def test_interrupted_set_warns_once_per_member_and_again_on_replay(
+    tmp_path, monkeypatch, capsys, worker_init, warnings
+):
+    path, _, jobs, _ = _corner_fleet(tmp_path, monkeypatch, 0, worker_init=worker_init)
+    request = json.loads(path.read_text())
+    request["batch"]["interrupted_grace_s"] = 0.05
+    request["options"] = {"ngspice_options": {"reltol": 0.0001}}
+    path.write_text(json.dumps(request))
+    sibling = path.with_name("sibling.json")
+    sibling.write_text(path.read_text())
+    monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.01)
+    monkeypatch.setattr(sim_set, "CAPACITY_RETRY_BACKOFF_S", 0)
+    read = sb._read_status
+
+    def read_status(config, job_id, run):
+        if len(jobs) >= 2 and job_id == jobs[1]:
+            return {"state": "interrupted"}
+        return read(config, job_id, run)
+
+    monkeypatch.setattr(sb, "_read_status", read_status)
+    argv = [
+        "sim",
+        "--batch-set",
+        str(path),
+        str(sibling),
+        "--resume",
+        "--retry-interrupted",
+        "1",
+        "--max-in-flight",
+        "1",
+        "--format",
+        "json",
+        "-o",
+        str(tmp_path / "out"),
+    ]
+    for retry_count in (1, 0):
+        code = main(argv)
+        captured = capsys.readouterr()
+        first, second = json.loads(captured.out)["requests"]
+        assert first.get("interrupted_retries", 0) == retry_count
+        assert "interrupted_retries" not in second
+        # No measurements were requested, so successful corners are not graded.
+        assert code == 4 and first["status"] == second["status"] == "not_checked"
+        for entry in (first, second):
+            report = json.loads(Path(entry["report"]).read_text())
+            assert [unit["status"] for unit in report["corners"]] == ["pass", "pass"]
+            assert report["environment"]["ngspice_options"] == {"reltol": 0.0001}
+        assert len(jobs) == 5
+        assert captured.err.count("read no init file") == warnings
+        assert "built-in defaults" not in captured.err
 
 
 @pytest.mark.parametrize("resume", [False, True])

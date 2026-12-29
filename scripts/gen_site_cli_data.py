@@ -100,6 +100,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "sim-plan",
             "sim-merge",
             "sim-replay",
+            "sim-reassess",
             "corner-matrix",
             "size",
             "characterize",

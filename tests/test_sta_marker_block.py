@@ -14,6 +14,7 @@ from klayout_tools import (
     post_route_sta_electrical,
     post_route_sta_instance_paths,
     post_route_sta_path_groups,
+    post_route_sta_port_paths,
     post_route_sta_stages,
 )
 from klayout_tools._sta_request_diag import (
@@ -92,6 +93,7 @@ def test_parse_spef_missing_nets_no_markers_is_empty_list():
         post_route_sta_electrical,
         post_route_sta_instance_paths,
         post_route_sta_path_groups,
+        post_route_sta_port_paths,
         post_route_sta_stages,
     ],
     ids=lambda m: m.__name__.rsplit(".", 1)[-1],

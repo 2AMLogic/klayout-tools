@@ -37,6 +37,7 @@ __all__ = [
     "measurement_plot_path",
     "prepare_annotations",
     "render_waveform_svg",
+    "write_all_corner_plots",
     "write_corner_plots",
 ]
 
@@ -402,6 +403,33 @@ def write_corner_plots(
             handle.write(svg)
         written.append({"signal": name, "path": path})
     return written
+
+
+def write_all_corner_plots(
+    corners: list[dict[str, Any]],
+    plot_dir: str,
+    analysis_kind: str | None,
+    hints_by_signal: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[str, str]]]:
+    """Run :func:`write_corner_plots` over every corner, creating ``plot_dir``.
+
+    Each corner that rendered something gets its plot list stamped on
+    ``corner["artifacts"]["plots"]`` (mutated in place) and is returned keyed
+    by ``corner_id``; a corner with nothing to plot is left untouched.
+    """
+    os.makedirs(plot_dir, exist_ok=True)
+    plots_by_corner: dict[str, list[dict[str, str]]] = {}
+    for corner in corners:
+        corner_plots = write_corner_plots(
+            corner=corner,
+            plot_dir=plot_dir,
+            analysis_kind=analysis_kind,
+            hints_by_signal=hints_by_signal,
+        )
+        if corner_plots:
+            corner["artifacts"]["plots"] = corner_plots
+            plots_by_corner[corner["corner_id"]] = corner_plots
+    return plots_by_corner
 
 
 def measurement_plot_path(

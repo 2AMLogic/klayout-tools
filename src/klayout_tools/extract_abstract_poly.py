@@ -39,20 +39,21 @@ def connect_terminal_poly(
     l2n: kdb.LayoutToNetlist,
     cover: kdb.Region | None,
     poly: kdb.Region,
-    contact: kdb.Region,
+    *contacts: kdb.Region,
 ) -> list[tuple[str, kdb.Region]]:
     """Connect actual terminal polygons that reach a conductor or another terminal."""
     if cover is None or cover.is_empty():
         return []
     islands = cover.merged()
     retained = (
-        islands.interacting(cover, 2) + islands.interacting(poly + contact)
+        islands.interacting(cover, 2) + islands.interacting(sum(contacts, poly))
     ).merged()
     if not retained.is_empty():
         # A separate conductor keeps this material out of device recognition.
         l2n.register(retained, "abstract_terminal_poly")
         l2n.connect(retained)
         l2n.connect(retained, poly)
-        l2n.connect(retained, contact)
+        for contact in contacts:
+            l2n.connect(retained, contact)
         return [("poly", retained)]
     return []

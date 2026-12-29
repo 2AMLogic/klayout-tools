@@ -14,6 +14,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools.cli import sta_cmd
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
+from klayout_tools.post_route_sta_port_paths import PORT_ARRIVAL_FIELDS
 from klayout_tools.post_route_sta_selected_paths import (
     SELECTED_PATHS_BEGIN,
     selected_path_lines,
@@ -307,8 +308,11 @@ def test_live_engine_reports_the_doubly_masked_path(tmp_path):
     assert not any(is_loop_hold(record) for record in _records(plain))
     assert is_loop_hold(loop["hold"])
     assert loop["setup"]["slack_ns"] < 0 < loop["hold"]["slack_ns"]
+    # Only `port_paths` carries arrival fields (issue #11786).
     assert {k: v for k, v in d_in.items() if k in ("setup", "hold")} == {
-        k: v for k, v in plain["port_paths"]["d_in"].items() if k != "direction"
+        side: {k: v for k, v in record.items() if k not in PORT_ARRIVAL_FIELDS}
+        for side, record in plain["port_paths"]["d_in"].items()
+        if side != "direction"
     }
     for record in (unconnected, not_a_startpoint):
         for side in ("setup", "hold"):
