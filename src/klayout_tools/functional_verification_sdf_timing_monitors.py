@@ -27,7 +27,10 @@ from typing import Any
 from . import sdf_syntax
 from ._text import read_text
 from ._verilog_text import split_top_level, strip_verilog_comments
-from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_base import (
+    FunctionalVerificationError,
+    _with_root_before_annotator,
+)
 from .functional_verification_hdl_units import (
     _ModuleTimeUnits,
     _verilog_time_units,
@@ -454,4 +457,5 @@ def prepare_timing_checks(
     with open(module_path, "w", encoding="utf-8") as handle:
         handle.write(_monitor_text(checks, log_path))
     sdf["timing_checks_plan"] = (checks, log_path)
-    return [*sources, module_path], [*build_args, "-s", TIMING_CHECKS_MODULE]
+    build_args = _with_root_before_annotator(build_args, TIMING_CHECKS_MODULE)
+    return [*sources, module_path], build_args
