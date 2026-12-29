@@ -9,7 +9,10 @@ absolute tolerance. It runs no simulation.
 The rules are fail-closed. A sample list that differs or is incomplete is an
 error (:class:`SimReplayError`), never a comparison of the overlapping part,
 and a pair that cannot be compared (no value, or an ``error``/``inconclusive``
-corner or measurement) keeps the report from grading ``pass``. See
+corner or measurement) keeps the report from grading ``pass``. Equal seeds
+are also not equal draws under different ngspice init settings (issue
+#11959): settings known to differ are an error, and settings a report does
+not record are ``unknown`` in the payload, never a confirmed match. See
 ``docs/cli/sim-replay.md``.
 """
 
@@ -23,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import env_provenance, env_provenance_repo
+from . import env_provenance, env_provenance_repo, sim_replay_init
 from ._jsongz import GZIP_MAGIC, READ_ERRORS
 from ._jsonnum import is_finite_number, is_int, is_number
 
@@ -32,6 +35,13 @@ SCHEMA_VERSION = 1
 STATUS_PASS = "pass"
 STATUS_FAIL = "fail"
 STATUS_INCONCLUSIVE = "inconclusive"
+
+INIT_MATCH = "match"
+INIT_UNKNOWN = "unknown"
+
+#: ``error.code`` of the refusal to pair samples that drew under different
+#: ngspice init settings.
+INIT_SETTINGS_DIFFER = "init_settings_differ"
 
 #: The per-sample seeds a pair must agree on (``corners[].monte_carlo``).
 SEED_KEYS = ("seed", "process_seed", "mismatch_seed")
@@ -51,7 +61,12 @@ _LOAD_ERRORS: tuple[type[Exception], ...] = (*READ_ERRORS, ValueError, Recursion
 
 
 class SimReplayError(Exception):
-    """The two reports could not be compared."""
+    """The two reports could not be compared; ``code`` is the refusal's
+    ``error.code``, ``None`` for the errors that predate codes."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -68,6 +83,8 @@ class _Report:
     names: list[str]
     #: Names that only exist as a grid-wide figure.
     grid_only: set[str]
+    #: The ngspice init settings the report records.
+    init: sim_replay_init.InitSettings
 
 
 def _read_json(path: str, who: str) -> tuple[dict[str, Any], str]:
@@ -240,7 +257,26 @@ def _load_report(path: str, label: str) -> _Report:
         for corner_id, corner in samples.items()
     }
     names, grid_only = _measurement_names(doc, entries, who)
-    return _Report(label, content_hash, samples, entries, names, grid_only)
+    init = sim_replay_init.settings(doc)
+    return _Report(label, content_hash, samples, entries, names, grid_only, init)
+
+
+def _check_init_settings(a: _Report, b: _Report) -> dict[str, str]:
+    """The ``init_settings`` payload (issue #11959).
+
+    ``match`` only when both reports record their settings and they agree;
+    a report recording nothing usable, or only a digest beside the other's
+    lines, leaves it ``unknown``. Settings known to differ refuse the replay.
+    """
+    reports = {report.label: report.init.kind for report in (a, b)}
+    x, y = a.init.identity, b.init.identity
+    if x is None or y is None or type(x) is not type(y):
+        return {"status": INIT_UNKNOWN, **reports}
+    if x == y:
+        return {"status": INIT_MATCH, **reports}
+    raise SimReplayError(
+        sim_replay_init.difference(a.init, b.init), code=INIT_SETTINGS_DIFFER
+    )
 
 
 def _check_pairing(a: _Report, b: _Report) -> None:
@@ -424,6 +460,7 @@ def compare_replay(
     a = _load_report(path_a, "a")
     b = _load_report(path_b, "b")
     _check_pairing(a, b)
+    init_settings = _check_init_settings(a, b)
     names = _select(a, b, measurements)
     tolerances = _tolerances(names, tolerance, measurement_tolerances or {})
 
@@ -453,6 +490,7 @@ def compare_replay(
         "compared_count": compared,
         "difference_count": len(differences),
         "not_compared_count": len(not_compared),
+        "init_settings": init_settings,
         "measurements": rows,
         "differences": differences,
         "not_compared": not_compared,

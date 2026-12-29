@@ -1,8 +1,9 @@
 # `klt sim-replay`
 
 Grade whether two `klt sim` Monte Carlo reports **replay** each other: the same
-seed list, and the same value sample by sample within a declared tolerance. It
-reads the two saved reports and runs no simulation.
+seed list, the same ngspice init settings, and the same value sample by sample
+within a declared tolerance. It reads the two saved reports and runs no
+simulation.
 
 ```
 klt sim-replay <report_a.json> <report_b.json>
@@ -26,8 +27,10 @@ seed reaches a transient-noise stream" in [`sim.md`](sim.md).
 ## Pairing
 
 Samples are the `corners[]` entries that carry a `monte_carlo` record. They are
-paired by `corner_id` (the corner plus `/mc<sample_index>`), and each pair's
-`monte_carlo.seed`, `process_seed` and `mismatch_seed` must be equal.
+paired by `corner_id` (the corner plus `/mc<sample_index>`), each pair's
+`monte_carlo.seed`, `process_seed` and `mismatch_seed` must be equal, and both
+reports must have drawn under the same ngspice init settings (see "Ngspice
+init settings" below).
 
 A sample list that differs or is incomplete is an **error** naming the first
 mismatch. The overlapping part is never compared on its own. That covers:
@@ -41,6 +44,32 @@ mismatch. The overlapping part is never compared on its own. That covers:
 
 With the default `monte_carlo.seed_scope: "per_corner"`, a corner's seeds
 depend on its position in the grid, so reordering the grid is a seed mismatch.
+
+### Ngspice init settings
+
+Equal seeds are the same draws only under the same ngspice init settings.
+What `options.ngspice_init` declares (or a worker's `~/.spiceinit` when
+nothing is declared) is part of the request, and a compatibility mode such as
+`set ngbehavior=hsa` changes the draws an unchanged seed produces while the
+seeds stay identical: on ngspice 47, seeded sky130 `tt_mm` samples moved by 1
+to 3 % with and without it. See "Seed contract" in
+[`sim.md`](sim.md#monte-carlo-sampling). So pairing also reads each report's
+`environment.ngspice_init` (its `observed` block on a batch report) and
+compares the effective init lines once klt's own `set num_threads=N` pin is
+dropped: that pin follows the host's load, not the request.
+
+- Settings **known to differ** are an **error** (exit `1`, `error.code:
+  "init_settings_differ"`) naming the difference: a difference in
+  `ngbehavior` is reported as different draws, any other differing line (or
+  two different home init files, compared by `sha256` because their contents
+  are not recorded) as settings whose draws are not known to agree.
+- Nothing is **confirmed** when a report records no usable settings (an older
+  report without the block, `source: "runner"` without `observed`, a `null`
+  block) or when one report records lines and the other only a digest. The
+  values are still compared, `init_settings.status` reads `unknown`, and the
+  verdict and exit code are those of the values.
+- Settings that agree read `match`, and the verdict and exit code are what
+  they are without this check.
 
 ## Tolerance
 
@@ -73,7 +102,7 @@ naming it is an error.
 | `pass` | `0` | every selected sample value was compared and none differs |
 | `fail` | `3` | at least one difference is above tolerance |
 | `inconclusive` | `4` | no difference above tolerance, but at least one selected pair could not be compared, or nothing was compared |
-| (none) | `1` | could not compare: bad input, different or incomplete seed list, missing measurement, missing or bad tolerance |
+| (none) | `1` | could not compare: bad input, different or incomplete seed list, ngspice init settings known to differ, missing measurement, missing or bad tolerance |
 | (none) | `2` | usage error, including a `--measurement-tolerance` that is not `NAME=X` |
 
 A pair is **not compared** when, on either side:
@@ -108,6 +137,7 @@ The [shared envelope](../json-contract.md): the payload on stdout for exits
 | `compared_count` | integer | sample values compared, over all selected measurements |
 | `difference_count` | integer | compared values above tolerance |
 | `not_compared_count` | integer | selected pairs that could not be compared |
+| `init_settings` | object | `{status, a, b}`: whether both reports drew under the same ngspice init settings (see "Ngspice init settings"). `status` is `match` (both record their settings and they agree once klt's `set num_threads=N` pin is dropped; two recorded digests match when equal) or `unknown` (a report records nothing usable, or one records lines and the other only a digest). `a` and `b` say what each records: `lines`, `none` (no init file), `digest` or `unrecorded`. Settings known to differ are an error, so `status` is never `differ` |
 | `measurements` | array | per measurement: `name`, `status`, `tolerance`, `compared_count`, `difference_count`, `not_compared_count`, `max_abs_difference` (`null` when nothing was compared) |
 | `differences` | array | one per value above tolerance: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b`, `abs_difference` (`null` if it overflows), `tolerance` |
 | `not_compared` | array | one per pair not compared: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b` (`null` when there is none), `reason` |
@@ -124,6 +154,7 @@ The [shared envelope](../json-contract.md): the payload on stdout for exits
   "compared_count": 2,
   "difference_count": 1,
   "not_compared_count": 0,
+  "init_settings": {"status": "match", "a": "lines", "b": "lines"},
   "measurements": [
     {"name": "vout", "status": "fail", "tolerance": 0.001, "compared_count": 2,
      "difference_count": 1, "not_compared_count": 0, "max_abs_difference": 0.25}
