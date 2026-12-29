@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import lvs
+from klayout_tools import extract_netlist_write, lvs
 from klayout_tools.lvs import LvsError, run_lvs
 from lvs_batch_support import build_repo
 
@@ -215,7 +215,7 @@ def test_failed_rewrite_preserves_the_previous_checkpoint(pads, monkeypatch):
         Path(path).write_bytes(b"partial")
         raise OSError("disk full")
 
-    monkeypatch.setattr(lvs, "write_spice_netlist", fail)
+    monkeypatch.setattr(extract_netlist_write, "write_spice_netlist", fail)
     with pytest.raises(LvsError, match="could not write extracted netlist"):
         _run(keep_extracted=True)
     assert _run(resume_extract=True)["layout_checkpoint"]["resumed"] is True

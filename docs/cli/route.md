@@ -99,7 +99,10 @@ else is exempt — `_typo` is an unknown field like any other.
 
 Instances placed at R90/R270 (or mirrored+rotated), magnified, or as arrays are
 rejected when a pin names them (`error.code: "unsupported_orientation"`); the
-supported transforms are none, mirror-x, mirror-y and rotate-180.
+supported transforms are none, mirror-x, mirror-y and rotate-180. A
+[`klt gen-compose`](gen-compose.md) output can contain R90/R270 instances
+(`blocks[].orientation` `"rotate_90"` / `"rotate_270"`); pins on those cannot
+be routed here.
 
 Position-pin errors carry a `code`: `unknown_pin` when the point sits on no
 deck metal (with `layer`: on no shape of that metal), `ambiguous_pin` when it

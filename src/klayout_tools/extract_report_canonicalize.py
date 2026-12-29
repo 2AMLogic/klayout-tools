@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from .extract_label_scope import strip_dangling_label_override_warnings
+from .extract_unread_labels import restore_original_label_warnings
 
 # `\$<n>` -- the escaped spelling `spice_safe_net_name` gives every anonymous
 # net (issue #1162) wherever a net name enters the JSON report
@@ -251,7 +252,9 @@ def _canonicalize_extract_report_for_rerun_diff(
     for a ``label_layers`` override whose conductor the layout never draws:
     it postdates every report that carries such an override, and whether it
     fires is fixed by the ``file`` digest, the ``label_layers`` echo and the
-    deck, which the diff still compares.
+    deck, which the diff still compares. The issue #11864 label diagnostics
+    are undone the same way (see
+    :func:`~klayout_tools.extract_unread_labels.restore_original_label_warnings`).
 
     Shared by evidence comparison, normalized hashing and the two dicts
     :func:`klayout_tools.extract.rerun_extract_report` diffs --
@@ -261,8 +264,10 @@ def _canonicalize_extract_report_for_rerun_diff(
     """
     name_map = _anonymous_net_name_map(report)
     spice_map = _spice_name_map(report, name_map)
-    normalized = strip_dangling_label_override_warnings(
-        _strip_net_id_and_rewrite_names(report, name_map, spice_map)
+    normalized = restore_original_label_warnings(
+        strip_dangling_label_override_warnings(
+            _strip_net_id_and_rewrite_names(report, name_map, spice_map)
+        )
     )
     _canonicalize_safe_spice_names(
         normalized.get("safe_spice_names"), name_map, spice_map
