@@ -466,6 +466,7 @@ EXTRACT_PATH_ONLY_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("netlist_path",),
         ("spef_path",),
         ("subcircuit", "path"),
+        ("resistance_subcircuit", "path"),
         ("abstracted_cells", LIST_ITEM, "lef_path"),
         ("parasitics", "coefficient_file", "path"),
         ("pdk", "root"),

@@ -139,27 +139,22 @@ over cell maps are explicit non-goals. See ``docs/cli/synthesize.md``'s
 
 ``structural`` (issue #1588) is an **always-present** additive verdict built
 from the same Yosys ``synth``/``stat`` run this module already performs --
-no extra Yosys invocation. ``latches``/``unexpected_latches`` come from
-counting the ``stat -json`` taken just before ``dfflibmap`` (after the
-request's own ``latch_map`` techmap), where every inferred latch is still
-a bare gate-level primitive (``$_DLATCH_P_`` and siblings) whose cell-type
-name starts with ``$`` and contains ``"dlatch"``. The final ``stat`` cannot
-be used for this (issue #10775): from Yosys 0.69 ``dfflibmap`` maps latches
-to library cells itself, so an unmapped latch may end as
-``sky130_fd_sc_hd__lpflow_inputisolatch_1`` with no ``dlatch`` in its name.
-``comb_loops``/``multi_driven`` come from
-parsing the captured Yosys run log for the ``Warning: found logic loop`` /
+no extra Yosys invocation. ``latches``/``unexpected_latches`` count the
+``stat -json`` taken just before ``dfflibmap`` (after ``latch_map``), where
+every inferred latch is still a ``$_DLATCH_*_``-style primitive: the final
+``stat`` cannot be used (issue #10775), since from Yosys 0.69 ``dfflibmap``
+maps latches onto library cells whose names carry no ``dlatch``.
+``comb_loops``/``multi_driven`` count the ``Warning: found logic loop`` /
 ``Warning: multiple conflicting drivers`` lines ``synth -top <top>``'s own
-internal ``check`` sub-stages already emit -- verified live that these must
-be read from ``synth``'s *own* internal check (which runs before ABC's
-loop-breaking heuristic silently severs a real combinational loop): an
-*additional* ``check`` step run by this module *after* ``synth`` completes
-finds zero problems on a design ``synth``'s own internal check already
-flagged. See ``synthesize_structural._compute_structural``. This reverses
-this module's own
-prior "no exit code 3" design decision (`docs/design/
-digital-flow-contracts-spike.md` section 4) -- see ``docs/cli/
-synthesize.md``'s "Exit codes" section for the current contract.
+internal ``check`` sub-stages emit, read there because that check runs
+before ABC's loop-breaking heuristic can sever a real loop.
+``open_input_pins``/``undriven_nets`` (issue #11674) come from a scan of
+the written netlist (:func:`synthesize_x_scan.open_input_scan`): an
+instance input port the RTL never connected, or a net cells read and
+nothing drives. Any of the five sets ``has_critical``, the exit-code-3
+verdict reversing this module's prior "no exit code 3" decision
+(`docs/design/digital-flow-contracts-spike.md` section 4); see
+``docs/cli/synthesize.md``'s "Exit codes".
 
 ``warnings`` (issue #1588) is a bounded, deterministic summary of every
 ``Warning: `` line in the same captured log -- grouped into a small,
@@ -414,13 +409,13 @@ from .synthesize_script import (
 from .synthesize_script import (
     run_script_path as run_script_path,
 )
-from .synthesize_structural import _compute_structural
+from .synthesize_structural import compute_structural
 from .synthesize_warnings import (
     _MAX_WARNING_REPRESENTATIVES as _MAX_WARNING_REPRESENTATIVES,
 )
 from .synthesize_warnings import _summarize_warnings as _summarize_warnings
 from .synthesize_warnings import read_z_input_mux_count, tri_state_drive_evidence
-from .synthesize_x_scan import netlist_warnings
+from .synthesize_x_scan import netlist_warnings, open_input_scan
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -516,20 +511,12 @@ DEFAULT_ADDER_MIN_WIDTH = 8
 #:   file gives ``buf_4`` input ``I`` a capacitance of 0.009315 pF
 #:   (9.315 fF); this is a cross-check, not a replacement for the sourced
 #:   platform output-load policy. No claim of optimal QoR is implied.
-#: - ``sg13g2_stdcell`` (issue #1784) -> ``sg13g2_buf_4`` / ``6.0`` fF. IHP
-#:   ships no ORFS platform config of its own; the source of truth here is
-#:   IHP-Open-PDK's own LibreLane platform config
-#:   (``libs.tech/librelane/sg13g2_stdcell/config.tcl``, IHP-Open-PDK
-#:   v0.3.0), the direct analog of ORFS's ``config.mk`` for this PDK:
-#:   ``SYNTH_DRIVING_CELL = sg13g2_buf_4`` / ``OUTPUT_CAP_LOAD = 6.0``.
-#:   Liberty cross-check against the installed
-#:   ``sg13g2_stdcell_typ_1p20V_25C.lib`` (``capacitive_load_unit(1,pf)``):
-#:   ``sg13g2_buf_4``'s own input pin ``A`` has ``capacitance : 0.00370215``
-#:   -- 3.70 fF -- so ``6.0`` is ~1.6 single-input loads, the same
-#:   unit-consistent (femtofarad) shape as the two entries above, not the
-#:   picofarad figure (which would be a physically implausible 6000 fF,
-#:   5x the driving cell's own ``pin (X) { max_capacitance : 1.2; }``, i.e.
-#:   1200 fF).
+#: - ``sg13g2_stdcell`` (issue #1784) and ``sg13cmos5l_stdcell`` (issue
+#:   #11776) -> that library's ``buf_4`` / ``6.0`` fF: ``SYNTH_DRIVING_CELL``
+#:   / ``OUTPUT_CAP_LOAD`` in IHP's own LibreLane ``config.tcl`` (neither has
+#:   an ORFS platform config), already in femtofarads. Paths, revisions and
+#:   the liberty cross-check: ``docs/cli/synthesize.md``, "IHP library data
+#:   provenance".
 #:
 #: ORFS is **reference data only**, never a runtime dependency -- nothing
 #: here shells out to, reads, or requires an ORFS checkout, and no ORFS file
@@ -542,6 +529,7 @@ _ABC_CONSTR_INPUTS: dict[str, tuple[str, float]] = {
     "gf180mcu_fd_sc_mcu9t5v0": ("gf180mcu_fd_sc_mcu9t5v0__buf_4", 13.43),
     "gf180mcu_fd_sc_mcu7t5v0": ("gf180mcu_fd_sc_mcu7t5v0__buf_4", 13.43),
     "sg13g2_stdcell": ("sg13g2_buf_4", 6.0),
+    "sg13cmos5l_stdcell": ("sg13cmos5l_buf_4", 6.0),
 }
 
 #: How a request's own ``constraints.dont_use`` list combines with the
@@ -622,18 +610,11 @@ _DEFAULT_DONT_USE_MODE = "additive"
 #:   and ``__tiel`` port ``ZN``. ORFS's same platform config resolves
 #:   these with ``TRACK_OPTION=7t``; its pinned 7t liberty cited above
 #:   confirms both cells and their respective ``"1"``/``"0"`` functions.
-#: - ``sg13g2_stdcell`` (issue #1784) -> two distinct cells,
-#:   ``sg13g2_tiehi`` port ``L_HI`` and ``sg13g2_tielo`` port ``L_LO`` --
-#:   IHP's own LibreLane platform config's ``SYNTH_TIEHI_PORT``/
-#:   ``SYNTH_TIELO_PORT`` values verbatim
-#:   (``libs.tech/librelane/sg13g2_stdcell/config.tcl``, IHP-Open-PDK
-#:   v0.3.0: ``"sg13g2_tiehi L_HI"`` / ``"sg13g2_tielo L_LO"``), confirmed in
-#:   the installed ``sg13g2_stdcell_typ_1p20V_25C.lib``: ``sg13g2_tiehi``'s
-#:   only non-power pin is ``L_HI`` (``function : "1"``, ``driver_type :
-#:   open_drain``) and ``sg13g2_tielo``'s only non-power pin is ``L_LO``
-#:   (``function : "0"``, ``driver_type : open_source``). Same
-#:   two-distinct-cells shape as gf180mcu, not sky130's single dual-output
-#:   cell -- this library has no ``conb``-equivalent either.
+#: - ``sg13g2_stdcell`` (issue #1784) and ``sg13cmos5l_stdcell`` (issue
+#:   #11776) -> two distinct cells each, ``*_tiehi`` port ``L_HI`` and
+#:   ``*_tielo`` port ``L_LO``, from the same ``config.tcl`` files and checked
+#:   against the liberty (same docs section). Same shape as gf180mcu --
+#:   neither library has a ``conb``-equivalent.
 #: - ``asap7sc7p5t_rvt`` and ``asap7sc7p5t_28_R`` (issue #4273) -> two
 #:   distinct cells, ``TIEHIx1_ASAP7_75t_R`` port ``H`` and
 #:   ``TIELOx1_ASAP7_75t_R`` port ``L``. Both keys name the same RVT
@@ -680,6 +661,10 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     "sg13g2_stdcell": (
         ("sg13g2_tiehi", "L_HI"),
         ("sg13g2_tielo", "L_LO"),
+    ),
+    "sg13cmos5l_stdcell": (
+        ("sg13cmos5l_tiehi", "L_HI"),
+        ("sg13cmos5l_tielo", "L_LO"),
     ),
     "asap7sc7p5t_rvt": (
         ("TIEHIx1_ASAP7_75t_R", "H"),
@@ -1166,6 +1151,7 @@ def run_synthesize(
             repo_root=out_root,
             parameters=parameters,
             defines=defines,
+            macro_inputs=tuple(macro_inputs),
         )
 
     # WASI builds lose ABC's redirected stdout. Stage the engine's own
@@ -1246,8 +1232,9 @@ def run_synthesize(
         stats_path=stats_capture.stats_path if stats_capture is not None else None,
     )
     engine_version = yosys_version()
-    structural = _compute_structural(
-        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches
+    scan = open_input_scan(netlist_path, liberty_path, macros, hdl_toplevel)
+    structural = compute_structural(
+        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches, scan
     )
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
@@ -2569,22 +2556,11 @@ def _write_script(
 
     ``macro_inputs`` (issue #2635, :func:`_macro_blackbox_inputs`' own
     return value) inserts one line per declared hard macro **between** the
-    ``read_verilog`` of the RTL sources and ``hierarchy``::
-
-        read_liberty -lib <macro liberty>     # source == "liberty"
-        read_verilog -lib <macro blackbox>    # source == "verilog_blackbox"/"lef"
-
-    Its position is load-bearing: ``hierarchy -check -top`` is exactly the
-    pass that rejects a module instantiated but never read (``Module
-    `\\<cell>' referenced in module `\\<top>' in cell `\\<inst>' is not
-    part of the design`` -- the failure this field exists to close), so the
-    macro's declaration must already be loaded when it runs. ``-lib`` on
-    either reader is what makes the module a **blackbox**: its instance
-    survives ``synth``/``abc``/``clean`` untouched into ``write_verilog``'s
-    netlist and into ``stat``'s own ``num_cells_by_type``, instead of being
-    implemented out of standard cells -- which is the entire point of a hard
-    macro, and the thing that feeding the vendor's behavioural Verilog
-    through ``sources`` gets exactly backwards. With no macros declared
+    ``read_verilog`` of the RTL sources and ``hierarchy``.
+    :func:`klayout_tools._verilog_params.macro_blackbox_lines` renders them
+    and documents why that position and the ``-lib`` flag are both
+    load-bearing; it is the same rendering the memory-evidence side script
+    and the arithmetic probe use (issue #11766). With no macros declared
     (every pre-#2635 request) not one line is emitted and the script is
     byte-identical to before.
 

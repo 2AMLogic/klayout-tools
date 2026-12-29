@@ -90,27 +90,25 @@ def _record_batch_checkpoint(
     remote_environment: dict[str, Any] | None = None,
     *,
     persist: bool = True,
+    inits: dict[str, Any] | None = None,
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
     Issue #3367: `_run_batch` collects a shard's reports in one ``report.json``,
     so record the returned set after dispatch. A corner with a diagnostic in
-    ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
-    errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
+    ``NEVER_RAN_CODES`` stays out; one that ran and errored is recorded as
+    locally. A no-op without a checkpoint or off ``batch``.
 
-    The ran corners go into the checkpoint through one `record_many` call
-    (issue #9507): the whole set is in hand, and each per-corner `record`
-    would rewrite every record so far, which made a large `--resume`
-    campaign quadratic in its unit count. A harvest records each collected
-    shard's corners as it is collected (issue #11772), one call per shard --
-    never per corner -- and the whole set once more when it is done.
+    One `record_many` call (#9507): per-corner `record` writes are quadratic.
+    A harvest makes one per collected shard (#11772), then one for the set.
 
-    ``remote_environment`` (issue #10653) is the job blocks these corners came
-    from; the model-library hash each reports is kept beside its corners.
-    Without ``persist`` (a resume's final subset, issue #10546) the file stays
-    paired with the last receipt: all of this is noted in memory only."""
+    ``remote_environment`` is the job blocks these corners came from, for each
+    one's library hash (#10653) and observed init (#11663; ``inits`` replaces
+    that). Without ``persist`` (a resume's final subset, #10546): memory only."""
     if checkpoint is None or backend != "batch":
         return
+    if inits is None:
+        inits = sim_batch_reuse.worker_ngspice_init_by_corner(remote_environment)
     if reused_unnamed_job(checkpoint.directory, remote_environment):
         checkpoint.request_sha256 = None  # their request is unknown (#11034)
     checkpoint.record_many(
@@ -121,6 +119,7 @@ def _record_batch_checkpoint(
         ],
         engine_version,
         sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
+        inits,
         persist=persist,
     )
 

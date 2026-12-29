@@ -102,6 +102,18 @@ def test_committed_drc_receipt_matches_layout():
     assert report == expected
 
 
+def test_readme_rule_counts_match_drc_receipt():
+    receipt = json.loads((EXAMPLE_DIR / "row_mix_gf180.drc.json").read_text())
+    coverage = receipt["coverage"]
+    readme = " ".join((EXAMPLE_DIR / "README.md").read_text().split())
+    checked = len(coverage["rules_checked"])
+    inapplicable = len(coverage["inapplicable"])
+    unmodeled = len(coverage["unmodeled_rules"])
+
+    assert f" {checked} rules checked, {inapplicable} inapplicable" in readme
+    assert f"`coverage.unmodeled_rules` lists {unmodeled} rules" in readme
+
+
 # --------------------------------------------------------------------------- #
 # Device / connectivity equivalence, independent of the generator
 # --------------------------------------------------------------------------- #
