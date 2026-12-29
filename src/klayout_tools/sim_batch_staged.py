@@ -14,8 +14,7 @@ or a set member whose capacity wait and retries are spent
 disposition as this client knows it, and how to inspect or clear it. The
 submit and launch refusal alone establish only a qualified queued disposition;
 an unknown launch outcome or evidence of an allocation needs a different
-notice. A batch set also reads the terminal status of a retained job while
-waiting to re-fill that member's slot.
+notice.
 
 The module also holds the escaping of strings from outside ``klt`` that the
 set's stderr notices share (issues #10741, #10770): a request path, a job id
@@ -24,14 +23,10 @@ or a state the fleet reported.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ._broken_pipe import print_best_effort
-from .sim_batch_contract import BATCH_TERMINAL_STATES, BatchError
 from .sim_batch_refusal import LAUNCH_UNKNOWN, RETRYABLE_LAUNCH_CODES, shell_arg
-
-if TYPE_CHECKING:
-    from .sim_batch import BatchConfig
 
 
 def _escaped(value: object) -> str:
@@ -116,19 +111,3 @@ def announce_staged_jobs(
     for job_id, job in jobs.items():
         outcome = job.get("launch_error", fallback)
         print_best_effort(staged_member_message(request, job_id, job, code=outcome))
-
-
-def read_terminal_state(config: BatchConfig, job_id: str) -> str | None:
-    """One bounded read; missing, unreadable or nonterminal status holds the slot."""
-    from . import sim_batch
-
-    try:
-        status = sim_batch._read_status(
-            config,
-            job_id,
-            lambda argv, timeout: sim_batch._run_subprocess(argv, min(timeout, 30.0)),
-        )
-    except (BatchError, UnicodeDecodeError):
-        return None
-    state = (status or {}).get("state")
-    return state if isinstance(state, str) and state in BATCH_TERMINAL_STATES else None

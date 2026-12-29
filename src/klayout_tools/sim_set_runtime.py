@@ -19,9 +19,9 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchClientInterrupted
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
-from .sim_batch_staged import read_terminal_state
 from .sim_errors import SimError
 from .sim_portable import portable_report
+from .sim_set_slot_watch import watch_held_slot
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
 #: Report written in each member's assigned directory once collection succeeds.
@@ -355,27 +355,13 @@ class _MemberScheduler:
                 # about to drain ``self.pending``.
                 index = self._next_index()
         if index is not None:
-            self._watch_held(index)
-
-    def _watch_held(self, index: int) -> None:
-        """After member execution ends, observe its held jobs until admission
-        resumes. Reads run outside the scheduler lock, on the idle worker."""
-        tracker = self.trackers[index]
-        while not self._held_watch_stop.is_set():
-            with self.cond:
-                if index not in self.owed or not self.pending:
-                    return
-            fleet, jobs = tracker.unfinished_snapshot()
-            if fleet is None or not jobs:
-                return
-            for job_id in jobs:
-                if self._held_watch_stop.is_set():
-                    return
-                if state := read_terminal_state(fleet, job_id):
-                    tracker.on_state(job_id, state)
-                    with self.cond:
-                        self.cond.notify_all()
-            self._held_watch_stop.wait(self.poll_interval_s)
+            watch_held_slot(
+                self.trackers[index],
+                condition=self.cond,
+                stop=self._held_watch_stop,
+                poll_interval_s=self.poll_interval_s,
+                slot_is_held=lambda: index in self.owed and bool(self.pending),
+            )
 
     def _hold_replacement(self, index: int) -> None:
         """Put a vacated slot back under the admission gate (holds ``cond``)."""
