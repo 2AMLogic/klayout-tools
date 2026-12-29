@@ -34,6 +34,10 @@ directory has its own README, start there.
 - [`reset-coverage/`](reset-coverage/) — a `klt reset-coverage` worked example: a
   tiny netlist exercising every reason code against stand-in cell models
   (issue #2998). See its README.
+- [`on-resistance/`](on-resistance/) — a generated shared-diffusion SKY130
+  multi-finger switch for `klt extract --on-resistance-*`: the port-to-port
+  on-resistance with all channels conducting, up to thousands of fingers
+  (issue #12011). See its README.
 - [`drc/`](drc/) — minimal `klt drc` input: `generate.py` writes both
   `example.gds` and `example.drc.json`, the resulting violation report.
 - [`em/`](em/) — `klt mom` electromagnetic worked examples: block coupling,
