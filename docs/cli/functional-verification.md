@@ -1266,9 +1266,11 @@ as if it were annotated.
 ```
 
 Only the simulator's own line counts: a whole transcript line equal to
-`VPI error: Could not insert intermodpath!`. A test's own output that quotes
-the string inside a longer line is ordinary output and does not fail the
-run; a missing detail line still fails it. When Icarus prints both lines,
+`VPI error: Could not insert intermodpath!`, or one that ends with it and has
+Icarus's `port1` detail line directly below (the record written after an
+unterminated `$write` or `print`). A test's own output that quotes the string
+is ordinary output and does not fail the run; a missing detail line under a
+whole head line still fails it. When Icarus prints both lines,
 each is one diagnostic, and the message quotes the `<file>:<line>:` ones
 first: they are what finds the entry in a large SDF, where thousands of pins
 share a bare port name.

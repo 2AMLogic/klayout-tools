@@ -19,6 +19,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
@@ -103,6 +105,33 @@ def test_verilog_bench_runs_vvp_unbuffered(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# A record behind unterminated output
+# --------------------------------------------------------------------------- #
+
+_PORT1 = "port1 = Y, port1_has_index = 0, port1_bit_index = 0"
+_PORT2 = "port2 = A, port2_has_index = 0, port2_bit_index = 0"
+
+
+def test_scan_reads_a_record_behind_unterminated_output(tmp_path):
+    log = _write(
+        tmp_path / "test.log",
+        f"progress {_VPI_HEAD}\n\t{_PORT1}\n\t{_PORT2}\n",
+    )
+
+    assert fv._scan_sdf_diagnostics(log) == (
+        [f"{_VPI_HEAD} ({_PORT1}; {_PORT2})"],
+        {},
+    )
+
+
+@pytest.mark.parametrize("following", ["", "PASS\n", f"\t{_PORT2}\n"])
+def test_scan_ignores_a_quoted_head_without_the_port1_line(tmp_path, following):
+    log = _write(tmp_path / "test.log", f"saw {_VPI_HEAD}\n{following}")
+
+    assert fv._scan_sdf_diagnostics(log) == ([], {})
+
+
+# --------------------------------------------------------------------------- #
 # Real simulator
 # --------------------------------------------------------------------------- #
 
@@ -115,6 +144,7 @@ module tb;
           .out5(o5), .out6(o6), .out7(o7), .out8(o8));
   initial begin
     $display("%s", {{{long}{{"a"}}}});
+    {before}
     $sdf_annotate("{sdf}", dut);
     #15 $display("PASS");
     $finish;
@@ -123,15 +153,13 @@ endmodule
 """
 
 
-@SKIP_NO_ICARUS
-def test_real_icarus_verilog_bench_keeps_every_diagnostic_whole(tmp_path):
-    """The first rejection is written right after a long ``$display`` line, so
-    a block-buffered run glues its head onto that line and the scan reads one
-    rejection fewer. The bench calls ``$sdf_annotate`` itself to fix that
-    order."""
+def _run_rejecting_bench(tmp_path, before=""):
+    """A real run of a bench that calls ``$sdf_annotate`` itself, after
+    ``before``, on a design with four rejected ``INTERCONNECT`` entries."""
     _write(tmp_path / "dut.v", _DUT_V)
     sdf = _write(tmp_path / "route.sdf", _sdf_text())
-    _write(tmp_path / "tb.v", _BENCH_V.format(long=_LONG, sdf=sdf))
+    bench = _BENCH_V.format(long=_LONG, before=before, sdf=sdf)
+    _write(tmp_path / "tb.v", bench)
     request = {
         "engine": "icarus",
         "sources": ["dut.v", "tb.v"],
@@ -140,8 +168,15 @@ def test_real_icarus_verilog_bench_keeps_every_diagnostic_whole(tmp_path):
         "options": {"build_args": ["-gspecify", "-ginterconnect"]},
     }
     request_path = _write(tmp_path / "request.json", json.dumps(request))
+    return run_functional_verification(request_path)
 
-    report = run_functional_verification(request_path)
+
+@SKIP_NO_ICARUS
+def test_real_icarus_verilog_bench_keeps_every_diagnostic_whole(tmp_path):
+    """The first rejection is written right after a long ``$display`` line, so
+    a block-buffered run glues its head onto that line and the scan reads one
+    rejection fewer."""
+    report = _run_rejecting_bench(tmp_path)
 
     assert report["status"] == "pass"
     lines = _transcript(report)
@@ -151,6 +186,15 @@ def test_real_icarus_verilog_bench_keeps_every_diagnostic_whole(tmp_path):
     actionable, _ = fv._scan_sdf_diagnostics(report.local_paths["test_log"])
     assert sum(d.startswith(_VPI_HEAD) for d in actionable) == 4
     assert len(actionable) == 8
+
+
+@SKIP_NO_ICARUS
+def test_real_icarus_rejection_after_an_unterminated_write_counts(tmp_path):
+    report = _run_rejecting_bench(tmp_path, before='$write("progress ");')
+
+    assert f"progress {_VPI_HEAD}" in _transcript(report)
+    actionable, _ = fv._scan_sdf_diagnostics(report.local_paths["test_log"])
+    assert sum(d.startswith(_VPI_HEAD) for d in actionable) == 4
 
 
 _STREAMS_V = """\
