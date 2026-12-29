@@ -198,18 +198,23 @@ def _replay_coefficient_file(
 ) -> dict[str, Any]:
     """The ``run_extract`` arguments replaying the recorded
     ``--parasitics-file`` (issue #11236), or ``{}`` for a report without one.
-    A changed file then shows as drift through its recorded digest."""
-    block = committed.get("parasitics")
-    record = block.get("coefficient_file") if isinstance(block, Mapping) else None
+    A changed file then shows as drift through its recorded digest. A report
+    without a ``parasitics`` block names a ``sub_metals`` file under
+    ``provenance.deck`` (issue #11529): replayed without ``--parasitics``."""
+    parasitics = isinstance(committed.get("parasitics"), Mapping)
+    keys = ("parasitics",) if parasitics else ("provenance", "deck")
+    record: Any = committed
+    for key in (*keys, "coefficient_file"):
+        record = record.get(key) if isinstance(record, Mapping) else None
     if not isinstance(record, Mapping):
         return {}
     path = resolve_committed_path(record.get("path"), report_path=report_path)
     if not path:
         raise ExtractError(
-            "committed report's 'parasitics.coefficient_file' names no file "
-            f"to rerun: {report_path}"
+            f"committed report's '{'.'.join(keys)}.coefficient_file' names no "
+            f"file to rerun: {report_path}"
         )
-    return {"parasitics": True, "parasitics_file": path}
+    return {"parasitics": parasitics, "parasitics_file": path}
 
 
 def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:
