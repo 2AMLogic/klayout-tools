@@ -264,16 +264,17 @@ def _load_report(path: str, label: str) -> _Report:
 def _check_init_settings(a: _Report, b: _Report) -> dict[str, str]:
     """The ``init_settings`` payload (issue #11959).
 
-    ``match`` only when both reports record their settings and they agree;
-    a report recording nothing usable, or only a digest beside the other's
-    lines, leaves it ``unknown``. Settings known to differ refuse the replay.
+    ``match`` only when both reports record their settings, they agree and
+    the records alone fix them; otherwise ``unknown``. Settings known to
+    differ refuse the replay.
     """
     reports = {report.label: report.init.kind for report in (a, b)}
     x, y = a.init.identity, b.init.identity
     if x is None or y is None or type(x) is not type(y):
         return {"status": INIT_UNKNOWN, **reports}
     if sim_replay_init.agree(a.init, b.init):
-        return {"status": INIT_MATCH, **reports}
+        fixed = a.init.self_contained and b.init.self_contained
+        return {"status": INIT_MATCH if fixed else INIT_UNKNOWN, **reports}
     raise SimReplayError(
         sim_replay_init.difference(a.init, b.init), code=INIT_SETTINGS_DIFFER
     )

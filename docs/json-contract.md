@@ -5155,10 +5155,11 @@ settings known to differ, `error.code: "init_settings_differ"`; error
 envelope on stderr) or `2` (usage). Its payload carries the additive
 `init_settings` block `{status, a, b}` (issue #11959): whether both reports
 drew under the same ngspice init settings, which decides whether equal seeds
-are equal draws. `status` is `match` (both record their settings and they
-agree, an unread leading `set num_threads=N` pin aside) or `unknown` (a
-report records nothing usable, or one records lines and the other only a
-digest); `a` and `b` say what each records (`lines`, `none`, `digest` or
+are equal draws. `status` is `match` (both record lines or no init file, they
+agree, an unread leading `set num_threads=N` pin aside, and nothing they read
+is left out) or `unknown` (a report records nothing usable or only a digest,
+or the lines read a file, the shell or the environment); `a` and `b` say what
+each records (`lines`, `none`, `digest` or
 `unrecorded`). Settings known to differ are the error above. Additive; no
 `schema_version` bump. See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
 

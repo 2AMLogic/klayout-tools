@@ -56,7 +56,9 @@ to 3 % with and without it. See "Seed contract" in
 [`sim.md`](sim.md#monte-carlo-sampling). So pairing also reads each report's
 `environment.ngspice_init` (its `observed` block on a batch report) and
 compares the physical lines of the init file ngspice read (an entry holding a
-newline is two lines; blank lines are left out).
+newline is two lines; blank lines are left out). A `*` line is a comment,
+except that ngspice runs what follows `*#` in the first column, so such a line
+is read as a command.
 
 klt writes its own `set num_threads=N` pin as the first line, following the
 host's load rather than the request. That leading line is set aside only when
@@ -76,12 +78,16 @@ change which settings apply, so it is compared like any line. Every later
   are not recorded) is reported as settings whose draws are not known to agree.
 - Nothing is **confirmed** when a report records no usable settings (an older
   report without the block, `source: "runner"` without `observed`, a `null`
-  block, a digest that is not `sha256:` plus 64 lowercase hex digits) or when
-  one report records lines and the other only a digest. The
+  block, a digest that is not `sha256:` plus 64 lowercase hex digits), when
+  one report records lines and the other only a digest, or when equal records
+  do not fix the settings. That last case covers two equal home digests (the
+  file may `source` another) and equal lines that use any command other than
+  the ones listed above and `if`, `else` and `end` (`source`, `.include`, a
+  script's name), a backquote, or a `$` other than `$num_threads`. The
   values are still compared, `init_settings.status` reads `unknown`, and the
   verdict and exit code are those of the values.
-- Settings that agree read `match`, and the verdict and exit code are what
-  they are without this check.
+- Settings that agree and are fixed by what is recorded read `match`, and the
+  verdict and exit code are what they are without this check.
 
 ## Tolerance
 
@@ -149,7 +155,7 @@ The [shared envelope](../json-contract.md): the payload on stdout for exits
 | `compared_count` | integer | sample values compared, over all selected measurements |
 | `difference_count` | integer | compared values above tolerance |
 | `not_compared_count` | integer | selected pairs that could not be compared |
-| `init_settings` | object | `{status, a, b}`: whether both reports drew under the same ngspice init settings (see "Ngspice init settings"). `status` is `match` (both record their settings and they agree, an unread leading `set num_threads=N` pin aside; two recorded digests match when equal) or `unknown` (a report records nothing usable, or one records lines and the other only a digest). `a` and `b` say what each records: `lines`, `none` (no init file), `digest` or `unrecorded`. Settings known to differ are an error, so `status` is never `differ` |
+| `init_settings` | object | `{status, a, b}`: whether both reports drew under the same ngspice init settings (see "Ngspice init settings"). `status` is `match` (both record lines or no init file, they agree, an unread leading `set num_threads=N` pin aside, and nothing they read is left out) or `unknown` (anything not confirmed). `a` and `b` say what each records: `lines`, `none` (no init file), `digest` or `unrecorded`. Settings known to differ are an error, so `status` is never `differ` |
 | `measurements` | array | per measurement: `name`, `status`, `tolerance`, `compared_count`, `difference_count`, `not_compared_count`, `max_abs_difference` (`null` when nothing was compared) |
 | `differences` | array | one per value above tolerance: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b`, `abs_difference` (`null` if it overflows), `tolerance` |
 | `not_compared` | array | one per pair not compared: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b` (`null` when there is none), `reason` |

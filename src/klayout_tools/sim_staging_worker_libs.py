@@ -134,12 +134,23 @@ def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[
     return calls
 
 
-def init_commands(ngspice_init: Sequence[str]) -> Iterator[str]:
-    """The ``;``-separated commands of a .spiceinit, comment lines skipped."""
+def init_lines(ngspice_init: Sequence[str]) -> Iterator[str]:
+    """The lines of a .spiceinit that ngspice executes.
+
+    A ``*`` line is a comment, except that ngspice runs what follows ``*#``
+    when that starts in the first column.
+    """
     for entry in ngspice_init:
         for line in entry.splitlines():
+            line = line.removeprefix("*#")
             if not line.lstrip().startswith("*"):
-                yield from _INIT_COMMAND.findall(line)
+                yield line
+
+
+def init_commands(ngspice_init: Sequence[str]) -> Iterator[str]:
+    """The ``;``-separated commands of the :func:`init_lines`."""
+    for line in init_lines(ngspice_init):
+        yield from _INIT_COMMAND.findall(line)
 
 
 def init_ngbehavior(ngspice_init: Sequence[str]) -> str:

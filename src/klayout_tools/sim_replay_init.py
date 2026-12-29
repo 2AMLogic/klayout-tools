@@ -16,8 +16,12 @@ read. A leading ``set num_threads=N`` line may be klt's own pin
 host's load, not the request, and the thread count does not change draws. It
 is set aside only when nothing after it could read the value: an init that
 branches on ``$num_threads`` can select a different compatibility mode. Every
-other assignment is compared. A report that records only a digest (``source:
-"home"``) or nothing usable is never presented as confirmed equal.
+other assignment is compared.
+
+Equal records confirm equal settings only when nothing the report leaves out
+can change them. An init that reads another file (``source``), the shell or
+the environment is not confirmed, and neither is a report that records only a
+digest (``source: "home"``, whose file may do the same) or nothing usable.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
-from .sim_staging_worker_libs import init_commands, init_ngbehavior
+from .sim_staging_worker_libs import init_commands, init_lines, init_ngbehavior
 
 #: What a report records about its effective init settings.
 LINES = "lines"
@@ -47,6 +51,12 @@ _DIRECT_VERBS = frozenset(
     {"set", "unset", "option", "options", "optran", "osdi", "pre_osdi"}
 )
 _SUBSTITUTION = re.compile(r"[$`]")
+#: Commands that bring in no other file: the direct ones, and branches over
+#: what the lines set. ``source``, ``.include`` or a script's name do.
+_SELF_CONTAINED_VERBS = _DIRECT_VERBS | {"if", "else", "end"}
+#: A backquote runs a shell, and ``$name`` falls back to the environment. The
+#: thread count is exempt: the lines that set it are compared.
+_OUTSIDE_INPUT = re.compile(r"`|\$(?!\??num_threads\b)")
 #: The digest ``sim_spiceinit`` records.
 _DIGEST_FORMAT = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -62,15 +72,18 @@ class InitSettings:
     klt's pin and that nothing can read. ``ngbehavior`` is the variable as
     those lines leave it (``""`` unset), ``None`` when that is not
     established: unreadable, or the lines branch or substitute.
+    ``self_contained`` is whether the record alone fixes the settings ngspice
+    ends up with.
     """
 
     kind: str
     identity: tuple[str, ...] | str | None
     unpinned: tuple[str, ...] | str | None
     ngbehavior: str | None
+    self_contained: bool
 
 
-_UNRECORDED_SETTINGS = InitSettings(UNRECORDED, None, None, None)
+_UNRECORDED_SETTINGS = InitSettings(UNRECORDED, None, None, None, False)
 
 
 def _physical_lines(entries: list[str]) -> tuple[str, ...]:
@@ -81,19 +94,22 @@ def _physical_lines(entries: list[str]) -> tuple[str, ...]:
     )
 
 
-def _is_direct(lines: tuple[str, ...]) -> bool:
-    """Whether ``lines`` only set things: nothing branches or reads a variable."""
-    if any(
-        _SUBSTITUTION.search(line)
-        for line in lines
-        if not line.lstrip().startswith("*")
-    ):
+def _only(
+    lines: tuple[str, ...], verbs: frozenset[str], outside: re.Pattern[str]
+) -> bool:
+    """Whether every executed line uses only ``verbs`` and none has ``outside``."""
+    if any(outside.search(line) for line in init_lines(lines)):
         return False
     return all(
-        command.split()[0].lower() in _DIRECT_VERBS
+        command.split()[0].lower() in verbs
         for command in init_commands(lines)
         if command.strip()
     )
+
+
+def _is_direct(lines: tuple[str, ...]) -> bool:
+    """Whether ``lines`` only set things: nothing branches or reads a variable."""
+    return _only(lines, _DIRECT_VERBS, _SUBSTITUTION)
 
 
 def _lines_settings(lines: tuple[str, ...]) -> InitSettings:
@@ -104,7 +120,8 @@ def _lines_settings(lines: tuple[str, ...]) -> InitSettings:
     if _is_direct(unpinned):
         # ngspice reads names and values without regard to case.
         mode = init_ngbehavior(unpinned).strip("\"'").lower()
-    return InitSettings(LINES, lines, unpinned, mode)
+    closed = _only(lines, _SELF_CONTAINED_VERBS, _OUTSIDE_INPUT)
+    return InitSettings(LINES, lines, unpinned, mode, closed)
 
 
 def settings(doc: Mapping[str, Any]) -> InitSettings:
@@ -123,14 +140,14 @@ def settings(doc: Mapping[str, Any]) -> InitSettings:
             return _UNRECORDED_SETTINGS
         return _lines_settings(_physical_lines(lines))
     if source == "none":
-        return InitSettings(NONE, (), (), "")
+        return InitSettings(NONE, (), (), "", True)
     digest = block.get("sha256")
     if (
         source == "home"
         and isinstance(digest, str)
         and _DIGEST_FORMAT.fullmatch(digest)
     ):
-        return InitSettings(DIGEST, digest, digest, None)
+        return InitSettings(DIGEST, digest, digest, None, False)
     return _UNRECORDED_SETTINGS
 
 

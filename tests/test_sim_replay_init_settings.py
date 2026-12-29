@@ -168,7 +168,6 @@ def test_a_different_seed_list_still_comes_first(tmp_path):
         (PIN, NO_FILE, (LINES, NONE)),
         (NO_FILE, NO_FILE, (NONE, NONE)),
         (NO_FILE, runner(NO_FILE), (NONE, NONE)),
-        (HOME, HOME, (DIGEST, DIGEST)),
     ],
 )
 def test_the_same_recorded_settings_match(tmp_path, block_a, block_b, kinds):
@@ -220,6 +219,8 @@ def test_the_verdicts_and_exit_codes_do_not_move_under_equal_settings(
         (runner(None), NO_FILE, (UNRECORDED, NONE)),
         (HOME, PIN, (DIGEST, LINES)),
         (HOME, NO_FILE, (DIGEST, NONE)),
+        # The same home file may ``source`` another that changed.
+        (HOME, HOME, (DIGEST, DIGEST)),
     ],
 )
 def test_unrecorded_settings_are_unknown_and_never_a_match(
@@ -288,6 +289,12 @@ def test_a_report_without_an_environment_records_nothing():
         (["set noaskquit ; set ngbehavior=hsa"], "hsa"),
         (["set noaskquit\nset ngbehavior=hsa"], "hsa"),
         (["* set ngbehavior=hsa"], ""),
+        # ngspice runs ``*#`` lines, from the first column only.
+        (["*#set ngbehavior=hsa"], "hsa"),
+        (["*# set ngbehavior=hsa"], "hsa"),
+        (["  *#set ngbehavior=hsa"], ""),
+        (["*#*#set ngbehavior=hsa"], ""),
+        (["*#if 0", "*#set ngbehavior=hsa", "*#end"], None),
         ([], ""),
         # Not established: the lines branch or substitute.
         (["if 0", "set ngbehavior=hsa", "end"], None),
@@ -314,6 +321,8 @@ def test_ngbehavior_is_read_the_way_ngspice_sets_it(lines, expected):
         (["set num_threads=1", "if $num_threads = 2", "end"], None),
         (["set num_threads=1", "set n=$num_threads"], None),
         (["set num_threads=1", "source other.sp"], None),
+        (["set num_threads=1", "*#if $num_threads = 2", "*#end"], None),
+        (["set num_threads=1", "*#source other.sp"], None),
     ],
 )
 def test_only_an_unread_leading_pin_is_set_aside(lines, unpinned):
@@ -323,14 +332,14 @@ def test_only_an_unread_leading_pin_is_set_aside(lines, unpinned):
     assert read.unpinned == (tuple(lines) if unpinned is None else unpinned)
 
 
-def _conditional(pin: int, *assignments: str) -> dict:
+def _conditional(pin: int, *assignments: str, prefix: str = "") -> dict:
     """An init that selects ``hsa`` only when the thread count reads 2."""
     lines = [
         f"set num_threads={pin}",
         *assignments,
-        "if $num_threads = 2",
-        "set ngbehavior=hsa",
-        "end",
+        f"{prefix}if $num_threads = 2",
+        f"{prefix}set ngbehavior=hsa",
+        f"{prefix}end",
     ]
     return _block("request", lines, "sha256:" + str(pin) * 64)
 
@@ -345,6 +354,8 @@ def _conditional(pin: int, *assignments: str) -> dict:
         ),
         # So does the pin itself when nothing overrides it.
         (_conditional(1), _conditional(2)),
+        # ngspice executes ``*#`` lines, so they read the pin too.
+        (_conditional(1, prefix="*#"), _conditional(2, prefix="*#")),
         # An explicit assignment is part of the request even when unread.
         (
             _block("request", ["set num_threads=1", "set num_threads=2"]),
