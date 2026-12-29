@@ -67,6 +67,58 @@ def _separated(rect: Box, obstacle: Box, gap: int) -> bool:
     )
 
 
+def union_area(boxes: Sequence[Box]) -> int:
+    """Area of the union of boxes, in square DBU."""
+    return sum(
+        (right - left) * (top - bottom)
+        for left, bottom, right, top in _horizontal_spans(boxes)
+    )
+
+
+def _crosses(rect: Box, lo: tuple[int, int], hi: tuple[int, int]) -> bool:
+    """Whether the open rectangle between two points meets ``rect`` inside."""
+    return lo[0] < rect[2] and rect[0] < hi[0] and lo[1] < rect[3] and rect[1] < hi[1]
+
+
+def facing_gaps(boxes: Sequence[Box], gap: int) -> list[tuple[Box, Box]]:
+    """Pairs of the union's slices that face each other closer than ``gap``.
+
+    Two slices face when a space check reports them: nearer than ``gap`` in
+    the Euclidean measure, with nothing of the union between the edges that
+    look at each other. Each sweep takes the pairs side by side across its
+    X axis, corner to corner included; the other sweep covers the stacked
+    ones, so a notch inside one shape and a gap between two shapes both
+    appear.
+    """
+    found: list[tuple[Box, Box]] = []
+    for swap in (False, True):
+        shaped = [(b[1], b[0], b[3], b[2]) for b in boxes] if swap else list(boxes)
+        slices = list(_horizontal_spans(shaped))
+        for i, a in enumerate(slices):
+            for b in slices[i + 1 :]:
+                left, right = (a, b) if a[2] <= b[2] else (b, a)
+                across = right[0] - left[2]
+                overlap = min(left[3], right[3]) - max(left[1], right[1])
+                if across < 0 or across == 0 and overlap != 0:
+                    continue
+                if across**2 + max(-overlap, 0) ** 2 >= gap**2:
+                    continue
+                low, high = (
+                    (min(left[3], right[3]), max(left[1], right[1]))
+                    if overlap < 0
+                    else (max(left[1], right[1]), min(left[3], right[3]))
+                )
+                if any(_crosses(s, (left[2], low), (right[0], high)) for s in slices):
+                    continue
+                pair = (left, right)
+                found.append(
+                    tuple((s[1], s[0], s[3], s[2]) for s in pair)  # type: ignore[misc]
+                    if swap
+                    else pair
+                )
+    return found
+
+
 @dataclass
 class _Metal:
     rules: LayerRules

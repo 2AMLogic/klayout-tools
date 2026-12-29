@@ -27,9 +27,10 @@ Model
   net. An exactly coincident cut may be reused by its owner.
 * **Crossings.** Wires on different metals never connect; the only M1-M2
   links are via edges.
-* **Not enforced.** Minimum area over a routed path (cited, for the router),
-  same-net merging and via arrays. Access, obstacles and widths on any layer
-  other than the two metals and the cut are rejected rather than ignored.
+* **Not enforced.** Minimum area over a merged shape (resolved per metal
+  for :mod:`klayout_tools.cmos_row_router`), same-net merging and via
+  arrays. Access, obstacles and widths on any layer other than the two
+  metals and the cut are rejected rather than ignored.
 """
 
 from __future__ import annotations
@@ -110,6 +111,27 @@ class _Access:
     net: str
     role: str
     box: _Box
+
+
+@dataclass(frozen=True)
+class RowGridModel:
+    """One net's resolved rules, blocking conductors and track coordinates.
+
+    What :func:`build_row_grid` and the router's pad-to-track stubs share:
+    the validated handoff, the rules in the row's DBU, the clearance test
+    against every conductor that blocks ``net`` on each layer, and the
+    tracks. ``entries`` repeats ``access`` with each layer's role.
+    """
+
+    pdk: str
+    net: str | None
+    rules: ResolvedRules
+    names: dict[str, str]
+    bounds: _Box
+    blocking: RowClearance
+    entries: list[_Access]
+    xs: list[int]
+    ys: list[int]
 
 
 def _box(raw: object, label: str, bounds: _Box | None = None) -> _Box:
@@ -338,7 +360,7 @@ def _layer_names(
     return names, {name: role for role, name in names.items()}
 
 
-def build_row_grid(
+def row_grid_model(
     *,
     pdk: str,
     variant: str,
@@ -348,19 +370,14 @@ def build_row_grid(
     obstacles: Sequence[Mapping] = (),
     net: str | None = None,
     wire_width_dbu: Mapping[str, int] | None = None,
-) -> RowGrid:
-    """Return the legal M1/M2 nodes, wire edges and via edges for one row.
+) -> RowGridModel:
+    """Resolve and validate what :func:`build_row_grid` builds on.
 
-    ``bounds_dbu`` is the cell box ``[xmin, ymin, xmax, ymax]`` in the row's
-    DBU. ``access`` holds the geometry handoff's ``{net, layer, box_dbu}``
-    entries on M1 or M2; ``obstacles`` holds its ``{layer, box_dbu, net}``
-    conductors on M1, M2 or the cut, with ``net`` null for an unowned
-    obstruction. Metal owned by the routed ``net`` can be joined and an
-    exactly coincident cut reused. Every distinct cut must keep its spacing.
-    With ``net`` None all boxes block, so no access entry reaches a node.
-    ``wire_width_dbu`` sets an exact width per PDK layer name. It must meet
-    the rule minimum and align its vertices with the fixed cut's lattice.
-    Raise :class:`RowError` with a code from the contract's error table.
+    The arguments are ``build_row_grid``'s. Raise :class:`RowError` with
+    ``unsupported_pdk``, ``unsupported_variant``, ``invalid_dimension``,
+    ``invalid_net``, ``invalid_geometry``, ``unsupported_layer``,
+    ``deck_rule_mismatch``, ``invalid_width``, ``unsupported_scale`` or
+    ``no_room``.
     """
     family = ROW_RULE_FAMILIES.get(pdk)
     if family is None:
@@ -386,20 +403,67 @@ def build_row_grid(
     # spanning two adjacent squares then fit inside the cell.
     widths = [layer.width for layer in rules.layers.values()]
     inset = (max(w // 2 for w in widths), max(w - w // 2 for w in widths))
-    xs = _axis(
-        bounds[0],
-        bounds[2],
-        rules,
-        inset,
-        [(a.box[0], a.box[2]) for a in entries],
+    return RowGridModel(
+        pdk=pdk,
+        net=net,
+        rules=rules,
+        names=names,
+        bounds=bounds,
+        blocking=blocking,
+        entries=entries,
+        xs=_axis(
+            bounds[0],
+            bounds[2],
+            rules,
+            inset,
+            [(a.box[0], a.box[2]) for a in entries],
+        ),
+        ys=_axis(
+            bounds[1],
+            bounds[3],
+            rules,
+            inset,
+            [(a.box[1], a.box[3]) for a in entries],
+        ),
     )
-    ys = _axis(
-        bounds[1],
-        bounds[3],
-        rules,
-        inset,
-        [(a.box[1], a.box[3]) for a in entries],
+
+
+def build_row_grid(
+    *,
+    pdk: str,
+    variant: str,
+    dbu_um: float,
+    bounds_dbu: Sequence[int],
+    access: Sequence[Mapping] = (),
+    obstacles: Sequence[Mapping] = (),
+    net: str | None = None,
+    wire_width_dbu: Mapping[str, int] | None = None,
+) -> RowGrid:
+    """Return the legal M1/M2 nodes, wire edges and via edges for one row.
+
+    ``bounds_dbu`` is the cell box ``[xmin, ymin, xmax, ymax]`` in the row's
+    DBU. ``access`` holds the geometry handoff's ``{net, layer, box_dbu}``
+    entries on M1 or M2; ``obstacles`` holds its ``{layer, box_dbu, net}``
+    conductors on M1, M2 or the cut, with ``net`` null for an unowned
+    obstruction. Metal owned by the routed ``net`` can be joined and an
+    exactly coincident cut reused. Every distinct cut must keep its spacing.
+    With ``net`` None all boxes block, so no access entry reaches a node.
+    ``wire_width_dbu`` sets an exact width per PDK layer name. It must meet
+    the rule minimum and align its vertices with the fixed cut's lattice.
+    Raise :class:`RowError` with a code from the contract's error table.
+    """
+    model = row_grid_model(
+        pdk=pdk,
+        variant=variant,
+        dbu_um=dbu_um,
+        bounds_dbu=bounds_dbu,
+        access=access,
+        obstacles=obstacles,
+        net=net,
+        wire_width_dbu=wire_width_dbu,
     )
+    rules, blocking, bounds = model.rules, model.blocking, model.bounds
+    xs, ys = model.xs, model.ys
     node_id = _nodes(xs, ys, rules, blocking)
     wires = _wire_edges(xs, ys, rules, blocking, node_id)
     vias = _via_edges(xs, ys, bounds, rules, blocking, node_id)
@@ -410,7 +474,7 @@ def build_row_grid(
     reached = [
         GridAccess(
             net=a.net,
-            layer=names[a.role],
+            layer=model.names[a.role],
             nodes=sorted(
                 index
                 for (role, x, y), index in node_id.items()
@@ -419,15 +483,15 @@ def build_row_grid(
                 and a.box[1] < y < a.box[3]
             ),
         )
-        for a in entries
+        for a in model.entries
     ]
     return RowGrid(
         schema_version=SCHEMA_VERSION,
         pdk=pdk,
         variant=variant,
         dbu_um=dbu_um,
-        net=net,
-        layers=names,
+        net=model.net,
+        layers=model.names,
         bounds_dbu=list(bounds),
         pitch_dbu=rules.pitch,
         wire_width_dbu={layer.name: layer.width for layer in rules.layers.values()},
