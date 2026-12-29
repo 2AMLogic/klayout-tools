@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from typing import BinaryIO
 
 # Run in a fresh interpreter before exec, since preexec_fn is unsafe in the
@@ -40,13 +41,21 @@ except OSError as exc:
 
 
 def spawn_engine_process(
-    argv: list[str], *, cwd: str, stdout: BinaryIO, stderr: BinaryIO
+    argv: list[str],
+    *,
+    cwd: str,
+    stdout: BinaryIO,
+    stderr: BinaryIO,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.Popen | _SupervisedEngine:
-    """Start the engine with file-backed streams and a wait/kill handle."""
+    """Start the engine with file-backed streams and a wait/kill handle.
+    ``env`` is the engine's environment; ``None`` inherits this process's."""
     if sys.platform != "linux":
         if os.name == "posix":
-            return _spawn_supervised(argv, cwd=cwd, stdout=stdout, stderr=stderr)
-        return subprocess.Popen(argv, cwd=cwd, stdout=stdout, stderr=stderr)
+            return _spawn_supervised(
+                argv, cwd=cwd, stdout=stdout, stderr=stderr, env=env
+            )
+        return subprocess.Popen(argv, cwd=cwd, stdout=stdout, stderr=stderr, env=env)
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd, "rb") as launch_error:
         try:
@@ -65,6 +74,7 @@ def spawn_engine_process(
                 stdout=stdout,
                 stderr=stderr,
                 pass_fds=(write_fd,),
+                env=env,
             )
         finally:
             os.close(write_fd)
@@ -105,7 +115,12 @@ class _SupervisedEngine:
 
 
 def _spawn_supervised(
-    argv: list[str], *, cwd: str, stdout: BinaryIO, stderr: BinaryIO
+    argv: list[str],
+    *,
+    cwd: str,
+    stdout: BinaryIO,
+    stderr: BinaryIO,
+    env: Mapping[str, str] | None = None,
 ) -> _SupervisedEngine:
     read_fd, write_fd = os.pipe()
     stop = os.fdopen(write_fd, "wb")
@@ -126,6 +141,7 @@ def _spawn_supervised(
                 stdout=subprocess.PIPE,
                 stderr=stderr,
                 pass_fds=(read_fd, stdout.fileno()),
+                env=env,  # the engine inherits the supervisor's
             )
         assert supervisor.stdout is not None
         error = supervisor.stdout.readline()
