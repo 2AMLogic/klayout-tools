@@ -120,8 +120,9 @@ def test_a_successful_run_replaces_the_previous_spefs(design, monkeypatch, capsy
         "# DESIGN no ; NETS 9 ;\nHISTORY NETS 9 ;\nDESIGN top;\nNETS 3 ; # c\n",
         'PROPERTYDEFINITIONS\nDESIGN p STRING "; NETS 9 ;" ;\nEND PROPERTYDEFINITIONS\n'
         "DESIGN top ;\nNETS 3 ;\n",
+        "DESIGN top ;\nPROPERTYDEFINITIONS\nEND PROPERTYDEFINITIONS\nNETS 3 ;\n",
     ],
-    ids=["one-line", "split-statements", "comments-history", "property-strings"],
+    ids=["one-line", "split", "comments-history", "property-strings", "no-properties"],
 )
 def test_the_def_header_is_read_as_statements(tmp_path, text):
     path = tmp_path / "x.def"

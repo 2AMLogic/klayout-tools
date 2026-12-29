@@ -165,7 +165,8 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
 
 def _def_statements(lines: Iterable[str]) -> Iterator[list[str]]:
     """The DEF's ``;``-terminated statements as word lists, wherever the file
-    breaks its lines. ``END <section>`` closes a section and has no ``;``."""
+    breaks its lines. The ``PROPERTYDEFINITIONS`` header and ``END <section>``
+    have no ``;``."""
     words: list[str] = []
     for line in lines:
         for word in _DEF_TOKEN_RE.findall(line):
@@ -176,7 +177,9 @@ def _def_statements(lines: Iterable[str]) -> Iterator[list[str]]:
                 words = []
                 continue
             words.append(word)
-            if len(words) == 2 and words[0] == "END":
+            if words == ["PROPERTYDEFINITIONS"] or (
+                len(words) == 2 and words[0] == "END"
+            ):
                 words = []
 
 
