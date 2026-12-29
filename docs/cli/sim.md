@@ -2177,10 +2177,11 @@ and runner skew from the null-safe `job_ids` / `runner_compatibility`
 roll-ups, which omit the lost shards. The affected corners still report
 `lost_shard` and
 the exit code stays 4; the fields only let an unattended caller tell
-"incomplete, rerun with `--resume` and the same outdir" from a real failure
+"incomplete, finish it from the same outdir" from a real failure
 ([#4856](https://github.com/2AMLogic/klayout-tools/issues/4856)). Unattended
 callers should set `batch.capacity_wait_s` to wait out refusals before falling
-back to `--resume`.
+back to the command
+[that finishes the run](#incomplete-run-recovery-action).
 
 **Lost and interrupted shards are resumable too.** When a batch run ends with
 any corner that never ran (`lost_shard`, `batch_launch_credentials`,
@@ -2190,7 +2191,8 @@ state to resume from (the shard map, else the `--resume` checkpoint),
 `environment.remote` additionally carries `unrun_units` (count) and
 `resumable: true`, with `shard_map` naming the retained file (repo-relative
 when it lies inside a git repo, absolute otherwise), and stderr names
-the `--resume` rerun once. Each affected shard is a `null` entry in
+the rerun once
+([which command](#incomplete-run-recovery-action)). Each affected shard is a `null` entry in
 `environment.remote.fleet[]` at its own index, as for unlaunched shards above.
 Absent when every unit ran. `unrun_units` counts
 every corner that never ran; `unlaunched_shards` (above) counts only shards that
@@ -2222,6 +2224,45 @@ it counts budget and orphan skips only, never a fail-fast-probe abort. With
 neither a retained checkpoint nor a shard map -- an unsharded run without
 `--resume` -- the report carries none of these fields and no hint, exactly
 as for a lost shard.
+
+<a id="incomplete-run-recovery-action"></a>
+**Which command finishes an incomplete sharded run**
+([#12042](https://github.com/2AMLogic/klayout-tools/issues/12042)). `--resume`
+refuses the shard map of a deck the worker partly reads for itself: a
+worker-read `.include` ([rule](#resume-worker-read-include-shard-map)) or a
+worker-resolved `.lib` ([rule](#resume-worker-resolved-lib)). When such a run
+has lost shards, unlaunched and unfinished ones included,
+`environment.remote` also carries `recovery_action: "attach_shard_map"`. The
+field has no other value and is otherwise absent. Rerun the same request with
+the same `-o`, choosing by it:
+
+| `resumable` | `recovery_action` | Command that finishes the run |
+| --- | --- | --- |
+| `true` | `"attach_shard_map"` | `--attach <shard_map>` (plain), in place of `--resume` |
+| `true` | absent | `--resume` |
+
+`resumable` and the counts keep their meaning in both rows. A repo-relative
+`shard_map` is relative to the repository root, so resolve it (or run from the
+root) before passing it to `--attach`. The stderr hint names the same command,
+with the map's absolute path.
+
+- The plain attach launches the shards the map records as `submitted` under
+  their recorded job ids, waits for running ones and collects finished ones.
+  Worker-read `.include` entries are reported under
+  `netlist_closure_unverified`.
+- It never replaces a job. Units still `lost_shard` after an attach, with no
+  `unlaunched_shards` and no job still running, stay lost however often it is
+  repeated: run them from a request narrowed to them.
+- `--wait-for-capacity` cannot be combined with `--attach`. A
+  `batch.capacity_wait_s` in the request still applies to the launches.
+- `--attach <shard_map> --collect-partial` is collection only: it launches
+  nothing and waits for nothing.
+- A run whose only outstanding units were skipped by the worker (below) has no
+  `recovery_action`, because an attach collects the same skips. `--resume` runs
+  them for a verifiable deck. For a worker-read one it is refused, and they
+  need a request narrowed to them.
+- A shard map written by an earlier klt does not list worker-resolved `.lib`
+  files, so a report from such a map carries no `recovery_action` for them.
 
 **What `--resume` does with a retained shard map**
 ([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
@@ -3033,8 +3074,9 @@ shards above (when no shard returned a remote block there is no `fleet`; see
 [Reading the job records](#batch-job-records)). The exit code is `4`
 (incomplete). With every shard `done` the report equals a plain `--attach`;
 with none done every unit is lost. The map is changed only by collected state,
-so a later plain `--attach` (or `--resume`) still finishes the remaining
-shards. Without `--attach <shard map>` the flag is refused
+so a later plain `--attach` still finishes the remaining shards, as does
+`--resume` unless the report carries
+[`recovery_action`](#incomplete-run-recovery-action). Without `--attach <shard map>` the flag is refused
 (`error.code: "collect_partial_requires_attach"`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
@@ -9333,7 +9375,8 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
     `resume_fingerprint_mismatch` before any S3 read or write, naming the
     library. Delete the file or drop `--resume` to run every unit again;
     `--attach <batch-shards.json> --collect-partial` still reports the jobs
-    that finished;
+    that finished, and a plain `--attach <batch-shards.json>` finishes an
+    incomplete run ([which command](#incomplete-run-recovery-action));
   - does not reuse the corners in a `checkpoint.json`, and says so on stderr;
   - refuses an unsharded request whose `batch-receipt.json` names an earlier
     job, with `resume_fingerprint_mismatch`. The error names the library and

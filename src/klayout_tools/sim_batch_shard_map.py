@@ -15,7 +15,7 @@ from ._batch_common import is_job_id
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
-from .sim_batch_shard_nonce import CLOSURE_KEY
+from .sim_batch_shard_nonce import CLOSURE_KEY, WORKER_LIBRARIES_KEY
 from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
@@ -95,6 +95,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "request_sections",
         "pdk_requirement",
         CLOSURE_KEY,
+        WORKER_LIBRARIES_KEY,
         DISPATCH_DIGEST_FIELD,
         ADOPTED_KEY,
     )
