@@ -870,8 +870,33 @@ a cell (several sky130, gf180mcu and sg13g2 set/reset flops do): both sides and
 the replay shared the wrong model. Run `klt equiv <request>` again without
 `--resume`; `--check` compares input hashes and does not re-prove.
 
-Latches are not covered (#12155): Yosys ignores `clear_preset_var*` on a
-`latch` group and lets `preset` win.
+### Liberty latches with `clear` and `preset` (issue #12155)
+
+The same holds for a `latch` group, again under both `liberty` and
+`liberty_fallback`: enabled data transfer, disabled hold, each control on its
+own, and the declared levels while both assert.
+
+Yosys ignores `clear_preset_var*` on a latch and always lets `preset` win.
+Where the declared levels say otherwise, the generated script redefines the
+cell:
+
+| `clear_preset_var1` / `var2` | How it is read |
+|---|---|
+| `H` / `L` | Unchanged: Yosys's own reading is already this. |
+| `L` / `H` | `preset` is gated off while `clear` asserts. |
+| `L` / `L`, `H` / `H` | The second state variable becomes a latch of its own, as `IQN` is then not `~IQ`. |
+| `N` or `T` (either) | Refused: exit 1, naming the cell and the Liberty file. |
+| `X`, or neither declared | Unchanged: the level is unconstrained. |
+
+With only one of the two declared, the other variable takes the inverse level.
+An `N`/`T` latch is refused even if the design does not instantiate it, as
+Yosys already does for a flip-flop with those values. Re-run earlier verdicts
+on a design using a clear-priority latch, as above.
+
+A latch exported to Verilog for replay cannot order its data and control
+changing in one time step (with or without these attributes), so a
+counterexample that turns on a control's release may replay as
+`counterexample_not_reproduced`.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 

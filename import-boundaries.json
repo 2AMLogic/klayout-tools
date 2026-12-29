@@ -616,7 +616,8 @@
       "description": "`klt formal` implementation: core module plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.formal_cmd",
-        "klayout_tools.formal"
+        "klayout_tools.formal",
+        "klayout_tools.formal_liberty"
       ]
     },
     "functional_verification": {
@@ -1659,6 +1660,7 @@
         "klayout_tools._openroad_mount_hint",
         "klayout_tools._openroad_process",
         "klayout_tools._paths",
+        "klayout_tools._liberty_faithful",
         "klayout_tools._liberty_warnings",
         "klayout_tools._power_activity",
         "klayout_tools._process_output",
