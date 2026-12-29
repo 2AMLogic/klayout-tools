@@ -30,13 +30,36 @@ def _is_pin_only(circuit: Any) -> bool:
     )
 
 
+def flatten_reference(
+    netlist: Any,
+    top: str | None,
+    flatten: bool | list[str],
+    layout_netlist: Any,
+    gate_level: bool,
+    supply_nets: list[str],
+    expanded_subckts: frozenset[str],
+) -> dict[str, Any] | None:
+    """Apply the same keep rule before comparison or after stack normalization."""
+    from .lvs import _flatten_netlist_safely
+
+    root_selected_circuit(netlist, top)
+    return _flatten_netlist_safely(
+        netlist,
+        "reference",
+        keep=resolved_keep(
+            flatten, netlist, layout_netlist, gate_level, supply_nets, expanded_subckts
+        ),
+        top=top,
+    )
+
+
 def resolved_keep(
     flatten: bool | list[str],
     reference_netlist: Any,
     layout_netlist: Any,
     gate_level: bool,
     supply_nets: list[str],
-    real_bodies: bool,
+    expanded_subckts: frozenset[str],
 ) -> list[str] | None:
     """The keep-list ``options.flatten_reference`` resolves to on the reference
     side (issue #9935).
@@ -48,23 +71,17 @@ def resolved_keep(
     flattened. Flattening such a stub merges nothing: it only deletes the
     instance, after which nothing on the layout side has a counterpart.
 
-    With ``real_bodies`` (the FinFET expansion, which writes each library
-    cell's own CDL body) a circuit with nothing in it is a cell known to be
-    empty. Such a cell with no signal pin (no pins, or only rail names and
-    ``supply_nets`` entries: fill, tap) is spared only when the layout also
-    *instantiates* its namesake (issue #11937). Extraction keeps a circuit
-    nothing instantiates for such a cell when it draws rail text; it offers no
-    instance to pair with and is pruned before the compare. Every other
-    qualifying circuit is spared either way, so a cell the layout declares and
-    never instantiates is still reported. That includes every planar stub: it
-    is written empty even for a master holding devices (a decap), and lists
-    only the pins the Verilog connects.
+    ``expanded_subckts`` contains the declarations in the FinFET reference
+    read by KLayout. For a declared, empty circuit with only rail or supply
+    pins (including no pins), require a layout *instance* (issue #11937).
+    Extraction can retain an uncalled circuit for a fill or tap's rail text.
+    A nested CDL call can also produce a pinless reader placeholder when its
+    definition was omitted during conversion. Keep those placeholders and
+    planar stubs whenever the layout declares their namesake, so a missing
+    instance still produces a mismatch.
 
-    Scoped to a ``gate-level-verilog`` reference, whose conversion writes
-    every library cell as exactly that stub (a pre-extracted
-    ``layout.netlist`` carries no abstraction metadata, so the pairing is
-    read off the two netlists). ``None`` -- a bare ``Netlist.flatten()`` --
-    when nothing qualifies, so every other request is unchanged.
+    The automatic keep rule applies to ``gate-level-verilog`` references.
+    Return ``None`` for a bare ``Netlist.flatten()`` when nothing qualifies.
     """
 
     if isinstance(flatten, list):
@@ -84,11 +101,12 @@ def resolved_keep(
     for circuit in reference_netlist.each_circuit():
         if not _is_pin_only(circuit):
             continue
-        needs_instance = real_bodies and all(
+        name = circuit.name.upper()
+        needs_instance = name in expanded_subckts and all(
             pin.name().upper() in rails for pin in circuit.each_pin()
         )
         eligible = instantiated if needs_instance else declared
-        if circuit.name.upper() in eligible:
+        if name in eligible:
             keep.append(circuit.name)
     return keep or None
 

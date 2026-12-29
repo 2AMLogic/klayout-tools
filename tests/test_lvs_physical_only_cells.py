@@ -21,12 +21,6 @@ import pytest
 
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from test_asap7_finfet import M1, M1_PIN, _draw_device, _write
-from test_lvs_flatten_reference_abstracted_stubs import (
-    _KEPT_NOTE,
-    _LAYOUT,
-    _flattened,
-    _lvs,
-)
 
 #: The synthetic device-free masters a routed stream places beside the logic.
 FILLER, TAP = "FILLER_ASAP7_75t_R", "TAPCELL_ASAP7_75t_R"
@@ -298,10 +292,7 @@ def test_documented_recipe_matches_with_the_requested_supply_pairing(tmp_path):
 
 
 def test_recipe_matches_when_the_masters_carry_rail_text(tmp_path):
-    """Issue #11937: a master that draws a labelled rail extracts as a
-    device-less circuit nothing instantiates. That is no black box, so the
-    declared-empty reference stub is still flattened away and every placed
-    filler and tap leaves no unmatched instance behind."""
+    """A labelled rail leaves an uncalled circuit in the layout (#11937)."""
     report = run_lvs(
         _request(
             tmp_path,
@@ -321,6 +312,37 @@ def test_recipe_matches_when_the_masters_carry_rail_text(tmp_path):
         if entry["category"] == "topology.flattened"
     ]
     assert "kept un-flattened" not in reference_flatten["description"]
+
+
+@pytest.mark.parametrize("normalize_stacks", [False, True])
+@pytest.mark.parametrize("unused_module", [False, True])
+def test_missing_nested_capacitor_is_reported(
+    tmp_path, normalize_stacks, unused_module
+):
+    """A nested CDL call can leave a pinless placeholder when only the parent
+    is named in Verilog. The rail-labelled layout master has no capacitor.
+    Naming the child in an unrelated module must not change the verdict."""
+    verilog = _verilog("RAILBANK m0 (.VDD(D), .VSS(S));")
+    if unused_module:
+        verilog += f"module UNUSED (); {FILLER} c0 (); endmodule\n"
+    request = json.loads(
+        _request(
+            tmp_path,
+            verilog,
+            declared=(),
+            library_extra=(
+                ".GLOBAL D S\n"
+                f".SUBCKT RAILBANK VDD VSS\nXc {FILLER}\n.ENDS\n"
+                f".SUBCKT {FILLER}\nC1 D S 1p\n.ENDS\n"
+            ),
+            rail_text=True,
+        )
+    )
+    request["options"].update(normalize_stacks=normalize_stacks, supply_nets=["D", "S"])
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "mismatch", report["mismatches"]
+    assert report["error_count"] > 0
+    assert report["power_connectivity"]["status"] == "unchecked"
 
 
 @pytest.mark.parametrize(
@@ -348,21 +370,6 @@ def test_recipe_matches_a_tap_the_library_declares_with_rail_pins(
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match", report["mismatches"]
     assert report["error_count"] == 0
-
-
-@pytest.mark.parametrize("uncalled", [True, False], ids=["uncalled", "called"])
-def test_a_logic_stub_the_layout_never_instantiates_is_still_reported(
-    tmp_path, uncalled
-):
-    """Issue #11937: only a stub with no signal pin needs a layout instance to
-    be spared. A logic cell the layout declares and never calls is a missing
-    instance, so its stub is kept and the compare still says so."""
-    call = "X2 mid out VGND VPWR mylib__buf_1\n"
-    layout = _LAYOUT.replace(call, "") if uncalled else _LAYOUT
-    report = _lvs(tmp_path, layout=layout, flatten_reference=True)
-    assert report["status"] == ("mismatch" if uncalled else "match")
-    (entry,) = _flattened(report)
-    assert _KEPT_NOTE in entry["description"]
 
 
 def test_an_explicit_keep_list_still_keeps_the_empty_masters(tmp_path):

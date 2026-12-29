@@ -1,8 +1,7 @@
 """Issue #11937: on a planar deck a ``gate-level-verilog`` reference writes
-every library cell as an empty stub, so a stub with nothing but supply pins (or
-no pins) is no evidence that its master is empty. A boolean
-``options.flatten_reference`` therefore keeps it whenever the layout declares
-the master, and a missing instance is still reported.
+every library cell as an empty stub. A boolean ``options.flatten_reference``
+keeps the stub whenever the layout declares the master, so a missing
+instance is reported even when the stub has only supply pins or no pins.
 """
 
 from __future__ import annotations
@@ -11,8 +10,10 @@ import pytest
 
 from test_lvs_flatten_reference_abstracted_stubs import (
     _BLOCK,
+    _KEPT_NOTE,
     _LAYOUT,
     _LIBRARY,
+    _flattened,
     _lvs,
 )
 
@@ -51,6 +52,16 @@ def test_a_planar_supply_only_master_the_layout_never_instantiates_is_reported(
         flatten_reference=True,
     )
     assert report["status"] == ("match" if placed else "mismatch"), report["mismatches"]
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["called", "uncalled"])
+def test_a_logic_stub_the_layout_never_instantiates_is_still_reported(tmp_path, placed):
+    call = "X2 mid out VGND VPWR mylib__buf_1\n"
+    layout = _LAYOUT if placed else _LAYOUT.replace(call, "")
+    report = _lvs(tmp_path, layout=layout, flatten_reference=True)
+    assert report["status"] == ("match" if placed else "mismatch")
+    (entry,) = _flattened(report)
+    assert _KEPT_NOTE in entry["description"]
 
 
 @pytest.mark.parametrize("placed", [True, False], ids=["called", "uncalled"])

@@ -23,7 +23,6 @@ from .lvs_checkpoint import PORT_LABELS_STATE
 from .lvs_combine import (
     _combine_circuit_devices_safely,
     _correct_combine_parameters,
-    _flatten_netlist_safely,
     _resolve_combine_devices_per_circuit_targets,
     _unmatched_combine_devices_per_circuit_warnings,
 )
@@ -32,7 +31,7 @@ from .lvs_crash_diagnostics import crash_stage
 from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
-from .lvs_flatten import resolved_keep, root_selected_circuit
+from .lvs_flatten import flatten_reference, root_selected_circuit
 from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
@@ -421,6 +420,8 @@ def _stack_normalise(
     request: Mapping[str, Any],
     opts: _LvsRunOptions,
     flatten_warnings: list[dict[str, Any]],
+    *,
+    expanded_subckts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Issue #8191: with ``options.normalize_stacks`` both stages leave their
     optional flatten to here, so the reduction sees every circuit pair the
@@ -456,20 +457,14 @@ def _stack_normalise(
             layout_netlist, opts.finfet_layout, flatten_warnings, layout_top
         )
     if opts.flatten_reference:
-        root_selected_circuit(reference_netlist, reference_spec.get("top"))
-        warning = _flatten_netlist_safely(
+        warning = flatten_reference(
             reference_netlist,
-            "reference",
-            # Issue #9935: the same keep-list the reference stage resolves.
-            keep=resolved_keep(
-                opts.flatten_reference,
-                reference_netlist,
-                layout_netlist,
-                reference_spec.get("form") == "gate-level-verilog",
-                opts.supply_nets,
-                opts.finfet_layout,
-            ),
-            top=reference_top,
+            reference_top,
+            opts.flatten_reference,
+            layout_netlist,
+            gate_level=reference_spec.get("form") == "gate-level-verilog",
+            supply_nets=opts.supply_nets,
+            expanded_subckts=expanded_subckts,
         )
         if warning is not None:
             flatten_warnings.append(warning)
