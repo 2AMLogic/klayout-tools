@@ -212,7 +212,7 @@ def test_mixed_contact_inventory_accounts_for_the_series_cuts(tmp_path):
     assert sum(layer["resistance_ohm"] for layer in entry["by_layer"]) == pytest.approx(
         strips, rel=1e-6
     )
-    assert report["parasitics"]["model_revision"] == 4
+    assert report["parasitics"]["model_revision"] == 5
 
 
 def test_inventory_ignores_the_graph_cut_override(tmp_path):
@@ -274,7 +274,7 @@ def test_gf180_inverter_inventory_preserves_the_conductor_totals(tmp_path):
     netlist = Path(report["netlist_path"]).read_text()
     assert "RZN_t0 ZN__t0 ZN 0.4657" in netlist
     assert "RZN_t1 ZN__t1 ZN 0.4657" in netlist
-    assert report["parasitics"]["model_revision"] == 4
+    assert report["parasitics"]["model_revision"] == 5
     # Every other net is inventoried by the same rule.
     assert {name: entry["cut_landings"] for name, entry in _by_net(report).items()} == {
         "I": [

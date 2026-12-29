@@ -97,6 +97,10 @@ def test_unknown_backend_value_is_refused(repo, fake, capsys, monkeypatch) -> No
         ({"bogus": 1}, "bogus"),
         ({"batch": {"hosts": 2}}, "hosts"),
         ({"omit_mismatches": "yes"}, "omit_mismatches must be a boolean"),
+        (
+            {"omit_net_correspondence": "yes"},
+            "omit_net_correspondence must be a boolean",
+        ),
         ({"portable_paths": "yes"}, "portable_paths must be a boolean"),
     ],
 )
@@ -109,6 +113,19 @@ def test_unsupported_request_refused_before_any_s3_write(
     assert rc == 1, error
     assert named in error["error"]["message"], error["error"]["message"]
     assert "no local fallback" not in error["error"]["message"]
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("extra", [(), ("--omit-net-correspondence",)])
+def test_null_omit_net_correspondence_refused(repo, fake, capsys, extra) -> None:
+    """An explicit ``null`` is a supplied non-boolean, flag or no flag.
+    (Written directly: ``_doc_with`` reads ``None`` as "remove the key".)"""
+    path = repo / "lvs-variant.json"
+    body = json.loads(_doc(repo).read_text())
+    path.write_text(json.dumps({**body, "omit_net_correspondence": None}))
+    rc, error = _run(capsys, _batch_inline(str(path), *extra))
+    assert rc == 1, error
+    assert "omit_net_correspondence must be a boolean" in error["error"]["message"]
     assert fake.calls == []
 
 
@@ -249,6 +266,52 @@ def test_omit_mismatches_flag_travels(repo, fake, capsys) -> None:
     assert report["mismatches_omitted"] is True
     assert report["mismatches"] == []
     assert report["mismatch_count"] > 0
+
+
+def test_omit_net_correspondence_flag_travels(repo, fake, capsys) -> None:
+    """Issue #11147: the flag is sent as the request field, and the collected
+    report's own echo is bound to it on the way back."""
+    rc, report = _run(capsys, _batch(repo))
+    assert rc == 0 and report["net_correspondence"]
+    rows = report["net_correspondence_count"]
+
+    rc, report = _run(capsys, _batch(repo, "--omit-net-correspondence"))
+    assert rc == 0
+    assert fake.runner_requests[-1]["omit_net_correspondence"] is True
+    assert report["net_correspondence_omitted"] is True
+    assert report["net_correspondence"] == []
+    assert report["net_correspondence_count"] == rows
+    assert report["mismatches_omitted"] is False
+
+
+def test_false_omit_net_correspondence_is_not_sent(repo, fake, capsys) -> None:
+    """A runner predating the field refuses it as unknown, and ``false`` asks
+    for nothing that runner does not already do."""
+    doc = _variant(repo, omit_net_correspondence=False)
+    rc, report = _run(capsys, _batch_inline(doc))
+    assert rc == 0, report
+    assert "omit_net_correspondence" not in fake.runner_requests[-1]
+    assert report["net_correspondence_omitted"] is False
+
+
+def test_library_batch_normalizes_explicit_default(repo, fake) -> None:
+    """The direct Python entry point must also send a legacy-compatible request."""
+    request = json.loads(_doc_with(repo, omit_net_correspondence=False))
+    report = lb.run_lvs_batch(request, str(repo))
+    assert report["status"] == "match"
+    assert report["net_correspondence"]
+    assert report["net_correspondence_omitted"] is False
+    assert "omit_net_correspondence" not in fake.runner_requests[-1]
+    assert request["omit_net_correspondence"] is False
+
+
+@pytest.mark.parametrize("value", [None, 0, "false"])
+def test_library_batch_refuses_nonboolean_compaction(repo, fake, value) -> None:
+    request = json.loads(_doc_with(repo))
+    request["omit_net_correspondence"] = value
+    with pytest.raises(LvsError, match="omit_net_correspondence must be a boolean"):
+        lb.run_lvs_batch(request, str(repo))
+    assert fake.calls == []
 
 
 def test_deck_pin_mismatch_fails_not_clean(repo, fake, capsys) -> None:

@@ -78,8 +78,9 @@ def emit_sim_error(
     requests: Sequence[str] = (),
     unsaved: tuple[str, str] | None = None,
     recovery: str = "",
+    command: str = "sim",
 ) -> int:
-    """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
+    """Emit ``exc`` under the invoking ``command`` and return the exit code.
 
     ``details`` are the further ``error`` fields of the JSON envelope, as
     :func:`~klayout_tools.cli.output.emit_error` takes them. An error's own
@@ -104,7 +105,7 @@ def emit_sim_error(
         message += f"; could not write report to '{path}': {reason}"
         carried = (*carried, *unsaved)
     return emit_error(
-        "sim",
+        command,
         message,
         format,
         code=getattr(exc, "code", None),

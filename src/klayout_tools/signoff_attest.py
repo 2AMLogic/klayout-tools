@@ -831,7 +831,7 @@ def write_attestation(envelope: Mapping[str, Any], output: str) -> bool:
         with open(output, "rb") as handle:
             if handle.read() == rendered:
                 return False
-    except OSError:
+    except FileNotFoundError:
         pass
     directory = os.path.dirname(os.path.abspath(output))
     os.makedirs(directory, exist_ok=True)

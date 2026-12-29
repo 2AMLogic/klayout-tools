@@ -74,7 +74,9 @@ def stage_model_closure(
     for frame in frames:
         staged = frame.staged(stager.capture_bytes)
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
-    for item in stager.drain():  # the binaries, after the text closure
+    # _ModelClosure dequeues all text, including dependencies of unused sections.
+    for item in stager.drain():
+        assert item.mode == _MODE_BINARY
         stager.process(item, label=f"model {item.staged_name}")
     refuse_shadowed_libraries(netlist, request, roots, stager.roots)
 

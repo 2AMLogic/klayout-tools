@@ -51,6 +51,28 @@ def test_gate_wiring_and_native_inputs():
         assert "native-changes" not in JOBS[required].get("needs", [])
 
 
+def test_mom_job_collects_every_native_only_mom_suite():
+    job = JOBS["native"]
+    mom = next(
+        row for row in job["strategy"]["matrix"]["include"] if row["crate"] == "mom"
+    )
+    collected = set(mom["test_paths"].split())
+    # The external-oracle suites run in their own pytest steps on the MoM leg.
+    for step in job["steps"]:
+        if step.get("if") == "matrix.crate == 'mom'":
+            collected.update(
+                re.findall(r"\bpytest (tests/test_\w+\.py)", step.get("run", ""))
+            )
+
+    # A module-level importorskip removes the entire suite from the Python shards.
+    gate = re.compile(
+        r'^(?:\w+ = )?pytest\.importorskip\(\s*["\']klt_mom_native["\']', re.M
+    )
+    for suite in (ROOT / "tests").glob("test_mom*.py"):
+        if gate.search(suite.read_text()):
+            assert suite.relative_to(ROOT).as_posix() in collected
+
+
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
@@ -82,6 +104,9 @@ def history(tmp_path):
         ("pull_request", ".github/workflows/ci.yml", True),
         ("pull_request", "tests/test_mom_pypeec_cross_validation.py", True),
         ("pull_request", "tests/test_mom_polygon_winding.py", True),
+        ("pull_request", "tests/helpers/mom_winding_fixtures.py", True),
+        ("pull_request", "src/klayout_tools/mom_winding.py", True),
+        ("pull_request", "src/klayout_tools/mom_touchstone.py", True),
         ("pull_request", "scripts/native_source_fingerprint.py", True),
         ("merge_group", "src/klayout_tools/wave.py", True),
         ("merge_group", "native/statime/src/lib.rs", True),
