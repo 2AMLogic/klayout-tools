@@ -174,6 +174,7 @@ from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
 from . import sim_memory_kill as sim_memory_kill
 from . import sim_netlist_identity as sim_netlist_identity
+from . import sim_on_absent as sim_on_absent
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
 from . import sim_post_commands as sim_post_commands
@@ -697,6 +698,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         INCONCLUSIVE_DIAGNOSTIC_CODE,
         IMPLAUSIBLE_DIAGNOSTIC_CODE,
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
+        sim_on_absent.UNEVALUATED_DIAGNOSTIC_CODE,  # issue #11903
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
         WAVEFORM_TOO_LARGE_CODE,
         *sim_waveform_artifact.POST_GRADING_CODES,
@@ -4654,18 +4656,22 @@ def _grade_corner(
     diagnostics: list[dict[str, str]],
     measurement_results: list[dict[str, Any]],
     disqualifying: list[str],
+    absent: Sequence[str] = (),
 ) -> str:
     """One corner's aggregate ``status``: ``error > inconclusive > fail > pass``.
 
-    Engine or measurement errors outrank diagnostic policy. A policy match
-    appends an inconclusive marker, while implausible values already carry an
-    inconclusive measurement status. Both outrank a limit failure. The caller
-    samples ``disqualifying`` before downgrading recovered stepping messages.
+    Engine or measurement errors outrank diagnostic policy. A policy match or
+    an absent ``on_absent: "inconclusive"`` measurement (``absent``, issue
+    #11903) appends an inconclusive marker, while implausible values already
+    carry an inconclusive measurement status. All outrank a limit failure; the
+    caller samples ``disqualifying`` before downgrading recovered stepping.
     """
     if any(d["severity"] == "error" for d in diagnostics) or any(
         m["status"] == "error" for m in measurement_results
     ):
         return "error"
+    if absent:
+        diagnostics.append(sim_on_absent.unevaluated_diagnostic(absent))
     if disqualifying:
         diagnostics.append(
             {
@@ -4675,7 +4681,7 @@ def _grade_corner(
             }
         )
         return _INCONCLUSIVE_STATUS
-    if any(m["status"] == _INCONCLUSIVE_STATUS for m in measurement_results):
+    if absent or any(m["status"] == _INCONCLUSIVE_STATUS for m in measurement_results):
         return _INCONCLUSIVE_STATUS
     if any(m["status"] == "fail" for m in measurement_results):
         return "fail"
@@ -5161,7 +5167,8 @@ def _run_corner(
                 diagnostics, bool(measurements_spec), analysis["kind"]
             )
 
-        status = _grade_corner(diagnostics, measurement_results, disqualifying)
+        absent = sim_on_absent.unevaluated(measurements_spec, measurement_results)
+        status = _grade_corner(diagnostics, measurement_results, disqualifying, absent)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
         diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
             sim_waveform_artifact.post_grading_diagnostics(
@@ -5457,19 +5464,12 @@ def _ac_sweep_too_few_points(log_text: str) -> bool:
     return bool(rows) and int(rows[-1]) < 2
 
 
-def _is_legitimately_absent(cause: str | None) -> bool:
-    """Whether a value-less ``optional`` measurement is absent data rather than
-    an engine failure: no ngspice ``Error: measure`` reason at all, or the
-    "out of interval" (never crossed) reason."""
-    return cause is None or sim_cause._MEAS_ABSENT_CAUSE_RE.search(cause) is not None
-
-
 def _absent_measurement(
     spec: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """``(result, diagnostic)`` for an ``optional: true`` measurement with no
-    value: ``value``/``margin`` null, ``status: "absent"``, and an
-    info-severity diagnostic. ``limits`` are not evaluated (no pass/fail claim)."""
+    """``(result, diagnostic)`` for an ``optional: true`` measurement with no value:
+    ``value``/``margin`` null, ``status: "absent"``, an info diagnostic; ``limits``
+    are not evaluated. ``on_absent`` decides what that does to the corner (#11903)."""
     name = spec["name"]
     result = {
         "name": name,
@@ -5501,7 +5501,7 @@ def _no_value_measurement(
     ``.meas`` error was tied to this measurement by name (issue #2826)."""
     name = spec["name"]
     cause = meas_errors.get(str(name).lower()) if spec.get("spice") else None
-    if spec.get("optional") is True and _is_legitimately_absent(cause):
+    if spec.get("optional") is True and sim_on_absent.is_legitimately_absent(cause):
         result, diagnostic = _absent_measurement(spec)
         return result, diagnostic, cause is not None
     message = _no_value_message(spec, save_mode=save_mode)

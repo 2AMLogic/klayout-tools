@@ -8,6 +8,7 @@ from . import (
     sim_corner_extremes,
     sim_derive,
     sim_derive_rollup,
+    sim_on_absent,
     sim_population_limits,
     sim_probit_sigma,
     sim_steps,
@@ -321,6 +322,7 @@ def build_coverage(
 
 def _aggregate_measurement_status(
     entries: list[tuple[dict[str, Any], dict[str, Any]]],
+    opted: bool = False,
 ) -> str:
     """One measurement's aggregate status across every corner that reported
     it: ``error > inconclusive > fail > pass``.
@@ -340,13 +342,13 @@ def _aggregate_measurement_status(
     measurements are themselves ``error`` (``_run_corner`` writes that status
     on every measurement it could not extract), so ``error`` already
     propagates through ``m["status"]`` and a second path would be redundant.
+    An ``absent`` entry of a measurement that opted into ``on_absent:
+    "inconclusive"`` (``opted``, issue #11903) counts as ``inconclusive``; a
+    corner inconclusive only because other measurements were absent under that
+    opt-in lends its siblings nothing (:func:`sim_on_absent.rollup_pair_status`).
     """
     statuses = {
-        (
-            _INCONCLUSIVE_STATUS
-            if corner.get("status") == _INCONCLUSIVE_STATUS
-            else m["status"]
-        )
+        sim_on_absent.rollup_pair_status(corner, m, opted=opted)
         for corner, m in entries
     }
     if "error" in statuses:
@@ -403,7 +405,7 @@ def rollup_measurements(
         name = spec["name"]
         entries = sim_corner_extremes.corner_entries(name, corners)
 
-        agg_status = _aggregate_measurement_status(entries)
+        agg_status = _aggregate_measurement_status(entries, sim_on_absent.opted(spec))
 
         worst_case = None
         worst_margin = None
