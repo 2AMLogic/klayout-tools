@@ -47,12 +47,14 @@ module {module};
   function [127:0] now_fs;
     now_fs = $simtime() * tick_fs;
   endfunction
-  task viol(input integer id, input integer sub, input [127:0] sep);
+  // Automatic: one event can wake several monitor blocks, and each makes its
+  // call before an earlier one's body has run; static arguments are shared.
+  task automatic viol(input integer id, input integer sub, input [127:0] sep);
     begin
       $fdisplay(fd, "V %0d %0d %0d %0d", id, sub, sep, now_fs());
     end
   endtask
-  task eval(input integer id);
+  task automatic eval(input integer id);
     begin
       $fdisplay(fd, "E %0d %0d", id, now_fs());
     end

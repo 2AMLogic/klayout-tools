@@ -153,9 +153,11 @@ from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
 from .sim_batch_launch import (
+    SPAWN_SLOTS,
     RefusalWait,
     _classify_launch_failure,  # noqa: F401 - re-exported
     _verify_launch_limit,
+    launch_limit,
 )
 from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
@@ -702,6 +704,7 @@ def resolve_batch_config(
     wait = CapacityWait.resolve(
         batch_spec, budget_s, capacity_wait_flag, env=for_launch and sim_set
     )
+    launch_limit()  # a bad $KLT_BATCH_MAX_LAUNCHES fails before any S3 write
     backoff_cap_s = sim_batch_capacity.resolve_capacity_backoff_cap_s(batch_spec)
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
@@ -1070,11 +1073,8 @@ def _enforce_job_ceiling(assessment: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- #
 
 
-# One slot per concurrent CLI spawn: a hosts=96 run otherwise keeps ~96 ``aws``
-# processes alive (each poll is a fresh CLI start-up), which saturates a small
-# worker. Held around the spawn only, never around poll sleeps.
-_SPAWN_SLOTS = min(os.cpu_count() or 1, 8)
-_SPAWN_SEMAPHORE = threading.BoundedSemaphore(_SPAWN_SLOTS)
+# Shard threads share these CLI spawn slots, never across a sleep (``launch_limit``).
+_SPAWN_SEMAPHORE = threading.BoundedSemaphore(SPAWN_SLOTS)
 
 
 def _run_subprocess(
@@ -1139,11 +1139,11 @@ def launch_job(
     :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Every launch gets the AWS
     metadata timeout/attempt defaults. ``on_phase`` records ``launching`` before each
     paid command, ``launch_refused`` on such a refusal, and ``allocated`` when the fleet
-    confirms an instance. A shared vCPU budget refusal serializes paid launches until
-    one succeeds (#11274); backoff ends early once a fleet status fits the named hold
-    (#11399). ``abort`` raises before a retry or while queued, once interrupted.
-    ``capacity_backoff_cap_s`` caps each retry delay (#11352). ``capacity_wait_s`` sets
-    the total wait budget.
+    confirms an instance. Launcher commands are bounded per process and serialized after
+    a capacity refusal (#11274, #11975); backoff ends early once a fleet status fits the
+    named hold (#11399). ``abort`` raises before a retry or while queued, once
+    interrupted. ``capacity_backoff_cap_s`` caps each retry delay (#11352).
+    ``capacity_wait_s`` sets the total wait budget.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1163,7 +1163,7 @@ def launch_job(
         try:
             with sim_batch_transport.apply_launch_metadata_env():
                 if needs_report:
-                    _verify_launch_limit(config, [*launch, *options], run)
+                    _verify_launch_limit(config, [*launch, *options], run, abort)
                     needs_report = False
                 config.announce_held()  # a retry launches without uploading
                 allocated = run_paid_launch(
