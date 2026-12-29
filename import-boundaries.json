@@ -699,6 +699,7 @@
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_mos_array_dummy",
         "klayout_tools.gen_mos_gate_contacts",
+        "klayout_tools.gen_npc",
         "klayout_tools.gen_res_head",
         "klayout_tools.gen_res_metal_floors",
         "klayout_tools.gen_res_rounding",

@@ -742,7 +742,17 @@ reports `U<i>_G` on the `metal` role, symmetric with `U<i>_S`/`U<i>_D`. That
 is what makes a gate reachable by [`klt gen-compose`](gen-compose.md)'s
 router — a `connectivity[]` net naming a *bare-poly* gate port is rejected as
 unroutable (no via in the metals stack lands on poly), so without it a gate
-still has to be contacted by hand. (With the strapped `finger_topology:
+still has to be contacted by hand. **sky130 note (issue #11397):** whoever
+lands that contact draws its `npc` cap too. sky130's `licon.15` asks `0.1` µm
+of `npc` `(95, 20)` around every `licon` on `poly`, and the curated deck
+enforces it as `licon.enclosed.npc.1`; the generator draws the cap around
+every poly contact *it* draws — the `gate_contact` stack of `mos_array`,
+`diff_pair` and `esd_device`, and every `res_array` end contact, whatever the
+flavour — but a bare-poly landing pad
+carries none, so a cut landed on it by hand is reported unless the lander
+grows `npc` `0.1` µm past the cut as well (and keeps `npc.1`/`npc.2`: at
+least `0.27` µm wide, and nearer shapes merged). `gate_contact: true` is the
+way to leave that to the generator. (With the strapped `finger_topology:
 "parallel"` shape below, the contact and pad land on the shared gate comb
 instead of on a per-finger landing pad, already a full `0.4` µm clear of the
 drain rail's metal; `gate_contacts`, described below, decides how many.)
@@ -1429,7 +1439,12 @@ NPC`, so without it Magic sees no resistor at all (an independent Magic
 cover the whole unit, end heads included, at `0.2`/`0.11`/`0.095` µm
 enclosure (`rpm.3`, `rpm.4`, and the 0.095 µm with which `sky130A.tech`'s
 own `cifoutput` grows NPC around the resistor), so adjacent units' masks
-abut and merge. The contacted end heads themselves are drawn **2.16 µm**
+abut and merge. Every flavour's end contacts are also capped with `npc`
+(issue #11397, sky130 `licon.15`): `0.1` µm around each cut, so a plain
+`res_generic_po` cell — which draws no whole-unit `npc` box — passes the
+curated `licon.enclosed.npc.1` too, and a precision flavour's caps merge
+into its whole-unit box. Other families draw no `npc` layer and are
+unchanged. The contacted end heads themselves are drawn **2.16 µm**
 long along the current-flow axis (issue #5704): `sky130A.tech`'s DRC
 demands `extend xpc/a xhrpoly,uhrpoly 2160` — "poly contact extends poly
 resistor by < 2.16um" (`licon.1c + li.5`, one violation per short head,
