@@ -106,6 +106,26 @@ def add_extract_args_part2(
             "'--resistance-port' section."
         ),
     )
+    extract_parser.add_argument(
+        "--resistance-subcircuit",
+        dest="resistance_subcircuit",
+        default=None,
+        metavar="PATH",
+        help=(
+            "write the declared ports' solved resistor network as a standalone "
+            "SPICE deck of resistor-only '.SUBCKT <net>_RAIL <ports>' blocks, "
+            "one per net with --resistance-port ports, pins in declaration "
+            "order (issue #10677); a testbench includes it beside the "
+            "schematic cell's netlist and instantiates the two in series. "
+            "Plain R cards only, no resistor floor. A net whose matrix is "
+            "not complete and solved is reported not_written with a reason "
+            "and gets no block. Port names must be SPICE pins: letters, "
+            "digits and underscores from a letter or underscore, none 'gnd', "
+            "no two on one net differing only by case. Requires "
+            "--resistance-port. See docs/cli/extract.md's "
+            "'--resistance-subcircuit' section."
+        ),
+    )
     add_shared_arg(
         extract_parser,
         "--resistance-graph-max-net-seconds",

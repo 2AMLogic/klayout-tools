@@ -66,6 +66,7 @@ from ..drc import (
     run_drc,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
+from ..drc_deck_define import validate_deck_defines
 from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
 from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
 from . import (
@@ -139,6 +140,7 @@ def run(args: argparse.Namespace) -> int:
         if args.keep_deck_artifacts is not None and args.engine == "curated":
             raise DrcError("--keep-deck-artifacts requires --engine klayout or both")
         _drc_deck_output.check_engine(args)
+        native_deck.check_define_engine(args)
         with hold_deck_artifacts_dir(args.keep_deck_artifacts):
             check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
             return _emit_report(_drc_portable.apply(_run(args), args), args)
@@ -210,6 +212,7 @@ _REQUEST_FIELD_DESTS = {
     "engine": "engine",
     "deck_file": "deck_file",
     "deck_vars": "deck_var",
+    "deck_defines": "deck_define",
     "timeout_s": "timeout_s",
     "allow_deck_errors": "allow_deck_errors",
     "keep_deck_artifacts": "keep_deck_artifacts",
@@ -283,6 +286,13 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "deck_var": reqdoc.get_str_map_as_pairs(
                 request, "deck_vars", verb="drc", flag="--deck-var", error_cls=DrcError
             ),
+            "deck_define": reqdoc.get_str_map_as_pairs(
+                request,
+                "deck_defines",
+                verb="drc",
+                flag="--deck-define",
+                error_cls=DrcError,
+            ),
             "timeout_s": args.timeout_s if timeout_s is None else timeout_s,
             "allow_deck_errors": reqdoc.get_bool(
                 request, "allow_deck_errors", verb="drc", error_cls=DrcError
@@ -337,7 +347,10 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
             )
     if not args.deck:
         raise DrcError("argument --deck is required for --engine both")
+    defines = native_deck.deck_defines(args)
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
+    if deck_file is not None:
+        validate_deck_defines(deck_file, defines)  # an input error, like --repeat
     result = run_drc_crosscheck(
         args.file,
         args.deck,
@@ -350,6 +363,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         native_kwargs={
             "timeout_s": native_deck.deck_timeout_s(args),
             "deck_vars": deck_vars,
+            "deck_defines": defines,
             "native_deck": native,
             "allow_deck_errors": args.allow_deck_errors,
             "allow_missing_host_tools": args.allow_missing_host_tools,
@@ -385,6 +399,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
             "runset does not share the curated rule registry (see "
             "docs/cli/drc.md, 'Rule listing and selection')"
         )
+    defines = native_deck.deck_defines(args)
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
@@ -394,6 +409,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         top=args.top,
         timeout_s=native_deck.deck_timeout_s(args),
         deck_vars=deck_vars,
+        deck_defines=defines,
         native_deck=native,
         pdk_variant=args.pdk,
         pdk_root=args.pdk_root,

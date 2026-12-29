@@ -323,12 +323,12 @@ def run(args: argparse.Namespace) -> int:
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # The graph's via resistance (#2983), its explicit build caps as
-            # `{builder keyword: value}` (#6964) and its declared ports, which
-            # `run_extract` parses (#10675). Each `None` when never given.
+            # The graph's via resistance (#2983), its build caps (#6964), its
+            # declared ports (#10675) and those ports' deck. `None` when not given.
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
             resistance_graph_caps=parse_resistance_graph_caps(args),
             resistance_ports=args.resistance_ports,
+            resistance_subcircuit=args.resistance_subcircuit,
             # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
             # the star/Gamma-shunt R/C model with a distributed ladder for
             # every `--critical-net`-named net. `False` when the flag was

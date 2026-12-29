@@ -132,11 +132,15 @@ def test_a_quoted_request_directory_reads_like_a_plain_one(tmp_path, directory):
     report = run_equiv(_cell_request(tmp_path / directory))
 
     assert report["status"] == "equivalent", report["diagnostics"]
-    script = _text(report, "script_path")
+    attempt = Path(report["artifacts"]["attempt_dir"])
+    script = (attempt / "equiv_opaque.ys").read_text(encoding="utf-8")
+    proof = _text(report, "script_path")
+    assert f'read_rtlil "{attempt / "equiv_opaque_gate.il"}"\n' in proof
     liberty = tmp_path / directory / "cells lib.lib"
     assert f'read_liberty -ignore_miss_func "{liberty}"\n' in script
     assert f'read_verilog -nowb "{tmp_path / directory / "gate sp.v"}"\n' in script
-    assert f"Executing Liberty frontend: {liberty}\n" in _text(report, "log_path")
+    log = (attempt / "equiv_opaque.log").read_text(encoding="utf-8")
+    assert f"Executing Liberty frontend: {liberty}\n" in log
 
 
 @needs_yosys
@@ -193,6 +197,9 @@ def test_a_delimiter_in_a_path_never_runs_a_command(tmp_path, field, separator):
 
     assert report["status"] == "equivalent", report["diagnostics"]
     log = _text(report, "log_path")
+    if field.startswith("blackbox"):
+        attempt = Path(report["artifacts"]["attempt_dir"])
+        log += (attempt / "equiv_opaque.log").read_text(encoding="utf-8")
     assert f"INJECTED/{name}" not in [line.strip() for line in log.splitlines()]
 
 

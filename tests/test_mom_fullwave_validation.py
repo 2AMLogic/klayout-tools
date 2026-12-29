@@ -35,6 +35,7 @@ import math
 import klayout.db as kdb
 import pytest
 
+from helpers.mom_winding_fixtures import _tiled_spiral_boxes
 from klayout_tools.mom import run_mom
 
 pytest.importorskip(
@@ -177,14 +178,22 @@ def test_characteristic_impedance_matches_two_wire_line_closed_form(solver):
     # module docs) and the finite-length/end-effect correction to the
     # infinite-line closed form, the same three-way budget
     # native/mom/src/fullwave.rs's own Rust-level unit test uses.
+    # Measured 2.31% low, none of it axial mesh: the loop inductance
+    # reproduces the finite-wire Neumann formula to 3e-5 (2.1% under the
+    # infinite-line value at 500 um of line 40 um apart) and C' is 2.6%
+    # over it (#11726).
     assert rel_err < 0.10, f"rel.err {rel_err * 100:.4f}% exceeds the 10% tolerance"
     # Effectively lossless (vacuum, subwavelength cross-section).
     assert abs(z0_im) < 0.1 * abs(z0_re)
 
 
 def test_characteristic_impedance_converges_under_segment_refinement(solver):
+    """Z0 is converged at cells of many wire radii: the exact same-run kernel
+    (#11726) leaves only the go-return mutual, 40 um away, on the midpoint
+    rule. Before it, 40 um cells on the 1.13 um wire gave 920 ohm and the
+    5 um test mesh was 8% from this model's own limit."""
     length_um, width_um, height_um, separation_um = 500.0, 2.0, 2.0, 40.0
-    levels = [40.0, 20.0, 10.0, 5.0]
+    levels = [80.0, 40.0, 20.0, 10.0, 5.0]
     values = [
         solver.loop(
             length_um, width_um, height_um, separation_um, (1.0e6,), segment_size_um=s
@@ -201,6 +210,10 @@ def test_characteristic_impedance_converges_under_segment_refinement(solver):
     assert all(
         later < earlier for earlier, later in zip(diffs, diffs[1:], strict=False)
     ), f"successive refinements should move the answer strictly less each time: {diffs}"
+    coarse = abs(values[0] - values[-1]) / values[-1]
+    assert coarse < 0.02, f"80 um cells are {coarse * 100:.3f}% from the 5 um value"
+    test_mesh = diffs[-1] / values[-1]
+    assert test_mesh < 1e-3, f"5 um cells are {test_mesh:.2e} from the 10 um value"
 
 
 # --- propagation constant vs the TEM identity ---------------------------------
@@ -251,12 +264,12 @@ SQUARE_GMD_OVER_WIDTH = 0.447_049_16
 MU0_OVER_2PI_H_PER_UM = 2.0e-13
 
 
-def _write_winding(gds_path, spec_path, **extra) -> None:
+def _write_winding(gds_path, spec_path, legs=WINDING_LEGS_UM, **extra) -> None:
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
     shapes = top.shapes(layout.layer(1, 0))
-    for x0, y0, x1, y1 in WINDING_LEGS_UM:
+    for x0, y0, x1, y1 in legs:
         shapes.insert(kdb.Box.new(_dbu(x0), _dbu(y0), _dbu(x1), _dbu(y1)))
     layout.write(str(gds_path))
     spec_path.write_text(
@@ -284,8 +297,10 @@ def winding(tmp_path_factory):
     root = tmp_path_factory.mktemp("mom-winding-fullwave")
     cache: dict[tuple, dict] = {}
 
-    def solve(frequencies_hz, segment_size_um, compute_inductance=False):
-        key = (tuple(frequencies_hz), segment_size_um, compute_inductance)
+    def solve(
+        frequencies_hz, segment_size_um, compute_inductance=False, legs=WINDING_LEGS_UM
+    ):
+        key = (tuple(frequencies_hz), segment_size_um, compute_inductance, legs)
         if key not in cache:
             gds, spec = root / "u.gds", root / f"u-{len(cache)}.json"
             extra = {"segment_size_um": segment_size_um}
@@ -294,11 +309,19 @@ def winding(tmp_path_factory):
             if compute_inductance:
                 extra["compute_inductance"] = True
                 extra["filament_size_um"] = 0.5
-            _write_winding(gds, spec, **extra)
+            _write_winding(gds, spec, legs=legs, **extra)
             cache[key] = run_mom(str(gds), str(spec))
         return cache[key]
 
     return solve
+
+
+def _series_impedance(report: dict) -> complex:
+    point = report["full_wave_sweep"][0]
+    return complex(
+        point["impedance_matrix_real_ohm"][0][0],
+        point["impedance_matrix_imag_ohm"][0][0],
+    )
 
 
 def test_winding_low_frequency_limit_matches_static_series_inductance(winding):
@@ -338,25 +361,51 @@ def test_winding_low_frequency_limit_matches_static_series_inductance(winding):
 
 
 def test_winding_impedance_converges_under_segment_refinement(winding):
-    """Cells straddling the 1.13 um equivalent radius: the point-collocation
-    self term only converges once cells are a few radii or finer."""
-    levels = [4.0, 2.0, 1.0, 0.5]
-    values = [
-        complex(
-            p["impedance_matrix_real_ohm"][0][0],
-            p["impedance_matrix_imag_ohm"][0][0],
-        )
-        for p in (winding((5.0e9,), s)["full_wave_sweep"][0] for s in levels)
-    ]
-    steps = [abs(b - a) for a, b in zip(values, values[1:], strict=False)]
+    """Cells from 28 radii down to a half radius: every self term is the exact
+    same-run integral (#11726) and the U's legs are perpendicular, so Z is
+    mesh-independent up to the retarded phase across a cell. Before it, 4 um
+    cells gave 8.77j ohm against 8.06j at 0.5 um."""
+    levels = [32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5]
+    values = [_series_impedance(winding((5.0e9,), s)) for s in levels]
     print("\nU winding Z(5 GHz) convergence (axial segment refinement):")
     for s, v in zip(levels, values, strict=True):
         print(f"    segment_size_um={s:.2f}  Z={v.real:.6f}{v.imag:+.6f}j ohm")
-    print(f"    successive |differences|: {[f'{d:.6f}' for d in steps]}")
-    assert all(
-        later < earlier for earlier, later in zip(steps, steps[1:], strict=False)
+    coarse = abs(values[0] - values[-1]) / abs(values[-1])
+    fine = abs(values[1] - values[-1]) / abs(values[-1])
+    print(
+        f"    32 um cells {coarse:.2e} and 16 um cells {fine:.2e} from the 0.5 um value"
     )
-    assert steps[-1] / abs(values[-1]) < 0.005
+    assert coarse < 5e-4, f"32 um cells are {coarse:.2e} from the 0.5 um value"
+    assert fine < 1e-4, f"16 um cells are {fine:.2e} from the 0.5 um value"
+
+
+# --- the #11726 fixture: the benchmark spiral at the example's meshes ------------
+#
+# `helpers/mom_winding_fixtures.py`'s two-turn square spiral (the PyPEEC
+# cross-check's benchmark: 660 um of 2 um path at 15 um pitch), meshed as the
+# two-port winding example meshes it. The finding of #11726 was its series
+# inductance moving from 3.44 nH to 1.81 nH when the cells halved from 60 to
+# 30 um: the midpoint self term, not the spiral.
+
+SPIRAL_LEVELS_UM = [60.0, 30.0, 10.0, 2.5]
+
+
+def test_spiral_series_inductance_is_mesh_converged_at_the_example_meshes(winding):
+    omega = 2.0 * math.pi * 1.0e9
+    spiral = tuple(_tiled_spiral_boxes())
+    l_nh = [
+        _series_impedance(winding((1.0e9,), s, legs=spiral)).imag / omega * 1e9
+        for s in SPIRAL_LEVELS_UM
+    ]
+    print("\nbenchmark spiral L(1 GHz) by cell size:")
+    for s, v in zip(SPIRAL_LEVELS_UM, l_nh, strict=True):
+        print(f"    segment_size_um={s:.2f}  L={v:.5f} nH")
+    coarse = abs(l_nh[0] - l_nh[-1]) / l_nh[-1]
+    fine = abs(l_nh[1] - l_nh[-1]) / l_nh[-1]
+    # The legs' self terms are exact; what the mesh still moves is the
+    # midpoint-rule mutual between neighbouring turns, 15 um apart.
+    assert coarse < 0.05, f"60 um cells: {l_nh[0]:.4f} vs {l_nh[-1]:.4f} nH"
+    assert fine < 0.01, f"30 um cells: {l_nh[1]:.4f} vs {l_nh[-1]:.4f} nH"
 
 
 def test_winding_sweep_reports_series_impedance_without_line_quantities(winding):

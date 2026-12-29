@@ -57,9 +57,7 @@ def areas_in(kdb: Any, polygons: Sequence[Any], boxes: Sequence[Any]) -> list[Fr
         index.insert(frame)
     out = []
     for box in boxes:
-        twice: int | Fraction = sum(
-            part.area2() for part in (plain & kdb.Region(box)).each_merged()
-        )
+        twice: int | Fraction = _twice_area(plain & kdb.Region(box))
         # What is above the box counts too: each piece is measured down to
         # the box's bottom.
         column = kdb.Box(box.left, box.bottom, box.right, _TOP)
@@ -69,6 +67,19 @@ def areas_in(kdb: Any, polygons: Sequence[Any], boxes: Sequence[Any]) -> list[Fr
                 twice += _twice_under(piece, box)
         out.append(Fraction(twice) / 2)
     return out
+
+
+def _twice_area(region: Any) -> int:
+    """Twice the merged area of a rectilinear or clipped ``region``, in dbu^2."""
+    box = region.bbox()
+    if 2 * (box.right - box.left) * (box.top - box.bottom) < 2**63:
+        return sum(polygon.area2() for polygon in region.each_merged())
+    # KLayout's area2 uses 64-bit arithmetic. Use Python integers for an
+    # unusually wide region. Polygon edges wind oppositely around holes.
+    return sum(
+        abs(sum(e.p1.x * e.p2.y - e.p1.y * e.p2.x for e in polygon.each_edge()))
+        for polygon in region.each_merged()
+    )
 
 
 class ExactUnion:

@@ -66,9 +66,17 @@ _ANSI_PORT_RE = re.compile(
 )
 _DIRECTION_RE = re.compile(r"(input|output|inout)\b")
 _LEADING_NET_TYPES_RE = re.compile(rf"^(?:\s*{_NET_TYPES}\b)+")
-#: A string literal or a comment, whichever opens first, so that ``//`` in a
-#: string hides no code and a quote in a comment opens no string.
-_LEXICAL_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
+#: A string literal, a comment or an escaped identifier, whichever opens
+#: first, so that ``//`` in a string or a name hides no code and a quote in a
+#: comment or a name opens no string.
+_LEXICAL_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*|\\\S+', re.DOTALL)
+_ESCAPED_NAME_RE = re.compile(r"\\\S+")
+#: The keywords the structural readers look for. ``\if`` is a name, not ``if``.
+_STRUCTURAL_WORDS = frozenset(
+    "always begin case casex casez else end endcase endfunction endgenerate "
+    "endmodule endspecify endtask fork for function generate if initial join "
+    "macromodule module randcase task".split()
+)
 #: Words that open a named or anonymous block or a procedural construct. A
 #: scope module containing any of them is not the flat structural netlist
 #: the wrapper rewrites: an instance written under one is not the instance
@@ -117,11 +125,31 @@ def strip_verilog(text: str) -> str:
 
 def strip_comments(text: str) -> str:
     """:func:`strip_verilog` with the preprocessor directives left in."""
-    return _LEXICAL_RE.sub(_blank, text)
+    return _LEXICAL_RE.sub(_blank_unless_name, text)
+
+
+def mask_escaped_names(text: str) -> str:
+    """Comment-stripped ``text`` with the characters of each escaped
+    identifier replaced, length kept, so that a structural reader sees one
+    opaque token: the ``top`` in ``\\top/_1_`` is no instantiation of
+    ``top``. An escaped spelling of a simple identifier (``\\top``) is that
+    same name in Verilog, so it stays readable and is still counted."""
+    return _ESCAPED_NAME_RE.sub(_opaque, text)
+
+
+def _opaque(match: re.Match[str]) -> str:
+    name = match[0][1:]
+    if _VERILOG_SIMPLE_IDENT_RE.fullmatch(name) and name not in _STRUCTURAL_WORDS:
+        return match[0]
+    return "\\" + "~" * len(name)
 
 
 def _blank(match: re.Match[str]) -> str:
     return " " * len(match[0])
+
+
+def _blank_unless_name(match: re.Match[str]) -> str:
+    return match[0] if match[0].startswith("\\") else _blank(match)
 
 
 def module_chunk(text: str, module: str) -> str | None:

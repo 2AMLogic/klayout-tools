@@ -6,8 +6,12 @@ Split out so ``env_provenance.py`` stays under its per-file size ceiling.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+#: A value starting like this is rooted: ``/x``, ``\\x`` or a drive letter.
+_ROOTED_RE = re.compile(r"\s*(?:[\\/]|[A-Za-z]:)")
 
 
 def _worker_environment_parent(parts: tuple[str | int, ...]) -> bool:
@@ -55,6 +59,43 @@ def _worker_observation(key: object, parts: tuple[str | int, ...]) -> bool:
     )
 
 
+def _single_path_field(parts: tuple[str | int, ...]) -> bool:
+    """Whether a report defines the field at ``parts`` as one filesystem path."""
+    match parts:
+        case ("netlist" | "models_lib",):  # a dry run's plain strings
+            return True
+        case ("staged_files" | "staged_includes", int(), "source_path"):
+            return True
+        case ("plots", int(), "path") | ("measurements", int(), "plot"):
+            return True
+        case ("requests", int(), "report" | "expected_report"):
+            return True
+        case ("corners", int(), "artifacts", str()):
+            return True
+        case ("corners", int(), "artifacts", "plots", int(), "path"):
+            return True
+        case ("corners", int(), "passes", int(), "raw"):
+            return True
+        case _:
+            return False
+
+
+def _relative_path_value(
+    holder: Mapping, parts: tuple[str | int, ...], value: object
+) -> bool:
+    """Whether ``value`` is, as a whole, a relative path (issue #10968): an
+    unrooted single line in a single-path field, or the ``path`` of a
+    ``{path, scope: "repo"}`` object. A ``/`` further along such a value --
+    ``results (rev A)/plots/x.svg`` -- is a separator, not a root, which the
+    text scan cannot tell. Prose is never exempted.
+    """
+    if not isinstance(value, str) or "\n" in value or _ROOTED_RE.match(value):
+        return False
+    if parts[-1] == "path" and holder.get("scope") == "repo":
+        return True
+    return _single_path_field(parts)
+
+
 def walk_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
     """Every string in a JSON-decoded ``value`` as ``(dotted_field, text)``.
 
@@ -78,9 +119,10 @@ def _walk(
             child = f"{path}.{key}" if path else str(key)
             if isinstance(key, str):
                 yield child, key
-            yield from _walk(
-                item, child, (*lint_parts, str(key)) if lint_parts is not None else None
-            )
+            parts = (*lint_parts, str(key)) if lint_parts is not None else None
+            if parts is not None and _relative_path_value(value, parts, item):
+                continue
+            yield from _walk(item, child, parts)
         return
     if isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
@@ -94,7 +136,8 @@ def _walk(
 
 
 def walk_lintable_string_fields(payload: Any) -> Iterable[tuple[str, str]]:
-    """:func:`walk_string_fields` minus the remote-worker observations."""
+    """:func:`walk_string_fields` minus the remote-worker observations and the
+    values that are relative paths as a whole (:func:`_relative_path_value`)."""
     return _walk(payload, "", ())
 
 

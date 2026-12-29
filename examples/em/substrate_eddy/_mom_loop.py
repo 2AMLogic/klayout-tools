@@ -15,9 +15,10 @@ from klayout_tools import mom
 
 FREQUENCIES_HZ = [1e9, 1e10]
 SIGMA_S_PER_M = 1.0e4
-#: Axial cell size of the `klt mom` eddy term, um: 5 is the default, 1 the
-#: refinement the recorded numbers come from (the two agree to 5e-4).
-MOM_SEGMENT_UM = [5.0, 1.0]
+#: Axial cell size of the `klt mom` eddy term, um: 5 is the default; the
+#: recorded reference is the smallest, and each halving is a refinement step
+#: (5 and 1 um agree to 5e-4, 1 and 0.25 um to 2e-5).
+MOM_SEGMENT_UM = [5.0, 1.0, 0.5, 0.25]
 
 #: Four 2 x 2 um bars, 5 um above the wafer surface, forming a 100 um square.
 LOOP = [
