@@ -3302,9 +3302,21 @@ sent, and the returned rows are still checked against them, so a report for a
 sibling shard's units is refused. If a named process lacks a matching local
 record (a reduced request has a different fingerprint), the client reads
 the job's `inputs/request.json` to verify the ordered model sections and
-their libraries. For staged libraries it also checks the worker's file
-digests. A library named relative to a PDK must have been resolved under the
-same `models.pdk` (or `models.pdk_root` when no variant is declared). The same
+their libraries. A library named relative to a PDK must have been resolved
+under the same `models.pdk` (or `models.pdk_root` when no variant is declared).
+
+With `options.stage_model_inputs`, every direct attach, with or without a
+matching local record, also reads the job's `inputs/request.json` and the
+worker's file digests: a record fingerprints the request, not what its library
+paths held at submit. The files the requested units use (their section
+libraries and dependencies, `models.lib`, `models.param_file` and
+`options.osdi_preload`) must be byte-identical to the ones the worker read.
+Libraries only excluded or other units use are ignored. The worker lists
+digests for a limited number of files; when the job holds more, a request for
+part of its libraries can be refused because some cannot be checked. A job
+without this evidence cannot be attached by id.
+
+The same
 `inputs/request.json` must give the requested `monte_carlo.injected_scale`,
 because a row's injected draws do not fix the scale. For
 `monte_carlo.mismatch_scale`, the client also compares the effective parameter

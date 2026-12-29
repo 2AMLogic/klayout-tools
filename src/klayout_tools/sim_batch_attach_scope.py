@@ -5,7 +5,8 @@ row must agree with its unit's coordinates, under the requested ID or a
 worker's own. A matching receipt or shard map says which units the job was
 sent, not what its report measured, so it lifts only the check of the job's
 submitted request (process sections and mismatch settings absent from the
-report). The report records any narrowing by the shard map.
+report). Staged model files are checked either way: their bytes can change
+under an unchanged request. The report records any narrowing by the shard map.
 
 Covering by unit says which units the rows are, not what order they came in:
 rows are passed on in the worker's report order. A row matched under a

@@ -21,7 +21,10 @@ from .sim_batch_contract_worker import (
     _bounded_model_inputs_closure,
 )
 from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
-from .sim_batch_pdk import _compare_staged_model_inputs
+from .sim_batch_pdk import (
+    _compare_staged_model_inputs,
+    _differing_staged_model_inputs,
+)
 from .sim_corner_point import CornerPoint
 from .sim_corners import (
     _corner_points_from_wire,
@@ -83,16 +86,17 @@ def _selections(
     if "_explicit_points" in submitted:
         ran = _corner_points_from_wire(submitted["_explicit_points"])
         key = attrgetter("corner_id")
-    elif "units" in corners:
-        ran = expand_corners(corners, [])
-        key = _unit_id
     else:
-        ran = expand_corners({"process": corners.get("process")}, [])
-        key = attrgetter("process")
+        # Expand what the worker ran, exclusions included: the process axis
+        # alone can collide where no surviving points do.
+        ran = expand_corners(corners, submitted.get("exclude") or [])
+        key = _unit_id if "units" in corners else attrgetter("process")
     worker_models = submitted.get("models") or {}
-    selections = {key(p): _selection(p, worker_models) for p in ran}
-    if len(selections) != len(ran):
-        raise ValueError("ambiguous submitted process selections")
+    selections: dict[str | None, list[_Section]] = {}
+    for point in ran:
+        chosen = _selection(point, worker_models)
+        if selections.setdefault(key(point), chosen) != chosen:
+            raise ValueError("ambiguous submitted process selections")
     return [selections[key(p)] for p in points]
 
 
@@ -172,21 +176,66 @@ def _read_document(config: BatchConfig, job_id: str, key: str) -> dict[str, Any]
     return document
 
 
+def _staged_names(
+    requested: dict[str, Any],
+    submitted: dict[str, Any],
+    ran: list[list[_Section]],
+    points: list[CornerPoint],
+) -> dict[str, set[str]]:
+    """The name(s) the job gave each declared input of ``requested``. Flat
+    staging can name one file differently in two submissions, so declared
+    inputs are paired by the unit and field that names them."""
+    pairs: list[tuple[Any, Any]] = []
+    for mine, theirs in zip(_selections(requested, points), ran, strict=True):
+        # Everything but the library's name, including whether there is one.
+        if [(c, ref is None, s) for c, ref, s in mine] != [
+            (c, ref is None, s) for c, ref, s in theirs
+        ]:
+            raise ValueError("the job was sent other process sections")
+        pairs += [(a[1], b[1]) for a, b in zip(mine, theirs, strict=True)]
+    # Run-wide inputs apply to every unit, so the job must have had the same.
+    models, job_models = requested.get("models") or {}, submitted.get("models") or {}
+    if (models.get("param_file") is None) is not (job_models.get("param_file") is None):
+        raise ValueError("the job was sent another models.param_file")
+    pairs += [(models.get(key), job_models.get(key)) for key in ("lib", "param_file")]
+    preload, job_preload = (
+        (document.get("options") or {}).get("osdi_preload") or []
+        for document in (requested, submitted)
+    )
+    pairs += zip(preload, job_preload, strict=True)
+    names: dict[str, set[str]] = {}
+    for mine, theirs in pairs:
+        if isinstance(mine, str) and isinstance(theirs, str):
+            names.setdefault(mine, set()).add(theirs)
+    return names
+
+
 def _staged_inputs_match(
-    config: BatchConfig, job_id: str, staged: StagedSimJob
+    config: BatchConfig,
+    job_id: str,
+    staged: StagedSimJob,
+    names: dict[str, set[str]],
 ) -> bool:
-    # Flat staging can give distinct source libraries the same job-relative
-    # name across two submissions. Use the worker's file digests in that namespace.
+    """Whether the worker read the bytes of every file ``staged`` holds. The
+    job may hold more, such as the library of an excluded or another unit."""
     capture = _read_document(
         config, job_id, f"outputs/{BATCH_WORKER_ENVIRONMENT_FILENAME}"
     )
+    selected = [
+        {"name": name, "sha256": asset.sha256}
+        for asset in staged.model_assets
+        for name in names.get(asset.name, {asset.name})
+    ]
+    sample = _bounded_model_inputs(capture)
+    closure = _bounded_model_inputs_closure(capture)
     comparison = _compare_staged_model_inputs(
-        [asset.to_json() for asset in staged.model_assets],
-        _bounded_model_inputs(capture),
-        None,
-        worker_closure=_bounded_model_inputs_closure(capture),
+        selected, sample, None, worker_closure=closure
     )
-    return comparison["status"] == "match"
+    # The closure digest covers the whole job. A part of it is proven file by
+    # file, which the worker's bounded sample limits to the files it lists.
+    return comparison["status"] == "match" or not _differing_staged_model_inputs(
+        selected, sample or [], require_all=True
+    )
 
 
 def verify_unit_evidence(
@@ -202,23 +251,33 @@ def verify_unit_evidence(
     tied: bool = False,
 ) -> None:
     """Check the worker's mismatch assignments and any settings that need the
-    submitted request as evidence before grading."""
+    submitted request as evidence before grading. Staged model inputs are
+    checked on a ``tied`` attach too: a receipt or map fingerprints the request,
+    not the bytes its library paths held when the job was submitted."""
     scaled = [
         point for point in points if point.mc_seed and "mismatch_scale" in point.mc_seed
     ]
     worker_monte_carlo = (
         environment.get("monte_carlo") if isinstance(environment, dict) else None
     )
-    needs_submitted = not tied and (
-        (bool(scaled) and worker_monte_carlo is None)
-        or any(p.process is not None or p.mc_injected for p in points)
+    from . import sim_staging
+
+    stage_models = sim_staging.stage_model_inputs_requested(request)
+    needs_submitted = (stage_models and bool(points)) or (
+        not tied
+        and (
+            (bool(scaled) and worker_monte_carlo is None)
+            or any(p.process is not None or p.mc_injected for p in points)
+        )
     )
     submitted = (
         _read_document(config, job_id, f"inputs/{BATCH_REQUEST_FILENAME}")
         if needs_submitted
         else None
     )
-    _require_mismatch_cards(job_id, scaled, worker_monte_carlo, submitted)
+    _require_mismatch_cards(
+        job_id, scaled, worker_monte_carlo, None if tied else submitted
+    )
     if submitted is not None:
         _verify_submitted_selections(
             config,
@@ -229,6 +288,7 @@ def verify_unit_evidence(
             batch_netlist,
             points,
             submitted,
+            tied=tied,
         )
 
 
@@ -241,6 +301,8 @@ def _verify_submitted_selections(
     batch_netlist: BatchNetlist,
     points: list[CornerPoint],
     submitted: dict[str, Any],
+    *,
+    tied: bool,
 ) -> None:
     from . import sim_staging
 
@@ -249,48 +311,50 @@ def _verify_submitted_selections(
         "process sections and injection scale",
         code=BATCH_REPORT_INVALID_CODE,
     )
-    try:
-        _require_requested_scales(submitted, points)
-        if not any(p.process is not None for p in points):
-            return
-        actual = _selections(submitted, points)
-    except (
+    stage_models = sim_staging.stage_model_inputs_requested(request)
+    unreadable = (
         AttributeError,
         KeyError,
         TypeError,
         ValueError,
         OverflowError,
         SimError,
-    ) as exc:
+    )
+    try:
+        if not tied:
+            _require_requested_scales(submitted, points)
+        if not stage_models and not any(p.process is not None for p in points):
+            return
+        actual = _selections(submitted, points)
+    except unreadable as exc:
         raise invalid from exc
-    stage_models = sim_staging.stage_model_inputs_requested(request)
     if submitted.get(sim_staging.STAGED_MODEL_INPUTS_FIELD, False) is not stage_models:
         raise invalid
-    if stage_models:
-        # Reproduce the submitted namespace: an axis request stages even its
-        # excluded model libraries, while a shard stages only its own points.
-        wire = dict(request)
-        if "_explicit_points" in submitted:
-            wire.pop("corners", None)
-            wire["_explicit_points"] = _corner_points_to_wire(points)
-        staged = sim_staging.stage_sim_job(
-            wire,
-            netlist_path,
-            request_dir=request_dir,
-            backend="batch",
-            netlist_staged_name=BATCH_NETLIST_FILENAME,
-            reserved_names=(BATCH_REQUEST_FILENAME,),
-            captured_netlist=batch_netlist.staged,
-        )
-        if actual != _selections(staged.request, points):
-            raise invalid
-        if staged.model_assets and not _staged_inputs_match(config, job_id, staged):
-            raise BatchError(
-                f"job {job_id!r}'s staged libraries do not match the requested "
-                "process selection",
-                code=BATCH_REPORT_INVALID_CODE,
-            )
-    else:
+    if not stage_models:
         models = request.get("models") or {}
         if actual != [_selection(point, models) for point in points]:
             raise invalid
+        return
+    # Stage only what these units use: the job may also hold the libraries of
+    # excluded or other units, which decide nothing about these rows.
+    wire = {key: value for key, value in request.items() if key != "corners"}
+    wire["_explicit_points"] = _corner_points_to_wire(points)
+    staged = sim_staging.stage_sim_job(
+        wire,
+        netlist_path,
+        request_dir=request_dir,
+        backend="batch",
+        netlist_staged_name=BATCH_NETLIST_FILENAME,
+        reserved_names=(BATCH_REQUEST_FILENAME,),
+        captured_netlist=batch_netlist.staged,
+    )
+    try:
+        names = _staged_names(staged.request, submitted, actual, points)
+    except unreadable as exc:
+        raise invalid from exc
+    if staged.model_assets and not _staged_inputs_match(config, job_id, staged, names):
+        raise BatchError(
+            f"job {job_id!r}'s staged libraries do not match the requested "
+            "process selection",
+            code=BATCH_REPORT_INVALID_CODE,
+        )

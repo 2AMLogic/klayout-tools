@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, uploaded_input_bytes
 from klayout_tools import sim, sim_batch_shards
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
@@ -60,6 +60,13 @@ def test_corner_job_attach_verifies_the_inputs_before_collection(
 ):
     runner = _FakeRunner()
     _install_fake_batch_transport(monkeypatch, runner=runner)
+    inputs = {}
+
+    def upload(argv, timeout_s):
+        inputs.update(uploaded_input_bytes(argv) or {})
+        return runner(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", upload)
     netlist = _write_body(tmp_path)
     process = ["tt", "ss", "ff"]
     (tmp_path / "models.lib").write_text(
@@ -93,6 +100,18 @@ def test_corner_job_attach_verifies_the_inputs_before_collection(
     runner.outputs = {
         "report.json": _sim_report([f"{p}_1.800_27" for p in process], points=points)
     }
+
+    # A staged job's libraries are checked against what its worker hashed.
+    libraries = {"models.lib": hashlib.sha256(inputs["models.lib"]).hexdigest()}
+    runner.queue(
+        f"{job_id}/inputs/request.json -",
+        fake_completed(inputs["request.json"].decode()),
+    )
+    capture = {"model_inputs": [{"name": n, "sha256": d} for n, d in libraries.items()]}
+    runner.queue(
+        f"{job_id}/outputs/worker_environment.json -",
+        fake_completed(json.dumps(capture)),
+    )
 
     report = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=job_id)
     assert report["corner_count"] == 3
