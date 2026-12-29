@@ -3687,7 +3687,7 @@ sibling shard's units is refused. If a named process lacks a matching local
 record (a reduced request has a different fingerprint), the client reads
 the job's `inputs/request.json` to verify the ordered model sections and
 their libraries. A library named relative to a PDK must have been resolved
-under the same `models.pdk` (or `models.pdk_root` when no variant is declared).
+under the same declared `models.pdk` and `models.pdk_root`.
 
 With `options.stage_model_inputs`, every direct attach, with or without a
 matching local record, also reads the job's `inputs/request.json` and the
@@ -3697,8 +3697,10 @@ libraries and dependencies, `models.lib`, `models.param_file` and
 `options.osdi_preload`) must be byte-identical to the ones the worker read.
 Libraries only excluded or other units use are ignored. A dependency may
 have been staged under another name because of them (`inc1_params.spice`);
-the client then proves each includer by the digest it has with the worker's
-name in its `.include`. The worker lists
+the client reads the uploaded parent, verifies its digest, and follows the
+staged name in each `.include` or `.lib` directive. A file used both as a
+declared input and as a dependency must match the worker file at each use.
+The worker lists
 digests for a limited number of files; when the job holds more, a request for
 part of its libraries can be refused because some cannot be checked. A job
 without this evidence cannot be attached by id.
@@ -3715,7 +3717,7 @@ confirmed and is refused; submit such a request with
 `options.stage_model_inputs` if it has to be attachable. Absolute and `$VAR`
 targets are the runner's own files, like an unstaged `models.lib`. Without a
 matching local record, `inputs/request.json` must also name the requested
-`models.param_file`, under the same `models.pdk` (or `models.pdk_root`).
+`models.param_file`, under the same declared `models.pdk` and `models.pdk_root`.
 
 An `options.osdi_preload` entry that the runner resolves itself (`$PDK_ROOT/...`,
 a path under `models.pdk_root`, or any entry without staging) has no staged file
@@ -3723,7 +3725,9 @@ to check, and the report names the requested spelling beside the runner's
 digest. Whenever the client reads `inputs/request.json`, which without a
 matching local record it does for every request with a preload, each such entry
 must be the one the job was sent, in the same position of a list of the same
-length.
+length. A literal `$PDK_ROOT/` or `${PDK_ROOT}/` path depends on the runner's
+`models.pdk_root` pin. A runner-resolved `pdk_relative` entry depends on
+both that pin and `models.pdk`.
 
 The same
 `inputs/request.json` must give the requested `monte_carlo.injected_scale`,

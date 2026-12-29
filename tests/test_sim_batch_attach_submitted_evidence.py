@@ -80,8 +80,12 @@ def _verify(monkeypatch, submitted, request, points, *, environment=None, tied=F
     [
         ({"pdk": "gf180mcuC"}, {"pdk": "gf180mcuD"}),
         ({"pdk_root": "/pdks/a"}, {"pdk_root": "/pdks/b"}),
+        (
+            {"pdk": "same", "pdk_root": "/pdks/a"},
+            {"pdk": "same", "pdk_root": "/pdks/b"},
+        ),
     ],
-    ids=["variant", "root-without-variant"],
+    ids=["variant", "root-without-variant", "root-with-variant"],
 )
 def test_a_relative_library_is_compared_with_the_pdk_it_resolves_under(
     monkeypatch, ran_models, requested_models

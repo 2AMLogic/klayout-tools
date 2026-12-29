@@ -14,19 +14,19 @@ from .sim_batch_contract import BatchError
 from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
 from .sim_corner_point import CornerPoint
 from .sim_netlist_includes import _NETLIST_INCLUDE_RE, _split_include_target
+from .sim_osdi_pin import expand_pdk_root_literal, osdi_pdk_root_pin
 from .sim_staging_directives import _LIB_RE
 
 
 def pdk_context(
     lib: str | None, models: dict[str, Any]
 ) -> tuple[str | None, str | None] | None:
-    """What a PDK-relative ``lib`` resolves under (see
-    :func:`sim_model_paths.resolve_lib_ref`): the declared variant, else the
-    declared root. ``None`` when the reference does not depend on a PDK."""
+    """The variant and root used by ``resolve_lib_ref`` for a relative library,
+    or ``None`` when the reference is independent of the PDK."""
     variant, root = models.get("pdk"), models.get("pdk_root")
     if lib is None or os.path.isabs(lib) or (variant is None and root is None):
         return None
-    return (variant, root if variant is None else None)
+    return (variant, root)
 
 
 def _names_a_relative_file(path: str) -> bool:
@@ -92,8 +92,16 @@ def require_runner_preloads(
     def sent(document: dict[str, Any]) -> list[Any]:
         return (document.get("options") or {}).get("osdi_preload") or []
 
-    def variant(document: dict[str, Any]) -> Any:
-        return (document.get("models") or {}).get("pdk")
+    def selection(document: dict[str, Any], entry: Any) -> tuple[Any, ...]:
+        if isinstance(entry, dict):
+            return (
+                entry,
+                (document.get("models") or {}).get("pdk"),
+                osdi_pdk_root_pin(document),
+            )
+        if isinstance(entry, str):
+            return (entry, expand_pdk_root_literal(entry, osdi_pdk_root_pin(document)))
+        return (entry,)
 
     try:
         mine, theirs = sent(request), sent(submitted)
@@ -101,10 +109,7 @@ def require_runner_preloads(
         if sim_staging.stage_model_inputs_requested(request):
             owned = sim_staging.runner_resolved_osdi(request, request_dir or ".")
         same = len(mine) == len(theirs) and all(
-            mine[i] == theirs[i]
-            and (
-                not isinstance(mine[i], dict) or variant(request) == variant(submitted)
-            )
+            selection(request, mine[i]) == selection(submitted, theirs[i])
             for i in owned
         )
     except (AttributeError, TypeError):

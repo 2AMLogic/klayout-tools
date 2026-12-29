@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-from collections.abc import Callable, Sequence
-from itertools import islice, product
+from collections.abc import Callable
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
@@ -18,21 +16,14 @@ from .sim_batch_attach_inputs import (
     require_param_file,
     require_runner_preloads,
 )
+from .sim_batch_attach_models import staged_inputs_match
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
     BATCH_REQUEST_FILENAME,
     BatchError,
 )
-from .sim_batch_contract_worker import (
-    BATCH_WORKER_ENVIRONMENT_FILENAME,
-    _bounded_model_inputs,
-    _bounded_model_inputs_closure,
-)
+from .sim_batch_contract_worker import BATCH_WORKER_ENVIRONMENT_FILENAME
 from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
-from .sim_batch_pdk import (
-    _compare_staged_model_inputs,
-    _differing_staged_model_inputs,
-)
 from .sim_corner_point import CornerPoint
 from .sim_corners import (
     _corner_points_from_wire,
@@ -44,14 +35,10 @@ from .sim_errors import SimError
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
     from .sim_batch_netlist import BatchNetlist
-    from .sim_staging import StagedSimJob
 
 
 #: One model section: the PDK it resolves under, its library and its name.
 _Section = tuple[tuple[str | None, str | None] | None, str | None, str]
-
-#: Name choices tried per file when the worker holds identical copies.
-_RENAMINGS_MAX = 64
 
 
 def _selection(point: CornerPoint, models: dict[str, Any]) -> list[_Section]:
@@ -90,7 +77,9 @@ def _selections(
         # alone can collide where no surviving points do.
         ran = expand_corners(corners, submitted.get("exclude") or [])
         key = _unit_id if "units" in corners else attrgetter("process")
-    worker_models = submitted.get("models") or {}
+    from .sim import _model_resolution_models
+
+    worker_models = _model_resolution_models(submitted, submitted.get("models") or {})
     selections: dict[str | None, list[_Section]] = {}
     for point in ran:
         chosen = _selection(point, worker_models)
@@ -180,7 +169,7 @@ def _staged_names(
     submitted: dict[str, Any],
     ran: list[list[_Section]],
     points: list[CornerPoint],
-) -> dict[str, set[str]]:
+) -> set[tuple[str, str]]:
     """The name(s) the job gave each declared input of ``requested``. Flat
     staging can name one file differently in two submissions, so declared
     inputs are paired by the unit and field that names them."""
@@ -196,99 +185,23 @@ def _staged_names(
     models, job_models = requested.get("models") or {}, submitted.get("models") or {}
     if (models.get("param_file") is None) is not (job_models.get("param_file") is None):
         raise ValueError("the job was sent another models.param_file")
-    pairs += [(models.get(key), job_models.get(key)) for key in ("lib", "param_file")]
+    pairs.append((models.get("param_file"), job_models.get("param_file")))
+    # The effective section pairs above also cover a models.lib fallback
+    # spelled as an explicit section library in the other request.
+    if job_models.get("lib") is not None:
+        pairs.append((models.get("lib"), job_models["lib"]))
     preload, job_preload = (
         (document.get("options") or {}).get("osdi_preload") or []
         for document in (requested, submitted)
     )
     pairs += zip(preload, job_preload, strict=True)
-    names: dict[str, set[str]] = {}
+    names: set[tuple[str, str]] = set()
     for mine, theirs in pairs:
-        if isinstance(mine, str) and isinstance(theirs, str):
-            names.setdefault(mine, set()).add(theirs)
+        if isinstance(mine, str):
+            if not isinstance(theirs, str):
+                raise ValueError("the job was missing a declared model input")
+            names.add((mine, theirs))
     return names
-
-
-def _respelled(
-    text: str, edges: Sequence[tuple[int, str]], choice: tuple[str, ...]
-) -> str:
-    """``text`` with the directive of each of ``edges`` naming its ``choice``."""
-    lines = text.splitlines(keepends=True)
-    for (index, child), name in zip(edges, choice, strict=True):
-        lines[index] = lines[index].replace(f'"{child}"', f'"{name}"', 1)
-    return "".join(lines)
-
-
-def _held_under_other_names(
-    staged: StagedSimJob,
-    names: dict[str, set[str]],
-    sample: list[dict[str, str | None]],
-) -> bool:
-    """Whether the worker holds ``staged``'s libraries with only the names of
-    their dependencies changed. A dependency's staged name depends on which
-    other libraries the job staged, and its includer spells that name. So
-    respell each dependency the stager resolved with a name the worker holds
-    those contents under and require the includer's digest, up to each declared
-    input's submitted name. A dependency the worker holds under no name fails."""
-    files = {file.staged_name: file for file in staged.model_files}
-    captured: dict[str | None, set[str]] = {}
-    for entry in sample:
-        if name := entry.get("name"):
-            captured.setdefault(entry.get("sha256"), set()).add(name)
-    held: dict[str, set[str]] = {}
-
-    def holding(name: str) -> set[str]:
-        """The worker's names for a file with ``name``'s contents."""
-        if name not in held:
-            held[name] = set()  # an include cycle proves nothing
-            file = files[name]
-            text = file.content
-            if text is None:
-                assert file.local_path is not None
-                with open(file.local_path, "rb") as handle:
-                    text = handle.read().decode("utf-8", "surrogateescape")
-            edges = staged.model_edges.get(name, ())
-            choices = product(*(sorted(holding(child)) for _, child in edges))
-            for choice in islice(choices, _RENAMINGS_MAX):
-                body = _respelled(text, edges, choice)
-                digest = hashlib.sha256(body.encode("utf-8", "surrogateescape"))
-                held[name] |= captured.get(digest.hexdigest(), set())
-        return held[name]
-
-    return all(
-        theirs <= holding(mine) for mine, theirs in names.items() if mine in files
-    )
-
-
-def _staged_inputs_match(
-    config: BatchConfig,
-    job_id: str,
-    staged: StagedSimJob,
-    names: dict[str, set[str]],
-) -> bool:
-    """Whether the worker read the bytes of every file ``staged`` holds. The
-    job may hold more, such as the library of an excluded or another unit, and
-    so have named a dependency differently."""
-    capture = _read_document(
-        config, job_id, f"outputs/{BATCH_WORKER_ENVIRONMENT_FILENAME}"
-    )
-    selected = [
-        {"name": name, "sha256": asset.sha256}
-        for asset in staged.model_assets
-        for name in names.get(asset.name, {asset.name})
-    ]
-    sample = _bounded_model_inputs(capture)
-    closure = _bounded_model_inputs_closure(capture)
-    comparison = _compare_staged_model_inputs(
-        selected, sample, None, worker_closure=closure
-    )
-    # The closure digest covers the whole job. A part of it is proven file by
-    # file, which the worker's bounded sample limits to the files it lists.
-    return (
-        comparison["status"] == "match"
-        or not _differing_staged_model_inputs(selected, sample or [], require_all=True)
-        or _held_under_other_names(staged, names, sample or [])
-    )
 
 
 def verify_unit_evidence(
@@ -416,7 +329,13 @@ def _verify_submitted_selections(
         names = _staged_names(staged.request, submitted, actual, points)
     except unreadable as exc:
         raise invalid from exc
-    if staged.model_assets and not _staged_inputs_match(config, job_id, staged, names):
+    if staged.model_assets and not staged_inputs_match(
+        config,
+        job_id,
+        staged,
+        names,
+        _read_document(config, job_id, f"outputs/{BATCH_WORKER_ENVIRONMENT_FILENAME}"),
+    ):
         raise BatchError(
             f"job {job_id!r}'s staged libraries do not match the requested "
             "process selection",
