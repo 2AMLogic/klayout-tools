@@ -151,8 +151,15 @@ def test_asap7_keep_out_recipe_reaches_every_post_floorplan_stage():
     assert library == {**_validate_library(None, name), "dont_use": tuple(keep_out)}
 
     emitted = [f"set_dont_use {{{cell}}}" for cell in keep_out]
-    for stage in ("place", "cts", "route"):
+    default = "set_dont_use {HB*xp*_ASAP7*}"
+    for stage, hold_repairs in (("place", 1), ("cts", 2), ("route", 0)):
         lines = _stage_lines(name, stage, library=library)
-        assert [line for line in lines if line.startswith("set_dont_use ")] == emitted
+        # Issue #11927: each hold repair lifts the HB default, applies the
+        # keep-out list again over it and restores it afterwards.
+        assert [line for line in lines if line.startswith("set_dont_use ")] == [
+            default,
+            *emitted,
+            *[*emitted, default] * hold_repairs,
+        ]
     floorplan = _stage_lines(name, "floorplan", library=library)
     assert not [line for line in floorplan if line.startswith("set_dont_use ")]

@@ -1,8 +1,10 @@
 """Resolve and validate OpenROAD cell exclusions for a place-and-route request."""
 
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
 
+from .place_and_route_asap7 import RVT_LIBRARIES
 from .synthesize_driving_cell import (
     ABC_DONT_USE_GLOBS,
     DONT_USE_PATTERN_RE,
@@ -12,6 +14,14 @@ from .synthesize_driving_cell import (
 )
 
 _FIELD = "request.library.dont_use"
+
+#: Per-library defaults that only hold repair may use (issue #11927). ASAP7's
+#: ``HB*`` masters are dedicated delay cells: the resizer must not pick one for
+#: general buffering or sizing, but inserting them is what hold repair is for.
+#: Not in :data:`ABC_DONT_USE_GLOBS`: ``klt synthesize`` has no hold repair.
+HOLD_REPAIR_ONLY_GLOBS: dict[str, tuple[str, ...]] = {
+    name: ("HB*xp*_ASAP7*",) for name in ("asap7sc7p5t_28", *RVT_LIBRARIES)
+}
 
 
 def validate_patterns(raw: Any, *, error_cls: type[Exception]) -> tuple[str, ...]:
@@ -26,12 +36,83 @@ def validate_patterns(raw: Any, *, error_cls: type[Exception]) -> tuple[str, ...
     return tuple(dict.fromkeys(raw))
 
 
+def library_default_patterns(cell_library: str) -> tuple[str, ...]:
+    """The built-in exclusions, hold-repair-only ones last."""
+    return ABC_DONT_USE_GLOBS.get(cell_library, ()) + HOLD_REPAIR_ONLY_GLOBS.get(
+        cell_library, ()
+    )
+
+
 def effective_patterns(
     cell_library: str, library: dict[str, Any] | None
 ) -> tuple[str, ...]:
-    defaults = ABC_DONT_USE_GLOBS.get(cell_library, ())
+    """What every post-floorplan OpenROAD session excludes when it opens."""
     return resolve_dont_use_globs(
-        defaults, (library or {}).get("dont_use", ()), "additive"
+        library_default_patterns(cell_library),
+        (library or {}).get("dont_use", ()),
+        "additive",
+    )
+
+
+def _set_lines(patterns: tuple[str, ...]) -> list[str]:
+    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
+    return [f"set_dont_use {{{glob}}}" for glob in patterns]
+
+
+def dont_use_lines(
+    cell_library: str, library: dict[str, Any] | None = None
+) -> list[str]:
+    """The ``set_dont_use`` lines a session of this request opens with."""
+    return _set_lines(effective_patterns(cell_library, library))
+
+
+@dataclass(frozen=True)
+class HoldRepairExclusions:
+    """What one request's hold repair has to toggle: ``lifted``, the defaults
+    allowed while it runs, and ``requested``, the caller's own
+    ``library.dont_use``, which stays in force throughout."""
+
+    lifted: tuple[str, ...] = ()
+    requested: tuple[str, ...] = ()
+
+    def around(self, hold_repair: str) -> list[str]:
+        """``hold_repair`` run with ``lifted`` allowed, excluded again after."""
+        if not self.lifted:
+            return [hold_repair]
+        return [
+            *(f"unset_dont_use {{{glob}}}" for glob in self.lifted),
+            # `unset_dont_use` clears cells, not the pattern that set them, so
+            # a caller pattern overlapping a lifted one is applied again.
+            *_set_lines(self.requested),
+            hold_repair,
+            *_set_lines(self.lifted),
+        ]
+
+
+#: A library with no hold-repair-only default: nothing to toggle.
+NO_HOLD_LIFT = HoldRepairExclusions()
+
+
+def hold_repair_exclusions(
+    cell_library: str, library: dict[str, Any] | None
+) -> HoldRepairExclusions:
+    """A default the caller also requested by the same pattern is not lifted."""
+    requested = tuple((library or {}).get("dont_use", ()))
+    lifted = tuple(
+        glob
+        for glob in HOLD_REPAIR_ONLY_GLOBS.get(cell_library, ())
+        if glob not in requested
+    )
+    return HoldRepairExclusions(lifted, requested)
+
+
+def always_excluded_patterns(
+    cell_library: str, library: dict[str, Any] | None
+) -> tuple[str, ...]:
+    """The exclusions no step lifts: a master matching one is never selected."""
+    lifted = hold_repair_exclusions(cell_library, library).lifted
+    return tuple(
+        glob for glob in effective_patterns(cell_library, library) if glob not in lifted
     )
 
 
@@ -79,11 +160,22 @@ def cell_exclusion_fields(
                 raise error_cls(
                     f"{_FIELD} pattern {pattern!r} matches no cell in {liberty_path}"
                 )
-    return {
-        "cell_exclusions": {
-            "requested": list(requested),
-            "library_defaults": list(ABC_DONT_USE_GLOBS.get(cell_library, ())),
-            "effective": list(effective_patterns(cell_library, library)),
-            "validated": True if cells else None,
-        }
+    block: dict[str, list[str] | bool | None] = {
+        "requested": list(requested),
+        "library_defaults": list(library_default_patterns(cell_library)),
+        "effective": list(effective_patterns(cell_library, library)),
+        "validated": True if cells else None,
     }
+    if cell_library in HOLD_REPAIR_ONLY_GLOBS:
+        lifted = hold_repair_exclusions(cell_library, library).lifted
+        # A lift the request's own patterns cover entirely allows nothing.
+        block["lifted_for_hold_repair"] = [
+            glob
+            for glob in lifted
+            if cells is None
+            or any(
+                fnmatchcase(cell, glob) and not first_matching_glob(cell, requested)
+                for cell in cells
+            )
+        ]
+    return {"cell_exclusions": block}

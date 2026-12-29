@@ -70,8 +70,10 @@ Deliberately **not** flagged:
   where one fits. ``gf180mcu_fd_sc_mcu9t5v0__fill_64`` and
   ``gf180mcu_fd_sc_mcu9t5v0__fillcap_64`` (35.84 um each) are the widest
   such masters.
-- a master an effective ``set_dont_use`` pattern already excludes (the
-  library defaults plus ``request.library.dont_use``): it is not selectable.
+- a master a ``set_dont_use`` pattern excludes at every step (the library
+  defaults plus ``request.library.dont_use``): it is not selectable. A default
+  that hold repair lifts (ASAP7's ``HB*`` delay cells, issue #11927) does not
+  count, since hold repair can still insert such a master.
 - a master exactly as wide as the gap. It fits.
 - a request with no tap insertion (``request.power`` omitted, or a
   ``library.tapcell`` of ``null``), and any input this cannot read: no
@@ -101,7 +103,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import _warn
-from ._dont_use import effective_patterns, first_matching_glob
+from ._dont_use import always_excluded_patterns, first_matching_glob
 from .lef_header import read_lef_header
 from .place_and_route_base import format_warning_line
 from .place_and_route_cell_libraries import _tapcell_masters
@@ -205,7 +207,7 @@ def tap_gap_risk(
     if pitch_dbu <= 0:
         return None
     gap_dbu = pitch_dbu - tap_dbu
-    excluded = effective_patterns(cell_library, library)
+    excluded = always_excluded_patterns(cell_library, library)
     masters = tuple(
         (macro["name"], macro["width_um"])
         for macro in macros

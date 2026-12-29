@@ -1401,6 +1401,11 @@ given and the built-in per-library signal range otherwise. That range can
 include a top metal your design reserves for power, so pass the original
 run's `library.route_layers`.
 
+**Cell exclusions.** Both sessions apply the same `set_dont_use` list a stage
+opens with. On ASAP7 that includes the
+[hold buffers](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927);
+`--eco` runs no automatic repair, and an edit that names one is still applied.
+
 **No antenna repair.** `--eco` reports antenna violations
 (`eco.antenna_checks`, below) but never inserts a diode or calls
 `repair_antennas`: `max_antenna_repair_iterations`,
@@ -3111,7 +3116,10 @@ instead. Given
 }
 ```
 
-the stage scripts gain, in place of the bare calls,
+the stage scripts gain, in place of the bare calls (on ASAP7, where the first
+call of each stage is
+[split into its `-setup` and `-hold` phases](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927),
+every call carries the same flags),
 
 ```tcl
 repair_design
@@ -5957,6 +5965,48 @@ when `library.dont_use` is supplied (omitted otherwise); that presence
 divergence is deliberate and recorded in
 [`docs/json-contract.md`](../json-contract.md).
 Existing instances in the input netlist can still appear in the output.
+
+#### ASAP7 hold buffers are for hold repair only (issue #11927)
+
+For `asap7sc7p5t_rvt`, `asap7sc7p5t_28_R` and `asap7sc7p5t_28` the built-in
+list is `HB*xp*_ASAP7*`, the dedicated delay cells (`HB1xp67` to `HB4xp67` in
+the RVT library). No request field is needed. Unlike every other exclusion, it
+is lifted while hold is repaired:
+
+| Step | `HB*` cells |
+|---|---|
+| `global_placement`, `repair_design`, `clock_tree_synthesis`, setup repair | excluded |
+| Hold repair in `place` and `cts` | allowed |
+| `route`, and both `--eco` sessions | excluded |
+
+A bare `repair_timing` repairs setup and then hold, so for these libraries the
+stage scripts run the two phases as separate calls, with the same margin flags:
+
+```tcl
+set_dont_use {HB*xp*_ASAP7*}      ; when the stage opens
+repair_timing -setup
+unset_dont_use {HB*xp*_ASAP7*}
+repair_timing -hold
+set_dont_use {HB*xp*_ASAP7*}
+```
+
+`cts` lifts it the same way around its following `repair_timing -hold`. A run
+with no clock repairs no timing, so nothing is lifted there.
+
+- **Your patterns stay in force.** `library.dont_use` is applied again inside
+  the lift, so `["HB*"]` or `["HB1xp67_ASAP7_75t_R"]` keeps those cells out of
+  hold repair too. Listing the default's own pattern, `HB*xp*_ASAP7*`, turns
+  the lift off and the scripts keep the bare `repair_timing`.
+- **`--eco`** runs no automatic repair. An edit that names an `HB*` cell is
+  still applied.
+- **`klt synthesize`** has no such default. List the pattern in
+  `constraints.dont_use` to keep these cells out of technology mapping.
+
+In `cell_exclusions`, the default appears in `library_defaults` and
+`effective`, and `lifted_for_hold_repair` (present for these three libraries
+only) lists the defaults that give hold repair at least one cell. It is `[]`
+when your own patterns cover all of a default's cells. A cell matching one of
+your patterns stays excluded even when a default listed there also matches it.
 
 For ASAP7 RVT, [`lvs.md`](lvs.md#keeping-the-lvs-limited-masters-out-of-a-routed-block-issue-8080)
 derives the list from the LVS known-limitation table, so a block avoids the

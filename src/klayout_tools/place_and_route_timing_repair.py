@@ -25,6 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._dont_use import HoldRepairExclusions
 from ._jsonnum import is_finite_number
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
 
@@ -71,6 +72,18 @@ class TimingRepairMargins:
         return (
             "repair_timing" + "".join(f" {flag}" for flag in prefix_flags) + self.flags
         )
+
+    def setup_and_hold_lines(self, hold: HoldRepairExclusions) -> list[str]:
+        """Setup, then hold: the bare ``repair_timing``, or, when ``hold``
+        lifts a default, the same two phases as separate calls with the same
+        margin flags, so that only the hold one runs with it lifted."""
+        if not hold.lifted:
+            return [self.repair_timing_line()]
+        return [self.repair_timing_line("-setup"), *self.hold_lines(hold)]
+
+    def hold_lines(self, hold: HoldRepairExclusions) -> list[str]:
+        """``repair_timing -hold``, inside ``hold``'s lift."""
+        return hold.around(self.repair_timing_line("-hold"))
 
     def response_block(self, target_stage: str) -> dict[str, Any]:
         """The additive top-level ``timing_repair`` block: the validated

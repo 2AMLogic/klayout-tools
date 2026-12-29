@@ -1412,6 +1412,11 @@ signal from each. (`validated` cannot take the third value it can on
 synthesize, "nothing to check": place-and-route validates the request list
 non-empty before emitting the block.) Synthesize additionally reports `mode`
 and `engine_supports_dont_use`, which have no place-and-route analogue.
+Place-and-route alone adds `lifted_for_hold_repair` (issue #11927), for a
+library with a default that only hold repair may use (the ASAP7 names): the
+patterns in `effective` that hold repair lifts, leaving at least one cell the
+request's own patterns do not exclude.
+An additive field with no `schema_version` bump.
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).
 
