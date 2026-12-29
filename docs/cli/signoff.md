@@ -10101,6 +10101,7 @@ A skipped rule is resolved only when **all** of these hold. Resolution is per
 | The skip is `LEF58_EOLENCLOSURE`, `kind: "unsupported"`, on `Via1`–`Via4`, and the route's PDK is gf180mcu. No other skip can be resolved | `check_failed` |
 | The route's `lef_rule_coverage.skipped_rules` lists every `skipped` identity | `check_failed` |
 | The report is `"engine": "klayout"` running `gf180mcu.drc`, under the route's `provenance.pdk.name`, with no `engine_deck_errors`, no `--deck-var input=`, and no `--top`/`topcell` other than the `erc` report's `top` | `check_failed` |
+| The runset is a pinned PDK revision, run as published (below) | `check_failed` |
 | `coverage.checked` holds both `Vn.3c` and `Vn.4b` for that via, with no violation in either | `check_failed` |
 | The report's layout `provenance.input.content_hash` equals the `erc` part's | `layout_stream_mismatch` (`unverifiable_provenance` if either records none) |
 
@@ -10108,6 +10109,22 @@ A violation of any of those categories is `unmet` even beside an `ok` route.
 A `failed` route is never rescued, and `no_pdn`, `no_tapcell_master`,
 `supply_spec_incomplete` and `lvs_supply_unproven` apply to a resolved route
 as to any other. A `drc` part with no `place-and-route` part is `wrong_kind`.
+
+**Which runset counts.** The file name does not identify a runset: a
+project's own `--deck-file` can be called `gf180mcu.drc` and run under the same
+`--pdk`. The report's `provenance.deck.content_hash` (the entry script) and
+`provenance.deck.tree.content_hash` (that script and the files it loads,
+`rule_decks/via.rb` among them) must match one entry of
+`signoff_power_delivery_route.PINNED_DRC_RUNSETS`, and the report must record
+no `provenance.deck.defines` or `preludes`. Pinned:
+
+| `content_hash` | Published at |
+| -------------- | ------------ |
+| `sha256:e7c7d259…` | `fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv` @ `b99297ba`, which the pinned open_pdks installs byte-identically into gf180mcuA–D |
+
+A runset from another PDK revision, an edited copy, or a KLayout run whose
+report records no tree digest resolves nothing until that revision is added to
+the table.
 
 **What the evidence covers.** The foundry rules apply only where the metal
 line end protrudes past 0.28 um. The tech-LEF statement ignores that length

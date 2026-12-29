@@ -16,14 +16,20 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.drc import DrcError
+from klayout_tools.pdk_compat import OPEN_PDKS_PIN
 from test_signoff_power_delivery_lef_skips import ERC, _grade
 
 _PDK_ROOT = Path.home() / ".ciel"
 _RUNSET = _PDK_ROOT / "gf180mcuD/libs.tech/klayout/tech/drc/gf180mcu.drc"
+_SOURCES = _PDK_ROOT / "gf180mcuD/SOURCES"
 
+# Another open_pdks revision installs a runset signoff has not pinned.
 pytestmark = pytest.mark.skipif(
-    shutil.which("klayout") is None or not _RUNSET.is_file(),
-    reason="needs the klayout binary and a gf180mcuD install under ~/.ciel",
+    shutil.which("klayout") is None
+    or not _RUNSET.is_file()
+    or not _SOURCES.is_file()
+    or OPEN_PDKS_PIN not in _SOURCES.read_text(),
+    reason="needs the klayout binary and the pinned gf180mcuD under ~/.ciel",
 )
 
 
@@ -43,7 +49,9 @@ def _line_end_via(path: Path, side: str, overhang: float) -> None:
     layout.write(str(path))
 
 
-def _runset_report(tmp_path: Path, gds: Path, capsys) -> dict:
+def _runset_report(
+    tmp_path: Path, gds: Path, capsys, deck_file: Path | None = None
+) -> dict:
     from klayout_tools.drc_klayout_app import _preflight_klayout_version
 
     try:
@@ -59,6 +67,7 @@ def _runset_report(tmp_path: Path, gds: Path, capsys) -> dict:
         str(_PDK_ROOT),
         "--deck-var",
         "decks=via1,via2,via3,via4",
+        *([] if deck_file is None else ["--deck-file", str(deck_file)]),
     ]
     assert main(["drc", *base, "--list-rule-categories", "--format", "text"]) == 0
     categories = tmp_path / "via.categories.txt"
@@ -81,6 +90,37 @@ def _runset_report(tmp_path: Path, gds: Path, capsys) -> dict:
     return json.loads(report.read_text())
 
 
+def _erc_of(report: dict) -> dict:
+    """An ERC part that hashed the layout ``report`` checked."""
+    provenance = {**ERC["provenance"], "input": report["provenance"]["input"]}
+    return {**ERC, "top": "TOP", "provenance": provenance}
+
+
+def test_real_report_of_a_same_named_edited_runset_is_refused(tmp_path, capsys):
+    # Only rule_decks/via.rb differs, so the entry script's digest still
+    # matches the pin; the digest of the loaded tree does not.
+    copy = tmp_path / "drc"
+    shutil.copytree(_RUNSET.parent, copy, ignore=shutil.ignore_patterns("testing"))
+    via = copy / "rule_decks/via.rb"
+    published = via.read_text()
+    edited = published.replace("enclosed(eol, 0.06.um", "enclosed(eol, 0.001.um")
+    assert edited != published
+    via.write_text(edited)
+    gds = tmp_path / "via.gds"
+    _line_end_via(gds, "below", 0.01)
+
+    report = _runset_report(tmp_path, gds, capsys, copy / _RUNSET.name)
+
+    # The edited rule no longer fires, under the PDK's file name and variant.
+    assert "V1.3c" not in report["rule_counts"]
+    assert report["provenance"]["deck"]["name"] == _RUNSET.name
+    assert report["provenance"]["pdk"]["name"] == "gf180mcuD"
+    item = _grade(tmp_path, erc=_erc_of(report), drc=report)
+    assert (item["status"], item["reason"]) == ("unmet", "check_failed")
+    rules = item["detail"]["lef_rule_skips"]["skipped_rules"]
+    assert all("not a pinned PDK revision" in r["problem"] for r in rules)
+
+
 @pytest.mark.parametrize(("side", "rule"), [("below", "V1.3c"), ("above", "V1.4b")])
 @pytest.mark.parametrize(("overhang", "passes"), [(0.06, True), (0.01, False)])
 def test_real_runset_report_resolves_or_refuses(
@@ -89,13 +129,8 @@ def test_real_runset_report_resolves_or_refuses(
     gds = tmp_path / "via.gds"
     _line_end_via(gds, side, overhang)
     report = _runset_report(tmp_path, gds, capsys)
-    erc = {
-        **ERC,
-        "top": "TOP",
-        "provenance": {**ERC["provenance"], "input": report["provenance"]["input"]},
-    }
 
-    item = _grade(tmp_path, erc=erc, drc=report)
+    item = _grade(tmp_path, erc=_erc_of(report), drc=report)
 
     assert (rule in report["rule_counts"]) is not passes
     if passes:

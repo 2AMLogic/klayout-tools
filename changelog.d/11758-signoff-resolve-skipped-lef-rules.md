@@ -4,4 +4,6 @@
   `klt drc --engine klayout` report of the PDK's `gf180mcu.drc` runset on the
   same GDS, cited beside the route, now resolves each skip whose foundry rules
   (`Vn.3c`/`Vn.4b`) ran clean. The met citation lists them under
-  `power_delivery.lef_rule_skips`; the route's own status is unchanged.
+  `power_delivery.lef_rule_skips`; the route's own status is unchanged. The
+  runset must match a pinned PDK revision by the digests of its entry script
+  and rule files; a same-named `--deck-file` resolves nothing.

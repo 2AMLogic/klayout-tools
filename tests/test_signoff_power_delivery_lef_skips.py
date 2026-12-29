@@ -19,6 +19,7 @@ from klayout_tools.place_and_route_lef_warnings import (
     lef_rule_skip_records,
 )
 from klayout_tools.signoff import build_tier_report
+from klayout_tools.signoff_power_delivery_route import PINNED_DRC_RUNSETS
 from test_signoff import (
     ERC_CLEAN_ENVELOPE,
     LVS_MATCH_POWER_UNCHECKED_ENVELOPE,
@@ -33,6 +34,8 @@ PDK = {"name": "gf180mcuD", "source": "volare", "version": "f6eeac7"}
 VIAS = (1, 2, 3, 4)
 FOUNDRY_RULES = [f"V{n}.{rule}" for n in VIAS for rule in ("3c", "4b")]
 ERC = {**ERC_CLEAN_ENVELOPE, "top": "gcd"}
+[(RUNSET_HASH, _PIN)] = PINNED_DRC_RUNSETS.items()
+RUNSET_TREE = _PIN["tree"]
 
 
 def _route(rules=GF180MCU_SKIPPED_LEF_RULES, *, pdk=PDK, **overrides) -> dict:
@@ -69,7 +72,8 @@ def _drc(*, checked=FOUNDRY_RULES, violated=(), layout="sha256:layoutA") -> dict
             "pdk": PDK,
             "deck": {
                 "name": "gf180mcu.drc",
-                "content_hash": "sha256:runset",
+                "content_hash": RUNSET_HASH,
+                "tree": {"file_count": 47, "content_hash": RUNSET_TREE},
                 "options": {"variant": "gf180mcuD"},
             },
             "input": {"content_hash": layout, "role": "layout"},
@@ -218,6 +222,10 @@ def _set(path, value):
     return mutate
 
 
+_DECK = ["provenance", "deck"]
+_NOT_PINNED = "not a pinned PDK revision"
+
+
 @pytest.mark.parametrize(
     ("mutate", "problem"),
     [
@@ -231,6 +239,13 @@ def _set(path, value):
         (_set(["provenance", "deck", "options", "topcell"], "leaf"), "'leaf'"),
         (_set(["top"], "leaf"), "'leaf'"),
         (_set(["provenance", "pdk"], {"name": "gf180mcuA"}), "'gf180mcuA'"),
+        # A runset that has the PDK's file name but not its content.
+        (_set([*_DECK, "content_hash"], "sha256:own"), _NOT_PINNED),
+        (_set([*_DECK, "content_hash"], None), _NOT_PINNED),
+        (_set([*_DECK, "tree", "content_hash"], "sha256:own-via-rb"), _NOT_PINNED),
+        (_set([*_DECK, "tree"], None), _NOT_PINNED),
+        (_set([*_DECK, "defines"], {"changes": []}), "a deck define"),
+        (_set([*_DECK, "preludes"], [{"path": "m.lym"}]), "preloaded macro"),
     ],
 )
 def test_a_report_that_is_not_evidence_resolves_nothing(tmp_path, mutate, problem):
@@ -243,6 +258,19 @@ def test_a_report_that_is_not_evidence_resolves_nothing(tmp_path, mutate, proble
     rules = item["detail"]["lef_rule_skips"]["skipped_rules"]
     assert {rule["resolution"] for rule in rules} == {"unresolved"}
     assert all(problem in rule["problem"] for rule in rules)
+
+
+def test_a_same_named_deck_under_the_same_pdk_resolves_nothing(tmp_path):
+    # A project's own `--deck-file`: the file name and `--pdk` are both
+    # recorded as asked, so only the content tells it from the PDK's runset.
+    report = _drc()
+    report["deck"] = "archive/gf180mcu.drc"
+    report["provenance"]["deck"]["content_hash"] = "sha256:" + "0" * 64
+
+    item = _grade(tmp_path, drc=report)
+
+    assert (item["status"], item["reason"]) == ("unmet", "check_failed")
+    assert _resolutions(item) == {f"Via{n}": "unresolved" for n in VIAS}
 
 
 def test_a_drc_of_another_layout_is_refused(tmp_path):
