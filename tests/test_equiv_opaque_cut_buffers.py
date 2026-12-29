@@ -198,6 +198,18 @@ def test_a_resumed_run_carries_the_same_disclosure(tmp_path, kind):
     assert resumed["diagnostics"] == fresh["diagnostics"]
 
 
+@needs_yosys
+def test_a_verdict_other_than_equivalent_carries_the_disclosure_too(tmp_path):
+    gate = _self_feedback(_ONE).replace("y <= q ^ d;", "y <= q ^ ~d;")
+
+    report = equiv.run_equiv(
+        _request(tmp_path, _self_feedback(_PLAIN), gate, "u_m"),
+    )
+
+    assert report["status"] == "counterexample"
+    assert _disclosed(report) == [_where("gate", "u_m")]
+
+
 #: Buffers on a design input and the clock into the macro, and on a macro
 #: output to a design output.
 _BUFFERS_ELSEWHERE = """\
