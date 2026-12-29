@@ -63,20 +63,20 @@ def clock_port_check_lines(clock_ports: Sequence[str]) -> list[str]:
     return [
         # Exact full names as dict keys, never a `get_ports` pattern (see
         # `port_check_lines`).
-        "set klt_clock_ports [dict create]",
+        "set klt_clock_named [dict create]",
         "foreach klt_port [concat [all_inputs] [all_outputs]] {",
-        "    dict set klt_clock_ports [get_full_name $klt_port] $klt_port 1",
+        "    dict set klt_clock_named [get_full_name $klt_port] $klt_port 1",
         "}",
         "set klt_clock_errors {}",
         f"foreach klt_name [list {names}] {{",
-        "    if {![dict exists $klt_clock_ports $klt_name]} {",
+        "    if {![dict exists $klt_clock_named $klt_name]} {",
         '        lappend klt_clock_errors "$klt_name\\tnot_found"',
-        "    } elseif {[dict size [dict get $klt_clock_ports $klt_name]] > 1} {",
-        "        set klt_count [dict size [dict get $klt_clock_ports $klt_name]]",
+        "    } elseif {[dict size [dict get $klt_clock_named $klt_name]] > 1} {",
+        "        set klt_count [dict size [dict get $klt_clock_named $klt_name]]",
         '        lappend klt_clock_errors "$klt_name\\tmatches_$klt_count"',
         "    } else {",
         "        set klt_port [lindex [dict keys "
-        "[dict get $klt_clock_ports $klt_name]] 0]",
+        "[dict get $klt_clock_named $klt_name]] 0]",
         "        set klt_dir [get_property $klt_port direction]",
         f"        if {{[lsearch -exact {{{allowed}}} $klt_dir] < 0}} {{",
         '            lappend klt_clock_errors "$klt_name\\tdirection_$klt_dir"',
