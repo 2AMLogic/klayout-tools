@@ -1,0 +1,228 @@
+"""`klt place-and-route` refuses a netlist with an open input before any
+stage runs (issue #11674): an instance input pin no connection names, or a
+net cells read and nothing drives -- the same findings `klt synthesize`
+reports on the netlist it writes, found here for a netlist that reached P&R
+without them (an older `klt`, a hand-edited netlist). OpenROAD itself is
+silent about both: the pin has no net, so every other net routes and the
+report says nothing.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from klayout_tools.cli import main
+from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_open_inputs import reject_open_inputs
+from test_place_and_route import (
+    _setup_success_env,
+    _stub_merge_def_to_gds,
+    _stub_openroad_success,
+    _write,
+)
+
+#: A cell LEF for the two cells the netlists below instantiate. `VPWR` is
+#: a `USE POWER` pin: every netlist omits it, and it is never a finding.
+_CELL_LEF = """\
+VERSION 5.8 ;
+MACRO sky130_fd_sc_hd__inv_2
+  CLASS CORE ;
+  PIN A
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+  END A
+  PIN Y
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+  END Y
+  PIN VPWR
+    DIRECTION INPUT ;
+    USE POWER ;
+  END VPWR
+END sky130_fd_sc_hd__inv_2
+MACRO sky130_fd_sc_hd__nand2_1
+  CLASS CORE ;
+  PIN A
+    DIRECTION INPUT ;
+  END A
+  PIN B
+    DIRECTION INPUT ;
+  END B
+  PIN Y
+    DIRECTION OUTPUT ;
+  END Y
+  PIN VPWR
+    DIRECTION INPUT ;
+    USE POWER ;
+  END VPWR
+END sky130_fd_sc_hd__nand2_1
+END LIBRARY
+"""
+
+#: A hand-edited hierarchical netlist: `sub` omits `B` of its NAND, and
+#: nothing in the file says so.
+_OPEN_PIN_NETLIST = """\
+module sub(input a, output y);
+  wire n;
+  sky130_fd_sc_hd__nand2_1 u0 (.A(a), .Y(n));
+  sky130_fd_sc_hd__inv_2 u1 (.A(n), .Y(y));
+endmodule
+module gcd(input a, output y);
+  sub u_sub (.a(a), .y(y));
+endmodule
+"""
+
+#: The flat shape the issue filed: a net cells read and nothing drives.
+_UNDRIVEN_NET_NETLIST = """\
+module gcd(input a, output y);
+  wire \\u_sub.n ;
+  sky130_fd_sc_hd__nand2_1 u0 (.A(a), .B(\\u_sub.n ), .Y(n1));
+  sky130_fd_sc_hd__inv_2 u1 (.A(n1), .Y(y));
+endmodule
+"""
+
+_CLEAN_NETLIST = _OPEN_PIN_NETLIST.replace(".A(a), .Y(n));", ".A(a), .B(1'b0), .Y(n));")
+_BOTH_NETLIST = _OPEN_PIN_NETLIST.replace(
+    "  sky130_fd_sc_hd__inv_2 u1 (.A(n), .Y(y));",
+    "  sky130_fd_sc_hd__nand2_1 u1 (.A(n), .B(\\lost ), .Y(y));",
+)
+
+
+def _lef(tmp_path) -> str:
+    """`_setup_success_env`'s fabricated install, with its cell LEF
+    replaced by one that declares pins; returns the LEF's path."""
+    lef = (
+        tmp_path
+        / "install"
+        / "sky130A"
+        / "libs.ref"
+        / "sky130_fd_sc_hd"
+        / "lef"
+        / "sky130_fd_sc_hd.lef"
+    )
+    lef.write_text(_CELL_LEF, encoding="utf-8")
+    return str(lef)
+
+
+def _setup(tmp_path, monkeypatch, netlist: str) -> tuple[str, str]:
+    request_path = _setup_success_env(tmp_path, monkeypatch)
+    _write(tmp_path / "gcd_synth.v", netlist)
+    return request_path, _lef(tmp_path)
+
+
+def test_reject_names_the_omitted_pin_by_module_instance_and_line(
+    tmp_path, monkeypatch
+):
+    _, lef = _setup(tmp_path, monkeypatch, _OPEN_PIN_NETLIST)
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
+
+    message = str(excinfo.value)
+    assert "has 1 input pin(s) with no connection" in message
+    assert "net(s) that cells read" not in message
+    assert (
+        "module 'sub', instance 'u0' ('sky130_fd_sc_hd__nand2_1'), port 'B' (line 3)"
+        in message
+    )
+    assert "OpenROAD routes every other net" in message
+    assert "`klt synthesize`" in message
+
+
+def test_reject_names_an_undriven_net_by_name(tmp_path, monkeypatch):
+    _, lef = _setup(tmp_path, monkeypatch, _UNDRIVEN_NET_NETLIST)
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
+
+    message = str(excinfo.value)
+    assert "has 1 net(s) that cells read and nothing drives" in message
+    assert "module 'gcd', net 'u_sub.n' (line 3)" in message
+
+
+def test_reject_reports_both_kinds_in_one_message(tmp_path, monkeypatch):
+    _, lef = _setup(tmp_path, monkeypatch, _BOTH_NETLIST)
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
+
+    assert (
+        "has 1 input pin(s) with no connection and 1 net(s) that cells read "
+        "and nothing drives"
+    ) in str(excinfo.value)
+
+
+def test_connected_pins_and_supply_pins_omitted_pass(tmp_path, monkeypatch):
+    """`.B(1'b0)` is a tie, `VPWR` is supply the netlist never names, and
+    an output left unconnected is fine: nothing to report."""
+    _, lef = _setup(tmp_path, monkeypatch, _CLEAN_NETLIST)
+
+    reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
+
+
+def test_macro_pins_come_from_the_macro_lef_under_the_request_cell_name(
+    tmp_path, monkeypatch
+):
+    """A declared macro's pins are its LEF master's, keyed by the cell name
+    the netlist instantiates (the two may differ)."""
+    _setup_success_env(tmp_path, monkeypatch)
+    macro_lef = tmp_path / "ram.lef"
+    _write(
+        macro_lef,
+        "MACRO ram_master\n  PIN CLK\n    DIRECTION INPUT ;\n  END CLK\n"
+        "  PIN Q\n    DIRECTION OUTPUT ;\n  END Q\nEND ram_master\n",
+    )
+    netlist = tmp_path / "gcd_synth.v"
+    _write(netlist, "module gcd(q);\n  output q;\n  ram u_ram (.Q(q));\nendmodule\n")
+    macros = [{"lef": str(macro_lef), "lef_master": "ram_master", "cell_name": "ram"}]
+
+    with pytest.raises(
+        PlaceAndRouteError, match="instance 'u_ram' \\('ram'\\), port 'CLK'"
+    ):
+        reject_open_inputs(str(netlist), "gcd", _lef(tmp_path), macros)
+
+
+def test_a_cell_no_lef_describes_is_not_refused(tmp_path, monkeypatch):
+    """Nothing can be known about a cell the LEFs do not describe, so its
+    pins are not checked and the nets it touches are not judged."""
+    _, lef = _setup(tmp_path, monkeypatch, "")
+    netlist = tmp_path / "gcd_synth.v"
+    _write(
+        netlist,
+        "module gcd(y);\n  output y;\n  mystery u (.A(1'b0), .Y(y));\nendmodule\n",
+    )
+
+    reject_open_inputs(str(netlist), "gcd", lef)
+
+
+def test_unreadable_netlist_is_not_an_error(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, _CLEAN_NETLIST)
+
+    reject_open_inputs(str(tmp_path / "absent.v"), "gcd", _lef(tmp_path))
+
+
+def test_run_place_and_route_refuses_before_any_stage(tmp_path, monkeypatch, capsys):
+    """Through `run_place_and_route`: the refusal is the error envelope,
+    no OpenROAD subprocess runs, and the response is never an `ok`."""
+    request_path, _ = _setup(tmp_path, monkeypatch, _OPEN_PIN_NETLIST)
+    monkeypatch.setattr(
+        "klayout_tools.place_and_route.run_stage",
+        lambda *args, **kwargs: pytest.fail("a P&R stage ran"),
+    )
+
+    with pytest.raises(PlaceAndRouteError, match="port 'B' \\(line 3\\)"):
+        run_place_and_route(request_path)
+    assert main(["place-and-route", request_path, "--format", "json"]) == 1
+    assert "port 'B'" in capsys.readouterr().err
+
+
+def test_stubbed_route_still_succeeds_on_a_clean_netlist(tmp_path, monkeypatch):
+    """The control: a netlist with every input connected routes as before
+    under the stubbed engine -- the new pre-flight adds no refusal."""
+    request_path, _ = _setup(tmp_path, monkeypatch, _CLEAN_NETLIST)
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+
+    report = run_place_and_route(request_path)
+
+    assert report["status"] == "ok"

@@ -113,13 +113,17 @@ def test_a_stopped_submit_leaves_a_record_naming_its_job(
     assert record["request_sha256"] == digest
     assert record["started_at"].endswith("Z")
     receipt_path = tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME
-    if case is deck_case and stop_at == "launch":
-        # Deck resume needs its own receipt before the paid command (#10669).
+    if stop_at == "launch":
+        # Stopped at the paid command: the job is on record first (#10591,
+        # #10669), whether a corner request or a deck list.
         receipt = json.loads(receipt_path.read_text())
-        assert receipt["launch_state"] == "launching"
         assert receipt["job_id"] == record["job_id"]
         assert receipt["request_sha256"] == digest
-        assert receipt["deck_inputs"] and receipt["location"]
+        if case is deck_case:
+            assert receipt["launch_state"] == "launching"
+            assert receipt["deck_inputs"] and receipt["location"]
+        else:
+            assert receipt["state"] == "launching"
     else:
         assert not receipt_path.exists()
     # As with the receipt: a bucket name embeds the cloud account id.
@@ -188,6 +192,8 @@ def test_a_completed_submit_leaves_only_its_receipt(tmp_path, bucket, case):
     expected = {"job_id", "jobs_prefix", "region", "profile", "launched_at", "state"}
     expected |= {"request_sha256"}
     if case is corner_case:
+        # Recorded before the paid launch (#10591), as the blocking path's is.
+        expected |= {"launch_started_at"}
         expected |= {"netlist_sha256", "netlist_closure", "unit_count", "units_sha256"}
         expected |= {"units_request_sha256"}
     else:
@@ -234,12 +240,18 @@ def test_a_retry_into_the_same_directory_keeps_the_earlier_record(tmp_path, buck
     assert [r["job_id"] for r in records(tmp_path / "out")] == [refused]
 
 
-def test_a_deck_receipt_failure_keeps_the_record_and_prevents_launch(tmp_path, bucket):
+@pytest.mark.parametrize("case", CASES)
+def test_a_receipt_that_cannot_be_written_keeps_the_record_and_prevents_launch(
+    tmp_path, bucket, case
+):
+    """Without a receipt a later ``--resume`` would launch a second job, so
+    the launch is refused: for a corner request (#10591) as for a deck list
+    (#10669). The record stays as the trace of the staged job."""
     out = tmp_path / "out"
     (out / sb.BATCH_RECEIPT_FILENAME).mkdir(parents=True)
 
     with pytest.raises(sim.SimError) as err:
-        _submit(deck_case(tmp_path), out, submit_token="staged")
+        _submit(case(tmp_path), out, submit_token="staged")
 
     assert err.value.code == "batch_receipt_unwritable"
     [staged] = bucket.jobs
@@ -247,18 +259,6 @@ def test_a_deck_receipt_failure_keeps_the_record_and_prevents_launch(tmp_path, b
     assert record["job_id"] == staged
     assert record["submit_token"] == "staged"
     assert not bucket.argvs_matching("launch", "--apply")
-
-
-def test_the_record_stays_when_the_receipt_could_not_be_written(
-    tmp_path, monkeypatch, bucket, capsys
-):
-    """The receipt is best-effort; without it the record is the only trace."""
-    (tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).mkdir(parents=True)
-
-    result = _submit(corner_case(tmp_path), tmp_path / "out")
-
-    assert "could not write batch receipt" in capsys.readouterr().err
-    assert [r["job_id"] for r in records(tmp_path / "out")] == [result["job_id"]]
 
 
 def test_a_record_that_cannot_be_removed_is_a_warning(
