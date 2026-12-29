@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ._yosys_script import yosys_path_token
@@ -20,7 +20,7 @@ from .equiv_fsm_reset import run_reset_check
 from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
-from .equiv_reset_start import with_reset_echo
+from .equiv_reset_start import validate_reset_input, with_reset_echo
 from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
@@ -150,15 +150,16 @@ def _run_transition_stage(
     diagnostics: list[dict[str, str]],
     total_elapsed_s: float,
     stage1_blacklist_path: str | None,
+    before_stage1: bool = False,
 ) -> tuple[TransitionOutcome, float, dict[str, Any] | None]:
-    """Run the register-transition proof with its full budget and add its
-    elapsed time. Only a proof produces a final report, through
-    ``report_ctx.build`` -- which, for a map-based run, proves the reset
-    base case first. Each caller handles the fallback according to whether
-    stage 1 completed or timed out."""
-
-    transition = report_ctx.check_transition()
-    total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
+    """Run the check once per attempt, charging only a fresh run."""
+    if before_stage1:
+        report_ctx = replace(
+            report_ctx, stage1_script_path=None, stage1_completed=False
+        )
+    transition, total_elapsed_s = report_ctx.transition_result(
+        total_elapsed_s, reset=report_ctx.reset if before_stage1 else None
+    )
     if transition.status != "proven":
         return transition, total_elapsed_s, None
     return (
@@ -177,48 +178,12 @@ def _run_transition_stage(
 
 @dataclass(frozen=True)
 class _SequentialReportContext:
-    """The envelope fields that never change within one
-    ``"yosys-sequential"`` run, bound once by :func:`_run_sequential` so
-    every return path -- and a resumed run's reconstructed one -- reports
-    them identically. :meth:`build` adds the per-outcome fields through the
-    shared :func:`_build_report`, which is what keeps this engine's envelope
-    the combinational engine's own shape plus the two additive fields it
-    alone needs: ``induction_depth`` (the effective ``equiv_induct -seq``/
-    stage-2 ``sat -seq`` depth actually used) and
-    ``artifacts.stage2_script_path``/``artifacts.stage2_log_path``
-    (``None`` when stage 2 never ran, i.e. stage 1 alone reached
-    ``"equivalent"``). ``artifacts.script_path``/``artifacts.log_path`` keep
-    referring to stage 1 (always run), matching the combinational engine's
-    own singular ``script_path``/``log_path`` field names so a caller that
-    only reads those two fields still gets a meaningful path.
+    """Shared inputs, evidence paths and verdict checks for fresh and resumed runs.
 
-    ``stage1_blacklist_path`` (issue #1353) is the ``equiv_make
-    -blacklist`` file stage 1's cut-point refinement loop wrote, or
-    ``None`` when no refinement was needed -- the auditable record of
-    exactly which internal wire pairings the proof dropped.
-
-    ``resume`` (issue #2280) is the additive ``resume`` envelope block,
-    attached only when ``--resume`` was requested (``None`` otherwise, so a
-    run without the flag emits byte-identical output to pre-#2280 builds --
-    the same present-only-when-requested convention ``klt sim``'s
-    ``environment.resume`` block uses).
-
-    ``pdk_liberty`` (issue #10194) is the top-level ``pdk`` selector that
-    supplied a side's liberty, recorded as the run's deck by every report
-    this context builds -- a resumed one included, so it matches the
-    uninterrupted envelope.
-
-    :meth:`build`'s ``transition`` (issue #8185) is the register-transition
-    stage's outcome; it supplies the additive ``transition_check`` block
-    (``None`` when the stage did not run) and the three
-    ``artifacts.transition_*`` paths. It reads ``coverage`` (issue #11252) off
-    the final refinement pass's log, which a resumed run has adopted; a killed
-    or failed stage 1 (``stage1_completed`` false) establishes none of it.
-
-    Fresh and resumed stage-1 proofs both pass through ``build``. Mapped
-    proofs establish their reset base case there. An opaque cut must prove
-    equivalence from corresponding initial register values using the
-    register-transition check, even when stage 1 discharged every cell.
+    Stage-1 coverage comes only from a completed or adopted refinement
+    pass. A skipped stage has no script or log. A mapped verdict also
+    needs its reset base case. A cut requires a transition proof from
+    corresponding initial states, even if stage 1 discharged every cell.
     """
 
     engine: str
@@ -230,7 +195,7 @@ class _SequentialReportContext:
     port_map: dict[str, str] | None
     timeout_s: float
     induction_depth: int
-    stage1_script_path: str
+    stage1_script_path: str | None
     stage1_log_path: str
     netlist_path: str
     resume: dict[str, Any] | None
@@ -245,8 +210,16 @@ class _SequentialReportContext:
     stage1_completed: bool = True
     reset: dict[str, Any] | None = None
 
-    def check_transition(self) -> TransitionOutcome:
-        return run_transition_check(
+    # A non-proven check tried before stage 1; later stages reuse its evidence.
+    early_transition: TransitionOutcome | None = None
+
+    def transition_result(
+        self, elapsed_s: float, *, reset: dict[str, Any] | None = None
+    ) -> tuple[TransitionOutcome, float]:
+        """Reuse this attempt's early result or charge one fresh check."""
+        if self.early_transition is not None:
+            return self.early_transition, elapsed_s
+        transition = run_transition_check(
             gold=self.inputs.gold,
             gate=self.inputs.gate,
             port_map=self.port_map or {},
@@ -256,7 +229,9 @@ class _SequentialReportContext:
             run_yosys=self.run_yosys,
             elaborated_path=self.elaborated_path,
             stored_path=self.stored_path,
+            reset=reset,
         )
+        return transition, round(elapsed_s + transition.elapsed_s, 3)
 
     def build(
         self,
@@ -277,8 +252,7 @@ class _SequentialReportContext:
         ):
             # equiv_induct proves a step under prior agreement. A macro can
             # sample a differing input before that agreement first holds.
-            transition = self.check_transition()
-            elapsed_s = round(elapsed_s + transition.elapsed_s, 3)
+            transition, elapsed_s = self.transition_result(elapsed_s)
             if transition.status != "proven":
                 status = "inconclusive"
                 diagnostics = diagnostics + [
@@ -288,6 +262,15 @@ class _SequentialReportContext:
                         f"initial states: {transition.block['reason']}",
                     }
                 ]
+        elif transition is None and self.early_transition is not None:
+            transition = self.early_transition
+            diagnostics = diagnostics + [
+                {
+                    **transition.diagnostic,
+                    "message": "Register-transition check before stage 1: "
+                    f"{transition.block['reason']}",
+                }
+            ]
         reset = None
         if status == "equivalent" and self.fsm_encoding is not None:
             reset = run_reset_check(self, stage1_blacklist_path)
@@ -384,6 +367,7 @@ def _finish_stage1(
             blacklist_path=active_blacklist_path,
         )
 
+    validate_reset_input(report_ctx.netlist_path, report_ctx.reset)
     if _EQUIV_NONE_FOUND_RE.search(stage1.stdout):
         write_partial_stage_record(record_path, fingerprint, reason="no_equiv_cells")
         raise EquivError(

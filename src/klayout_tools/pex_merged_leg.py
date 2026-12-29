@@ -19,7 +19,8 @@ A matched net's series R is written as a star over its runset device
 terminals wherever the terminal join (:mod:`klayout_tools.pex_merged_terminals`)
 can map them -- each mapped terminal moves to its own leg node with the
 curated star's leg resistance back to the net, so extracted R sits in a
-signal path (issue #11528). A net with no mappable terminal keeps the
+signal path (issue #11528); interchangeable parallel units pair as a group and
+share its legs' R evenly (issue #11908). A net with no mappable terminal keeps the
 older form: one lumped R from the node holding every terminal to the hub
 holding the capacitors, which only shields the capacitance.
 ``extraction.net_correspondence.series_resistance[]`` says, per matched
@@ -411,6 +412,7 @@ def merged_runset_extract(
                 corr,
                 report,
                 runset_nets,
+                source,
             )
         else:
             _adopt_written_names(report, renames)

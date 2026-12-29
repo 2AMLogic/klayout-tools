@@ -1,0 +1,1 @@
+- **`klt sim --require-pdk-match` with no expected PDK stamp is refused before launch** (#11852). A gated `batch` run with no `models.pdk_expect.stamp_sha256` pin, on a host with no computable stamp for `models.pdk`, used to run every unit and then fail each one as `pdk_stamp_not_comparable`. `--submit-only` and `--attach` are unaffected.

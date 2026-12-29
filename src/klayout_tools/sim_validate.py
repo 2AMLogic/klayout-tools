@@ -20,6 +20,7 @@ from . import (
     sim_forms,
     sim_measurement_limits,
     sim_noise,
+    sim_on_absent,
     sim_search,
     sim_settled,
     sim_slope_band_meas,
@@ -227,15 +228,6 @@ def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None
     validate_case_variant_names(measurements_spec)
 
 
-def _validate_optional_flag(name: Any, spec: dict[str, Any]) -> None:
-    """Issue #2925: ``optional``, when present, must be a real boolean."""
-    if "optional" in spec and not isinstance(spec["optional"], bool):
-        raise SimError(
-            f"measurement '{name}' has a non-boolean 'optional' "
-            f"({spec['optional']!r}): it must be true or false"
-        )
-
-
 def _validate_crossings_form(
     name: Any, spec: dict[str, Any], scalar_form: bool
 ) -> None:
@@ -325,7 +317,7 @@ def _validate_measurement_form(spec: dict[str, Any]) -> None:
     has_spice = spec.get("spice") is not None
     has_expr = spec.get("expr") is not None
     has_crossings = sim_crossings.is_crossings(spec)
-    _validate_optional_flag(name, spec)
+    sim_on_absent.validate_flags(name, spec)
     has_cycle_mean = sim_cycle_mean.is_cycle_mean(spec)
     has_energy = sim_energy.is_energy(spec)
     has_stress = sim_stress.is_stress(spec)

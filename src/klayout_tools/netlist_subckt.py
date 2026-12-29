@@ -41,8 +41,10 @@ from __future__ import annotations
 
 import codecs
 import re
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
+from .netlist_export import NetlistError
 from .netlist_inputs import split_inputs_record
 
 #: How a whole-line comment starts, after indentation.
@@ -174,6 +176,41 @@ def _top_level_subckts(lines: list[bytes]) -> list[_Definition]:
     if stack:
         found.append(stack[0]._replace(control_open=control_open))
     return found
+
+
+def _expansion_start(lines: list[bytes], header: int) -> int:
+    """Include xschem's source-path comments belonging to this definition."""
+    start = header
+    for prefix in (b"** sch_path:", b"** sym_path:"):
+        if start and lines[start - 1].startswith(prefix):
+            start -= 1
+    if start and re.match(rb"^\*\s+expanding\s+symbol:", lines[start - 1]):
+        start -= 1
+    return start
+
+
+def omit_black_box_definitions(data: bytes, names: Sequence[str]) -> bytes:
+    """Remove the named deck-level definitions, preserving all other SPICE bytes."""
+    if not names:
+        return data
+    wanted = {name.lower() for name in names}
+    lines = data.split(b"\n")
+    kept: list[bytes] = []
+    start = 0
+    for definition in _top_level_subckts(lines):
+        if definition.name is None:
+            continue
+        name = definition.name.decode("utf-8", errors="surrogateescape").lower()
+        if name not in wanted:
+            continue
+        if definition.end is None:
+            raise NetlistError(
+                f"--black-box cannot omit unterminated definition {name!r}"
+            )
+        kept.extend(lines[start : _expansion_start(lines, definition.start)])
+        start = definition.end + 1
+    kept.extend(lines[start:])
+    return b"\n".join(kept)
 
 
 def _named_definitions(data: bytes, name: str) -> list[_Definition]:

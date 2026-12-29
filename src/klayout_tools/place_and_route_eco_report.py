@@ -1,6 +1,6 @@
 """Parsing for ``klt place-and-route --eco`` (issue #11364): the repair
 session's captured stdout, the two guide files it writes, and the response
-blocks built from them.
+blocks built from them, the two antenna checks among them.
 
 A measurement whose marker block is absent is ``"not_run"`` and carries
 ``null`` counts -- never ``0``. Route guides are compared per net as the set
@@ -15,6 +15,7 @@ import re
 from bisect import bisect_left
 from typing import Any
 
+from .place_and_route_antenna import antenna_fields, violating_nets
 from .place_and_route_eco_script import (
     _CHECK_OK,
     _CHECK_UNSUPPORTED,
@@ -27,6 +28,7 @@ from .place_and_route_eco_script import (
     ROUTED_END,
     check_markers,
 )
+from .place_and_route_stage_output import _count_antenna_violations
 
 #: How many non-targeted nets with changed guides the response names.
 UNTARGETED_NET_SAMPLE = 20
@@ -97,6 +99,42 @@ def parse_measurement(stdout: str, where: str, basis: str) -> dict[str, Any]:
         "max_transition": parse_check(stdout, where, "MAX_TRANSITION"),
         "max_capacitance": parse_check(stdout, where, "MAX_CAPACITANCE"),
     }
+
+
+def parse_antenna_checks(
+    output_dir: str, stems: tuple[str, str], before_stdout: str, after_stdout: str
+) -> dict[str, Any]:
+    """The antenna state of the unedited and the repaired design (issue
+    #11829), each in the route stage's own four fields, and the violating
+    nets split into new, fixed and persisting. The split is ``None`` unless
+    both sides' violating nets are known."""
+    result: dict[str, Any] = {}
+    nets: list[set[str] | None] = []
+    for side, stem, stdout in zip(
+        ("before", "after"), stems, (before_stdout, after_stdout), strict=True
+    ):
+        count = _count_antenna_violations(stdout)
+        result[side] = {
+            "antenna_violation_count": count,
+            **antenna_fields(output_dir, stem, count),
+        }
+        names = violating_nets(output_dir, stem, count)
+        nets.append(None if names is None else set(names))
+    before, after = nets
+    split: dict[str, list[str] | None] = dict.fromkeys(
+        (
+            "new_violating_nets",
+            "fixed_violating_nets",
+            "persisting_violating_nets",
+        )
+    )
+    if before is not None and after is not None:
+        split = {
+            "new_violating_nets": sorted(after - before),
+            "fixed_violating_nets": sorted(before - after),
+            "persisting_violating_nets": sorted(after & before),
+        }
+    return {**result, **split}
 
 
 def _um(dbu: int | None, *values: int) -> tuple[float, ...] | None:

@@ -226,3 +226,60 @@ def test_resume_discards_partial_record_after_transition_timeout(
     ]
     record = json.loads((tmp_path / ".klt/equiv/stage1.commit.json").read_text())
     assert record["partial"] is True
+
+
+def test_killed_stage_logs_partial_streams_but_cannot_commit_a_proof(tmp_path):
+    request = Path(_request(tmp_path, _DFF_GOLD, _DFF_GOLD))
+    binary = tmp_path / "yosys"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        "*equiv_seq_stage1.ys)\n"
+        "  echo 'Executing EQUIV_INDUCT pass'\n"
+        "  echo 'Equivalence successfully proven!'\n"
+        "  printf 'partial stderr: \\377' >&2\n"
+        "  exec sleep 30 ;;\n"
+        "esac\n"
+    )
+    binary.chmod(0o755)
+    request.write_text(
+        json.dumps({**json.loads(request.read_text()), "yosys_binary": str(binary)})
+    )
+
+    for resume in (False, True):
+        report = run_equiv(str(request), timeout_s=0.5, resume=resume)
+        log = Path(report["artifacts"]["log_path"]).read_text()
+        assert "Executing EQUIV_INDUCT pass" in log
+        assert "Equivalence successfully proven!" in log
+        assert "partial stderr: \ufffd" in log
+        assert report["status"] == "inconclusive"
+        assert "process_timeout" in _codes(report)
+        assert report["coverage"]["equiv_cells"] is None
+        record = json.loads((tmp_path / ".klt/equiv/stage1.commit.json").read_text())
+        assert record["partial"] is True
+        if resume:
+            assert report["resume"]["resumed_stage"] == 0
+            assert "resume_stage_record_discarded" in _codes(report)
+
+
+def test_early_model_then_stage1_timeout_charges_each_check_once(
+    tmp_path, monkeypatch, mocked_yosys
+):
+    fake = _FakeYosys(_FAIL_TABLE, kill_stage1=True)
+    monkeypatch.setattr(equiv_sequential, "_run_yosys_subprocess", fake)
+    request = Path(_request(tmp_path, _DFF_GOLD, _DFF_GOLD))
+    request.write_text(
+        json.dumps({**json.loads(request.read_text()), "transition_first": True})
+    )
+
+    for resume in (False, True):
+        fake.scripts.clear()
+        report = run_equiv(str(request), resume=resume)
+        assert fake.scripts == [ANALYSIS_SCRIPT, PROOF_SCRIPT, STAGE1_SCRIPT]
+        assert fake.budgets[STAGE1_SCRIPT] == 60.0
+        assert report["status"] == "inconclusive"
+        assert report["elapsed_s"] == 1.5
+        assert report["transition_check"]["elapsed_s"] == 1.0
+        assert _codes(report)[-2:] == ["process_timeout", "equiv_transition_not_proven"]
+        if resume:
+            assert report["resume"]["resumed_stage"] == 0

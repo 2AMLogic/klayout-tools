@@ -31,6 +31,7 @@ from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_m
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_dont_touch import DontTouch, validate_dont_touch
+from .place_and_route_extract_deck import check_extract_deck_family
 from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_macro_pg_pins import check_stubs_have_power
@@ -107,6 +108,7 @@ _ALLOWED_REQUEST_KEYS = (
     "seed",
     "threads",
     "stage_timeout_s",
+    "pin_audit_timeout_s",
     "target_stage",
     "route_critical_nets_percentage",
     "placement_density",
@@ -126,6 +128,7 @@ _ALLOWED_REQUEST_KEYS = (
     "post_route_sdf_time_unit",
     "portable_paths",
     "output_dbu_um",
+    "via_pad_max_placements",
     "backend",
     "batch",
     "outputs",
@@ -135,6 +138,22 @@ _ALLOWED_REQUEST_KEYS = (
     "utilization_search",
     "dont_touch",
 )
+
+
+def _validate_merge_options(request: dict[str, Any]) -> dict[str, Any]:
+    """The optional request fields only the DEF->GDS merge consumes, as the
+    merge's own keyword arguments: ``output_dbu_um`` and
+    ``via_pad_max_placements`` (issue #11779), the ``via_pad_trim`` placement
+    bound, where ``None`` keeps the pass's default."""
+    cap = request.get("via_pad_max_placements")
+    if cap is not None and (type(cap) is not int or cap < 1):
+        raise PlaceAndRouteError(
+            "request.via_pad_max_placements must be a positive integer"
+        )
+    return {
+        "output_dbu_um": _validate_output_dbu_um(request.get("output_dbu_um")),
+        "via_pad_max_placements": cap,
+    }
 
 
 class _RequestLevelChecks(NamedTuple):
@@ -178,7 +197,7 @@ class _RequestLevelChecks(NamedTuple):
     fail_on_skipped_lef_rule: bool
     post_route_spef: bool
     portable_paths: bool
-    output_dbu_um: float | None
+    merge_options: dict[str, Any]
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
     post_route_sdf_time_unit: str | None
@@ -384,7 +403,7 @@ def _validate_request_level(
     )
     post_route_spef = _validate_post_route_spef(request.get("post_route_spef"))
     portable_paths = _validate_portable_paths(request.get("portable_paths"))
-    output_dbu_um = _validate_output_dbu_um(request.get("output_dbu_um"))
+    merge_options = _validate_merge_options(request)
     post_route_sdf = _validate_post_route_sdf(
         request.get("post_route_sdf"), post_route_spef=post_route_spef
     )
@@ -396,7 +415,10 @@ def _validate_request_level(
         PlaceAndRouteError,
     )
     if post_route_spef:
-        _require_extract_deck_for_cell_library(cell_library)
+        _require_extract_deck_for_cell_library(cell_library, library)
+    check_extract_deck_family(
+        library, cell_library, requested_corner, variant=pdk_variant, root=pdk_root
+    )
     macro_views = validate_macro_views(request.get("macro_views"))
 
     return _RequestLevelChecks(
@@ -433,7 +455,7 @@ def _validate_request_level(
         fail_on_skipped_lef_rule=fail_on_skipped_lef_rule,
         post_route_spef=post_route_spef,
         portable_paths=portable_paths,
-        output_dbu_um=output_dbu_um,
+        merge_options=merge_options,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
         post_route_sdf_time_unit=post_route_sdf_time_unit,
