@@ -9616,7 +9616,9 @@ Every check `--resume` makes on what it would reuse runs before the first
 write. The map and checkpoint are then rewritten: the map records the adoption
 (`adopted_unkeyed_ngspice_init`: the adopted `job_ids` and the verdicts below),
 finished shards and checkpointed units are reused, and only outstanding units
-are submitted. The next `--resume` needs no flag.
+are submitted. The next `--resume` needs no flag. A checkpoint that records
+this request's `request_sha256` is reused by the ordinary rule above: its units
+do not rest on your assertion and are not listed below.
 
 The assertion is checked against what each adopted job's worker reported about
 its init file (`worker_environment.ngspice_init`). A unit whose job read
