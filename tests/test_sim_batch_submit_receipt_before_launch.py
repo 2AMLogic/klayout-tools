@@ -75,7 +75,7 @@ def test_a_submit_without_an_artifacts_directory_records_nothing(tmp_path, fleet
 
     result = sba.submit_only(
         request=json.loads(path.read_text()),
-        corner_points=[object()],
+        corner_points=sim.expand_corners({"temperature_c": [27]}, []),
         netlist_path=str(tmp_path / "body.spice"),
         timeout_s=60.0,
         keep_artifacts=False,
