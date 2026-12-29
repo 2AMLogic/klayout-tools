@@ -50,18 +50,27 @@ def test_reference_row_uses_the_participating_layout_partner(
         assert warning["details"]["not_compared_parameters"] == ["A", "P"]
 
 
-def test_pair_uses_final_scope_after_an_alias_reenables_area(tmp_path):
+@pytest.mark.parametrize("reference_area", [2, 90], ids=["equal", "unequal"])
+def test_pair_uses_final_scope_after_an_alias_reenables_area(tmp_path, reference_area):
     layout = ".subckt TOP A K\nD1 A K DA A=2P P=6U\n.ends\n"
     report = run(
         tmp_path,
         {"netlist": layout, "top": "TOP"},
-        {"netlist": layout.replace(" DA ", " DB "), "top": "TOP"},
+        {
+            "netlist": f".subckt TOP A K\nD1 A K DB A={reference_area}P P=6U\n.ends\n",
+            "top": "TOP",
+        },
         device_class_pairs={"DA": "DB"},
         compare_parameters={"DA": ["A"], "db": [], "DB": ["A"]},
     )
 
-    assert report["status"] == "match"
-    assert report["counts"]["devices"]["matched"] == 1
+    # Area ends up enabled, so nothing may call it excluded and a difference
+    # is a property error rather than unmatched devices and nets.
+    differs = reference_area != 2
+    assert report["status"] == ("mismatch" if differs else "match")
+    assert property_names(report) == ({"a"} if differs else set())
+    assert report["error_count"] == int(differs)
+    assert entries(report, "device.parameter_excluded") == []
     for row in report["device_parameter_coverage"]:
         assert row["compared"] == ["A"]
         assert row["not_compared"] == [{"parameter": "P", "reason": "secondary"}]
@@ -87,17 +96,18 @@ def test_reference_diode_has_two_layout_partners_with_different_scopes(tmp_path)
     assert report["counts"]["devices"]["matched"] == 2
     validate_schema(report)
     rows = {row["class"]: row for row in report["device_parameter_coverage"]}
-    assert rows["DA"]["compared"] == ["A"]
-    assert rows["DC"]["compared"] == []
-    assert rows["DB"]["compared"] == []
-    assert rows["DB"]["not_compared"] == [
-        {
-            "parameter": "A",
-            "reason": "varies_by_layout_class",
-            "by_layout_class": {"DA": "compared", "DC": "secondary"},
-        },
-        {"parameter": "P", "reason": "secondary"},
-    ]
+    # DC's area is 2 versus 90 and the run matches with DA scoped, so DA's
+    # own row may not claim the area either.
+    for row in rows.values():
+        assert row["compared"] == []
+        assert row["not_compared"] == [
+            {
+                "parameter": "A",
+                "reason": "varies_by_layout_class",
+                "by_layout_class": {"DA": "compared", "DC": "secondary"},
+            },
+            {"parameter": "P", "reason": "secondary"},
+        ]
     warnings = {
         w["device"]["class"]: w for w in entries(report, "device.geometry_not_compared")
     }
@@ -107,3 +117,69 @@ def test_reference_diode_has_two_layout_partners_with_different_scopes(tmp_path)
         "No parameter of this class was compared at all"
         not in warnings["DB"]["description"]
     )
+
+
+def _two_diodes(first, second, first_area):
+    return (
+        ".subckt TOP A K B\n"
+        f"D1 A K {first} A={first_area}P P=6U\n"
+        f"D2 K B {second} A=4P P=6U\n.ends\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("scope", "by_class", "errors"),
+    [
+        ({"DC": ["A"]}, {"DA": "secondary", "DC": "compared"}, 0),
+        ({"DA": ["A"]}, {"DA": "compared", "DC": "secondary"}, 1),
+    ],
+    ids=["only-DC-scoped", "only-DA-scoped"],
+)
+def test_no_row_claims_a_scope_klayout_may_not_apply(tmp_path, scope, by_class, errors):
+    # KLayout applies one grouped class's flags to every pair: DC's own flag
+    # does not catch DC's 2-versus-90 area, DA's does.
+    report = run(
+        tmp_path,
+        {"netlist": _two_diodes("DC", "DA", 2), "top": "TOP"},
+        {"netlist": _two_diodes("DB", "DB", 90), "top": "TOP"},
+        device_class_pairs={"DA": "DB", "DC": "DB"},
+        compare_parameters=scope,
+    )
+
+    assert report["error_count"] == errors
+    validate_schema(report)
+    rows = report["device_parameter_coverage"]
+    assert sorted(row["class"] for row in rows) == ["DA", "DB", "DC"]
+    for row in rows:
+        assert row["compared"] == []
+        assert row["not_compared"][0] == {
+            "parameter": "A",
+            "reason": "varies_by_layout_class",
+            "by_layout_class": by_class,
+        }
+    warnings = entries(report, "device.geometry_not_compared")
+    assert [w["device"]["class"] for w in warnings] == ["DA", "DB", "DC"]
+    for warning in warnings:
+        assert "does not guarantee which one applies" in warning["description"]
+        assert "for every grouped layout class" in warning["description"]
+
+
+def test_documented_gate_sees_crossed_pairs_scoped_differently(tmp_path):
+    report = run(
+        tmp_path,
+        {"netlist": _two_diodes("DA", "DB", 2), "top": "TOP"},
+        {"netlist": _two_diodes("DB", "DA", 2), "top": "TOP"},
+        device_class_pairs={"DA": "DB", "DB": "DA"},
+        compare_parameters={"DA": ["A"], "DB": ["P"]},
+    )
+
+    assert report["counts"]["devices"]["matched"] == 2
+    validate_schema(report)
+    # The filter in docs/cli/lvs.md, 'Gating on "what was not verified"'.
+    unverified = [
+        p["parameter"]
+        for c in report["device_parameter_coverage"]
+        for p in c["not_compared"]
+        if p["reason"] in ("secondary", "varies_by_layout_class")
+    ]
+    assert unverified == ["A", "P", "A", "P"]

@@ -15,10 +15,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from typing import Any
+from typing import Any, NamedTuple
 
 from .lvs_base import CATEGORY_DEVICE_PARAMETER_EXCLUDED, LvsError, find_device_class
 from .lvs_mismatch import _mismatch
+
+
+class _ClassScope(NamedTuple):
+    """One applied ``spec`` entry: the classes it reached (layout first), the
+    parameter names they declare and those it took out of the compare."""
+
+    classes: list[Any]
+    known_params: dict[str, str]
+    narrowed: set[str]
 
 
 def parse_compare_parameters(options: Mapping[str, Any]) -> dict[str, list[str]] | None:
@@ -242,26 +251,42 @@ def apply_compare_parameters(
     placeholder-excluded reference reported error findings on ``R``/``A``/
     ``P`` in the same report that said all three were excluded).
     """
-    entries: list[dict[str, Any]] = []
     if not spec:
-        return entries
+        return []
 
     _reject_unknown_classes(spec, layout_netlist, reference_netlist)
 
-    for class_name, wanted_params in spec.items():
-        entries.extend(
-            _apply_class_scope(
-                class_name,
-                wanted_params,
-                layout_netlist,
-                reference_netlist,
-                excluded_parameters,
-                narrowed_parameters,
-                class_pairs,
-            )
+    excluded: set[tuple[str, str]] = set()
+    narrowed: set[tuple[str, str]] = set()
+    scoped = [
+        _apply_class_scope(
+            class_name,
+            wanted_params,
+            layout_netlist,
+            reference_netlist,
+            excluded,
+            narrowed,
+            class_pairs,
         )
+        for class_name, wanted_params in spec.items()
+    ]
 
-    return entries
+    # Two keys can reach one class (case variants, or both names of a declared
+    # pair), and a later one can re-enable what an earlier one disabled.
+    # Everything reported below therefore describes the final flags.
+    enabled = {
+        (device_class.name.lower(), param.name.lower())
+        for scope in scoped
+        for device_class in scope.classes
+        for param in device_class.parameter_definitions()
+        if param.is_primary
+    }
+    if excluded_parameters is not None:
+        excluded_parameters.update(excluded - enabled)
+    if narrowed_parameters is not None:
+        narrowed_parameters.update(narrowed - enabled)
+
+    return [entry for scope in scoped for entry in _excluded_parameter_entries(scope)]
 
 
 def _reject_unknown_classes(
@@ -297,11 +322,11 @@ def _apply_class_scope(
     excluded_parameters: set[tuple[str, str]] | None,
     narrowed_parameters: set[tuple[str, str]] | None,
     class_pairs: Sequence[tuple[Any, Any]] = (),
-) -> list[dict[str, Any]]:
-    """Scope one ``spec`` entry's device class on each side it resolves on
-    and return its :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED` entries: the
-    named parameters are validated first (a typo aborts the run), then the
-    class is scoped, then the narrowed-away parameters are disclosed."""
+) -> _ClassScope:
+    """Scope one ``spec`` entry's device class on each side it resolves on:
+    the named parameters are validated first (a typo aborts the run), then
+    the class is scoped. Returns what the caller needs to disclose the
+    narrowed-away parameters once every entry has been applied."""
     layout_class = find_device_class(layout_netlist, class_name)
     reference_class = find_device_class(reference_netlist, class_name)
     # Issue #9361: a side the name does not reach is filled in from a
@@ -323,18 +348,13 @@ def _apply_class_scope(
             known_params.setdefault(param.name.lower(), param.name)
     _reject_unknown_parameters(class_name, wanted_params, known_params)
 
-    wanted_lower = {name.lower() for name in wanted_params}
-    compared_names = sorted(
-        {known_params[name] for name in wanted_lower if name in known_params}
-    )
-    resolved_name = resolved_classes[0].name
-
     narrowed_lower = _enable_wanted_parameters(
-        resolved_classes, wanted_lower, excluded_parameters, narrowed_parameters
+        resolved_classes,
+        {name.lower() for name in wanted_params},
+        excluded_parameters,
+        narrowed_parameters,
     )
-    return _excluded_parameter_entries(
-        resolved_name, known_params, wanted_lower, narrowed_lower, compared_names
-    )
+    return _ClassScope(resolved_classes, known_params, narrowed_lower)
 
 
 def _reject_unknown_parameters(
@@ -410,17 +430,22 @@ def _enable_wanted_parameters(
     }
 
 
-def _excluded_parameter_entries(
-    resolved_name: str,
-    known_params: Mapping[str, str],
-    wanted_lower: set[str],
-    narrowed_lower: set[str],
-    compared_names: list[str],
-) -> list[dict[str, Any]]:
+def _excluded_parameter_entries(scope: _ClassScope) -> list[dict[str, Any]]:
     """One ``severity: "warning"`` :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`
     entry per parameter the scope narrowed away from the class, in name
     order. An empty scope (issue #9361) says so: the class was scoped to
-    topology only."""
+    topology only. Read after every ``spec`` entry has been applied, from the
+    flags of the first resolved class (the layout's, when it has one)."""
+    resolved_classes, known_params, narrowed_lower = scope
+    resolved_name = resolved_classes[0].name
+    wanted_lower = {
+        param.name.lower()
+        for param in resolved_classes[0].parameter_definitions()
+        if param.is_primary
+    }
+    compared_names = sorted(
+        known_params[name] for name in wanted_lower if name in known_params
+    )
     entries: list[dict[str, Any]] = []
     for param_lower, param_name in sorted(known_params.items()):
         if param_lower in wanted_lower or param_lower not in narrowed_lower:
