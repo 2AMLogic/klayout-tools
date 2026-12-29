@@ -28,6 +28,9 @@ GOLD_X_OUTPUTS_FIELD = "gold_x_outputs"
 
 _SUPPORTED_ENGINE = "yosys"
 
+# `$auto$miter*` names the cells `miter` itself created.
+_COMPARISON_ONLY_OPT = "opt_expr -keepdc -undriven miter/c:$auto$miter* miter/w:*"
+
 
 def resolve_ignore_gold_x(request_doc: dict[str, Any], engine: str) -> bool:
     """``request.ignore_gold_x`` (default ``False``), or :class:`EquivError`
@@ -54,12 +57,21 @@ def miter_proof_lines(
     it. ``miter_json_path`` selects the relaxed policy and is where the miter
     is also written for the scan; ``None`` is the strict proof.
     ``sat_flags`` adds ``sat`` options (``request.three_valued``), and
-    ``proof_lines`` replaces the ``sat`` proof (``request.assume``)."""
+    ``proof_lines`` replaces the ``sat`` proof (``request.assume``).
+
+    Either of the first two models unknowns, so ``miter -flatten`` is not
+    used: its ``opt_expr`` rewrites the designs' logic and folds unknowns
+    away. The ``opt_expr`` run instead is limited to the miter's own
+    comparison cells (two constant ports still compare as written, ``z``
+    included) and to tying undriven nets to ``x``."""
     relaxed = miter_json_path is not None
     ignore_x = "-ignore_gold_x " if relaxed else ""
+    keep_x = relaxed or bool(sat_flags)
+    flatten = "" if keep_x else "-flatten "
     lines = [
-        f"miter -equiv {ignore_x}-make_assert -make_outputs -flatten gold gate miter",
+        f"miter -equiv {ignore_x}-make_assert -make_outputs {flatten}gold gate miter",
         "flatten miter",
+        *([_COMPARISON_ONLY_OPT] if keep_x else []),
         "hierarchy -top miter",
     ]
     if miter_json_path is not None:

@@ -89,6 +89,16 @@ def tokenize_assumption(expression: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def proc_lines(keep_x: bool) -> list[str]:
+    """The script lines that lower processes. ``keep_x`` is for a proof that
+    models unknowns: ``proc``'s closing ``opt_expr`` rewrites ``v & ~v`` to
+    ``0`` even where ``v`` is ``x``. Only the logic behind a memory's initial
+    contents is still folded, because Yosys requires it to be constant."""
+    if not keep_x:
+        return ["proc"]
+    return ["proc -noopt", "opt_expr -keepdc t:$meminit* %ci*"]
+
+
 @dataclass(frozen=True)
 class ComparisonPolicy:
     """What the request selected; the defaults are the plain comparison."""
@@ -161,29 +171,53 @@ def differing_outside_shared_x(
     return [name for name in names if _differs(name)]
 
 
-def conditional_z_diagnostic(sides_json_path: str) -> dict[str, str] | None:
-    """The ``tristate_unsupported`` diagnostic when a ``z`` constant feeds any
-    cell of the elaborated designs (``a ? 1'bz : 1'b0``), else ``None``.
-    ``sat`` does not keep such a ``z`` apart from ``0``, ``1`` or ``x``; one
-    wired straight to an output reaches the comparison and is not affected."""
+def _literal_z_bits(module: dict[str, Any]) -> set[tuple[str, int]]:
+    return {
+        (name, index)
+        for name, port in module["ports"].items()
+        for index, bit in enumerate(port["bits"])
+        if bit == "z"
+    }
+
+
+def tristate_diagnostic(sides_json_path: str, status: str) -> dict[str, str] | None:
+    """The ``tristate_unsupported`` diagnostic when the three-valued proof
+    cannot stand for a high-impedance value in the elaborated designs, else
+    ``None``. ``sat`` has no ``z``:
+
+    * a ``z`` constant feeding any cell (``a ? 1'bz : 1'b0``) is not kept
+      apart from the other values, whatever the ``status``;
+    * one wired straight to an output is compared as written only when the
+      whole port is constant; beside a signal on a bus it is solved as ``0``.
+      An ``equivalent`` verdict therefore does not stand if only one side has
+      a literal ``z`` on that bit."""
     try:
         with open(sides_json_path, encoding="utf-8") as handle:
-            modules = json.load(handle)["modules"].values()
+            modules = json.load(handle)["modules"]
         conditional = any(
             "z" in bits
-            for module in modules
+            for module in modules.values()
             for cell in module.get("cells", {}).values()
             for bits in cell.get("connections", {}).values()
         )
+        one_sided = status == "equivalent" and (
+            _literal_z_bits(modules["gold"]) != _literal_z_bits(modules["gate"])
+        )
     except (OSError, ValueError, KeyError) as exc:
         raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
-    if not conditional:
+    if conditional:
+        reason = (
+            "a high-impedance value that passes through logic "
+            "(tri-state, e.g. a ? 1'bz : b)"
+        )
+    elif one_sided:
+        reason = "a literal z on an output bit where the other side has none"
+    else:
         return None
     return {
         "severity": "error",
         "code": "tristate_unsupported",
-        "message": f"request.{THREE_VALUED_FIELD} cannot model a high-impedance "
-        "value that passes through logic (tri-state, e.g. a ? 1'bz : b): the "
+        "message": f"request.{THREE_VALUED_FIELD} cannot model {reason}: the "
         "proof is inconclusive, not 'equivalent'",
     }
 

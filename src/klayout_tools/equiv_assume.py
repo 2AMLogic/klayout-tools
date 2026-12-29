@@ -26,7 +26,7 @@ from ._verilog_identifiers import verilog_identifier
 from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
-from .equiv_policy import ASSUME_FIELD, tokenize_assumption
+from .equiv_policy import ASSUME_FIELD, proc_lines, tokenize_assumption
 from .equiv_yosys import (
     _SAT_MODEL_RE,
     _SAT_NO_MODEL_RE,
@@ -228,7 +228,8 @@ def plan_assumption(
     proof_lines = [
         f"read_verilog {yosys_path_token(harness)}",
         f"hierarchy -top {_TOP_MODULE}",
-        "proc",
+        # `proc` optimizes the whole design, the miter included.
+        *proc_lines(bool(sat_flags)),
         "flatten",
         f"sat {sat} {_TOP_MODULE}",
         f"sat -prove-asserts -show-ports {sat} {_TOP_MODULE}",

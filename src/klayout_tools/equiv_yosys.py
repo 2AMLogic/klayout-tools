@@ -35,6 +35,7 @@ from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_gold_x import bits_differ
+from .equiv_policy import proc_lines
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -260,6 +261,7 @@ def _side_prep_lines(
     *,
     extra_opt: bool = False,
     coalesce: bool = True,
+    keep_x: bool = False,
 ) -> list[str]:
     """Elaborate one side, or load the design already validated for the
     opaque cut or inspected by the opaque-instance check.
@@ -271,6 +273,8 @@ def _side_prep_lines(
     flip-flops untouched though (issue #11227): `opt_merge` still merges
     flip-flops whose inputs are visibly identical, and `opt_clean` drops unused
     ones. ``coalesce=False`` omits it, keeping every register as stored.
+    ``keep_x`` elaborates without folding unknowns away
+    (:func:`~klayout_tools.equiv_policy.proc_lines`).
     """
     if side.get("opaque_cut"):
         if not extra_opt:
@@ -285,7 +289,7 @@ def _side_prep_lines(
         else:
             lines = _side_read_lines(side)
             # Module-qualified overrides defer elaboration until hierarchy (#9770).
-            lines += [f"hierarchy -check -top {side['top']}", "proc"]
+            lines += [f"hierarchy -check -top {side['top']}", *proc_lines(keep_x)]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs

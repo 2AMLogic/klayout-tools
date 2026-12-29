@@ -20,6 +20,7 @@ from klayout_tools.equiv import (
     run_equiv,
 )
 from klayout_tools.equiv_assume import classify_assumed_result
+from klayout_tools.equiv_gold_x import miter_proof_lines
 from klayout_tools.equiv_policy import (
     differing_outside_shared_x,
     policy_checks,
@@ -193,6 +194,101 @@ def test_default_comparison_of_wired_and_computed_x(tmp_path, body, against_zero
 
     assert _status("0") == against_zero
     assert _status("1") == "counterexample"
+
+
+_AB_HEAD = "module m(input a, input b, output y);\n  "
+_AB_ZERO = _AB_HEAD + "assign y = 1'b0;\nendmodule\n"
+#: ``x & ~x`` is ``x``; an optimizer rewrites it to ``0``.
+_DROPPABLE_X = "wire v = a ? 1'bx : b; assign y = v & ~v;"
+_BLACKBOX = "(* blackbox *) module unused_macro(input i); endmodule\n"
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("declarations", "fields"),
+    [
+        ("", {}),
+        # Each of these elaborates the designs on a path of its own.
+        ("", {"assume": "b == 0"}),
+        (_BLACKBOX, {}),
+        (_BLACKBOX, {"assume": "b == 0"}),
+    ],
+    ids=["plain", "assume", "blackbox", "blackbox-assume"],
+)
+def test_unknown_that_optimization_would_drop_is_kept(tmp_path, declarations, fields):
+    gold = declarations + _AB_HEAD + _DROPPABLE_X + "\nendmodule\n"
+    gate = declarations + _AB_ZERO
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True, **fields))
+
+    assert report["status"] == "counterexample"
+    counterexample = report["counterexample"]
+    assert counterexample["inputs"]["a"]["value"] == 1
+    assert counterexample["gold_outputs"]["y"]["bin"] == "x"
+    assert counterexample["confirmed_by_simulation"] is True
+
+
+@needs_tools
+def test_memory_initial_contents_still_elaborate_and_keep_x(tmp_path):
+    """Yosys needs a constant enable on initial memory writes."""
+    head = "module m(input [1:0] a, output y);\n  "
+    body = (
+        "reg t [0:3];\n  initial begin t[0]=0; t[1]=1'bx; t[2]=1; t[3]=1; end\n"
+        "  wire v = t[a]; assign y = v & ~v;"
+    )
+    gold = head + body + "\nendmodule\n"
+    gate = head + "assign y = 1'b0;\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["inputs"]["a"]["value"] == 1
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("gold_bits", "gate_bits"),
+    [("{a, 1'bz}", "{a, 1'b0}"), ("{a, 1'b0}", "{a, 1'bz}")],
+)
+def test_one_sided_literal_z_on_a_bus_is_never_equivalent(
+    tmp_path, gold_bits, gate_bits
+):
+    head = "module m(input a, output [1:0] y);\n  assign y = "
+    gold = head + gold_bits + ";\nendmodule\n"
+    gate = head + gate_bits + ";\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["tristate_unsupported"]
+    same = run_equiv(_request(tmp_path, gold, gold, three_valued=True))
+    assert same["status"] == "equivalent"
+
+
+@needs_tools
+def test_ignore_gold_x_still_reports_a_gate_only_x(tmp_path):
+    """The relaxed proof keeps the same unknowns (#11742)."""
+    gate = _AB_HEAD + _DROPPABLE_X + "\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, _AB_ZERO, gate, ignore_gold_x=True))
+
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["confirmed_by_simulation"] is True
+
+
+@pytest.mark.parametrize(
+    ("miter_path", "sat_flags"), [("miter.json", ""), (None, "-enable_undef ")]
+)
+def test_proof_that_models_unknowns_does_not_optimize_the_designs(
+    miter_path, sat_flags
+):
+    """``miter -flatten`` runs ``opt_expr`` over both designs."""
+    lines = miter_proof_lines(60, miter_path, sat_flags)
+
+    assert "-flatten" not in lines[0]
+    assert [line for line in lines if line.startswith("opt_expr")] == [
+        "opt_expr -keepdc -undriven miter/c:$auto$miter* miter/w:*"
+    ]
 
 
 def test_only_bits_unknown_on_both_sides_are_discounted():

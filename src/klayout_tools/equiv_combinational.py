@@ -32,7 +32,7 @@ from .equiv_pdk import _PdkLiberty
 from .equiv_policy import (
     UNDEF_SAT_FLAGS,
     ComparisonPolicy,
-    conditional_z_diagnostic,
+    tristate_diagnostic,
 )
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
@@ -81,15 +81,16 @@ def _write_script(
     Every path embedded in the script is absolute, so the script runs
     correctly regardless of the invoking process's own working directory.
 
-    ``sat_flags`` adds ``sat`` options (``request.three_valued``);
+    ``sat_flags`` adds ``sat`` options (``request.three_valued``), and then
+    the sides are elaborated without folding unknowns away;
     ``proof_lines`` replaces the proof after the miter (``request.assume``).
     ``sides_json_path`` is where ``gold``/``gate`` are also dumped, for
-    :func:`~klayout_tools.equiv_policy.conditional_z_diagnostic`.
+    :func:`~klayout_tools.equiv_policy.tristate_diagnostic`.
     """
     lines: list[str] = []
 
     for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map)
+        lines += _side_prep_lines(label, side, port_map, keep_x=bool(sat_flags))
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
@@ -244,6 +245,7 @@ def _run_checked_proof(
         yosys_binary,
         private_root=inputs.snapshot.root,
         run_yosys=run_yosys,
+        keep_x=policy.three_valued or ignore_gold_x,
     )
     if stop.diagnostics:
         diagnostics, elapsed_s = _check_stopped_assumption(
@@ -356,19 +358,19 @@ def _judge_proof(
     return status, counterexample, diagnostics
 
 
-def _refuse_conditional_z(
+def _refuse_tristate(
     status: str,
     counterexample: dict[str, Any] | None,
     diagnostics: list[dict[str, str]],
     sides_path: str | None,
 ) -> tuple[str, list[dict[str, str]]]:
-    """``inconclusive`` for a three-valued verdict over a conditional ``z``
+    """``inconclusive`` for a three-valued verdict a ``z`` undermines
     (``sides_path`` is ``None`` outside that mode). A counterexample the replay
     confirmed is evidence of its own and stands."""
     confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
     if sides_path is None or status == "inconclusive" or confirmed:
         return status, diagnostics
-    diagnostic = conditional_z_diagnostic(sides_path)
+    diagnostic = tristate_diagnostic(sides_path, status)
     if diagnostic is None:
         return status, diagnostics
     return "inconclusive", [*diagnostics, diagnostic]
@@ -446,7 +448,7 @@ def run_combinational(
             request_dir=request_dir,
             confirm_fn=confirm_fn,
         )
-        status, diagnostics = _refuse_conditional_z(
+        status, diagnostics = _refuse_tristate(
             status, counterexample, diagnostics, sides_path
         )
 

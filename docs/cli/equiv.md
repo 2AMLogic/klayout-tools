@@ -240,10 +240,11 @@ relative to one always says so (`--format text` prints it under `status`).
 `0`.** The proof runs `sat` without `-enable_undef`, so an output computed as
 `x` (an out-of-range select, `a ? 1'bx : 1'b0`, an undriven net read by a gate)
 passes as `equivalent` against a constant `0` and is a `counterexample` against
-a constant `1`. An unknown wired straight to an output, with no logic in between
-(`assign y = 1'bx;`, `1'bz`, an output nothing drives), is **not** solved as
-`0`: it is compared as a value of its own, so it is a `counterexample` against
-`0` as well as `1`.
+a constant `1`. The exception is a whole output port that is a constant or
+undriven, with no logic in between (`assign y = 1'bx;`, `1'bz`, an output
+nothing drives), against a constant on the other side: the two are compared as
+written, so it is a `counterexample` against `0` as well as `1`. An unknown bit
+beside a signal on a bus (`{a, 1'bx}`, `{a, 1'bz}`) is solved as `0`.
 
 #### `assume`: compare only the inputs that satisfy a condition
 
@@ -298,18 +299,26 @@ then names that run's script. The generated module is kept as
 
 - **Inputs are constrained to `0` and `1`** (`sat -set-def-inputs`): an unknown
   only arises inside a design.
+- **The designs are proven without logic optimization.** It would rewrite
+  `v & ~v` to `0` although `v` can be `x`, so these runs elaborate with
+  `proc -noopt` and build the miter without `-flatten`. `ignore_gold_x` does the
+  same. Only the logic behind a memory's initial contents is folded, and the
+  miter's own comparison of two constants.
 - **Tri-state logic is not modelled.** A `z` that passes through anything on its
   way to an output (`a ? 1'bz : 1'b0`, `bufif0`, a gate reading a `z`) makes the
   run `"inconclusive"` with the `tristate_unsupported` diagnostic, whether or
   not an `assume` excludes the inputs that select it. Only a counterexample the
-  replay confirmed still stands. A `z` wired straight to an output is compared
-  as below.
+  replay confirmed still stands.
+- **A `z` wired straight to an output** differs from `0`, `1` and `x` when the
+  whole port is a constant on both sides. Beside a signal on a bus (`{a, 1'bz}`)
+  the solver reads it as `0`, so a run that would be `"equivalent"` while only
+  one side has a literal `z` on that bit is `"inconclusive"` with
+  `tristate_unsupported`. The same `z` on both sides is equal.
 - The comparison is **symmetric**: an `x` in `gold` is not a don't-care, unless
   [`ignore_gold_x`](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742)
   is also set, whose gold-side mask then applies.
 - An **undriven** bit is `x` (Icarus reads it as `z`). A `z` written as such
-  (`1'bz`) is **not**: it is compared as a value of its own, so it differs from
-  `0`, `1` and `x`.
+  (`1'bz`) is **not**: see above.
 - A net with **conflicting drivers** is not modelled as `x`: Yosys merges the
   drivers before the proof, in either mode.
 - The proof uses Yosys's model of how `x` propagates, and each counterexample is
@@ -959,7 +968,8 @@ What counts as `x` is what Yosys holds as `x` on the elaborated design:
 - an **undriven** bit, which Yosys ties to `x` (Icarus reads it as `z`), so a
   gold output you forgot to drive is a don't-care here. It is listed in
   `gold_x_outputs`;
-- **not** `z`: a gold bit assigned `1'bz` is compared, as without the option.
+- **not** `z`: a gold bit assigned `1'bz` is compared, as without the option
+  (so beside a signal on a bus it is solved as `0`, on either side).
 
 This is the synthesis reading of the RTL, which can be `x` where an RTL
 simulation of the same source shows a value. An `if` or `case` on an unknown
