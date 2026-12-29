@@ -2469,7 +2469,9 @@ def run_extract(
     # coupling element covers, attached after the block the same way
     # `attach_delays` does.
     attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
-    attach_mom_cap_metal(parasitics_report, warnings)
+    attach_mom_cap_metal(
+        parasitics_report, warnings, exclude=parasitics_exclude_mom_cap_metal
+    )
     attach_substrate_globals(
         parasitics_report, parasitic_nets, warnings, deck.substrate_net
     )

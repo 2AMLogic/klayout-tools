@@ -14,7 +14,7 @@ port count, say) leaves its metal in ordinary interconnect extraction.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,10 +29,6 @@ EXCLUDE_FLAG = "--parasitics-exclude-mom-cap-metal"
 #: ``parasitics.mom_capacitor_metal.treatment``.
 INCLUDED = "included"
 EXCLUDED = "excluded"
-
-#: Net names spelled out in the disclosure warning (a unit-capacitor array has
-#: many); ``mom_capacitor_metal.nets[]`` lists them all.
-_WARNING_NAMES = 5
 
 
 @dataclass(frozen=True)
@@ -64,14 +60,18 @@ def mom_cap_metal_treatment(
     circuit: kdb.Circuit,
     mom_caps: MomCapMetal | None,
     net_names: Mapping[int, str],
+    reference_ids: Collection[int] = (),
 ) -> tuple[dict[tuple[int, int], kdb.Region], dict[str, Any] | None]:
     """``(excluded, report)`` for one parasitics run.
 
     ``net_names`` maps each *measured* net's ``cluster_id`` to its identity
-    name. ``excluded`` maps ``(net_id, 0-based metal level)`` to the geometry
-    to remove from that net before R, ground C and coupling are measured: the
-    marker footprint of each recognised device on that net, on the levels its
-    card claims (``MMIN``..``MMAX``). Empty unless ``mom_caps.exclude``.
+    name. ``reference_ids`` are the substrate-reference nets, which are only
+    coupling targets: their device metal is excluded too, but they are never
+    reported. ``excluded`` maps ``(net_id, 0-based metal level)`` to the
+    geometry to remove from that net before R, ground C and coupling are
+    measured: the marker footprint of each recognised device on that net, on
+    the levels its card claims (``MMIN``..``MMAX``). Empty unless
+    ``mom_caps.exclude``.
 
     ``report`` is ``parasitics.mom_capacitor_metal``, or ``None`` when no
     recognised MoM capacitor has a terminal on a measured net.
@@ -90,20 +90,21 @@ def mom_cap_metal_treatment(
         markers = merged.get(name)
         if markers is None:
             continue
-        terminal_ids = {
+        attached = {
             net.cluster_id
             for net in (device.net_for_terminal(t) for t in (0, 1))
-            if net is not None and net.cluster_id in net_names
+            if net is not None
         }
-        if not terminal_ids:
-            continue
-        device_counts[name] = device_counts.get(name, 0) + 1
-        net_ids |= terminal_ids
-        if not mom_caps.exclude:
+        measured = {net_id for net_id in attached if net_id in net_names}
+        if measured:
+            device_counts[name] = device_counts.get(name, 0) + 1
+            net_ids |= measured
+        masked = measured | {n for n in attached if n in reference_ids}
+        if not mom_caps.exclude or not masked:
             continue
         footprint = _device_footprint(l2n, device, markers)
         levels = range(int(device.parameter("MMIN")), int(device.parameter("MMAX")) + 1)
-        for net_id in terminal_ids:
+        for net_id in masked:
             for level in levels:
                 excluded.setdefault((net_id, level - 1), kdb.Region()).insert(footprint)
     if not device_counts:
@@ -121,24 +122,37 @@ def mom_cap_metal_treatment(
     }
 
 
-def attach_mom_cap_metal(report: dict[str, Any] | None, warnings: list[str]) -> None:
+def attach_mom_cap_metal(
+    report: dict[str, Any] | None, warnings: list[str], *, exclude: bool
+) -> None:
     """Finish ``parasitics.mom_capacitor_metal`` on a built ``parasitics``
-    block (``None`` when no recognised device touches a measured net) and, when
-    the devices' metal is *included* in the interconnect RC, disclose it in
-    ``warnings``. A no-op for ``report is None`` (no ``--parasitics``)."""
+    block and, when the devices' metal is *included* in the interconnect RC,
+    disclose it in ``warnings``. A no-op for ``report is None`` (no
+    ``--parasitics``).
+
+    The block is ``None`` when no recognised device touches a measured net,
+    except under ``exclude``: it then records the request with empty counts,
+    so ``--check --rerun`` replays it. The warning counts the nets instead of
+    naming them: anonymous net numbers differ between builds, and the rerun
+    comparison cannot rewrite them inside prose."""
     if report is None:
         return
     entry = report.setdefault("mom_capacitor_metal", None)
-    if entry is None or entry["treatment"] != INCLUDED:
+    if entry is None:
+        if exclude:
+            report["mom_capacitor_metal"] = {
+                "treatment": EXCLUDED,
+                "device_counts": {},
+                "nets": [],
+            }
+        return
+    if entry["treatment"] != INCLUDED:
         return
     devices = ", ".join(f"{n} {name}" for name, n in entry["device_counts"].items())
-    names = sorted({net["net"] for net in entry["nets"]})
-    nets = ", ".join(f"'{name}'" for name in names[:_WARNING_NAMES])
-    if len(names) > _WARNING_NAMES:
-        nets += f" and {len(names) - _WARNING_NAMES} more"
     warnings.append(
         "--parasitics includes the drawn metal of recognised MoM capacitors "
-        f"({devices}) in the interconnect RC of net(s) {nets}: upper-metal area "
+        f"({devices}) in the interconnect RC of {len(entry['nets'])} net(s), "
+        "listed in parasitics.mom_capacitor_metal.nets[]: upper-metal area "
         "over the capacitor's own lower metal is charged to substrate with no "
         "inter-layer shielding, and the finger metal's series R (levels summed "
         "in series) and any coupling between the two terminals inside the "

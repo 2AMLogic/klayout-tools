@@ -284,7 +284,7 @@ def _canonicalize_extract_report_for_rerun_diff(
     if isinstance(parasitics, dict):
         _canonicalize_set_statistics(parasitics.get("set_statistics"))
         _canonicalize_unmodelled_overlaps(parasitics)
-        _canonicalize_mom_cap_nets(parasitics.get("mom_capacitor_metal"))
+        _canonicalize_mom_cap_metal(parasitics)
         parasitics_nets = parasitics.get("nets")
         if isinstance(parasitics_nets, list):
             parasitics["nets"] = sorted(
@@ -373,10 +373,15 @@ def _canonicalize_unmodelled_overlaps(parasitics: dict[str, Any]) -> None:
         )
 
 
-def _canonicalize_mom_cap_nets(block: Any) -> None:
-    """Re-sort ``mom_capacitor_metal.nets[]`` by its rewritten names (issue
-    #11794), for the reason :func:`_canonicalize_unmodelled_overlaps` gives."""
-    if isinstance(block, dict) and isinstance(block.get("nets"), list):
+def _canonicalize_mom_cap_metal(parasitics: dict[str, Any]) -> None:
+    """Drop a ``null`` ``mom_capacitor_metal``, so a report predating the key
+    (issue #11794) compares equal to a fresh run with nothing to report, and
+    re-sort a populated block's ``nets[]`` by its rewritten names, for the
+    reason :func:`_canonicalize_unmodelled_overlaps` gives."""
+    block = parasitics.get("mom_capacitor_metal")
+    if block is None:
+        parasitics.pop("mom_capacitor_metal", None)
+    elif isinstance(block, dict) and isinstance(block.get("nets"), list):
         block["nets"] = sorted(block["nets"], key=lambda entry: str(entry.get("net")))
 
 

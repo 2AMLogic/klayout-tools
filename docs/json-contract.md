@@ -797,7 +797,8 @@ split" section for the full derivation.
 
 **So is a `null`-by-default key on the `parasitics` block.** Issue #11794 adds
 `parasitics.mom_capacitor_metal` (`treatment`, `device_counts`, `nets`), `null`
-unless a recognised MoM capacitor touches a measured net; `klt extract
+unless a recognised MoM capacitor touches a measured net or the exclusion was
+requested; `klt extract
 --parasitics-exclude-mom-cap-metal` changes R/C values only when asked for, so
 `parasitics.model_revision` is unchanged. See `docs/cli/extract.md`'s "MoM
 capacitor metal under `--parasitics`" section.

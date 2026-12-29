@@ -15,6 +15,7 @@ from helpers.parasitics_file_fixtures import curated_document, write_file
 from klayout_tools.cli import main
 from klayout_tools.decks import sg13cmos5l
 from klayout_tools.extract import ExtractError, rerun_extract_report, run_extract
+from klayout_tools.extract_parasitics_mom_cap import attach_mom_cap_metal
 from klayout_tools.extract_report_canonicalize import (
     _canonicalize_extract_report_for_rerun_diff,
 )
@@ -94,7 +95,11 @@ def _assert_spice_matches_json(report: dict) -> None:
     capacitors = _cards(report, "C")
     resistors = _cards(report, "R")
     for name, entry in nets.items():
-        assert capacitors[f"C{name}"] == pytest.approx(entry["capacitance_ff"] * 1e-15)
+        # In fF: `approx`'s default absolute tolerance (1e-12) would accept a
+        # zero-valued capacitor written in farads.
+        assert capacitors[f"C{name}"] * 1e15 == pytest.approx(
+            entry["capacitance_ff"], abs=1e-6
+        )
         assert resistors[f"R{name}_t0"] == pytest.approx(entry["resistance_ohm"])
 
 
@@ -186,7 +191,8 @@ def test_in_marker_terminal_coupling_is_disclosed_then_excluded(
     assert included["device_counts"] == {name: 1}
     parasitics = included["parasitics"]
     assert parasitics["total_coupling_capacitance_ff"] == pytest.approx(0.032268)
-    assert list(_cards(included, "Ccc_").values()) == [pytest.approx(0.032268e-15)]
+    (card_f,) = _cards(included, "Ccc_").values()
+    assert card_f * 1e15 == pytest.approx(0.032268, abs=1e-6)
     assert parasitics["mom_capacitor_metal"]["treatment"] == "included"
     assert len(_mom_warnings(included)) == 1
 
@@ -218,7 +224,11 @@ def test_controls_keep_ordinary_interconnect_extraction(
         by_layer = {row["layer"]: row["capacitance_ff"] for row in entry["by_layer"]}
         assert by_layer == pytest.approx(_ALIGNED_C_FF)
         assert entry["capacitance_ff"] == pytest.approx(2.658472)
-    assert report["parasitics"]["mom_capacitor_metal"] is None
+    # An exclusion request is recorded even with nothing to exclude, so that
+    # `--check --rerun` replays it.
+    assert report["parasitics"]["mom_capacitor_metal"] == (
+        {"treatment": "excluded", "device_counts": {}, "nets": []} if exclude else None
+    )
     assert _mom_warnings(report) == []
     if control == "unrecognised":
         assert any("found 0" in warning for warning in report["warnings"])
@@ -391,7 +401,7 @@ def test_rerun_replays_the_exclusion_with_a_coefficient_file(tmp_path: Path):
     assert rerun_extract_report(str(committed))["status"] == "match"
 
 
-def test_warning_names_a_few_nets_and_counts_the_rest(tmp_path: Path):
+def test_warning_counts_nets_without_naming_them(tmp_path: Path):
     layout = _stacked_layout((99, 40))
     child = layout.cell("TOP")
     parent = layout.create_cell("PARENT")
@@ -406,13 +416,22 @@ def test_warning_names_a_few_nets_and_counts_the_rest(tmp_path: Path):
 
     assert len(report["parasitics"]["mom_capacitor_metal"]["nets"]) == 8
     (warning,) = _mom_warnings(report)
-    assert "and 3 more" in warning
-    assert "\\\\$" not in warning  # anonymous names keep their one backslash
+    assert "8 net(s)" in warning
+    assert "$" not in warning  # no build-dependent anonymous net numbers
 
 
 def test_rerun_comparison_ignores_anonymous_net_numbering():
     def report(first: str, second: str) -> dict:
         nets = [{"net": name, "net_id": i} for i, name in enumerate((first, second))]
+        block = {
+            "treatment": "included",
+            "device_counts": {"cap_cmomf": 1},
+            "nets": sorted_by_name(nets),
+        }
+        parasitics = {"mom_capacitor_metal": block}
+        warnings: list[str] = []
+        attach_mom_cap_metal(parasitics, warnings, exclude=False)
+        assert len(warnings) == 1
         return {
             "nets": [
                 {"name": name, "pin": False, "device_count": 1}
@@ -421,7 +440,8 @@ def test_rerun_comparison_ignores_anonymous_net_numbering():
             "devices": [
                 {"name": "$1", "class": "cap_cmomf", "nets": {"a": first, "b": second}}
             ],
-            "parasitics": {"mom_capacitor_metal": {"nets": sorted_by_name(nets)}},
+            "parasitics": parasitics,
+            "warnings": warnings,
         }
 
     def sorted_by_name(nets: list[dict]) -> list[dict]:

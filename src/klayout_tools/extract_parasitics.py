@@ -123,6 +123,7 @@ from .extract_parasitics_mom_cap import MomCapMetal, mom_cap_metal_treatment
 from .extract_parasitics_roles import (
     _build_non_metal_roles,
     _build_top_cell_masks,
+    gate_reference_nets,
     gate_reference_regions,
     measure_coupling_regions,
     role_ports,
@@ -906,8 +907,15 @@ def _compute_parasitics(
     nets = _select_parasitic_nets(circuit, deck, parasitics_nets)
     net_ids = {net: net.cluster_id for net in nets}
     net_names = {net: _net_identity_name(net) for net in nets}
+    references = gate_reference_nets(
+        circuit, deck, parasitics_deck, parasitics_nets, _net_identity_name
+    )
     excluded_metal, mom_cap_report = mom_cap_metal_treatment(
-        l2n, circuit, mom_caps, {net_ids[net]: net_names[net] for net in nets}
+        l2n,
+        circuit,
+        mom_caps,
+        {net_ids[net]: net_names[net] for net in nets},
+        {net.cluster_id for net in references},
     )
     state, graph_collector, drawn = _measure_ground_roles(
         l2n,
@@ -941,22 +949,6 @@ def _compute_parasitics(
         capacitor_top_regions=capacitor_top_regions,
         deck=deck,
     )
-    references = (
-        [
-            net
-            for net in circuit.each_net()
-            if net.cluster_id
-            and is_synthesized_substrate_net_name(
-                net.expanded_name(), deck.substrate_net
-            )
-            and (
-                parasitics_nets is None
-                or spice_safe_net_name(_net_identity_name(net)) in parasitics_nets
-            )
-        ]
-        if parasitics_deck.gate_sidewalls
-        else []
-    )
     for net in references:
         measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
     coupled_pairs = add_cross_layer_coupling(
@@ -971,7 +963,13 @@ def _compute_parasitics(
         state.role_regions,
         gate_edges=state.gate_edges,
         reference_regions=gate_reference_regions(
-            l2n, references, deck, parasitics_deck, layer_index, metal_index
+            l2n,
+            references,
+            deck,
+            parasitics_deck,
+            layer_index,
+            metal_index,
+            excluded_metal,
         ),
     )
     results = _build_ground_entries(

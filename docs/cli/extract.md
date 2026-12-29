@@ -8000,7 +8000,9 @@ klt extract cap.gds --deck sg13cmos5l --parasitics \
 "Own metal" means metal of a recognised device's **two terminal nets**, inside
 that device's **marker**, on the levels its card claims (`MMIN`..`MMAX`).
 Routing beyond the marker keeps its R and C and stays connected, as do other
-nets and terminal metal above or below the stack. The netlist's devices, nets
+nets and terminal metal above or below the stack. A terminal tied to the
+substrate loses the same metal as a `gate_sidewalls` coupling target, though
+the substrate net itself is never listed. The netlist's devices, nets
 and connectivity are the same either way; only the R/C values change. A marker
 that yields no device (for example, no port polygons) excludes nothing.
 
@@ -8025,7 +8027,9 @@ Remaining approximations with the option on:
   range, inside the marker or not, is kept.
 
 `--check --rerun` replays the option only for a `--parasitics-file` report, the
-one case where it replays `--parasitics` at all.
+one case where it replays `--parasitics` at all. It reads the recorded
+`treatment`, and compares a `null` `mom_capacitor_metal` equal to an absent one
+(a report written before the key existed).
 
 It requires `--parasitics`, and is refused with `--mom-net` (a field solve over
 the net's full drawn metal) and with `--resistance-graph` or any option that
@@ -8033,7 +8037,9 @@ needs it (the graph's device terminals sit on the excluded metal). `klt pex`
 does not take the option.
 
 `parasitics.mom_capacitor_metal` is `null` when no recognised MoM capacitor has
-a terminal on a measured net. Otherwise:
+a terminal on a measured net and the option is not given. With the option it is
+always an object, with empty `device_counts` and `nets` in that case, so the
+request is on record. Its fields:
 
 | Field | Type | Description |
 |---|---|---|
@@ -10476,7 +10482,7 @@ moves, and `model_revision` is unchanged.
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
 | `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged); `5` = issue #11781 onward (on `sg13g2`, a recognised MiM capacitor's TopMetal1 landing over its own Metal5 plate carries no ground area term — see "Recognised MiM capacitors are not double-counted" below). Present only with `--parasitics`; `schema_version` is unchanged. |
-| `mom_capacitor_metal`  | object \| null  | Additive field (issue #11794). Whether recognised MoM capacitors' own metal is included in or excluded from interconnect RC; `null` when none touches a measured net. See ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794). |
+| `mom_capacitor_metal`  | object \| null  | Additive field (issue #11794). Whether recognised MoM capacitors' own metal is included in or excluded from interconnect RC; `null` when none touches a measured net and `--parasitics-exclude-mom-cap-metal` is not given. See ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794). |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
 | `substrate_dc_tie`     | object          | Additive field (issue #1263, extended by issue #1503). The DC reference written for every synthesized substrate net — see "Substrate DC reference" above and the field list below. Always present (never `null`); `nets` is `[]` when this extraction synthesized no substrate identity at all. |
