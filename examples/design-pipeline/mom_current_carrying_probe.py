@@ -133,7 +133,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import klayout.db as kdb
 
@@ -528,8 +528,8 @@ def main() -> None:
     with open(request_path, "rb") as fh:
         request_sha256 = hashlib.sha256(fh.read()).hexdigest()
 
-    recorded_at_slug = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    recorded_at_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recorded_at_slug = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    recorded_at_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     record_stem = f"{recorded_at_slug}-{script_sha256[:7]}"
 
     common_fields = {

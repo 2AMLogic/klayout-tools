@@ -18,7 +18,7 @@ import contextlib
 import subprocess
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import _warn, sim_batch_observer, sim_batch_receipt
@@ -59,7 +59,7 @@ _T = TypeVar("_T")
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class LaunchRecord:

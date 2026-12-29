@@ -46,7 +46,7 @@ import shutil
 import sys
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -403,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
         "pdk_log": [],
         "schema": SCHEMA,
         "issue": ISSUE,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "job": {
             "rs_commit": os.environ.get("RS_COMMIT") or None,
             "rs_src_sha256": os.environ.get("RS_SRC_SHA256") or None,

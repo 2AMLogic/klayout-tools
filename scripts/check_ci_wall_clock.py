@@ -330,8 +330,8 @@ class Model:
 
 
 def _parse_iso(stamp: str) -> datetime:
-    # GitHub emits `2026-09-17T07:00:00Z`; fromisoformat only learned `Z` in
-    # 3.11 and this repo targets 3.10.
+    # GitHub emits `2026-09-17T07:00:00Z`; normalised to an explicit offset
+    # before parsing.
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 

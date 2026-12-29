@@ -100,6 +100,12 @@ A confirmed miss becomes what the live grader writes for an opted-in card:
   is updated for the derived grade. Diagnostics about attempts that ran record
   the archived execution history.
 
+For older reports, reassessment restores a missing `transient_op_recovery`
+diagnostic from each retained log that matches its archived digest, including
+corners where the selected measurement already has a value. If the report
+lacks a log digest, a confirmed window miss also qualifies that corner's log.
+The corner's effective `fail_on_diagnostic` policy applies to the restored diagnostic.
+
 Every aggregate the source report carries is then recomputed over the
 re-graded corners with the helpers `klt sim` itself uses, so they agree with
 the derived statuses: `status`, `passed`, `failed`, `errored`, `inconclusive`,

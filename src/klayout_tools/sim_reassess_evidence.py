@@ -301,9 +301,7 @@ def declared_cards(specs: list[dict[str, Any]]) -> dict[str, str | None]:
 
 @dataclass(frozen=True)
 class CornerEvidence:
-    log: str
-    log_problem: str | None
-    log_changed: bool
+    log: _Log
     unreached_names: set[str]
     unconfirmed_cards: set[str]
     unattested: tuple[str, ...]
@@ -396,7 +394,7 @@ def corner_evidence(
         _check_deck(deck, cards, specs, analysis, point, save_lines)
     sections = _sections_unconfirmed(corner, point, deck, attested, libs)
     if log.changed:
-        return CornerEvidence(log.text, log.problem, True, set(), set(), ())
+        return CornerEvidence(log, set(), set(), ())
     unconfirmed: set[str] = set()
     definitions: tuple[str, ...] = ()
     if not (attested and log.verified):
@@ -409,9 +407,7 @@ def corner_evidence(
     if sections:
         definitions += ("corners.process sections",)
     return CornerEvidence(
-        log.text,
-        log.problem,
-        False,
+        log,
         sim._parse_meas_unreached_names(log.text),
         unconfirmed,
         definitions,

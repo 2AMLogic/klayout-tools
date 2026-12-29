@@ -5,9 +5,10 @@ uses this join to attach curated parasitics to the runset device nodes.
 See docs/design/runset-pex-net-correspondence.md for the measured decision.
 
 Every metal polygon of the selected runset circuit contributes a strictly
-interior probe to the curated extractor. The layer comes from the source
-GDS layer/datatype or, for an anonymous layer, an unambiguous comparison
-with complete stream polygons. Confirmed hits on multiple curated clusters
+interior probe to the curated extractor. The layer's metal role comes from
+:mod:`klayout_tools.pex_layer_roles`: the source GDS layer/datatype or, for
+an anonymous layer, an unambiguous comparison with complete stream polygons.
+Confirmed hits on multiple curated clusters
 show a split. Hits by multiple runset nets on one cluster show a merge.
 Only a unique match with complete coverage receives parasitics.
 """
@@ -16,10 +17,11 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from .pex_errors import PexError
+from .pex_layer_roles import layer_roles, union_of_net_regions
 from .pex_probe_regions import net_probe_regions
 
 
@@ -30,7 +32,7 @@ def _is_anonymous(name: str) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# Geometry: layer-role matching and strictly-interior point sampling
+# Geometry: strictly-interior point sampling and the probes
 # --------------------------------------------------------------------------- #
 
 
@@ -80,99 +82,6 @@ def _interior_point(poly: Any) -> Any | None:
     return None
 
 
-def _union_of_net_regions(lvs: Any, nets: Sequence[Any], layer_index: int) -> Any:
-    """The runset database's whole per-layer region, accumulated over every
-    net of the selected circuit, including subcircuit shapes."""
-    import klayout.db as kdb
-
-    region: Any = None
-    for net in nets:
-        part = lvs.polygons_of_net(net, layer_index, True)
-        if part is not None and not part.is_empty():
-            region = part if region is None else region + part
-    return kdb.Region() if region is None else region
-
-
-def _anonymous_role(
-    region: Any, metal_masks: Mapping[str, Any], other_masks: Sequence[Any]
-) -> tuple[str | None, list[str]]:
-    """An anonymous layer can omit islands absent from the selected circuit.
-    Compare complete overlapping islands, so a via cut inside a pad cannot
-    identify the pad's metal. Coincident masks leave the source ambiguous."""
-    if region.is_empty():
-        return None, []
-    area = region.area()
-    candidates = []
-    for role, mask in metal_masks.items():
-        overlap = region & mask
-        if not overlap.is_empty() and overlap.area() >= 0.99 * area:
-            candidates.append(role)
-    if not candidates:
-        return None, []
-
-    def same_islands(mask: Any) -> bool:
-        return (mask.overlapping(region) ^ region).is_empty()
-
-    exact = [role for role in candidates if same_islands(metal_masks[role])]
-    other = any(same_islands(mask) for mask in other_masks)
-    if len(candidates) == 1 and exact and not other:
-        return exact[0], []
-    if other and not exact:
-        return None, []  # identified contact, via or other non-metal mask
-    return None, candidates
-
-
-def _stream_masks(
-    layout: Any, cell: Any, role_by_gds: Mapping[tuple[int, int], str]
-) -> tuple[dict[str, Any], list[Any]]:
-    """Merge each source mask so touching shapes form complete conductor islands."""
-    import klayout.db as kdb
-
-    metal_masks = {}
-    other_masks = []
-    for layer in layout.layer_indexes():
-        mask = kdb.Region(cell.begin_shapes_rec(layer)).merged()
-        info = layout.get_info(layer)
-        role = role_by_gds.get((info.layer, info.datatype))
-        if role is not None:
-            metal_masks[role] = mask
-        elif not mask.is_empty():
-            other_masks.append(mask)
-    return metal_masks, other_masks
-
-
-def _layer_roles(
-    lvs: Any,
-    circuit: Any,
-    layout: Any,
-    top_cell: Any,
-    metals: Sequence[tuple[int, int]],
-) -> tuple[dict[int, str], dict[int, list[str]]]:
-    """Use the stream layer/datatype first, then compare anonymous layers."""
-
-    role_by_gds = {pair: f"metal{i}" for i, pair in enumerate(metals)}
-    roles = {}
-    anonymous = []
-    for layer in lvs.layer_indexes():
-        info = lvs.layer_info(layer)
-        if info.layer < 0:
-            anonymous.append(layer)
-        elif (info.layer, info.datatype) in role_by_gds:
-            roles[layer] = role_by_gds[info.layer, info.datatype]
-    uncertain = {}
-    if anonymous:
-        metal_masks, other_masks = _stream_masks(layout, top_cell, role_by_gds)
-        nets = list(circuit.each_net())
-        for layer in anonymous:
-            region = _union_of_net_regions(lvs, nets, layer)
-            role, candidates = _anonymous_role(region, metal_masks, other_masks)
-            if role is not None:
-                roles[layer] = role
-            elif candidates:
-                uncertain[layer] = candidates
-    return roles, uncertain
-
-
 def _layer_probes(
     region: Any,
     cluster: int,
@@ -181,6 +90,7 @@ def _layer_probes(
     *,
     certain: bool,
     dbu_um: float,
+    coincident: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     probes = []
     missing_point = False
@@ -207,7 +117,8 @@ def _layer_probes(
     incomplete = []
     if not certain:
         reason = "ambiguous_layer" if len(roles) > 1 else "unidentified_layer"
-        incomplete.append({**details, "reason": reason})
+        fits = {"coincident_layers": list(coincident)} if coincident else {}
+        incomplete.append({**details, "reason": reason, **fits})
     if missing_point:
         incomplete.append({**details, "reason": "no_interior_probe"})
     return probes, incomplete
@@ -267,7 +178,7 @@ def _coordinates_agree(
             else metals[int(roles[layer][5:])]
         )
         stream_layer = layout.find_layer(*pair)
-        region = _union_of_net_regions(lvs, nets, layer)
+        region = union_of_net_regions(lvs, nets, layer)
         if region.is_empty():
             continue
         if stream_layer is None:
@@ -286,8 +197,12 @@ def build_probes(
     *,
     metals: Sequence[tuple[int, int]],
     contact: tuple[int, int] | None = None,
+    ignored: Collection[tuple[int, int]] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Probe every identified metal polygon and record gaps in net coverage.
+
+    ``ignored`` names source layer/datatypes declared as unread by the runset,
+    which anonymous layers are not compared with.
 
     Probes of candidate roles on an unidentified layer can rule out another
     net's exclusive match. They never establish a match or disagreement.
@@ -304,7 +219,9 @@ def build_probes(
             "net correspondence: the runset database carries no circuit named "
             f"'{top}', so its nets cannot be joined with the curated deck's"
         )
-    roles, uncertain = _layer_roles(lvs, circuit, layout, top_cell, metals)
+    roles, uncertain, coincident = layer_roles(
+        lvs, circuit, layout, top_cell, metals, ignored
+    )
     landings = _contact_landings(lvs, layout, top_cell, contact, metals)
     if not _coordinates_agree(lvs, circuit, top_cell, metals, roles, landings):
         return [], [
@@ -327,6 +244,7 @@ def build_probes(
                 candidates,
                 certain=layer in probe_roles,
                 dbu_um=layout.dbu,
+                coincident=coincident.get(layer, ()),
             )
             probes.extend(points)
             incomplete.extend(gaps)

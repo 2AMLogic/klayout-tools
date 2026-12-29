@@ -45,7 +45,8 @@ from . import (
     sim_batch_shards,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_contract import BatchError
+from .sim_batch_contract import BATCH_POLL_TIMEOUT_CODE, BatchError
+from .sim_batch_errored_retry import SUPERSEDED_FIELD, map_defers_to_receipt
 from .sim_batch_request_identity import submitted_timeout
 from .sim_errors import SimError
 
@@ -228,6 +229,116 @@ def recorded_job(
     )
 
 
+def _receipt_points(
+    receipt: dict[str, Any],
+    corner_points: list[CornerPoint],
+    completed: dict[str, dict[str, Any]],
+) -> list[CornerPoint]:
+    """Recover the receipt's exact group, including older digest-only receipts."""
+    ids = receipt.get("corner_ids")
+    if isinstance(ids, list):
+        by_id = {point.corner_id: point for point in corner_points}
+        if all(isinstance(unit, str) and unit in by_id for unit in ids):
+            return [by_id[unit] for unit in ids]
+        return []
+    outstanding = [point for point in corner_points if point.corner_id not in completed]
+    # A plain unsharded resume may also have dropped checkpointed limit results.
+    after_limits = [
+        point
+        for point in corner_points
+        if sim_batch_shards.stopped_by_limit(completed.get(point.corner_id, {}))
+        or point.corner_id not in completed
+    ]
+    for points in (outstanding, after_limits, corner_points):
+        if len(points) == receipt.get("unit_count") and (
+            sim_batch_receipt.units_digest(points) == receipt.get("units_sha256")
+            or (points is corner_points and "units_sha256" not in receipt)
+        ):
+            return points
+    return []
+
+
+def collect_before_retry(
+    *,
+    artifacts_dir: str,
+    request: dict[str, Any],
+    corner_points: list[CornerPoint],
+    completed: dict[str, dict[str, Any]],
+    netlist_path: str,
+    batch_netlist: BatchNetlist | None,
+    timeout_s: float,
+    keep_artifacts: bool,
+    want_waveforms: bool,
+    measurements_spec: list[dict[str, Any]],
+    request_dir: str | None,
+) -> sim_batch._ShardResult | None:
+    """Collect an existing single job before the outstanding set changes.
+
+    Leave a live job's receipt in place and defer dispatch until its outcome is
+    known. A new single-job launch would otherwise overwrite that receipt.
+    """
+    receipt = sim_batch_receipt._read_receipt_file(
+        os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME), for_resume=True
+    )
+    if not receipt or receipt.get(SUPERSEDED_FIELD):
+        return None
+    points = _receipt_points(receipt, corner_points, completed)
+    if not points:
+        return None
+    map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    missing = {point.corner_id for point in points} - completed.keys()
+    if os.path.isfile(map_path) and not map_defers_to_receipt(map_path, missing):
+        return None
+    snapshot = sim_batch_netlist.job_netlist(request, netlist_path, batch_netlist, None)
+    subset = len(points) != len(corner_points)
+    job = recorded_job(
+        artifacts_dir,
+        request,
+        points,
+        snapshot,
+        resume=True,
+        require_units_digest=subset,
+    )
+    if job is None:
+        return None
+    config = sim_batch.resolve_batch_config(
+        request, corner_count=len(points), timeout_s=timeout_s, check_runner=False
+    )
+    try:
+        with sim_batch_reattach.following(
+            job.job_id, job.receipt, require_corner_ids=subset
+        ):
+            result = sim_batch_reattach._resume_one_job(
+                config=config,
+                resume_job=job,
+                resume_grace_s=sim_batch._RESUME_INTERRUPTED_GRACE_S,
+                corner_points=points,
+                netlist_path=netlist_path,
+                timeout_s=timeout_s,
+                keep_artifacts=keep_artifacts,
+                want_waveforms=want_waveforms,
+                artifacts_dir=artifacts_dir,
+                request=request,
+                measurements_spec=measurements_spec,
+                request_dir=request_dir,
+                batch_netlist=snapshot,
+            )
+    except BatchError as exc:
+        raise SimError(f"batch job {job.job_id}: {exc}", code=exc.code) from exc
+    if result is not None and any(
+        diag.get("code") == BATCH_POLL_TIMEOUT_CODE
+        for corner in result[0]
+        for diag in corner["diagnostics"]
+    ):
+        raise SimError(
+            f"--retry-errored: batch job {job.job_id} may still be running. "
+            "No new job was submitted. Re-run with --resume --retry-errored "
+            "to collect it before retrying errored units.",
+            code=BATCH_POLL_TIMEOUT_CODE,
+        )
+    return result
+
+
 def _killed_at_ceiling(
     followed: sim_batch_reattach.Followed, corners: list[dict[str, Any]]
 ) -> bool:
@@ -281,7 +392,8 @@ def follow_receipt_job(
     Both are ``None`` unless ``resume`` is set and ``attach_only`` is not (``--attach
     <map>`` re-attaches through its map and dispatches nothing), no
     ``batch-shards.json`` is on disk (a retained map is the record the shard
-    path already follows), and the receipt names a job covering exactly
+    path already follows, unless ``--retry-errored`` superseded every job it
+    holds for these units), and the receipt names a job covering exactly
     ``corner_points`` by the one-job path's own criteria. The dispatch set is
     all this sees of the grid, so the results of a receipt that records no
     ``units_sha256`` (written before #7208) are never reused: such a job only
@@ -295,7 +407,9 @@ def follow_receipt_job(
     """
     if not resume or attach_only:
         return None, None
-    if os.path.isfile(os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)):
+    map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    units = {point.corner_id for point in corner_points}
+    if os.path.isfile(map_path) and not map_defers_to_receipt(map_path, units):
         return None, None
     snapshot = sim_batch_netlist.job_netlist(request, netlist_path, batch_netlist, None)
     resume_job = recorded_job(

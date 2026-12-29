@@ -2,10 +2,11 @@
 extraction (:mod:`klayout_tools.power`).
 
 One rectangular merged polygon becomes a single end-to-end edge
-(:func:`_model_box_polygon`); a non-rectangular one becomes a
+(:func:`_model_box_polygon`); a non-rectangular Manhattan one becomes a
 finite-difference resistor mesh over its decomposed cells
 (:func:`_model_mesh_polygon`, with :func:`_flow_is_horizontal` and
-:func:`_cell_sides`). The network that calls these lives in
+:func:`_cell_sides`); one with 45-degree edges becomes a centreline graph
+(:func:`_model_centreline_polygon`). The network that calls these lives in
 :mod:`klayout_tools._power_network`.
 
 Split out of :mod:`klayout_tools.power` unchanged (``_cell_sides`` for issue
@@ -20,6 +21,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from ._power_octilinear import Plan
 
 
 def _cell_sides(
@@ -132,6 +135,38 @@ def _model_box_polygon(
         resistance_ohm_source=entry["sheet_resistance_source"],
     )
     return [(n_a, a_x, a_y), (n_b, b_x, b_y)]
+
+
+def _model_centreline_polygon(
+    plan: Plan,
+    entry: dict[str, Any],
+    dbu: float,
+    add_node: Any,
+    add_edge: Any,
+) -> list[tuple[str, float, float]]:
+    """A polygon with 45-degree edges: one edge per half segment of its
+    :mod:`klayout_tools._power_octilinear` centreline graph (issue #11992), at
+    the segment's width perpendicular to flow."""
+    endpoints = []
+    for x, y in plan.nodes:
+        node_id = add_node(entry["name"], x * dbu, y * dbu)
+        endpoints.append((node_id, x * dbu, y * dbu))
+    limit_per_um = entry["current_limit_a_per_um"]
+    for a, b, length, width in plan.segments:
+        length_um, cross_um = length * dbu, width * dbu
+        add_edge(
+            "metal",
+            entry["name"],
+            endpoints[a][0],
+            endpoints[b][0],
+            entry["sheet_resistance_ohm_per_sq"] * length_um / cross_um,
+            None if limit_per_um is None else limit_per_um * cross_um,
+            entry["current_limit_source"],
+            length_um=length_um,
+            cross_um=cross_um,
+            resistance_ohm_source=entry["sheet_resistance_source"],
+        )
+    return endpoints
 
 
 def _flow_is_horizontal(

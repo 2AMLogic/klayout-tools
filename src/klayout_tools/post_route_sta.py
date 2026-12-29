@@ -412,6 +412,7 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
     _clock_latency_lines,
     _clock_sink_count_lines,
     _parse_clock_latency,
+    _propagated_clock_lines,
 )
 from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
     _COMPLETENESS_BEGIN,
@@ -468,6 +469,7 @@ from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _worst_paths,
     _worst_paths_by_group,
 )
+from .post_route_sta_port_check import clock_port_check_lines as _clock_port_check_lines
 from .post_route_sta_port_paths import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
     _PORT_PATHS_END,
@@ -802,6 +804,7 @@ def run_sta(
         hdl_toplevel=hdl_toplevel,
         geometry_source=geometry_source,
         clock_port=clock_port,
+        clock_port_fields=_domains.checked_clock_port_fields(request["constraints"]),
         constraints=constraints,
         wire_load_model=wire_load_model,
         wire_load_mode=wire_load_mode,
@@ -1043,6 +1046,7 @@ class _StaRunConfig:
     hdl_toplevel: str | None
     geometry_source: str
     clock_port: str
+    clock_port_fields: dict[str, str]  # port -> the request field naming it
     constraints: _StaConstraints
     wire_load_model: str | None
     wire_load_mode: str | None
@@ -1428,7 +1432,7 @@ def _run_corner_session(
         if port_errors:
             raise PostRouteStaError(
                 _generated.link_error(port_errors)
-                or _port_check_error_message(port_errors)
+                or _port_check_error_message(port_errors, run.clock_port_fields)
             )
         _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
         _selected.check_selected_path_errors(stdout)
@@ -2218,11 +2222,6 @@ def _clock_lines(
     ]
 
 
-def _propagated_clock_lines(clock_port: str) -> list[str]:
-    """Quote the clock name so Tcl preserves literal bus brackets and spaces (#5708)."""
-    return [f"set_propagated_clock [get_clocks {_tcl_literal(clock_port)}]"]
-
-
 def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
     """Declare secondary clocks and asynchronous groups before derived clocks."""
     if not clock_extras:
@@ -2461,11 +2460,12 @@ def _build_sta_session_lines(
         for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
     lines = design.load_lines(lefs, liberties)
+    ports = _propagation.port_clocks(clock_port, clock_extras)
+    lines += _clock_port_check_lines(ports)  # issue #11853: before create_clock
     lines += _clock_lines(clock_port, clock_period_ns, clock_duty_pct)
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
     # Propagate each clock before applying the I/O delays or reading SPEF.
-    ports = _propagation.port_clocks(clock_port, clock_extras)
     if isinstance(design, _DefStaInput) and design.propagated_clock:
         for name in ports + [
             g["name"] for g in (clock_extras or {}).get("generated_clocks", [])

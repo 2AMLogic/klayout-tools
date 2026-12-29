@@ -61,8 +61,8 @@ _GIT_TIMEOUT_S = 15
 _RELEASE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 #: ``[tool.hatch.version]``'s ``base-version = "X.Y.Z"`` line in
-#: ``pyproject.toml``. A regex rather than a TOML parser because ``tomllib``
-#: is stdlib only from Python 3.11 and the floor is 3.10.
+#: ``pyproject.toml``. A regex rather than a TOML parser so a malformed
+#: ``pyproject.toml`` yields ``None``, not a parse error.
 BASE_VERSION_RE = re.compile(r'(?m)^base-version\s*=\s*"([^"]+)"')
 
 
