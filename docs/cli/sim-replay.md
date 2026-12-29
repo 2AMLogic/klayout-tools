@@ -83,7 +83,8 @@ change which settings apply, so it is compared like any line. Every later
   do not fix the settings. That last case covers two equal home digests (the
   file may `source` another) and equal lines that use any command other than
   the ones listed above and `if`, `else` and `end` (`source`, `.include`, a
-  script's name), a backquote, or a `$` other than `$num_threads`. The
+  script's name), a backquote, or a `$` (`$num_threads` excepted when the
+  first line is `set num_threads=N`). The
   values are still compared, `init_settings.status` reads `unknown`, and the
   verdict and exit code are those of the values.
 - Settings that agree and are fixed by what is recorded read `match`, and the

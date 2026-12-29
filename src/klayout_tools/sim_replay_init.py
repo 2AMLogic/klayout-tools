@@ -55,7 +55,7 @@ _SUBSTITUTION = re.compile(r"[$`]")
 #: what the lines set. ``source``, ``.include`` or a script's name do.
 _SELF_CONTAINED_VERBS = _DIRECT_VERBS | {"if", "else", "end"}
 #: A backquote runs a shell, and ``$name`` falls back to the environment. The
-#: thread count is exempt: the lines that set it are compared.
+#: thread count is exempt when a leading line, which is compared, sets it.
 _OUTSIDE_INPUT = re.compile(r"`|\$(?!\??num_threads\b)")
 #: The digest ``sim_spiceinit`` records.
 _DIGEST_FORMAT = re.compile(r"sha256:[0-9a-f]{64}")
@@ -120,7 +120,9 @@ def _lines_settings(lines: tuple[str, ...]) -> InitSettings:
     if _is_direct(unpinned):
         # ngspice reads names and values without regard to case.
         mode = init_ngbehavior(unpinned).strip("\"'").lower()
-    closed = _only(lines, _SELF_CONTAINED_VERBS, _OUTSIDE_INPUT)
+    counted = bool(lines and _PIN.fullmatch(lines[0]))
+    outside = _OUTSIDE_INPUT if counted else _SUBSTITUTION
+    closed = _only(lines, _SELF_CONTAINED_VERBS, outside)
     return InitSettings(LINES, lines, unpinned, mode, closed)
 
 

@@ -58,3 +58,10 @@ def test_a_branch_over_recorded_lines_is_still_confirmed(tmp_path):
     a = with_init(two_samples(), block)
 
     assert compare(tmp_path, a, a)["init_settings"]["status"] == "match"
+
+
+def test_a_thread_count_no_recorded_line_sets_is_not_confirmed(tmp_path):
+    block = _request("if $num_threads = 2", "set ngbehavior=hsa", "end")
+    a = with_init(two_samples(), block)
+
+    assert compare(tmp_path, a, a)["init_settings"]["status"] == "unknown"
