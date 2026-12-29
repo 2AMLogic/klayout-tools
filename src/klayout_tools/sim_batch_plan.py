@@ -156,8 +156,9 @@ def plan_batch_job(
             ceiling = config.max_job_seconds
             remedy = (
                 f"lower the sum of decks[].timeout_s to at most {ceiling - overhead:g}s"
+                ", or "
                 if ceiling > overhead
-                else "the startup overhead alone leaves no time for decks[].timeout_s"
+                else "the startup overhead alone leaves no time for decks[].timeout_s; "
             )
             job_ceiling["warning"] = (
                 f"batch job bound {job_ceiling['job_bound_s']:g}s "
@@ -166,7 +167,9 @@ def plan_batch_job(
                 f"exceeds the fleet's whole-job ceiling of {ceiling:g}s "
                 f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
                 f"running at the ceiling is killed and reported batch_job_timeout. "
-                f"{remedy}"
+                f"{remedy}state a realistic whole-job bound, startup included, as "
+                f"batch.job_timeout_s (at most {ceiling:g}s; it does not make the job "
+                "finish sooner, and a job still running at that bound is killed)"
             )
         job_ceiling["image_profile"] = config.image_profile or "sim"
         instance_memory = assess_instance_memory(
