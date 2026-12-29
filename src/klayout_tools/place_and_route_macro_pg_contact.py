@@ -7,9 +7,10 @@ via pads included, overlaps or abuts one of its LEF ``PORT`` shapes on the same
 layer.
 
 KLayout's LEF/DEF reader supplies the geometry (via masters, placement
-orientations, ``ORIGIN``). It does not say which net a via belongs to, so
-each net is read from its own reduced DEF: the via definitions, the macro
-placements and that net's wiring.
+orientations, ``ORIGIN``). It ignores a macro's ``FOREIGN`` statement, so the
+pins sit at the DEF placement, unshifted by its point. The reader does not say
+which net a via belongs to, so each net is read from its own reduced DEF: the
+via definitions, the macro placements and that net's wiring.
 
 A check that cannot be made is ``"unmeasured"`` with a reason, never an empty
 list of untouched pins.
@@ -152,6 +153,7 @@ def _read(text: str, lef_files: list[str], dbu_um: float) -> Any:
     config.net_property_name = _NET_KEY
     config.pin_property_name = _PIN_KEY
     config.instance_property_name = _INSTANCE_KEY
+    config.macro_resolution_mode = 1
     layout = kdb.Layout()
     with tempfile.TemporaryDirectory(prefix="klt-pg-contact-") as tmp:
         path = os.path.join(tmp, "net.def")
