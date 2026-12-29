@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_legacy_fingerprint, sim_batch_pdk
+from . import sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
 from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
@@ -353,7 +353,9 @@ def merge_resume_environment(
         return dispatched
     if dispatched is None:
         return harvested
-    block = sim_batch_legacy_fingerprint.merged_block(harvested, dispatched)
+    from . import sim_batch_init_lines  # deferred: it imports sim_batch
+
+    block = sim_batch_init_lines.merged_block(harvested, dispatched)
     if not job_records(harvested):  # an adoption's provenance alone (#11555)
         return {**dispatched, **block}
     if isinstance(dispatched.get("fleet"), list):

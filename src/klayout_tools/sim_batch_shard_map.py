@@ -97,6 +97,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         CLOSURE_KEY,
         DISPATCH_DIGEST_FIELD,
         ADOPTED_KEY,
+        sim_batch_init_lines.ADOPTED_KEY,
     )
     kept = {key: stored[key] for key in fields if key in stored}
     marker = sim_batch_init_lines.INIT_KEYED

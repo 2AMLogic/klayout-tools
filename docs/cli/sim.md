@@ -5742,7 +5742,9 @@ A shard map or checkpoint written for a Monte Carlo request before #8390 no
 longer matches, so it cannot be resumed once: re-run without `--resume`, or
 recover it explicitly with
 `--adopt-legacy-fingerprint` ("Adopting a pre-#8390 Monte Carlo shard map").
-Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
+Non-Monte Carlo fingerprints did not change. A map that still matches but
+cannot show which init lines its jobs ran is refused too, and kept; the same
+flag adopts it ("Adopting a shard map of unknown init lines"). Without `--resume` an existing map is ignored and
 overwritten. When the sweep finishes with no unrun corner, the map is replaced
 by a completion record (below); a sharded `--attach` keeps its map (by its
 path or by one shard's job id, [#10913](https://github.com/2AMLogic/klayout-tools/issues/10913);
@@ -9284,11 +9286,13 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `--resume`, and for a shard map also `--attach` and `--submit-only`, refuse it
   with `resume_fingerprint_mismatch` before any result is reused or job
   submitted, and leave the file as written. This includes requests that never
-  declared init lines: a blocking run's shard map records no digest, so finish
-  outstanding blocking batch runs before upgrading. For an older map, keep it
-  and use `--attach <job id>` for each shard, or submit again in another
-  output directory. New maps and records carry
-  `fingerprint_keys_ngspice_init` and need no digest for this.
+  declared init lines: a blocking run's shard map records no digest. For an
+  older map, keep it: finish it with a client from before #11270
+  (`0.10.14.dev1098` or earlier), adopt it with `--resume
+  --adopt-legacy-fingerprint` ("Adopting a shard map of unknown init lines"),
+  use `--attach <job id>` for each shard, or submit again in another output
+  directory. New maps and records carry `fingerprint_keys_ngspice_init` and
+  need no digest for this.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested
@@ -9499,7 +9503,8 @@ request's resume fingerprint moved when the drawn seeds were keyed in, so a
 that client's nor any later one, and `--resume`, `--batch-set --resume` and
 `--attach <map>` refuse with `resume_fingerprint_mismatch` although the
 request did not change. `--adopt-legacy-fingerprint` is the explicit way back
-for exactly that format, on sharded `batch` work only:
+for that format, on sharded `batch` work only (it also adopts a map of unknown
+init lines, described after this one):
 
 - `klt sim <request> --resume --adopt-legacy-fingerprint` (also a
   `--batch-set` member) validates the whole map, rewrites it and the
@@ -9587,6 +9592,65 @@ deck with includes is refused the same way. Completion records
 (`batch-complete.json`) of a finished pre-#8390 run are not adopted: the run
 is finished, so nothing is stranded.
 
+### Adopting a shard map of unknown init lines (`--adopt-legacy-fingerprint`, [#11960](https://github.com/2AMLogic/klayout-tools/issues/11960))
+
+A blocking sharded run's `batch-shards.json` written before
+[#11270](https://github.com/2AMLogic/klayout-tools/issues/11270) records no
+request digest, so nothing shows which `options.ngspice_init` lines its jobs
+ran. That is so even for a request that declares none: somebody may have
+removed the lines across the upgrade. `--resume` therefore refuses the map,
+before any upload or submission, and leaves it as written.
+
+`klt sim <request> --resume --adopt-legacy-fingerprint` (also a `--batch-set`
+member) is your assertion that those jobs ran without declared init lines. It
+applies only when all of these hold:
+
+- the map's `fingerprint` is the one this request computes now, so the
+  netlist, include closure, model library, units, seeds and settings match;
+- the map records no `request_sha256` and no `dispatch_request_sha256` (a
+  mismatched digest stays refused);
+- the request declares no `options.ngspice_init`.
+
+Every check `--resume` makes on what it would reuse runs before the first
+write. The map and checkpoint are then rewritten: the map records the adoption
+(`adopted_unkeyed_ngspice_init`: the adopted `job_ids` and the verdicts below),
+finished shards and checkpointed units are reused, and only outstanding units
+are submitted. The next `--resume` needs no flag.
+
+The assertion is checked against what each adopted job's worker reported about
+its init file (`worker_environment.ngspice_init`). A unit whose job read
+request-declared lines (`source: "request"`) is not reused: it runs again (a
+job still running at the resume is judged when collected, and its units run on
+the next `--resume`). This covers checkpointed units too. One whose checkpoint
+recorded no worker evidence has its job's outputs read again; if those are
+gone, it is kept on your assertion. `--attach` of an adopted map, or of one of
+its job ids, applies the same rule. Each such run reports:
+
+```json
+{
+  "unkeyed_ngspice_init": {
+    "established_by": "user_assertion",
+    "worker_verified_units": ["default/novdd/27C/mc0", "…"],
+    "asserted_units": ["default/novdd/27C/mc5", "…"],
+    "unverified_units": [
+      {"corner_id": "default/novdd/27C/mc10", "reason": "worker evidence shows the job ran request-declared options.ngspice_init lines, which this request does not declare"}
+    ]
+  }
+}
+```
+
+The block sits under `environment.remote` and is kept in the completion
+record. `worker_verified_units` had a job report naming an init file no request
+line produced (`thread_pin`, `home` or `none`). `asserted_units` had no usable
+report, for example a checkpoint an older client wrote for a job whose outputs
+are gone: they rest on your assertion alone. `established_by` is `worker_evidence` only when every reused
+unit is in the first list, else `user_assertion`. `unverified_units` lists
+each unit set aside, with its `reason`.
+
+`--attach <shard map> --collect-partial --adopt-legacy-fingerprint` does not
+adopt such a map. To read one without resuming it, use `--attach <job id>` per
+shard.
+
 **Migration boundaries.** A consumer pinning a client across a long campaign
 can tell from these which retained state survives an upgrade:
 
@@ -9594,10 +9658,11 @@ can tell from these which retained state survives an upgrade:
 | --- | --- | --- |
 | [#8390](https://github.com/2AMLogic/klayout-tools/issues/8390), drawn Monte Carlo seeds keyed | `0.9.3.dev6706+gfc4d84906829` → `0.9.3.dev6710+g6150fcccafe6` | Maps and checkpoints of Monte Carlo requests; recoverable with `--adopt-legacy-fingerprint` |
 | [#8395](https://github.com/2AMLogic/klayout-tools/issues/8395), netlist `.include` closure keyed | `0.9.3.dev6836+ga3b741ff0a3e` → `0.9.3.dev6847+gd54a8815ebc9` | Maps and checkpoints of decks with includes; not recoverable, re-run |
-| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Maps and checkpoints of requests that declare init lines; an older one is used only while its `request_sha256` names the request |
+| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Maps and checkpoints of requests that declare init lines; an older one is used only while its `request_sha256` names the request. Also a blocking run's shard map of **any** request, which records no digest: recoverable with `--adopt-legacy-fingerprint` when the request declares no lines |
 
 A non-Monte Carlo deck without includes or init lines kept its fingerprint
-across all three.
+across all three. That alone does not make a blocking run's map from before
+#11270 usable: it needs the adoption above.
 
 ## Timeout-budget hint
 

@@ -11,6 +11,7 @@ from functools import partial
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
+from . import sim_batch_init_lines as init_lines
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
@@ -42,9 +43,8 @@ from .sim_batch_shards import load_resume_shard_map
 from .sim_batch_submit_plan import verify_corner_location
 from .sim_batch_worker_skips import WORKER_SKIP_CODES, reusable_reports
 
-#: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
-#: a job that failed or was stopped by the harness, or a poll that gave up
-#: while the job may still be running (``sim_batch._unrun_corner_report``).
+#: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard, a
+#: job that failed or was stopped, or a poll that gave up while it may still run.
 UNRUN_BATCH_CODES = frozenset(
     {
         "lost_shard",
@@ -320,7 +320,7 @@ def harvest_resume_shards(
             entry,
             config,
             by_id,
-            known,
+            init_lines.settled_units(adoption, known),
             probed=probed,
             publish_map=publish_map,
             netlist_path=netlist_path,
@@ -341,7 +341,7 @@ def harvest_resume_shards(
         corners, entry_engine_version, environment, index = outcome
         # Verify first: it would report a skip dropped below as unverified.
         corners = legacy.verified_entry(
-            adoption, corners, entry, by_id, measurements_spec, replacement_jobs
+            adoption, outcome[:3], entry, by_id, measurements_spec, replacement_jobs
         )
         corners = reusable_reports(
             corners, entry["job_id"], config, request, timeout_s, replacement_jobs
@@ -418,7 +418,8 @@ def harvest_resume_shard_map(
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
     )
-    pre_completed.update(held)
+    pre_completed.update({**held, **pre_completed})  # holds no reused result
+    init_lines.drop_set_aside(environment, corners, pre_completed, checkpoint)
     if not corners:
         return None, environment
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)

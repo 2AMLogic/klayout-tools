@@ -1,6 +1,9 @@
 """The ``--resume --adopt-legacy-fingerprint`` rewrite of a pre-#8390 shard map
 and checkpoint (issue #11555), split out of
-:mod:`sim_batch_legacy_fingerprint` (size ratchet).
+:mod:`sim_batch_legacy_fingerprint` (size ratchet), and of a map and checkpoint
+from before #11270 that cannot say which init lines ran (issue #11960,
+:mod:`sim_batch_init_lines`): that one's fingerprint already matches, so the
+flag is the user's assertion that its jobs ran without declared lines.
 
 Nothing is written until the resume has passed every check it makes on what it
 would reuse (:func:`_admit`): the map, the fleet location, the circuit inputs
@@ -20,6 +23,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_init_lines as init_lines
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_checkpoint_file import (
@@ -47,18 +51,19 @@ def adopt_for_resume(
     timeout_s: float,
     netlist: Any,
     report_netlist: Any,
-) -> legacy.LegacyAdoption | None:
+) -> legacy.LegacyAdoption | init_lines.InitAdoption | None:
     """``--resume``'s hook, run before the checkpoint is opened.
 
     ``active`` is the harvest's own gate (``--resume`` on ``batch``, neither
     dry run, submit-only nor attach). Returns ``None`` when there is nothing
-    to adopt: no map, one already under the current fingerprint, or one of
-    any other scheme -- the harvest's own refusal then follows. A legacy map
-    is refused unless ``requested``, its provenance verifies and the resume
-    could reuse it (``netlist`` and ``report_netlist`` are the run's captured
-    netlist identities); then the map and checkpoint are rewritten under the
-    current fingerprint, so the rest of the run needs no flag, and the adoption
-    is returned."""
+    to adopt: no map, one of another request or scheme, or one already under
+    the current fingerprint -- unless ``requested`` and its init lines are
+    unknown (:func:`_adopt_unkeyed`). The harvest's own refusal then follows.
+    A legacy map is refused unless ``requested``, its provenance verifies and
+    the resume could reuse it (``netlist`` and ``report_netlist`` are the run's
+    captured netlist identities); then the map and checkpoint are rewritten
+    under the current fingerprint, so the rest of the run needs no flag, and
+    the adoption is returned."""
     from . import sim_batch
     from .sim_batch_launch_seen import publish_shard_map
     from .sim_checkpoint import _checkpoint_path
@@ -67,8 +72,22 @@ def adopt_for_resume(
         return None
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     document = legacy.read_map(path)
-    if document is None or not legacy.is_legacy(document, current):
+    if document is None:
         return None
+    if not legacy.is_legacy(document, current):
+        if not requested:
+            return None
+        return _adopt_unkeyed(
+            path,
+            document,
+            request,
+            str(current() if callable(current) else current),
+            corner_points,
+            artifacts_dir=artifacts_dir,
+            timeout_s=timeout_s,
+            netlist=netlist,
+            report_netlist=report_netlist,
+        )
     legacy.require_provenance("--resume", path, document, request)
     legacy.require_resolvable_circuit("--resume", path, current)
     stored = str(document["fingerprint"])
@@ -206,5 +225,78 @@ def _adopt_checkpoint(
     adoption.record(list(verified), unverified)
     checkpoint = _Checkpoint(path, now)
     checkpoint.request_sha256 = digest
+    checkpoint.record_many(verified.items(), engine_version, libraries, dict(inits))
+    return len(verified)
+
+
+def _adopt_unkeyed(
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    now: str,
+    corner_points: list[CornerPoint],
+    **admission: Any,
+) -> init_lines.InitAdoption | None:
+    """Adopt a map that matches this request's fingerprint ``now`` but records
+    nothing about the init lines (issue #11960): rewrite the checkpoint, then
+    record the adoption in the map. ``None`` for any other map."""
+    from .sim_batch_launch_seen import publish_shard_map
+    from .sim_checkpoint import _checkpoint_path
+
+    if (
+        document["fingerprint"] != now
+        or not document.get("shards")
+        or not init_lines.adoptable(document, request)
+    ):
+        return None
+    _admit(path, document, request, now, corner_points, **admission)
+    entry = {
+        "job_ids": [
+            str(shard["job_id"])
+            for shard in document["shards"]
+            if shard.get("state") != "pending"  # never uploaded by that client
+        ]
+    }
+    adoption = init_lines.InitAdoption(path, entry)
+    kept = _adopt_unkeyed_checkpoint(
+        _checkpoint_path(admission["artifacts_dir"]), now, adoption
+    )
+    document[init_lines.ADOPTED_KEY] = entry
+    publish_shard_map(path, document)
+    print_diagnostic(
+        f"klt sim: --resume: shard map {path} does not record which "
+        "options.ngspice_init lines its jobs ran; adopted on your assertion "
+        f"that they declared none ({legacy.FLAG}); {kept} checkpointed unit(s) "
+        "kept"
+    )
+    legacy.notice_unverified(adoption, "--resume")
+    return adoption
+
+
+def _adopt_unkeyed_checkpoint(
+    path: str, now: str, adoption: init_lines.InitAdoption
+) -> int:
+    """Mark a checkpoint of this fingerprint that predates the init-line key,
+    keeping the corners whose recorded worker evidence does not contradict the
+    assertion. One already marked, or naming a request, is left to the ordinary
+    reuse rule. Returns how many were kept."""
+    completed, engine_version, _, recorded, libraries, keyed, inits = _load_checkpoint(
+        path, now
+    )
+    if keyed or recorded is not None:
+        return 0
+    verified: dict[str, dict[str, Any]] = {}
+    unverified: dict[str, str] = {}
+    for corner_id, corner in completed.items():
+        if legacy.never_ran(corner):
+            continue
+        observed = {"worker_environment": {"ngspice_init": inits.get(corner_id)}}
+        reason = adoption.judge(corner_id, corner, None, observed)
+        if reason is None:
+            verified[corner_id] = corner
+        else:
+            unverified[corner_id] = reason
+    adoption.record(verified, unverified)
+    checkpoint = _Checkpoint(path, now)
     checkpoint.record_many(verified.items(), engine_version, libraries, dict(inits))
     return len(verified)

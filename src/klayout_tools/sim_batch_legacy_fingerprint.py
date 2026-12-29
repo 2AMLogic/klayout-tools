@@ -92,6 +92,9 @@ class LegacyAdoption:
     the units without matching worker evidence. Thread-safe: a fleet's shards
     record concurrently."""
 
+    KEY = "legacy_fingerprint"
+    LABEL = "legacy fingerprint adoption"
+
     def __init__(self, path: str, stored: str, current: str) -> None:
         self.path = path
         self.stored = stored
@@ -104,6 +107,20 @@ class LegacyAdoption:
         with self._lock:
             self.verified.extend(verified)
             self.unverified.update(unverified)
+
+    def covers(self, environment: dict[str, Any] | None) -> bool:
+        return True  # every job of the map predates the seed key
+
+    def judge(
+        self, corner_id: str, corner: Any, point: Any, environment: Any
+    ) -> str | None:
+        return bound_evidence(corner_id, corner, point)
+
+    def fresh(self) -> LegacyAdoption:
+        return LegacyAdoption(self.path, self.stored, self.current)
+
+    def merge(self, other: LegacyAdoption) -> None:
+        self.record(other.verified, other.unverified)
 
     def report(self) -> dict[str, Any]:
         """``environment.remote.legacy_fingerprint``: the two fingerprints and
@@ -122,7 +139,7 @@ class LegacyAdoption:
             }
 
     def attach(self, environment: dict[str, Any] | None) -> dict[str, Any]:
-        return {**(environment or {}), "legacy_fingerprint": self.report()}
+        return {**(environment or {}), self.KEY: self.report()}
 
 
 def refuse_misapplied(
@@ -304,7 +321,7 @@ def verified_result(
     result: _ShardResult,
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
-    adoption: LegacyAdoption,
+    adoption: Any,
 ) -> _ShardResult:
     """One collected shard under an adopted map, in the order of ``points``.
     Each unit takes the one row the report files under its corner id, never
@@ -317,6 +334,8 @@ def verified_result(
     from .sim_remote import _unrun_corner_report
 
     corners, engine_version, environment = result
+    if not adoption.covers(environment):
+        return result
     rows: dict[Any, list[dict[str, Any]]] = {}
     for row in corners:
         rows.setdefault(row.get("corner_id"), []).append(row)
@@ -329,7 +348,7 @@ def verified_result(
         if corner is not None and never_ran(corner):
             kept.append(corner)
             continue
-        reason = bound_evidence(point.corner_id, corner, point)
+        reason = adoption.judge(point.corner_id, corner, point, environment)
         if reason is None and corner is not None:
             kept.append(corner)
             verified.append(point.corner_id)
@@ -340,7 +359,7 @@ def verified_result(
             measurements_spec,
             "lost_shard",
             message=(
-                f"legacy fingerprint adoption: {unverified[point.corner_id]} "
+                f"{adoption.LABEL}: {unverified[point.corner_id]} "
                 "for this unit; it runs again"
             ),
         )
@@ -352,14 +371,15 @@ def verified_result(
     return kept, engine_version, environment
 
 
-def recorded_adoption(
-    document: dict[str, Any], path: str, fingerprint: str
-) -> LegacyAdoption | None:
-    """The adoption a retained map records (issue #11555): every corner its
-    shards yield is verified against the request's drawn seeds."""
+def recorded_adoption(document: dict[str, Any], path: str, fingerprint: str) -> Any:
+    """The adoption a retained map records, if any: of the drawn seeds (issue
+    #11555: every corner its shards yield is verified against the request's)
+    or of unknown init lines (#11960)."""
     adopted = document.get(ADOPTED_KEY)
     if not isinstance(adopted, dict):
-        return None
+        from . import sim_batch_init_lines  # deferred: it imports this module
+
+        return sim_batch_init_lines.recorded_adoption(document, path)
     adoption = LegacyAdoption(path, str(adopted.get("fingerprint")), fingerprint)
     excluded = adopted.get(CHECKPOINT_EXCLUDED_KEY)
     if isinstance(excluded, dict) and all(
@@ -372,7 +392,7 @@ def recorded_adoption(
     return adoption
 
 
-def manifest_adoption(manifest: Any) -> LegacyAdoption | None:
+def manifest_adoption(manifest: Any) -> Any:
     """The adoption recorded in the map ``manifest`` retains, if any: what a
     dispatch or attach that reads an adopted map verifies its jobs through."""
     if manifest is None:
@@ -382,38 +402,15 @@ def manifest_adoption(manifest: Any) -> LegacyAdoption | None:
     )
 
 
-def merged_block(*environments: dict[str, Any] | None) -> dict[str, Any]:
-    """``{"legacy_fingerprint": ...}`` joining what each phase of one run
-    verified and set aside, or ``{}`` when none of them reports an adoption."""
-    blocks = [
-        block
-        for environment in environments
-        if isinstance(block := (environment or {}).get("legacy_fingerprint"), dict)
-    ]
-    if not blocks:
-        return {}
-    unverified = {
-        row["corner_id"]: row for block in blocks for row in block["unverified_units"]
-    }
-    verified = {unit for block in blocks for unit in block["verified_units"]}
-    return {
-        "legacy_fingerprint": {
-            **blocks[0],
-            "verified_units": sorted(verified - set(unverified)),
-            "unverified_units": [unverified[unit] for unit in sorted(unverified)],
-        }
-    }
-
-
 def verified_entry(
-    adoption: LegacyAdoption | None,
-    corners: list[dict[str, Any]],
+    adoption: Any,
+    result: _ShardResult,
     entry: dict[str, Any],
     by_id: dict[str, Any],
     measurements_spec: list[dict[str, Any]],
     replacement_jobs: set[str],
 ) -> list[dict[str, Any]]:
-    """``corners`` of one harvested shard, unchanged unless the map records an
+    """The corners of one harvested shard, unchanged unless the map records an
     adoption (issue #11555): then each corner without matching worker
     evidence is replaced by an unrun unit, so it is neither checkpointed nor
     reused and the dispatch runs it again. Its job joins ``replacement_jobs``:
@@ -421,28 +418,24 @@ def verified_entry(
     from . import sim_batch_shard_map
 
     if adoption is None:
-        return corners
+        return result[0]
     unit_ids = sim_batch_shard_map.recorded_units(entry) or []
-    found = LegacyAdoption(adoption.path, adoption.stored, adoption.current)
-    rows = verified_result(
-        (corners, None, None),
-        [by_id[unit] for unit in unit_ids],
-        measurements_spec,
-        found,
-    )[0]
-    adoption.record(found.verified, found.unverified)
+    found = adoption.fresh()
+    points = [by_id[unit] for unit in unit_ids]
+    rows = verified_result(result, points, measurements_spec, found)[0]
+    adoption.merge(found)
     if found.unverified:
         replacement_jobs.add(str(entry["job_id"]))
     return rows
 
 
-def harvested_block(adoption: LegacyAdoption | None) -> dict[str, Any]:
+def harvested_block(adoption: Any) -> dict[str, Any]:
     """What a harvest that collected under an adoption adds to its
     ``environment.remote`` (issue #11555); ``{}`` without an adoption."""
     if adoption is None:
         return {}
     notice_unverified(adoption, "--resume")
-    return {"legacy_fingerprint": adoption.report()}
+    return {adoption.KEY: adoption.report()}
 
 
 def attach_adoption(
@@ -461,13 +454,13 @@ def attach_adoption(
     return LegacyAdoption(path, str(document["fingerprint"]), _resolve(current))
 
 
-def notice_unverified(adoption: LegacyAdoption, action: str) -> None:
-    """Say on stderr that units of an adopted map were set aside to run again."""
+def notice_unverified(adoption: Any, action: str) -> None:
+    """Say on stderr that results of an adopted map's jobs were set aside."""
     if adoption.unverified:
         print_diagnostic(
             f"klt sim: notice: {action}: {len(adoption.unverified)} unit(s) of the "
-            "adopted legacy shard map had no matching worker evidence "
-            "(legacy_fingerprint.unverified_units); they run again"
+            "adopted shard map were set aside on worker evidence "
+            f"({adoption.KEY}.unverified_units); those results are not reused"
         )
 
 
