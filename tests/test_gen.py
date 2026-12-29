@@ -5125,7 +5125,7 @@ def test_cap_array_hidden_geometry_params_are_not_request_facing():
         "top_via_pitch_um",
         "stack",
         "sites",
-    }
+    } | {"level"}  # issue #11775
 
 
 def test_cap_array_extracts_as_capacitor_device(tmp_path, pdk_root):
