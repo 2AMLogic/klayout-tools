@@ -207,18 +207,17 @@ class ResistorDevice:
     ``deck_options`` key no entry declares is itself an
     :class:`InvalidDeckOptionError`, not a silent no-op.
 
-    ``ignored_parameters`` (issue #4312): parameters the PDK's own LVS deck leaves out
-    of its compare (``ignore_parameter``), the eFuse's ``R``. ``klt lvs`` excludes them
-    by default and discloses it; naming the class in ``options.compare_parameters``
-    compares it as asked.
+    ``ignored_parameters`` (issue #4312): parameters the PDK's own LVS deck leaves
+    out of its compare (``ignore_parameter``), the eFuse's ``R``. ``klt lvs``
+    excludes and discloses them unless ``options.compare_parameters`` names them.
 
-    ``bend_kappa`` (issue #9428) declares the IHP folded-resistor bend model
-    (``None``: none); see ``extract_resistor_bends`` for the formula.
+    ``bend_kappa`` (issue #9428) declares the IHP folded-bend model (``None``:
+    none); ``bend_width_offset_um`` (#11970) is what that model's ``weff`` adds
+    to ``W`` at the deck's PDK pin. See ``extract_resistor_bends``.
 
-    ``provenance`` (issue #868) cites the upstream PDK-LVS-deck source this
-    entry's ``sheet_rho_ohm_sq`` (and ``fixed_offset_ohm``) came from, as
-    :class:`DrcRule.provenance` does (see :class:`RuleProvenance`); ``None``
-    leaves only the deck module's inline prose citation.
+    ``provenance`` (issue #868) cites the upstream PDK-LVS-deck source of
+    ``sheet_rho_ohm_sq``/``fixed_offset_ohm``, as :class:`DrcRule.provenance` does
+    (see :class:`RuleProvenance`); ``None`` leaves only the inline prose citation.
     """
 
     name: str
@@ -241,6 +240,7 @@ class ResistorDevice:
     ignored_parameters: tuple[str, ...] = ()
     well: ResistorWell | None = None
     bend_kappa: float | None = None
+    bend_width_offset_um: float = 0.0
 
     def __post_init__(self) -> None:
         check_resistor_well(self)
