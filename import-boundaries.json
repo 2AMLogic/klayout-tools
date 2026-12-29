@@ -641,6 +641,7 @@
         "klayout_tools.functional_verification_sdf_internal_bus",
         "klayout_tools.functional_verification_sdf_input_race",
         "klayout_tools.functional_verification_sdf_instance",
+        "klayout_tools.functional_verification_sdf_module_index",
         "klayout_tools.functional_verification_sdf_output_concat",
         "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
