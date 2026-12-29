@@ -339,6 +339,28 @@ def test_the_withdrawal_notice_stays_one_line(
     )
 
 
+def test_final_refusal_quotes_the_member_and_job_in_both_commands(
+    tmp_path, monkeypatch, capsys
+):
+    (named,) = _members(tmp_path, f"{_PAYLOAD}.json")
+    _script(monkeypatch, run=_refused_once(f"job-{_PAYLOAD}"))
+
+    code, _, err = _klt_sim(
+        capsys, "--batch-set", named, "--capacity-retries", "0",
+        "--outdir", str(tmp_path / "out"),
+    )  # fmt: skip
+
+    assert code == 1
+    (notice,) = err.splitlines()
+    member = f"{tmp_path}/{_SHOWN}.json"
+    job = f"job-{_SHOWN}"
+    assert notice.startswith(f"klt sim: notice: {member}: batch job {job} ")
+    assert notice.endswith(
+        f"check it with klt sim $'{member}' --job-status $'{job}'; "
+        f"cancel it with klt sim $'{member}' --cancel $'{job}'"
+    )
+
+
 def test_the_preflight_refusal_keeps_each_member_on_its_line(tmp_path, capsys):
     """The refusal is the header and one line per failed member, the name
     fitted in both places the line holds it; the break after the header is

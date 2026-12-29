@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import os
+import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from klayout_tools._bounded_call import (
+    CAN_LIMIT,
+    Note,
+    TimeLimitExceeded,
+    call_with_time_limit,
+)
 from klayout_tools._c_stdout import read_layout
 from klayout_tools._layout import region
 from klayout_tools.decks import (
@@ -15,7 +25,11 @@ from klayout_tools.decks import (
 from klayout_tools.extract_abstract import indexed_pin_candidate_points
 from klayout_tools.extract_spef import DefName, DefNetConnections, def_net_instance_pins
 from klayout_tools.lef_header import read_lef_header
-from klayout_tools.place_and_route_post_route import post_route_step
+from klayout_tools.place_and_route_post_route import (
+    post_route_fork,
+    post_route_note,
+    post_route_step,
+)
 from klayout_tools.place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
@@ -26,6 +40,15 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 Terminal = tuple[str | None, str]
+
+#: Wall-clock limit of the audit, in seconds, when ``request.pin_audit_timeout_s``
+#: is omitted (issue #11743). A 607k-polygon routed stream with 199k terminals
+#: audits in 3 to 10 minutes on a shared 16-vCPU host.
+DEFAULT_TIME_LIMIT_S = 3600.0
+
+#: What the audit does before it has a graph to probe, and after.
+_EXTRACTING = "reading and extracting the merged GDS"
+_PROBING = "probing net terminals"
 
 
 def _stream_pin_points(
@@ -193,9 +216,75 @@ def _measure(
 
 @post_route_step("pin_connectivity_audit")  # issue #9493: names an unexpected failure
 def audit_pin_connectivity(
-    def_path: str, gds_path: str, top: str, deck_name: str | None, cell_lef: str
+    def_path: str,
+    gds_path: str,
+    top: str,
+    deck_name: str | None,
+    cell_lef: str,
+    time_limit_s: float | None = None,
 ) -> dict:
-    """Return confirmed opens and evidence gaps separately.
+    """Return confirmed opens and evidence gaps separately, within
+    ``time_limit_s`` seconds of wall time (issue #11743).
+
+    The reading, the extraction and the probing all run in a child process,
+    which is killed at the limit (:mod:`klayout_tools._bounded_call`); the
+    audit is then ``"unchecked"`` with a ``reason`` and
+    ``time_limit_exceeded: true``. Every result also carries ``elapsed_s``,
+    ``time_limit_s`` (``null`` where no child can be forked, and so no limit
+    applies) and the ``workload`` counts known when it ended.
+    """
+    limit = float(DEFAULT_TIME_LIMIT_S if time_limit_s is None else time_limit_s)
+    # The file sizes are known at once, however early the limit is reached.
+    workload: dict[str, int] = {}
+    for key, path in (("def_bytes", def_path), ("gds_bytes", gds_path)):
+        with contextlib.suppress(OSError):
+            workload[key] = os.path.getsize(path)
+    doing = _EXTRACTING
+
+    def observe(progress: tuple[str, dict[str, int]]) -> None:
+        nonlocal doing
+        doing, counts = progress
+        workload.update(counts)
+        sizes = ", ".join(f"{name}={value}" for name, value in counts.items())
+        post_route_note(f"{doing}: {sizes}")
+
+    started = time.monotonic()
+    audit = functools.partial(_audit, def_path, gds_path, top, deck_name, cell_lef)
+    try:
+        check = call_with_time_limit(
+            audit, limit, on_note=observe, fork_guard=post_route_fork
+        )
+    except TimeLimitExceeded:
+        check = _unchecked(
+            f"pin connectivity audit stopped at its {limit:g} s time limit while "
+            f"{doing}; no net verdict was reached (raise "
+            "request.pin_audit_timeout_s to let it finish)"
+        )
+        check["time_limit_exceeded"] = True
+    check["elapsed_s"] = round(time.monotonic() - started, 3)
+    check["time_limit_s"] = limit if CAN_LIMIT else None
+    check["workload"] = workload
+    return check
+
+
+def _unchecked(reason: str) -> dict:
+    return {
+        "status": "unchecked",
+        "reason": reason,
+        "checked_net_count": 0,
+        "open_nets": [],
+    }
+
+
+def _audit(
+    def_path: str,
+    gds_path: str,
+    top: str,
+    deck_name: str | None,
+    cell_lef: str,
+    note: Note,
+) -> dict:
+    """The audit itself, telling ``note`` what it does and how large it is.
 
     The ``except`` below is the only deliberate swallow in the post-route
     block: the failures it names become ``status: "unchecked"`` plus a
@@ -208,6 +297,14 @@ def audit_pin_connectivity(
         refs = def_net_instance_pins(def_path)
         if not refs.complete:
             raise ValueError("missing or incomplete routed DEF NETS section")
+        size = {
+            "routed_signal_net_count": len(refs.routed_signals),
+            "terminal_count": sum(
+                len(refs.get(net, ())) + len(refs.port_pins.get(net, ()))
+                for net in refs.routed_signals
+            ),
+        }
+        note((_EXTRACTING, size))
         stream = _Stream(gds_path, top, get_extraction_deck(deck_name))
         outputs = {
             (macro["name"], pin["name"])
@@ -215,16 +312,12 @@ def audit_pin_connectivity(
             for pin in macro["pins"]
             if pin["direction"] == "OUTPUT"
         }
+        note((_PROBING, {"instance_count": len(stream.instances)}))
         check = _measure(stream, refs, outputs)
         check["def_wired_signal_net_count"] = refs.wired_signal_count
         return check
     except (OSError, RuntimeError, ValueError, UnknownExtractionDeckError) as exc:
-        return {
-            "status": "unchecked",
-            "reason": str(exc),
-            "checked_net_count": 0,
-            "open_nets": [],
-        }
+        return _unchecked(str(exc))
 
 
 def apply_pin_connectivity(stage: dict, check: dict) -> bool:

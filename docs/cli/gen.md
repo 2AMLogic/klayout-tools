@@ -477,8 +477,9 @@ situation `gf180mcu`'s own `Comp` reuse documents) — DRC-clean, but not
 itself recognised as a distinct tap/tie device by `klt extract --deck
 sg13g2` (no currently-supported family's `guard_ring` output is). `cap_array`'s
 default output round-trips through `klt extract --deck sg13g2` to the
-`"cap_cmim"` device class (issue #1455); `TopMetal1`'s own coarse 1.64µm
-minimum-width DRC rule widens the drawn top-plate landing pad past the
+`"cap_cmim"` device class (issue #1455); its top plate carries the PDK
+`cmim` cut array under a `TopMetal1` cover (issue #11782), and `TopMetal1`'s
+own coarse 1.64µm minimum-width DRC rule widens the escape pad past the
 generic default for this family only (see the `cap_array` section above),
 and `MIM.c`'s 0.60µm `Metal5`-enclosure-of-`MIM` minimum widens the drawn
 bottom plate past the generic 0.5µm margin the same way (issue #2576 — see
@@ -1883,9 +1884,41 @@ routing level takes no extra generator parameter and no hand-built riser: see
 any other PDK family raises a clear application error (exit code `1`) rather
 than silently drawing sky130's layer numbers onto the wrong stack. On
 sg13g2, `TopMetal1`'s own coarse minimum-width DRC rule (1.64µm, vs.
-sky130's `met4` at 0.3µm) widens the drawn top-plate landing pad (and its
-reported `C<i>_TOP` port width) past the generic default for that family
-only — sky130 geometry is byte-for-byte unchanged.
+sky130's `met4` at 0.3µm) widens the drawn escape pad (and its reported
+`C<i>_TOP` port width) past the generic default for that family only, and the
+top plate takes a grid of cuts (next section) — sky130 geometry is
+byte-for-byte unchanged.
+
+<a id="sg13g2-cmim-top-contact"></a>
+
+**sg13g2 `cmim` top contact (issue #11782).** Each unit's top plate is
+contacted the way IHP-Open-PDK v0.3.0's own `cmim` PCell
+(`sg13g2_pycell_lib/ihp/cmim_code.py`) draws it, rather than through one
+small cut. The geometry is authored in `klt`, so it needs neither the PDK's
+Python nor the `cni` shim. It is the default, with no parameter to set.
+
+- **Cuts:** 0.42µm square `Vmim` (129/0) cuts at 1.26µm pitch in both axes.
+  Along a plate side `L` there are `floor((L + 0.12) / 1.26)` of them, centred
+  with at least 0.36µm of `MIM` around the outer ones (the centring offset is
+  floored to the 0.005µm grid, as the PCell does).
+- **Cover:** one `TopMetal1` (126/0) rectangle enclosing the outer cuts by
+  0.42µm, joined to the north escape stub and pad. A 7 × 6µm plate gets
+  5 × 4 = 20 cuts under a 6.30 × 5.04µm cover.
+- **Spacing:** the cover can overhang the `MIM` plate by up to 0.06µm a side
+  (0.25µm when widened, below). Where that would put neighbouring units'
+  `TopMetal1` closer than 1.64µm (`TM1.b`), `spacing_um` is widened and a
+  `drc_hints.notes` entry says so. This does not happen for the default
+  5 × 5µm plate or for 7 × 6µm.
+
+| Unit plate side | What is drawn along that axis |
+| --------------- | ----------------------------- |
+| `>= 2.40µm` | two or more cuts; the cover is the PCell's own size |
+| `1.14µm` to `< 2.40µm` | one cut; the PCell's 1.26µm cover would break `TopMetal1`'s 1.64µm minimum width (`TM1.a`), so the cover is widened to 1.64µm about the cut |
+| `< 1.14µm` (either side) | the reference array cannot fit (1.14µm is also the PDK's `MIM.a` minimum plate width): the whole unit keeps one centred 0.22µm cut under a 1.64µm pad, and `warnings` says it is not a foundry-legal contact |
+
+The curated `sg13g2` DRC deck has no rule that reads `Vmim`, so `klt drc`
+does not check the cuts themselves; `tests/test_gen_cap_contact.py` measures
+them from the written GDS.
 
 **gf180mcu (issue #1555 — the follow-on #1117 deferred).** This family's MiM
 stack needs three things beyond the four plate/via layer roles, all of them
@@ -1939,9 +1972,9 @@ three are the identical drawn geometry, selected at extraction time with
 
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
-| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. |
-| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. |
-| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. Independent `level: 2` units are widened to 1.2 µm (see `level: 2` below). The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
+| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. On sg13g2 the `cmim` contact array needs 1.14 µm ([above](#sg13g2-cmim-top-contact)). |
+| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. On sg13g2 the `cmim` contact array needs 1.14 µm ([above](#sg13g2-cmim-top-contact)). |
+| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. On sg13g2 it is widened when the top-contact covers would break `TM1.b` ([above](#sg13g2-cmim-top-contact)). Independent `level: 2` units are widened to 1.2 µm (see `level: 2` below). The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
 | `num`          | int    | `4`     | Number of matched unit capacitors. Must be `>= 1`. With `sites` (gf180mcuD bank below, #8882) it defaults to the number of sites, and an explicit value must equal that count. |
 | `connect`      | string | `"independent"` | `"independent"` draws `num` separate capacitors (the output described above, unchanged). `"parallel"` draws one capacitor of `num × C_unit` — see below (#3022). |
 | `stack` | int | `1` | `1` draws one MiM level (unchanged). `2` (sky130 only, requires `connect: "parallel"`) stacks the `capm2`/met4 level over the `capm`/met3 one — see below (#3332). Other values and other families are rejected with a `GenError`. |
@@ -2376,8 +2409,8 @@ opening through the ring's band so a route can pass through it instead:
   floor applies, so the field is then `null` only when the extent is ≤ 0.
   The window stays in that cell-own frame even
   when the report is fed to [`klt gen-compose`](gen-compose.md): a compose
-  consumer flips the box by the block's `blocks[].orientation` (an
-  axis-aligned flip, re-sorting the corners into min/max) and then adds its
+  consumer flips or turns the box by the block's `blocks[].orientation`
+  (re-sorting the corners into min/max) and then adds its
   `blocks[].offset_um` from the compose response before comparing against
   composed coordinates — a bare translation is correct only under
   `orientation: "none"`.
@@ -3769,7 +3802,7 @@ family/variant split the resolver doesn't have. The response's
 | `x_um`/`y_um` | number | Port location in micrometres, relative to the cell origin. |
 | `width_um` | number | Port width. |
 | `direction_deg` | number | Outward-facing direction in degrees (`0`/`90`/`180`/`270`). |
-| `strap_window_um` | object \| null | `GAP_*` markers only (issue #5656; absent on every other port): `{x0, y0, x1, y1}` — the ring opening's box inset along the ring side by the resolved deck's minimum same-layer spacing for the marker's layer, in the cell's own origin-relative frame (like the port's own `x_um`/`y_um`; a `gen-compose` consumer flips it by the block's `orientation` and adds its `offset_um` before comparing against composed coordinates), each coordinate rounded to 6 decimals. A strap whose extent along the ring side stays within the window is spacing-clean against the ring metal on both sides of the opening; `null` when the along-side extent is narrower than the layer's minimum width (or ≤ 0 after the spacing inset) — no same-layer-legal strap fits the opening (issue #6425; a window of exactly the minimum width still reports). Degenerates to the opening's own box (inset 0) when no spacing rule for the layer can be resolved from the family's deck, and applies no width floor when the deck has no width rule for the layer. |
+| `strap_window_um` | object \| null | `GAP_*` markers only (issue #5656; absent on every other port): `{x0, y0, x1, y1}` — the ring opening's box inset along the ring side by the resolved deck's minimum same-layer spacing for the marker's layer, in the cell's own origin-relative frame (like the port's own `x_um`/`y_um`; a `gen-compose` consumer flips or turns it by the block's `orientation` and adds its `offset_um` before comparing against composed coordinates), each coordinate rounded to 6 decimals. A strap whose extent along the ring side stays within the window is spacing-clean against the ring metal on both sides of the opening; `null` when the along-side extent is narrower than the layer's minimum width (or ≤ 0 after the spacing inset) — no same-layer-legal strap fits the opening (issue #6425; a window of exactly the minimum width still reports). Degenerates to the opening's own box (inset 0) when no spacing rule for the layer can be resolved from the family's deck, and applies no width floor when the deck has no width rule for the layer. |
 
 #### `drc_hints` fields
 
@@ -4069,10 +4102,47 @@ verification):
 | Install | Ships `libs.tech/klayout/python/`? (or `tech/pymacros/`, probed second) | Shape | Loadable with klt's own dependencies? |
 | --- | --- | --- | --- |
 | `sky130A` (volare) | yes — `cells`, `import_netlist` | **plain `pya`** (`class pfet(pya.PCellDeclarationHelper)`, registered by `class sky130(pya.Library)`) — *not* Cadence-DLO/`cni`-based | no — its `__init__` chain reaches `import gdsfactory` (and `kfactory`), a genuine third-party PyPI dependency klt has no relationship to. The PDK's own `pymacros/sky130_pcells.lym` checks for exactly that import and disables the PCells when it is absent. |
-| `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/pdk_pcell.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
+| `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/_pdk_pcell_shims.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
+| `ihp-sg13cmos5l` | yes — `sg13cmos5l_pycell_lib`, `import_netlist` | imports `cni.tech`; registers the libraries `SG13_dev` and `SG13_native_pcell_lib` | **yes** (issue #11790) — handled like `ihp-sg13g2`. Its `pycell4klayout-api` is a symlink into the sibling `ihp-sg13g2` tree, so an install without that sibling reports the shim missing. |
 | `gf180mcuC` (open_pdks) | no `python/`; packages `cells`, `klayout_api_cells`, `sealring_cells` under `libs.tech/klayout/tech/pymacros/` | PDK's `gf180mcu.lym` puts that dir on `sys.path` | per package; failures land in `unavailable` |
 | `gf180mcuD` (open_pdks) | yes — libraries `gf180mcu_klayoutapi` and `gf180mcu_sealring` loaded in a reported probe (open_pdks `f6eeac7dad08`; which directory they sit in was not recorded) | — | per package: that probe also reported another package `unavailable`, yet those two loaded (31 cells and 1 cell). Not the same as the volare build below |
 | `gf180mcuD` (volare) | **no** `python/` or `tech/pymacros/` | — | n/a (`--list-pdk-pcells` enumerates empty, exit `0`) |
+
+**IHP's library and technology names** (issue #11790). `--pdk-pcell` takes the
+*registered library* name, not the package name:
+
+```bash
+klt gen --pdk ihp-sg13cmos5l --pdk-pcell SG13_dev/cap_cmomi \
+  --params '{"w":"30u","l":"30u"}' -o cap.gds --format json
+```
+
+IHP binds these libraries to the KLayout *technology* (`sg13cmos5l`, `sg13g2`)
+rather than the install's variant name (`ihp-sg13cmos5l`, `ihp-sg13g2`). klt
+selects a library bound to either, and skips one bound to any other technology.
+Under one library name, a library bound to the variant wins over one bound to
+the family, and either wins over an unbound one. No `PYTHONPATH` or layout
+technology needs to be set.
+
+`cni` must come from the selected install (a symlink to the same directory
+counts). One found elsewhere, such as on `PYTHONPATH` or already imported from
+another root, is reported `unavailable`; start a fresh Python process with the
+PDK you want. klt loads every part of `cni` from that one directory, so a module
+missing there is reported missing rather than taken from a later path, and a
+refused shim directory is not left on `sys.path`.
+
+Anything a vendor PCell package prints while loading or drawing (for example
+IHP's `Python package 'psutil' not found!` warning) goes to **stderr**, so
+`--format json` output on stdout stays parseable. `logging` handlers and levels
+that existed before such a call are restored after it, and a handler the vendor
+bound to the captured stream is removed, so your own later records still arrive.
+
+Checked against IHP-Open-PDK `f7bca326` with its pinned submodules, both
+processes: the libraries list, and every cell draws with its default
+parameters. No drawn cell was run through DRC.
+
+IHP's PCell wrapper catches its own draw errors and only prints them. A value
+it rejects can therefore give an **empty cell with exit `0`** and the vendor
+traceback on stderr, so check `bbox_um` (an empty cell has `x1 < x0`).
 
 A package that cannot be imported here is reported, never guessed at:
 
@@ -4087,7 +4157,7 @@ For a genuine third-party PyPI dependency (sky130A's `gdsfactory`), the fix is
 always to install the named module into the environment (per the PDK's own
 setup docs), not for klt to ship a copy of it — klt does not vendor or
 reimplement arbitrary vendor dependencies as a matter of course. A PDK-bundled
-compat shim klt already knows how to reach (ihp-sg13g2's `cni`, above) is a
+compat shim klt already knows how to reach (IHP's `cni`, above) is a
 narrow, deliberate exception to that rule: it is a small, per-package-name
 `sys.path` hint table, not a vendored copy of the shim itself. See
 [`unavailable[].reason`](#--list-pdk-pcells-json) below for how the two cases

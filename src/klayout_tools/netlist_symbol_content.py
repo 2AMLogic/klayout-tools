@@ -56,8 +56,27 @@ def check_symbol_content(work_dir: str) -> None:
     )
 
 
+def _subcircuit_calls(text: str) -> set[str]:
+    """Read X models before their parameter tails, including continued calls."""
+    lines = (
+        strip_spice_inline_comment(line.partition("//")[0])
+        for line in text.splitlines()
+        if not line.lstrip().startswith(("*", "#"))
+    )
+    cards = fold_spice_continuations([line for line in lines if line.strip()])
+    called = set()
+    for card in circuit_lines(cards):
+        if card[0].lower() != "x":
+            continue
+        tokens = split_spice_tokens(card)
+        if len(tokens) > 1:
+            _, model = split_card_assignments(tokens[1:])
+            called.add((model or tokens[-1]).lower())
+    return called
+
+
 def _record_missing_blocks(
-    text: str, missing: set[str], definitions: dict[str, str], calls: set[str]
+    text: str, missing: set[str], definitions: dict[str, str]
 ) -> None:
     """Bind a failed sch_path to its exported .subckt name, including redirects."""
     path = ""
@@ -77,14 +96,17 @@ def _record_missing_blocks(
             continue
         if keyword == ".ends" and block:
             definitions[block] = path
-        if keyword.startswith("x") and len(tokens) > 1:
-            _, model = split_card_assignments(tokens[1:])
-            calls.add((model or tokens[-1]).lower())
         block = path = ""
 
 
 def check_no_missing_schematic(
-    stdout: str, stderr: str, work_dir: str, names: Sequence[str]
+    stdout: str,
+    stderr: str,
+    work_dir: str,
+    names: Sequence[str],
+    *,
+    raw_top: bytes = b"",
+    black_box: Sequence[str] = (),
 ) -> None:
     """An open failure matters when the exported hierarchy calls its empty block."""
     missing = {
@@ -92,12 +114,18 @@ def check_no_missing_schematic(
         for stream in (stderr, stdout)
         for path in _MISSING_SCHEMATIC.findall(stream)
     }
+    if not missing and not black_box:
+        return
+    top_text = raw_top.decode("utf-8", errors="replace")
+    calls = _subcircuit_calls(top_text)
+    for name in black_box:
+        if name.lower() not in calls:
+            raise NetlistError(
+                f"--black-box {name!r} matches no subcircuit call in the exported deck"
+            )
     if not missing:
         return
     definitions: dict[str, str] = {}
-    calls: set[str] = set()
-    # Read the original sch_path comments even when --relative-paths or
-    # --canonical-wrap has already transformed the top deck for its destination.
     for name in names:
         try:
             text = (Path(work_dir) / name).read_text(encoding="utf-8", errors="replace")
@@ -105,13 +133,22 @@ def check_no_missing_schematic(
             raise NetlistError(
                 f"Could not check {name} for missing schematics: {exc}"
             ) from exc
-        _record_missing_blocks(text, missing, definitions, calls)
+        calls.update(_subcircuit_calls(text))
+        _record_missing_blocks(text, missing, definitions)
+    # A single-file export leaves out split siblings. Declarations may therefore
+    # refer to a call in the top whose empty definition was in an omitted file.
+    for name in black_box:
+        definitions.pop(name.lower(), None)
+    # The retained top still carries xschem's original schematic paths.
+    _record_missing_blocks(top_text, missing, definitions)
     for block, path in definitions.items():
         if block in calls:
             raise NetlistError(
                 f"xschem could not open {path}. The netlist calls {block}, whose "
-                ".subckt body is empty. Restore the schematic or declare the symbol "
-                "a black box (type=primitive or spice_sym_def). Nothing was written.",
+                ".subckt body is empty. Restore the schematic, set type=primitive "
+                "or spice_sym_def on the symbol (not the instance), or pass "
+                f"--black-box {block} and supply its definition separately. "
+                "Nothing was written.",
                 code=MISSING_SCHEMATIC_CODE,
                 details={"schematic": path},
             )

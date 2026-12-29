@@ -219,31 +219,32 @@ def test_live_engine_distinct_ports_with_same_reported_name_fail_strict_item_5(
     inputs = json.loads(request.read_text())
     inputs["spef_annotation_full_lists"] = True
     request.write_text(json.dumps(inputs))
-    # Name correlation still passes. Only the unannotated-driver evidence
-    # detects that the connected port's net has no parasitics.
+    # Both nets display as bus[0], so the loadless net satisfies the loaded
+    # net's name check. Omit the loaded net from the SPEF entirely because
+    # even an empty *D_NET for it counts as partial annotation in OpenSTA.
     spef = Path(inputs["spef"])
     with spef.open("a") as stream:
         stream.write(
-            r"""*D_NET conn 0
-*END
-*D_NET unused 10
+            r"""*D_NET bus\[0\] 10
 *CONN
 *P bus\[0\] I
 *CAP
 1 bus\[0\] 5
-2 unused:1 5
+2 bus\[0\]:1 5
 *RES
-1 bus\[0\] unused:1 40
+1 bus\[0\] bus\[0\]:1 40
 *END
 """
         )
     block = run_sta(str(request), pdk_variant="sky130A")["spef_annotation"]
 
     assert (block["design_nets_annotated"], block["design_nets_total"]) == (4, 4)
+    assert block["design_nets_exempt"] == 1
     assert block["reader_warning_count"] == 0
     assert block["delay_changed"] is True
     assert block["annotation_complete"] is False
     assert block["unannotated_driver_count"] == 1
+    assert block["partially_unannotated_driver_count"] == 0
     assert block["loadless_input_driver_count"] == 0
     assert block["unannotated_driver_sample"] == ["bus[0]"]
     assert block["full_lists"]["unannotated_drivers"]["names"] == ["bus[0]"]

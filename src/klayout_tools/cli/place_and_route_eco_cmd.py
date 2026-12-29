@@ -55,7 +55,8 @@ def add_eco_argument(parser: argparse.ArgumentParser) -> None:
             "no floorplan, placement, CTS or from-scratch global route. Writes "
             "<top>_eco.odb/.def/.v and reports before/after max-transition "
             "and max-capacitance violators, the nets whose guides changed, "
-            "and the route DRC and unrouted-net counts. The request resolves "
+            "the route DRC and unrouted-net counts, and the antenna-violating "
+            "nets before and after (no antenna repair runs). The request resolves "
             "the PDK views and constraints exactly as the original run's. "
             "Not combinable with --from-def, --check, --rerun, --resume or "
             "the dispatch flags. See docs/cli/place-and-route.md, "
@@ -145,9 +146,27 @@ def print_eco_text(report: dict) -> None:
         f"route_drc_violation_count={routing['route_drc_violation_count']} "
         f"unrouted_net_count={routing['unrouted_net_count']}"
     )
+    print(_antenna_line(eco["antenna_checks"]))
     print(f"odb_path: {report['odb_path']}")
     print(f"def_path: {report['def_path']}")
     print(f"verilog_path: {report['verilog_path']}")
+
+
+def _antenna_line(checks: dict) -> str:
+    before, after = (
+        "unmeasured" if count is None else count
+        for count in (
+            checks[side]["antenna_violation_count"] for side in ("before", "after")
+        )
+    )
+    line = f"antenna violating nets: before={before} after={after}"
+    if checks["new_violating_nets"] is None:
+        return line
+    return (
+        f"{line} (new={len(checks['new_violating_nets'])} "
+        f"fixed={len(checks['fixed_violating_nets'])} "
+        f"persisting={len(checks['persisting_violating_nets'])})"
+    )
 
 
 def _placed(entry: dict) -> str:

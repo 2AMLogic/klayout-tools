@@ -17,9 +17,11 @@ EARLY = "2026-11-24T11:00:00+00:00"
 LATE = "2026-11-24T11:30:00+00:00"
 LIST = ["sim", "--list-jobs", "--format", "json"]
 SPLIT_UNREPORTED = dict(vcpus_waiting=None, waiting_launch_count=None)
+UNLISTED = dict(reservations=None)  # no per-hold rows (test_sim_batch_fleet_holds)
 UNREPORTED = (
     dict(vcpus_reserved=None, reservation_count=None, oldest_reservation_at=None)
     | SPLIT_UNREPORTED
+    | UNLISTED
 )
 TAIL = (
     "These budgets do not show Spot capacity or whether a job fits "
@@ -189,7 +191,7 @@ def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroo
         instance_cap=10,
         instance_headroom=9,
         vcpus_in_use=16,
-        **(SPLIT_UNREPORTED | held),
+        **(UNLISTED | SPLIT_UNREPORTED | held),
         vcpu_budget=budget,
         vcpu_headroom=headroom,
     )
