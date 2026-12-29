@@ -238,6 +238,7 @@ from . import synthesize_elaborated as elab
 from . import synthesize_generic as generic
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
+from . import synthesize_tie_undriven as ties
 from . import synthesize_timeout as ytimeout
 from . import synthesize_unused_sources as unused_sources
 from ._digest import (
@@ -431,6 +432,7 @@ from .synthesize_script import (
     run_script_path as run_script_path,
 )
 from .synthesize_structural import compute_structural
+from .synthesize_tie_undriven import TIE_CELLS as _TIE_CELLS
 from .synthesize_warnings import (
     _MAX_WARNING_REPRESENTATIVES as _MAX_WARNING_REPRESENTATIVES,
 )
@@ -551,115 +553,6 @@ _ABC_CONSTR_INPUTS: dict[str, tuple[str, float]] = {
     "gf180mcu_fd_sc_mcu7t5v0": ("gf180mcu_fd_sc_mcu7t5v0__buf_4", 13.43),
     "sg13g2_stdcell": ("sg13g2_buf_4", 6.0),
     "sg13cmos5l_stdcell": ("sg13cmos5l_buf_4", 6.0),
-}
-
-#: Per-cell-library tie-high/tie-low cell for Yosys's ``hilomap`` pass,
-#: as ``((hi_cell, hi_port), (lo_cell, lo_port))`` -- issue #854.
-#:
-#: **Why this exists.** Yosys's ``synth``/``abc`` passes leave constant
-#: drivers as bare Verilog literals (``assign q[5] = 1'h0;``, ``.D(1'h1)``).
-#: OpenSTA's Verilog reader materialises one net per constant *value* when
-#: it reads such a netlist -- conventionally named ``zero_``/``one_`` -- and
-#: OpenROAD types those nets ``GROUND``/``POWER``. TritonRoute then refuses
-#: them outright: ``[ERROR DRT-0305] Net zero_ of signal type GROUND is not
-#: routable by TritonRoute. Move to special nets.`` So *any* design needing
-#: a constant tie (i.e. almost any real design -- the repo's own ``gcd.v``
-#: happening not to need one is the exception) was unroutable by ``klt
-#: place-and-route`` end to end. ``hilomap`` replaces each constant driver
-#: with a real, routable standard-cell instance before the netlist ever
-#: leaves this command, so no such net is ever created downstream.
-#:
-#: This mirrors ORFS, which runs the same pass at the same point in its own
-#: synthesis script (``flow/scripts/synth.tcl``: ``splitnets`` ->
-#: ``opt_clean -purge`` -> ``hilomap -singleton -hicell {*}$::env(TIEHI_CELL
-#: _AND_PORT) -locell {*}$::env(TIELO_CELL_AND_PORT)``), and the values below
-#: are that flow's own ``TIEHI_CELL_AND_PORT``/``TIELO_CELL_AND_PORT`` per
-#: platform, each cross-checked against the installed liberty (read
-#: 2026-08-12 from ``The-OpenROAD-Project/OpenROAD-flow-scripts`` @
-#: ``master``; liberty checks run against a real volare install):
-#:
-#: - ``sky130_fd_sc_hd`` -> ``sky130_fd_sc_hd__conb_1``, ports ``HI``/``LO``.
-#:   One cell drives both constants: the installed
-#:   ``sky130_fd_sc_hd__tt_025C_1v80.lib`` gives ``conb_1`` exactly two
-#:   non-power pins, ``HI`` with ``function : "1"`` and ``LO`` with
-#:   ``function : "0"`` (everything else is a ``pg_pin``). Present as
-#:   ``MACRO sky130_fd_sc_hd__conb_1`` / ``CLASS CORE`` in that library's own
-#:   LEF, and not matched by :data:`_ABC_DONT_USE_GLOBS`.
-#: - ``gf180mcu_fd_sc_mcu9t5v0`` -> two **distinct** cells,
-#:   ``gf180mcu_fd_sc_mcu9t5v0__tieh`` port ``Z`` (``function : "1"``) and
-#:   ``gf180mcu_fd_sc_mcu9t5v0__tiel`` port ``ZN`` (``function : "0"``),
-#:   confirmed in the installed ``gf180mcu_fd_sc_mcu9t5v0__tt_025C_5v00.lib``.
-#:   Deliberately **not** sky130's single dual-output shape carried over by
-#:   analogy -- this library has no ``conb``-equivalent, and its own
-#:   ``__filltie`` cell is a well-tie filler, not a logic constant driver.
-#: - ``gf180mcu_fd_sc_mcu7t5v0`` (issue #2088) -> ``__tieh`` port ``Z``
-#:   and ``__tiel`` port ``ZN``. ORFS's same platform config resolves
-#:   these with ``TRACK_OPTION=7t``; its pinned 7t liberty cited above
-#:   confirms both cells and their respective ``"1"``/``"0"`` functions.
-#: - ``sg13g2_stdcell`` (issue #1784) and ``sg13cmos5l_stdcell`` (issue
-#:   #11776) -> two distinct cells each, ``*_tiehi`` port ``L_HI`` and
-#:   ``*_tielo`` port ``L_LO``, from the same ``config.tcl`` files and checked
-#:   against the liberty (same docs section). Same shape as gf180mcu --
-#:   neither library has a ``conb``-equivalent.
-#: - ``asap7sc7p5t_rvt`` and ``asap7sc7p5t_28_R`` (issue #4273) -> two
-#:   distinct cells, ``TIEHIx1_ASAP7_75t_R`` port ``H`` and
-#:   ``TIELOx1_ASAP7_75t_R`` port ``L``. Both keys name the same RVT
-#:   library: the first is its directory under a structurally discovered
-#:   lambdapdk tree (``libs/asap7sc7p5t_rvt``, which
-#:   :func:`~klayout_tools.pdk_cells.resolve_liberty_for_cell_library`
-#:   joins onto ``libs_ref``), the second is the key ``klt-pdk.json``
-#:   descriptors use for its liberty mapping (``docs/cli/pdk.md``).
-#:   Checked 2026-10-27 against lambdapdk 0.2.17: in
-#:   ``asap7sc7p5t_RVT_TT_merged.lib`` ``TIEHIx1_ASAP7_75t_R``'s only
-#:   output is ``H`` (``function "1"``) and ``TIELOx1_ASAP7_75t_R``'s is
-#:   ``L`` (``function "0"``); both are ``CLASS CORE`` in
-#:   ``asap7sc7p5t_28_R.lef``. Same two-distinct-cells shape as gf180mcu.
-#:
-#: **Deviation from ORFS: no ``-singleton``.** ORFS collapses every constant
-#: in the design onto one tie-hi and one tie-lo instance, then splits that
-#: (potentially design-wide) fanout back out at floorplan time with
-#: ``repair_tie_fanout``, which only ever *duplicates cells that already
-#: exist* (``Resizer::repairTieFanout`` iterates
-#: ``findCellInstances(tie_cell, …)``). ``klt place-and-route`` runs no such
-#: step, so ``-singleton`` here would hand P&R a single net with every
-#: constant load on it. Yosys's default -- one tie instance per constant bit
-#: -- distributes that fanout at the only stage this flow can, and any
-#: residual high-fanout tie net is still picked up by the ``place`` stage's
-#: existing ``repair_design``.
-#:
-#: A ``cell_library`` with no entry gets **no** ``hilomap`` pass at all
-#: (byte-identical script to before #854) rather than a guessed cell name --
-#: :func:`_library_capability_warnings` discloses that both ``setundef``
-#: and ``hilomap`` were skipped, so bare constants can remain unroutable.
-_TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
-    "sky130_fd_sc_hd": (
-        ("sky130_fd_sc_hd__conb_1", "HI"),
-        ("sky130_fd_sc_hd__conb_1", "LO"),
-    ),
-    "gf180mcu_fd_sc_mcu9t5v0": (
-        ("gf180mcu_fd_sc_mcu9t5v0__tieh", "Z"),
-        ("gf180mcu_fd_sc_mcu9t5v0__tiel", "ZN"),
-    ),
-    "gf180mcu_fd_sc_mcu7t5v0": (
-        ("gf180mcu_fd_sc_mcu7t5v0__tieh", "Z"),
-        ("gf180mcu_fd_sc_mcu7t5v0__tiel", "ZN"),
-    ),
-    "sg13g2_stdcell": (
-        ("sg13g2_tiehi", "L_HI"),
-        ("sg13g2_tielo", "L_LO"),
-    ),
-    "sg13cmos5l_stdcell": (
-        ("sg13cmos5l_tiehi", "L_HI"),
-        ("sg13cmos5l_tielo", "L_LO"),
-    ),
-    "asap7sc7p5t_rvt": (
-        ("TIEHIx1_ASAP7_75t_R", "H"),
-        ("TIELOx1_ASAP7_75t_R", "L"),
-    ),
-    "asap7sc7p5t_28_R": (
-        ("TIEHIx1_ASAP7_75t_R", "H"),
-        ("TIELOx1_ASAP7_75t_R", "L"),
-    ),
 }
 
 _rpath = RequestPaths(SynthesizeError)
@@ -924,6 +817,7 @@ def run_synthesize(
     cell_library = pdk_spec.get("cell_library")
     if not isinstance(cell_library, str) or not cell_library:
         raise SynthesizeError("request.pdk.cell_library is required")
+    ties.require_tie_cell(mapping, cell_library)
     requested_corner = pdk_spec.get("corner")
     if requested_corner is not None and not (
         isinstance(requested_corner, str) and requested_corner
@@ -1196,6 +1090,17 @@ def run_synthesize(
     module_stats = _read_stats(
         stats_path, hdl_toplevel, abc_script_path=engine_options.abc_script_path
     )
+    # Issue #12094: `{}` and no change unless `synthesis.tie_undriven` is set.
+    # Before the scan, the digest and every reader of the netlist below.
+    tie_netlist = functools.partial(
+        ties.tie_netlist,
+        mapping,
+        cell_library=cell_library,
+        liberty_path=liberty_path,
+        macros=macros,
+        hdl_toplevel=hdl_toplevel,
+    )
+    tied_fields = tie_netlist(netlist_path=netlist_path, stats=module_stats)
     timing = _read_produced_abc_timing(
         abc_log_path,
         delay_target_ps,
@@ -1463,6 +1368,7 @@ def run_synthesize(
         # `schema_version` bump (docs/json-contract.md).
         "sta_unavailable_reason": sta_unavailable_reason,
         "structural": structural,
+        **tied_fields,
         # Issue #2382: the fully-resolved standard-cell exclusion list this
         # run actually handed ABC, plus the two inputs it was merged from and
         # the mode that merged them -- so a committed report records what was
@@ -1583,6 +1489,7 @@ def run_synthesize(
                 output_dir=output_dir,
                 repo_root=repo_root,
                 out_root=out_root,
+                tie_netlist=tie_netlist,
             ),
         )
     )

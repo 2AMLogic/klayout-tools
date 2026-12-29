@@ -58,6 +58,7 @@ from __future__ import annotations
 import json
 import os
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -142,6 +143,9 @@ class MappingContext:
     output_dir: str
     repo_root: Any
     out_root: Any
+    #: The as-written run's ``synthesis.tie_undriven`` pass (a no-op unless
+    #: opted in), so a variant's figures count the same added tie cells.
+    tie_netlist: Callable[..., Any]
 
 
 def response_fields(
@@ -447,6 +451,7 @@ def _measure_variant(
         module_stats = _read_stats(
             stats_path, top, abc_script_path=options.abc_script_path
         )
+        context.tie_netlist(netlist_path=netlist_path, stats=module_stats)
     except SynthesizeError as exc:
         entry["reason"] = _failure_reason(exc, context.output_dir, context.repo_root)
         return entry
