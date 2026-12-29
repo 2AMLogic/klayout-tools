@@ -65,7 +65,7 @@ but neither replaces the other.
  D5  RTL authoring        <--loop C: RTL <-> functional verification--+
        |                                                              |
  D6  functional verification (cocotb) ---------------------------->---+
-       |
+       |  FPGA prototype gate if selected in D3 (after Loop C converges)
  D7  synthesis  [+ klt equiv gate]  <--loop D: synth/P&R <-> timing--+
        |                                                             |
  D8  place & route  [+ klt equiv gate]  <--loop E: P&R <-> DRC/LVS/ERC--+
@@ -415,13 +415,54 @@ digital-only gap rather than a corpus-breadth note.
 | `klt` verbs | `klt functional-verification` (shipped, Epic #391 Phase 3): cocotb via the first-party `Runner` API, Icarus or Verilator. `--options.coverage` (Verilator only), `--mutations` (#1592), `--options.sdf` (Icarus only, 13.0+). |
 | Failure modes | A false pass — the failure class this stage is most exposed to, and the reason `--mutations` exists. A filtered/misspelled `testbench.testcase` never runs and never appears failed; high line coverage from few vectors reads as thorough; a `skipped` test reads as absent rather than unaddressed. Coverage is unobtainable on the Icarus leg and SDF back-annotation is unobtainable on the Verilator leg, so a block needing both needs two engines, not one. |
 
+#### Optional FPGA prototype gate
+
+An RTL block can opt in at D3 when its regression needs long sequences, such
+as repeated FIFO wraparound under backpressure. After Loop C converges, run
+the same declared D6 scenarios and checks on a programmed FPGA. Hardware
+execution lets the bench exercise more transactions per scenario. Loop C
+still supplies the simulated regression, coverage, structural and mutation
+evidence. Full-custom digital (§5) has no RTL to prototype.
+
+**Inputs.** The block spec names the target device, the D6 scenarios, the
+reference model or golden-vector set, and a positive minimum vector count.
+Define one vector in the block's interface terms. For a FIFO, this might be
+one accepted read and its expected data word. The host harness streams the
+stimulus and counts a vector once when it compares the corresponding FPGA
+response. A stalled request adds nothing to the count, however many clock
+cycles it spans. A mismatch counts as a comparison and fails the run.
+
+**Exit criteria.** Record a pass only when all three hold on the RTL revision
+that cleared Loop C.
+
+1. The host harness reports at least the block spec's minimum number of
+   compared vectors.
+2. The harness reports **pass** across every declared scenario on the device,
+   with all expected responses accounted for and zero mismatches.
+3. The harness used the reference model or golden vectors named in the spec
+   for every comparison, and the run record identifies their revision.
+
+Attach the harness log to the block's verification evidence. Record the
+status, actual count and floor, RTL revision, FPGA target, bitstream ID and
+any FPGA substitutes for PDK macros. Keep the observed count and reason for a
+failed or incomplete run. If the build report shows the design exceeds the
+device's resources, record **does not fit** with that report and zero hardware
+vectors. If hardware execution never starts for another reason, record
+**not run** with the reason and zero hardware vectors.
+Once selected, the gate holds D7 until it passes. A block that did not opt in
+proceeds after Loop C with the gate marked **not selected**.
+
+The result covers the exercised RTL behavior on the FPGA mapping. D7 builds a
+separate standard-cell netlist and checks its equivalence. ASIC timing and
+the behavior of any substituted PDK macro need their own evidence.
+
 ### D7 — synthesis (+ equivalence gate)
 
 | | |
 | --- | --- |
 | Input artifact | D5's RTL sources + a resolved cell library/corner + D3's clock-period target. |
 | Output artifact | `klt synthesize`'s shipped JSON ([`docs/cli/synthesize.md`](../cli/synthesize.md)): `netlist_path`, `instance_count`, `area_um2`, `sequential_area_um2`, `instance_counts_by_type`, `structural`, `warnings`, `timing`, optional `baseline` QoR delta, plus the `equivalence` object when `--verify-equivalence` is given. The native-mapper path emits `klt techmap`'s `mapped_netlist_path` ([`docs/cli/techmap.md`](../cli/techmap.md), [`synth-techmap-stage-contract.md`](synth-techmap-stage-contract.md)) in the same role. |
-| Entry criteria | Loop C converged at the RTL level (D5 exit criteria) — synthesizing RTL whose regression does not pass produces a netlist nothing downstream should trust. |
+| Entry criteria | Loop C converged at the RTL level (D5 exit criteria). If the block spec selected the [FPGA prototype gate](#optional-fpga-prototype-gate), it passed on the same RTL revision. |
 | Exit criteria | `structural.has_critical: false`; the equivalence gate clears (see the decision below); `area_um2`/`instance_count` inside D2's allocation, or the overrun recorded as a Loop D input rather than absorbed. |
 | `klt` verbs | `klt synthesize` (Yosys + bundled ABC, shipped); `klt techmap` (native Rust mapper, #874); `klt equiv` as the gate (see below). |
 | Failure modes | `timing` is ABC's own wire-free `stime -p` critical-path estimate, not STA (issue #807) — treating it as a timing verdict skips Loop D entirely. A netlist that clears `structural` but not equivalence. A QoR win claimed without the `baseline` comparison the claim needs. |
@@ -605,6 +646,7 @@ classes as the analog matrix, ordered by capability and cost:
 | D4 microarchitecture selection | `klt kb` ships, but its schema and all 21 corpus entries are transistor-level — there is no digital-microarchitecture vocabulary to query. | **Real digital-only gap, no friction issue filed.** Unlike S4 (where only corpus breadth remains), D4 would need a schema extension or a sibling corpus, which is a design decision this document does not make. |
 | D5 RTL authoring | Agent-side by construction. The only mechanical checks are neighbours': `klt synthesize`'s `structural` (#1588) and `warnings` (#1605). | CDC structural issues, spec-quoted behavioral claims (spec-to-RTL/TB traceability), and security/side-channel behavior have **no checker at all** ([`digital-review/README.md`](../guides/digital-review/README.md)'s `*(none yet)*` rows) — the widest gap on the digital path, and the reason §3 classes this stage as it does. |
 | D6 functional verification | Shipped. `klt functional-verification` (cocotb + Icarus/Verilator), `--options.coverage` (#391 Phase 3), `--mutations` (#1592/#1593), `--options.sdf` (#1002). | Coverage is Verilator-only and SDF is Icarus-only, so a block needing both runs two engines. No mechanical check that a `testbench.testcase` filter names a real test. |
+| D6 optional FPGA prototype gate | External open tools can build an ECP5 prototype with Yosys `synth_ecp5`, `nextpnr-ecp5` for place and route, and `ecppack` for the bitstream. | A board build, a host link (e.g. UART) and a harness to stream vectors, check responses and record the count are missing here. D6 reports cocotb test cases (`test_count`) and per-test simulated time (`tests[].sim_time_ns`). It has no compared-vector count. |
 | D7 synthesis (+ equivalence gate) | Shipped. `klt synthesize` (Yosys + ABC), `klt techmap` (native Rust, #874), `klt equiv` as the gate (#704 Phase 1). | `timing` is ABC's wire-free estimate, not STA (#807, by design — Loop D owns timing). Sequential equivalence is register-correspondence only, so retiming/cloning/FSM re-encoding are unprovable (#1313; bounded model checking is a later phase of #707) — a stage-contract fact, settled in D7's decision, not a bug. |
 | D8 place & route | Shipped. `klt place-and-route` (OpenROAD, floorplan→place→cts→route, PDN/tapcell/filler via `request.power`, `verilog_path`, SPEF/SDF export); `klt lef-abstract` for the macro seam. | — |
 | D9 DRC / LVS / ERC | Shipped. `klt drc`, `klt extract` (`--abstract-cells`/`--def-net-names`), `klt lvs` (`reference.form: "gate-level-verilog"`, #1336), `klt erc`, `klt power`. | `klt erc` emits no `status` and no `provenance`, so its verdict cannot be graded at D11 even once its kind is recognized. Power-net/well-tie correspondence is outside the gate-level LVS compare's scope. |
@@ -616,8 +658,8 @@ classes as the analog matrix, ordered by capability and cost:
 (`klt sta` + `klt place-and-route` + `klt synthesize`), and Loop E (`klt drc` +
 `klt extract` + `klt lvs` + `klt erc` + `klt power`) each have every verb they
 need shipped, and all three have been driven on a real block (§5's canary
-walk). What remains unbuilt is the same shape as the analog path's residue:
-the **bracketing** stages. At the front, D2/D3 have no tool (shared with S2/S3,
+walk). The optional FPGA gate needs a hardware harness after Loop C. Other
+gaps are in the **bracketing** stages. At the front, D2/D3 have no tool (shared with S2/S3,
 by design) and D4 has no queryable corpus (a real digital-only gap). At the
 back, D11's aggregation ships but recognizes none of the digital stages'
 evidence (#1959). One gap is genuinely digital-specific and genuinely wide:
