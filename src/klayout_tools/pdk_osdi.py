@@ -177,7 +177,12 @@ def _load(paths: list[Path], rows: list[dict[str, Any]]) -> dict[str, Any]:
             )
     return {
         "engine_version": version,
-        "engine_build": {"binary_sha256": digest},
+        "engine_build": {
+            "binary_sha256": digest,
+            "binary_kind": build.get("binary_kind"),
+            "launcher_target": build.get("launcher_target"),
+            "launcher_target_sha256": build.get("launcher_target_sha256"),
+        },
         "models": results,
     }
 

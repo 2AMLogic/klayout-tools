@@ -21,7 +21,6 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_job_identity import manifest_shard
 from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
@@ -173,7 +172,8 @@ class DeckJob:
             self.job_id,
             self.spec,
             staged_inputs_root=self.upload_root,
-            identity=manifest_shard(manifest, self.index, len(self.ids)),
+            unit_count=len(self.ids),
+            shard=(self.index, manifest.hosts),
         )
         manifest.mark(self.index, "submitted")
         self.upload_root = None

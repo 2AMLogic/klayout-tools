@@ -7,9 +7,12 @@ the campaign still exists. ``--list-jobs`` shows every tenant's jobs alike.
 To let such a client tell its own, every ``klt sim`` job is staged with its
 identity as object metadata on ``job.json``:
 
-* ``request-sha256`` -- the digest of the request the job was staged from,
-  the one the submit's own record names ``request_sha256`` (a shard map or
-  a ``--submit-only`` payload);
+* ``request-sha256`` -- the digest of the request file as loaded
+  (:func:`listing_sha256`). It is taken once, by ``run_sim``, before any
+  command-line flag or preparation step rewrites the document, and
+  ``--list-jobs`` takes it the same way, so the two cannot differ. It is not
+  the digest a shard map or submit payload records, which hashes the request
+  as dispatched;
 * ``unit-count`` -- the units the job runs, so the live jobs can be counted
   against the whole request;
 * ``shard-index`` and ``shard-count`` -- which part of the request it is.
@@ -17,26 +20,27 @@ identity as object metadata on ``job.json``:
 The metadata is written by the upload that stages the job, needs no S3
 permission beyond that upload's, and leaves the ``job.json`` body, which is
 2am's contract, as it is. A job staged before this carries none of it: the
-status surface lists it with every identity field null. The metadata does
-not cover the netlist's contents, and the paths written in the request
-count, so a request recomposed elsewhere hashes the same only when its
-document is the same.
+status surface lists it with every identity field null. The digest does not
+cover the netlist's contents, and the paths written in the request count, so
+a request recomposed elsewhere hashes the same only when its document is the
+same.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import contextlib
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_int
 from .sim_batch_contract import BatchClientInterrupted, BatchError
-from .sim_batch_request_identity import corner_request_sha256, request_sha256
+from .sim_batch_request_identity import corner_request_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
-    from .sim_batch import BatchConfig, _ShardManifest
+    from .sim_batch import BatchConfig
 
 #: S3 stores metadata keys in lower case.
 REQUEST_KEY = "request-sha256"
@@ -55,37 +59,35 @@ _KEYS = dict(
 _READ_WIDTH = 8
 
 
-@dataclass(frozen=True)
-class JobIdentity:
-    """What a staged job is: the request digest it shares with every other
-    job of the same submission, and its own slice of the request."""
-
-    request_sha256: str
-    unit_count: int
-    shard_index: int
-    shard_count: int
+#: The digest of the request the current run is submitting.
+_SUBMITTING: ContextVar[str | None] = ContextVar("klt_sim_submitting", default=None)
 
 
-def single_job(request_sha256: str, unit_count: int) -> JobIdentity:
-    """The identity of a submission's one job."""
-    return JobIdentity(request_sha256, unit_count, 0, 1)
+def listing_sha256(request: dict[str, Any]) -> str:
+    """The identity of a request file: ``request`` exactly as loaded."""
+    return corner_request_sha256(request)
 
 
-def request_digest(request: dict[str, Any]) -> str:
-    """Use the digest recorded by the submit receipt for this request form."""
-    return (
-        request_sha256(request)
-        if "decks" in request
-        else corner_request_sha256(request)
-    )
+@contextlib.contextmanager
+def submission_scope() -> Iterator[None]:
+    """Bound :func:`submitting` to one run; a nested run restores its parent's."""
+    token = _SUBMITTING.set(None)
+    try:
+        yield
+    finally:
+        _SUBMITTING.reset(token)
 
 
-def manifest_shard(
-    manifest: _ShardManifest, index: int, unit_count: int
-) -> JobIdentity:
-    """A shard's identity under the shard map a deck submit wrote, whose
-    fingerprint is the request digest and whose ``hosts`` its shard count."""
-    return JobIdentity(manifest.fingerprint, unit_count, index, manifest.hosts)
+def submitting(request: dict[str, Any]) -> dict[str, Any]:
+    """Note the freshly loaded ``request`` as what this run submits."""
+    _SUBMITTING.set(listing_sha256(request))
+    return request
+
+
+def submitting_sha256() -> str | None:
+    """The run's digest; ``BatchConfig`` carries it to the upload, which may
+    run on a shard thread that does not see this context."""
+    return _SUBMITTING.get()
 
 
 def metadata_args(metadata: Mapping[str, str]) -> tuple[str, ...]:
@@ -99,17 +101,23 @@ def metadata_args(metadata: Mapping[str, str]) -> tuple[str, ...]:
     return ("--metadata", ",".join(f"{key}={value}" for key, value in metadata.items()))
 
 
-def job_metadata(identity: JobIdentity | None, token: str | None) -> dict[str, str]:
-    """The object metadata a staged ``job.json`` carries: the identity, then
-    the submit token (#10745) when the caller named one."""
+def job_metadata(
+    request_sha256: str | None,
+    unit_count: int | None,
+    shard: tuple[int, int],
+    token: str | None,
+) -> dict[str, str]:
+    """The object metadata a staged ``job.json`` carries: the identity, when
+    the job is a ``klt sim`` request's, then the submit token (#10745) when
+    the caller named one. ``shard`` is ``(index, count)``."""
     metadata: dict[str, str] = {}
-    if identity is not None:
+    if request_sha256 is not None and unit_count is not None:
         metadata.update(
             {
-                REQUEST_KEY: identity.request_sha256,
-                UNIT_KEY: str(identity.unit_count),
-                INDEX_KEY: str(identity.shard_index),
-                COUNT_KEY: str(identity.shard_count),
+                REQUEST_KEY: request_sha256,
+                UNIT_KEY: str(unit_count),
+                INDEX_KEY: str(shard[0]),
+                COUNT_KEY: str(shard[1]),
             }
         )
     if token is not None:
@@ -146,15 +154,25 @@ def fields_from_metadata(metadata: Any) -> dict[str, Any]:
     return fields
 
 
+def _metadata_of(head: dict[str, Any] | None) -> dict[str, Any]:
+    """``job.json``'s ``Metadata`` as a dict; ``{}`` when the object is gone.
+
+    ``_job_head`` gives ``{}`` for output it cannot parse, and a real head is
+    never empty, so that is a failed read and not a job without identity."""
+    if head is None:
+        return {}
+    if not head:
+        raise BatchError("aws s3api head-object (job.json) gave unreadable output")
+    metadata = head.get("Metadata")
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def _read_head(
     config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> dict[str, Any]:
-    """``job.json``'s ``Metadata`` as a dict; ``{}`` when the object is gone."""
     from .sim_batch_async import _job_head  # imports sim_batch at load time
 
-    head = _job_head(config, job_id, run)
-    metadata = (head or {}).get("Metadata")
-    return metadata if isinstance(metadata, dict) else {}
+    return _metadata_of(_job_head(config, job_id, run))
 
 
 def status_fields(
@@ -172,9 +190,7 @@ def status_fields(
 
     try:
         metadata = (
-            _read_head(config, job_id, run)
-            if head is None
-            else ((head or {}).get("Metadata") or {})
+            _read_head(config, job_id, run) if head is None else _metadata_of(head)
         )
     except BatchError as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
@@ -227,10 +243,15 @@ def annotate_jobs(
     """Add each listed job's identity in place (issue #11675).
 
     One ``job.json`` head per job that has an id, read concurrently; the
-    untagged group has nothing to read. A job whose read fails keeps its
-    place with null fields and an ``identity_error``; only an interrupt ends
-    the listing. Nothing is uploaded or launched."""
-    keyed = [job for job in jobs if job["job_id"] is not None]
+    untagged group has nothing to read and gets null fields. A job whose read
+    fails keeps its place with null fields and an ``identity_error``; only an
+    interrupt ends the listing. Nothing is uploaded or launched."""
+    keyed = []
+    for job in jobs:
+        if job["job_id"] is None:
+            job.update(listed_identity({}))
+        else:
+            keyed.append(job)
     if not keyed:
         return
     width = min(_READ_WIDTH, len(keyed))

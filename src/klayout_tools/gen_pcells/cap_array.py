@@ -261,10 +261,17 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             self.param(
                 "sites",
                 self.TypeList,
-                "connect='parallel' on gf180mcuD only: [column, row] grid "
-                "positions of the units, one unit per site at the pitch unit + "
-                "spacing on each axis; [] places num units in a row",
+                "connect='parallel', stack=1 (sky130, gf180mcuD): [column, row] "
+                "grid positions of the units, one unit per site at the pitch unit "
+                "+ spacing on each axis; [] places num units in a row",
                 default=[],
+            )
+            self.param(
+                "level",
+                p.TypeInt,
+                "MiM level drawn: 1 (the PDK's base MiM) or, sky130 only, 2 "
+                "(capm2 over met4 alone, landed on met5); not with stack=2",
+                default=1,
             )
             _declare_cap2_params(self)
             declare_cap_bank_params(self)

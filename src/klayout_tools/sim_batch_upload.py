@@ -10,14 +10,19 @@ from collections.abc import Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import remote_transport, sim_batch_observer, sim_batch_transport
+from . import (
+    remote_transport,
+    sim_batch_ledger,
+    sim_batch_observer,
+    sim_batch_transport,
+)
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
     _BATCH_INPUTS_TIMEOUT_S,
     BatchError,
 )
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_job_identity import JobIdentity, job_metadata, metadata_args
+from .sim_batch_job_identity import job_metadata, metadata_args
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
 
@@ -53,14 +58,16 @@ def submit_job(
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
     staged_inputs_root: str | None = None,
-    identity: JobIdentity | None = None,
+    unit_count: int | None = None,
+    shard: tuple[int, int] = (0, 1),
     submit_token: str | None = None,
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json.
 
-    ``identity`` and ``submit_token`` are stored as the object's metadata, so
-    a later status read can tie the job to its request (#11675) and to the
-    caller's name for it (#10745); the body stays 2am's contract."""
+    The run's request digest, ``unit_count``, ``shard`` and ``submit_token``
+    are stored as the object's metadata, so a later status read can tie the
+    job to its request (#11675) and to the caller's name for it (#10745); the
+    body stays 2am's contract."""
     from . import sim_batch
 
     sim_batch_observer.admit_dispatch()
@@ -71,7 +78,8 @@ def submit_job(
     if progress:
         destination = sim_batch.report_job_uri(config, job_id)
         sim_batch._progress(f"klt: batch job {job_id} submitting to {destination}")
-    metadata = metadata_args(job_metadata(identity, submit_token))
+    digest = config.request_listing_sha256
+    metadata = metadata_args(job_metadata(digest, unit_count, shard, submit_token))
     with (
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
@@ -103,3 +111,4 @@ def submit_job(
                 before_retry=sim_batch_observer.admit_dispatch,
                 redact=config.bucket,
             )
+    sim_batch_ledger.published(job_id, unit_count)

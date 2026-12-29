@@ -8,6 +8,7 @@
 #: job failure. Only allowlisted environment variables are read.
 WORKER_CAPTURE_TEMPLATE = r"""
 @DESCRIPTOR_READER@
+@LAUNCHER_READER@
 import hashlib, json, os, shutil, sys
 import subprocess as sp
 BAN, STR, T = @BAN@, @STR@, @TIMEOUT@
@@ -40,6 +41,17 @@ def file_sha256(path):
             digest.update(chunk)
     return digest.hexdigest()
 doc = {"schema": 1}
+def launcher(path):
+    # What the selected executable is and, for a launcher script, the chain
+    # it execs through -- the client's ``ngspice_build.probe_engine_build``
+    # shape (#11664).
+    kind, chain = what_runs(path)
+    s = {"binary_kind": kind}
+    if kind == "launcher":
+        s["launcher_target"] = chain[-1] if chain else None
+        s["launcher_target_sha256"] = (
+            None if not chain else file_sha256(chain[-1]))
+    return s
 def sim():
     sel = req_bin or os.environ.get("KLT_NGSPICE_BINARY") or "ngspice"
     src = "request" if req_bin else ("KLT_NGSPICE_BINARY" if os.environ.get("KLT_NGSPICE_BINARY") else "PATH")
@@ -50,6 +62,7 @@ def sim():
     if path:
         if capture_digest:
             s["binary_sha256"] = guard("simulator digest", lambda: file_sha256(path))
+            s.update(guard("simulator launcher", lambda: launcher(path), {}))
         try:
             r = sp.run([path, "--version"], stdin=sp.DEVNULL,
                                stdout=sp.PIPE, stderr=sp.STDOUT,

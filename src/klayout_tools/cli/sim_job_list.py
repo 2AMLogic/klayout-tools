@@ -6,14 +6,7 @@ import argparse
 
 from ..sim import SimError, load_request
 from ..sim_batch_fleet_status import _instant, list_fleet_jobs
-from ..sim_batch_job_identity import request_digest
-from ..sim_errors import request_options
-from ..sim_request_overrides import (
-    _with_capacity_retries_override,
-    _with_max_concurrent_override,
-    _with_max_units_override,
-    _with_timeout_override,
-)
+from ..sim_batch_job_identity import listing_sha256
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 _CONFLICTS = {
@@ -26,35 +19,6 @@ _CONFLICTS = {
     "op_lint": "--op-lint",
     "pdk_root": "--pdk-root",
 }
-
-
-def _listed_request(args: argparse.Namespace, request: dict) -> str:
-    """The ``request_sha256`` a submit of ``args.request`` recorded.
-
-    The digest covers the request document as the submit hashed it, overrides
-    included, so the flags that fold into it are folded in here the same way:
-    ``--max-units-per-job``, ``--max-concurrent-jobs``, ``--capacity-retries``,
-    ``--timeout-s``, ``--max-workers`` and ``--budget-s``. Pass the ones the
-    submit used. A request hashed under another override does not match, and
-    neither does one that is not the same document."""
-    request = _with_max_units_override(
-        request, getattr(args, "max_units_per_job", None)
-    )
-    request = _with_max_concurrent_override(
-        request, getattr(args, "max_concurrent_jobs", None)
-    )
-    request = _with_capacity_retries_override(
-        request, getattr(args, "capacity_retries", None)
-    )
-    request = _with_timeout_override(request, getattr(args, "timeout_s", None))
-    options = dict(request_options(request))
-    for flag, name in (
-        ("max_workers", "max_workers"),
-        ("budget_s", "wall_clock_budget_s"),
-    ):
-        if (value := getattr(args, flag, None)) is not None:
-            options[name] = value
-    return request_digest({**request, "options": options} if options else request)
 
 
 def run_job_list(args: argparse.Namespace) -> int:
@@ -76,7 +40,7 @@ def run_job_list(args: argparse.Namespace) -> int:
         )
     try:
         request = load_request(args.request) if args.request is not None else {}
-        digest = None if args.request is None else _listed_request(args, request)
+        digest = None if args.request is None else listing_sha256(request)
         result = list_fleet_jobs(request, request_sha256=digest)
     except SimError as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)

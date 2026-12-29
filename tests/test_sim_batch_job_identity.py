@@ -25,12 +25,9 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_job_identity as ji
-from klayout_tools import sim_batch_shards as sbs
 from klayout_tools.cli import main
 from test_sim_batch import (
     _batch_request,
-    _corner_points,
-    _measurements_spec,
     _status,
     _write_body,
 )
@@ -82,22 +79,14 @@ def _two_corner_requests(tmp_path: Path) -> tuple[Path, Path]:
     return tuple(paths)
 
 
-def _blocking_corner_split(path: Path, out: Path, units: int = 4) -> None:
-    """The ``batch`` backend's blocking entry point on a split request."""
-    request = json.loads(path.read_text())
-    sb._run_batch(
-        corner_points=_corner_points(units),
-        netlist_path=str(path.parent / "body.spice"),
-        models_lib=None,
-        analysis=request["analysis"],
-        measurements_spec=_measurements_spec(),
-        timeout_s=120.0,
-        keep_artifacts=False,
-        want_waveforms=False,
-        artifacts_dir=str(out),
-        max_workers=None,
-        request=request,
-    )
+def _blocking_corner_split(path: Path, out: Path) -> None:
+    """A blocking ``batch`` run of a split request."""
+    sim.run_sim(str(path), backend="batch", artifacts_dir=str(out))
+
+
+def _digest(path: Path) -> str:
+    """The identity ``--list-jobs`` gives the request file at ``path``."""
+    return ji.listing_sha256(sim.load_request(str(path)))
 
 
 def _two_deck_requests(tmp_path: Path, count: int = 4) -> tuple[Path, Path]:
@@ -166,9 +155,7 @@ def test_a_displaced_client_finds_the_live_shards_of_its_corner_request(
     monkeypatch.chdir(fresh)  # nothing of the client's output directory is left
     result = _list(capsys, paths[0])
 
-    assert result["request_sha256"] == sbs.request_sha256(
-        json.loads(paths[0].read_text())
-    )
+    assert result["request_sha256"] == _digest(paths[0])
     assert _own(result) == sorted(mine) and _theirs(result) == sorted(theirs)
     shards = {job["shard_index"]: job for job in result["jobs"] if job["own_request"]}
     assert sorted(shards) == [0, 1]
@@ -279,42 +266,23 @@ def test_a_split_submit_only_names_every_shard(tmp_path, bucket, capsys, make):
     payload = _split_submit(path, tmp_path / "out")
     shards = [shard["job_id"] for shard in payload["shards"]]
     assert len(shards) == 4
+    digest = _digest(path)
     for shard in payload["shards"]:
         assert bucket.jobs[shard["job_id"]]["metadata"] | {} == {
-            "request-sha256": payload["request_sha256"],
+            "request-sha256": digest,
             "unit-count": str(shard["unit_count"]),
             "shard-index": str(shard["index"]),
             "shard-count": "4",
         }
     _live_fleet(bucket, *shards)
-    result = _list(capsys, path, "--max-units-per-job", "1")
+    result = _list(capsys, path)
     assert _own(result) == sorted(shards)
     listed = {job["shard_index"]: job for job in result["jobs"]}
     assert [listed[i]["unit_count"] for i in range(4)] == [1, 1, 1, 1]
-    # The request as the file has it hashes differently from the split submit.
-    assert _own(_list(capsys, path)) == []
-
-
-def test_the_listing_folds_the_split_flag_as_a_submit_does(tmp_path, bucket, capsys):
-    """``--max-units-per-job`` is in the request document a submit hashes;
-    the listing folds the same flag in, so the client repeats it."""
-    [path, _] = _two_corner_requests(tmp_path)
-    request = json.loads(path.read_text())
-    del request["batch"]["max_units_per_job"]
-    path.write_text(json.dumps(request))
-    payload = sim.run_sim(
-        str(path),
-        submit_only=True,
-        max_units_per_job=2,
-        artifacts_dir=str(tmp_path / "out"),
-    )
-    assert payload["sharded"] and len(payload["shards"]) == 2
-    _live_fleet(bucket, *(shard["job_id"] for shard in payload["shards"]))
-
-    listed = _list(capsys, path, "--max-units-per-job", "2")
-    assert listed["request_sha256"] == payload["request_sha256"]
-    assert _own(listed) == sorted(shard["job_id"] for shard in payload["shards"])
-    assert _own(_list(capsys, path, "--max-units-per-job", "3")) == []
+    # A submission flag changes neither side, so repeating one is harmless.
+    assert _list(capsys, path, "--max-units-per-job", "1") == result | {
+        "observed_at": result["observed_at"]
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -381,6 +349,35 @@ def test_a_failed_identity_read_keeps_the_listing_and_is_told_apart(
     assert "AccessDenied" in denied["identity_error"]
 
 
+def test_an_untagged_group_has_null_identity_fields(bucket, capsys):
+    _live_fleet(bucket, None)
+
+    [group] = _list(capsys)["jobs"]
+
+    assert group["job_id"] is None
+    assert {k: group[k] for k in IDENTITY} == dict.fromkeys(IDENTITY)
+    assert not [argv for argv in bucket.calls if "head-object" in argv]
+
+
+def test_an_unreadable_head_is_not_a_job_without_identity(monkeypatch, capsys):
+    class _Garbling(FakeBucket):
+        def _head(self, argv):
+            if "klt-sim-garbled" in " ".join(argv):
+                return fake_completed("not json")
+            return super()._head(argv)
+
+    bucket = install(monkeypatch, _Garbling())
+    _staged_with_identity(bucket, "klt-sim-fine")
+    _staged_with_identity(bucket, "klt-sim-garbled")
+    _live_fleet(bucket, "klt-sim-fine", "klt-sim-garbled")
+
+    fine, garbled = _list(capsys)["jobs"]
+
+    assert fine["request_sha256"] == "a" * 64 and "identity_error" not in fine
+    assert garbled["request_sha256"] is None
+    assert "unreadable output" in garbled["identity_error"]
+
+
 def test_the_listing_uploads_and_launches_nothing(tmp_path, bucket, capsys):
     _staged_with_identity(bucket, "klt-sim-idle")
     _live_fleet(bucket, "klt-sim-idle")
@@ -414,7 +411,7 @@ def test_the_text_output_marks_the_callers_own_jobs(tmp_path, bucket, capsys):
     assert "this request" not in text and "another request" not in text
 
     path = corner_case(tmp_path)
-    digest = sbs.request_sha256(json.loads(path.read_text()))
+    digest = _digest(path)
     bucket.jobs["klt-sim-other"]["metadata"]["request-sha256"] = digest
     text = _list(capsys, path, format="text")
     assert f"Request {digest[:12]}: 1 of 3 listed job(s) are this request's" in text
@@ -444,7 +441,7 @@ def test_malformed_metadata_yields_what_it_can(metadata, expected):
 
 
 def test_metadata_is_one_option_of_comma_separated_pairs():
-    args = ji.metadata_args(ji.job_metadata(ji.single_job("d", 2), "tok"))
+    args = ji.metadata_args(ji.job_metadata("d", 2, (0, 1), "tok"))
     assert args == (
         "--metadata",
         "request-sha256=d,unit-count=2,shard-index=0,shard-count=1,submit-token=tok",

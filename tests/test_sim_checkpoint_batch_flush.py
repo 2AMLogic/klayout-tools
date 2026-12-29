@@ -19,7 +19,7 @@ import pytest
 
 from klayout_tools import sim_batch_resume as sbr
 from klayout_tools import sim_checkpoint
-from klayout_tools.sim_checkpoint_file import INIT_KEYED
+from klayout_tools.sim_checkpoint_file import FINGERPRINT_SCHEME_KEY, INIT_KEYED
 from test_sim_batch import (
     _checkpoint_file,
     _install_fake_batch,
@@ -159,6 +159,7 @@ def test_batched_checkpoint_file_equals_the_per_record_file(tmp_path, engine_ver
     assert document == _document(per_record_path)
     assert set(document) == {
         "fingerprint",
+        FINGERPRINT_SCHEME_KEY,
         "engine_version",
         "completed",
         INIT_KEYED,

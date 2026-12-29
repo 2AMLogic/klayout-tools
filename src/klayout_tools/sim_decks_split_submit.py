@@ -34,7 +34,6 @@ from . import (
     sim_outdir,
 )
 from .output_lock import hold_output_dir, owns_run
-from .sim_batch_job_identity import manifest_shard
 from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
@@ -386,7 +385,8 @@ def _launch_shard(
                     job_id,
                     item.spec,
                     staged_inputs_root=uploads[index],
-                    identity=manifest_shard(manifest, index, len(item.ids)),
+                    unit_count=len(item.ids),
+                    shard=(index, manifest.hosts),
                 )
             manifest.mark(index, "submitted")
             _, observed = watch.launch(

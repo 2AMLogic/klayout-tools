@@ -14,6 +14,7 @@ import pytest
 from klayout_tools import synthesize
 from klayout_tools import synthesize_preplacement_verify as verify
 from klayout_tools.synthesize_abc_stages import SynthesizeError
+from klayout_tools.synthesize_preplacement_netlist import Library, read_flat_netlist
 from test_synthesize_preplacement import sky130_views
 
 # One level of hierarchy, no latch (the reproduction in the issue).
@@ -121,6 +122,62 @@ def _synthesize(directory, rtl, *, repair=None, **request):
 def _published(directory):
     (netlist,) = directory.glob(".klt/synthesize/run-*/top_preplacement.v")
     return netlist
+
+
+@pytest.mark.parametrize(
+    ("net", "macro"), [("bus", False), ("mid", False), ("bus", True)]
+)
+def test_published_port_feedthrough(tmp_path, sky130_views, net, macro):
+    macro_port = ", output m" if macro else ""
+    macro_instance = f"hard_macro u_mem(.D({net}[0]), .Q(m));" if macro else ""
+    rtl = f"""
+module top(input clk, input rst_n, input [3:0] in_i, input [127:0] d,
+           output [127:0] q, output [3:0] y_o, output [3:0] z_o{macro_port});
+  wire [3:0] {net};
+  pass u_pass(.p(in_i), .q({net}));
+  sink u_sink(.d({net}), .y(y_o));
+  assign z_o = {net};
+  {macro_instance}
+  bank u_bank(.clk(clk), .rst_n(rst_n), .d(d), .q(q));
+endmodule
+module pass(input [3:0] p, output [3:0] q);
+  assign q = p;
+endmodule
+module sink(input [3:0] d, output [3:0] y);
+  assign y = ~d;
+endmodule
+module bank(input clk, input rst_n, input [127:0] d, output reg [127:0] q);
+  reg r0, rsync_n;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) {{rsync_n, r0}} <= 0; else {{rsync_n, r0}} <= {{r0, 1'b1}};
+  always @(posedge clk or negedge rsync_n)
+    if (!rsync_n) q <= 0; else q <= d ^ {{q[0], q[127:1]}};
+endmodule
+"""
+    macros = []
+    libraries = [sky130_views[0]]
+    if macro:
+        (tmp_path / "macro.lef").write_text(_MACRO_LEF)
+        (tmp_path / "macro.lib").write_text(_MACRO_LIB)
+        libraries.append(str(tmp_path / "macro.lib"))
+        macros = [{"lef": "macro.lef", "lib": {"default": "macro.lib"}}]
+    stage = _synthesize(
+        tmp_path, rtl, repair={"structural_fallback": macro}, macros=macros
+    )
+    assert stage["status"] == "repaired"
+    proof = stage["verification"]["equivalence"]
+    assert proof["status"] == ("inconclusive" if macro else "equivalent")
+    flat = read_flat_netlist(_published(tmp_path), Library(libraries))
+    for bit in range(4):
+        source = f"in_i[{bit}]"
+        assert flat.ports[source] == source
+        assert flat.ports[f"z_o[{bit}]"] == source
+        assert any(
+            name.startswith("u_sink/") and pins.get("A") == source
+            for name, pins in flat.pins.items()
+        )
+    if macro:
+        assert flat.pins["u_mem"]["D"] == "in_i[0]"
 
 
 @pytest.mark.parametrize(

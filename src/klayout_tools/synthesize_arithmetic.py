@@ -124,6 +124,7 @@ def _run_arithmetic_selection(
     repo_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> tuple[dict[str, Any], tuple[str, ...], str | None]:
     """Resolve ``request.arithmetic`` into a concrete adder substitution.
 
@@ -148,6 +149,12 @@ def _run_arithmetic_selection(
        what happens when none does). With an explicit architecture there is
        nothing to select, so no trials are run at all -- the one requested
        architecture is substituted directly and measured by the real run.
+
+    ``macro_inputs`` (issue #11766) is the run's declared hard macros, read
+    by the probe and by every trial script exactly as the final mapping
+    script reads them; without it, ``arithmetic`` and ``macros`` could not be
+    combined, because each of those passes re-elaborates the sources on its
+    own and ``hierarchy -check`` would reject the macro instance.
 
     Returns ``(report, adder_sources, techmap_path)``: the response's
     ``arithmetic`` field, the generated Verilog files the real synthesis
@@ -186,6 +193,7 @@ def _run_arithmetic_selection(
         min_width=config["min_width"],
         parameters=parameters,
         defines=defines,
+        macro_inputs=macro_inputs,
     )
     report["adder_widths"] = widths
     if not widths:
@@ -247,6 +255,7 @@ def _run_arithmetic_selection(
             repo_root=repo_root,
             parameters=parameters,
             defines=defines,
+            macro_inputs=macro_inputs,
         ),
     }
     rows.append(default_row)
@@ -274,6 +283,7 @@ def _run_arithmetic_selection(
                 repo_root=repo_root,
                 parameters=parameters,
                 defines=defines,
+                macro_inputs=macro_inputs,
             )
         rows.append(row)
 

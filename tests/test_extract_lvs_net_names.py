@@ -417,3 +417,43 @@ def test_a_report_for_another_layout_is_refused_before_anything_is_written(
     assert "no net was renamed" in error["message"]
     assert re.search(r"'\\\\\$[0-9]+'", error["message"]), error["message"]
     assert not output.exists()
+
+
+@pytest.mark.parametrize("status", ["match", "mismatch"])
+def test_a_compacted_report_is_refused_naming_the_omission(chain, capsys, status):
+    """Issue #11147: a report produced with ``klt lvs
+    --omit-net-correspondence`` has ``net_correspondence: []`` because the
+    rows were dropped. It is refused by the report's own echo (exit 1,
+    ``lvs_report_unreadable``, the message naming the omission), never
+    applied as a valid report that happens to rename nothing. The omission is
+    checked before ``status``, so a compacted non-matching report is refused
+    the same way, not as ``lvs_report_not_matched``."""
+
+    def _compacted(document) -> None:
+        document["status"] = status
+        document["net_correspondence_count"] = len(document["net_correspondence"])
+        document["net_correspondence"] = []
+        document["net_correspondence_omitted"] = True
+
+    output = chain["root"] / "compacted.spice"
+    assert (
+        main(
+            [
+                "extract",
+                chain["layouts"]["plain"],
+                "--deck",
+                "sky130",
+                "-o",
+                str(output),
+                "--net-names-from-lvs",
+                _report_variant(chain, _compacted),
+                "--format",
+                "json",
+            ]
+        )
+    ) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "lvs_report_unreadable"
+    assert "--omit-net-correspondence" in error["message"]
+    assert re.search(r"\d+ rows omitted", error["message"]), error["message"]
+    assert not output.exists()

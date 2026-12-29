@@ -5,8 +5,8 @@ issue #8882 added the gf180mcuD separate-plate bank; ``gen_describe``
 re-exports ``_cap_array_validate``/``_cap_array_describe``, so ``gen``'s
 ``from .gen_describe import _cap_array_validate, ...`` keeps working (the
 ``gen_snap.py`` pattern). :func:`validate_cap_sites` /
-:func:`cap_sites_default_num` are the ``params.sites`` request checks and
-:func:`cap_bank_ports` the separate-plate bank's two terminals.
+:func:`~klayout_tools.gen_cap_level.cap_array_resolve_request` handle
+``params.sites``, and :func:`cap_bank_ports` the separate-plate bank's two terminals.
 """
 
 from __future__ import annotations
@@ -20,6 +20,15 @@ from .gen_base import (
     GenError,
 )
 from .gen_cap_bank import cap_bank_geometry
+from .gen_cap_level import (
+    _check_cap_stack_supported,
+    cap_level_floors,
+    cap_level_layers,
+    cap_level_top_metal_space_um,
+    check_cap_level_supported,
+    shared_plate_vacancy_notes,
+    widened_spacing_reason,
+)
 from .gen_layer_params import (
     _PDK_CAP_STACK_GEOMETRY_UM,
     PDK_ROLE_LAYERS,
@@ -27,24 +36,12 @@ from .gen_layer_params import (
     _cap_family_layers,
     _cap_geometry_min_um,
     _check_cap_parallel_supported,
-    _check_cap_stack_supported,
     pdk_family,
 )
 from .gen_snap import _grid_snapped
 
 Site = tuple[int, int]
 _MAX_SITE_GRID = 4096
-
-
-def cap_sites_default_num(raw_params: dict[str, Any], resolved: dict[str, Any]) -> None:
-    """Default ``num`` to the site count when ``sites`` is given.
-
-    ``num`` (4) defaults to a row. A request that lists ``sites`` and says
-    nothing about ``num`` means one unit per site; an explicit conflicting
-    value is left for :func:`validate_cap_sites` to reject."""
-    sites = resolved.get("sites") or []
-    if sites and "num" not in raw_params:
-        resolved["num"] = len(sites)
 
 
 def _parse_sites(raw: list[Any]) -> set[Site]:
@@ -118,6 +115,8 @@ def _cap_array_validate(params: dict[str, Any]) -> None:
         )
     if params["stack"] not in (1, 2):
         raise GenError("generator 'cap_array': params.stack must be 1 or 2")
+    if params["level"] not in (1, 2):
+        raise GenError("generator 'cap_array': params.level must be 1 or 2")
     pitch = params["top_via_pitch_um"]
     if pitch < 0:
         raise GenError("generator 'cap_array': params.top_via_pitch_um must be >= 0")
@@ -155,10 +154,12 @@ def _cap_array_describe(
     from .gen import _cap_array_layout
 
     family = pdk_family(pdk_info["variant"])
-    layers = _cap_family_layers(family)
+    base_layers = _cap_family_layers(family)
     _check_cap_stack_supported(family, params)
     _check_cap_parallel_supported(pdk_info["variant"], family, params)
-    floors = _cap_geometry_min_um(family)
+    check_cap_level_supported(family, params)
+    layers = cap_level_layers(family, params, base_layers)
+    floors = cap_level_floors(family, params, _cap_geometry_min_um(family))
     bank_geometry = (
         cap_bank_geometry(pdk_info["variant"], params["stack"])
         if params["connect"] == "parallel"
@@ -294,6 +295,7 @@ def _cap_array_describe(
             "top-plate via(s), and all are strapped into one capacitor "
             "(ports C_BOT/C_TOP)"
         )
+        notes.extend(shared_plate_vacancy_notes(params, info["cells"]))
     banked = parallel is not None or bank is not None
     for c in [] if banked else info["cells"]:
         idx = c["idx"]
@@ -357,13 +359,7 @@ def _cap_array_describe(
     # what was asked for).
     effective_spacing_um = info["spacing_um"]
     if effective_spacing_um > params["spacing_um"]:
-        reason = (
-            "to fit the Metal5 trunks and clearance on grid"
-            if bank is not None
-            else "-- this PDK family's own minimum MiM capacitor spacing rule "
-            "(gf180mcu's mim.space.1, between the oversized virtual bottom plates "
-            "of adjacent units) binds above the requested value"
-        )
+        reason = widened_spacing_reason(params, bank is not None)
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
             f"{effective_spacing_um}um {reason}"
@@ -386,7 +382,11 @@ def _cap_array_describe(
     # needs from *unrelated* geometry, bounded by this family's own MiM
     # spacing rule (gf180mcu's `mim.space.1`) floored under the generic
     # same-layer margin every other generator reports.
-    foreign_clearance_um = max(MIN_SAME_LAYER_SPACING_UM, floors["cap_min_spacing_um"])
+    foreign_clearance_um = max(
+        MIN_SAME_LAYER_SPACING_UM,
+        floors["cap_min_spacing_um"],
+        cap_level_top_metal_space_um(family, params),
+    )
 
     described: dict[str, Any] = {
         "device_count": (2 if stack is not None else 1 if banked else params["num"]),
@@ -418,7 +418,7 @@ def _cap_parallel_expected(family: str, params: dict[str, Any]) -> dict[str, Any
     from .decks import get_extraction_deck
 
     caps = get_extraction_deck(family).capacitors
-    cap = caps[0]
+    cap = caps[params["level"] - 1]
     w, h = params["plate_w_um"], params["plate_h_um"]
     unit_f = cap.area_cap_f_um2 * w * h + cap.perim_cap_f_um * 2.0 * (w + h)
     if params["stack"] == 2:
