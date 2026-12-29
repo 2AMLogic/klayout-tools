@@ -32,7 +32,9 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from .decks import LabelledMosCapacitor
 from .extract_base import MOM_FEED_TOKENS
+from .extract_labelled_mos_capacitor import labelled_mos_capacitor_class
 from .extract_passive_regions import mom_capacitor_device_class
 from .lvs_resistor_bends import attach_reference_bend_parameters
 from .netlist_card_log import CardLog, logged_delegate
@@ -51,6 +53,11 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck, InductorDevice
+
+# MoM entries historically take just a class name. A labelled MOS capacitor
+# also needs the body terminal declared by its deck entry.
+CustomCapacitor = str | LabelledMosCapacitor
+
 
 #: KLayout's own reader assigns this name to the implicit top-level circuit
 #: when a SPICE file has device cards outside any ``.subckt`` block (verified
@@ -169,43 +176,27 @@ def parse_capacitor_class_comments(text: str) -> dict[tuple[str, str], str]:
 
 def custom_device_classes_for_deck(
     deck: ExtractionDeck | None,
-) -> dict[str, str]:
-    """``{<UPPER-CASED class name>: <canonical class name>}`` for every
-    custom (``kdb.GenericDeviceExtractor``-recognised) device class
-    ``deck`` declares -- today, exactly its ``mom_capacitors`` entries
-    (issue #1466) -- the table :func:`make_capacitor_class_recovery_reader`'s
-    ``custom_device_classes`` parameter wants (issue #1942).
-
-    Keyed off the *same* deck object the layout-extraction side resolves
-    (``klayout_tools.extract._build_mom_capacitor_extractor``, driven by
-    ``ExtractionDeck.mom_capacitors``), so a round-tripped ``X`` card names
-    exactly the class this table recognises -- upper-cased because a SPICE
-    ``X`` card's own subcircuit-name token case is not guaranteed to survive
-    a hand-edit/tool round trip, matched case-insensitively the same way
-    ``kdb.NetlistSpiceReader`` case-folds everything else it reads. ``None``
-    (no deck resolved for this side of the compare -- ``layout.deck``/
-    ``reference.deck`` omitted) returns ``{}``: the pre-#1942 default,
-    unchanged (the ``X`` card degrades to KLayout's own abstract-circuit
-    fallback, see this module's own docstring).
-    """
+) -> dict[str, CustomCapacitor]:
+    """Subcircuit models that this deck recovers as two-terminal capacitors."""
     if deck is None:
         return {}
-    return {
-        mom_capacitor.name.upper(): mom_capacitor.name
-        for mom_capacitor in deck.mom_capacitors
+    entries: dict[str, CustomCapacitor] = {
+        cap.name.upper(): cap.name for cap in deck.mom_capacitors
     }
+    entries.update((cap.name.upper(), cap) for cap in deck.labelled_mos_capacitors)
+    return entries
 
 
-def _recover_mom_x_card(
+def _recover_capacitor_x_card(
     circuit: kdb.Circuit,
     name: str,
     model: str,
     nets: Sequence[kdb.Net],
     params: dict[str, Any],
-    custom_lookup: Mapping[str, str],
+    custom_lookup: Mapping[str, CustomCapacitor],
     registry: dict[str, kdb.DeviceClass],
 ) -> bool:
-    """Recover one ``X`` card naming a deck custom (MoM-capacitor) device
+    """Recover one ``X`` card naming a deck custom capacitor device
     class as a real device of that class (issue #1942) -- see this module's
     docstring. Reports whether the card was handled; a name match whose
     net count does not fit the class's own terminal shape reports ``False``
@@ -234,16 +225,23 @@ def _recover_mom_x_card(
     mismatch against a freshly extracted side that measured them.
     """
 
-    class_name = custom_lookup.get(model.upper())
-    if class_name is None:
+    entry = custom_lookup.get(model.upper())
+    if entry is None:
         return False
-    netlist = circuit.netlist()
-    device_class = _shared_device_class(
-        netlist,
-        class_name,
-        lambda: mom_capacitor_device_class(class_name),
-        registry,
-    )
+    if isinstance(entry, LabelledMosCapacitor):
+        device_class = _shared_device_class(
+            circuit.netlist(),
+            entry.name,
+            lambda: labelled_mos_capacitor_class(entry),
+            registry,
+        )
+    else:
+        device_class = _shared_device_class(
+            circuit.netlist(),
+            entry,
+            lambda: mom_capacitor_device_class(entry),
+            registry,
+        )
     terminals = device_class.terminal_definitions()
     if len(nets) != len(terminals):
         return False
@@ -352,7 +350,9 @@ def _recover_x_card(
     ``lookups`` -- and report whether one claimed it."""
     custom_lookup, resistor_lookup, inductor_lookup = lookups
     return (
-        _recover_mom_x_card(circuit, name, model, nets, params, custom_lookup, registry)
+        _recover_capacitor_x_card(
+            circuit, name, model, nets, params, custom_lookup, registry
+        )
         or recover_resistor_x_card(
             circuit, name, model, nets, params, resistor_lookup, registry
         )
@@ -367,7 +367,7 @@ def x_card_recovery_raises(
     net_count: int,
     params: Mapping[str, Any],
     *,
-    custom_device_classes: Mapping[str, str] | None = None,
+    custom_device_classes: Mapping[str, CustomCapacitor] | None = None,
     resistor_classes: Mapping[str, str] | None = None,
     inductor_classes: Mapping[str, InductorDevice] | None = None,
 ) -> bool:
@@ -401,7 +401,7 @@ def x_card_recovery_raises(
 def make_capacitor_class_recovery_reader(
     recovered: Mapping[tuple[str, str], str],
     *,
-    custom_device_classes: Mapping[str, str] | None = None,
+    custom_device_classes: Mapping[str, CustomCapacitor] | None = None,
     resistor_classes: Mapping[str, str] | None = None,
     resistor_model_classes: Mapping[str, str] | None = None,
     inductor_classes: Mapping[str, InductorDevice] | None = None,
@@ -448,7 +448,7 @@ def make_capacitor_class_recovery_reader(
     """
     import klayout.db as kdb
 
-    custom_lookup: dict[str, str] = dict(custom_device_classes or {})
+    custom_lookup: dict[str, CustomCapacitor] = dict(custom_device_classes or {})
     resistor_lookup: dict[str, str] = dict(resistor_classes or {})
     inductor_lookup: dict[str, InductorDevice] = dict(inductor_classes or {})
     defined_subckts = {name.upper() for name in defined_subckt_names or ()}

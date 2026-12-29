@@ -341,7 +341,7 @@ the reviewer-side check.
   `uvx --from "klayout-tools[functional-verification] @ <url-or-version>"
   klt functional-verification ...`. It is never a traceback — the same posture `klt synthesize`
   takes toward a missing `yosys` binary. The extra installs on every Python
-  this project supports, 3.10 through 3.14; its old `python_version <
+  this project supports, 3.11 through 3.14; its old `python_version <
   "3.14"` marker was dropped in issue #2593 once cocotb 2.1.0 added 3.14
   support.
 - **`iverilog`** or **`verilator`** (plus `verilator_coverage` for coverage
@@ -1543,8 +1543,8 @@ recorded with the option on. The same holds for an extra `-s` root passed in
   as a clean run. Every declared check is either evaluated or listed under
   `unevaluated`, grouped by reason: `unsupported_check` (`PERIOD`, `SKEW`,
   `BIDIRECTSKEW`, `NOCHANGE`, an unknown kind), `unsupported_form` (a
-  `COND` condition, an `edge [01 0x]` list, a negative limit at the selected
-  corner, a `min max` width pair, an empty limit member — each entry's
+  `COND` condition, an `edge [01 0x]` list, a negative limit that defines no
+  window (below), a `min max` width pair, an empty limit member — each entry's
   `detail` says which), `unresolved` (an instance path or pin the netlist
   does not declare; Icarus would fail the whole build on the reference), and
   `events_never_seen`. Each group carries `count`, up to 50 `checks`, and
@@ -1568,6 +1568,31 @@ recorded with the option on. The same holds for an extra `-s` root passed in
   release before the clock edge, removal a release after it. A `RECREM`
   bounds that one edge from both sides, so asserting the pin is not
   constrained. A port with no edge keyword is measured on both edges.
+- **Negative limits (issue #11858).** A setup/hold pair forbids a data change
+  strictly inside `(edge - setup, edge + hold)`; recovery/removal likewise.
+  With one limit negative that window lies wholly before or after the clock
+  edge. Setup `0.50` with hold `-0.20` forbids `(edge - 0.50, edge - 0.20)`: a
+  change at `edge - 0.30` violates and one at `edge - 0.10` is legal. Setup
+  `-0.20` with hold `0.50` forbids `(edge + 0.20, edge + 0.50)`. Both
+  endpoints are legal.
+  - The two limits come from one `SETUPHOLD` / `RECREM` entry, or from `SETUP`
+    and `HOLD` (`RECOVERY` and `REMOVAL`) entries on the same instance, ports
+    and edges, compared as the signals they resolve to (`D[0]` and `D[00]` are
+    one bit). Separate entries are then monitored together — both count as
+    evaluated, and neither is checked alone. Where any of these entries is
+    negative, the later of two entries for the same check is in force, and the
+    earlier one is listed as unevaluated, saying it was overridden.
+  - A violation is reported once, under the **positive** limit: `violation` is
+    `setup` / `recovery` for a window before the edge (`observed_ns` is the
+    time from the change to the edge) and `hold` / `removal` for a window
+    after it (the time from the edge to the change); `limit_ns` is that
+    positive limit. With separate entries, `check` names the entry holding it.
+  - These stay unevaluated (`unsupported_form`): a negative limit with no
+    readable paired limit; a pair with `setup + hold <= 0` (or
+    `recovery + removal <= 0`), which forbids nothing — a non-negative entry
+    of such a separate pair is still checked alone; and a negative `WIDTH`
+    limit. The sign is the one at `options.sdf.corner`; it and the pair's sum
+    are taken from the limits as written, before rounding to femtoseconds.
 - Limits are taken at the selected corner and converted from the SDF's
   `TIMESCALE`, so a `1ps` file over `ns` models reads correctly. The
   monitors compare in femtoseconds against the annotated pins — they see the
@@ -3001,7 +3026,7 @@ absolute path enters the report; `[]` when absent. Works with `--mutations`. Def
 | `options.includes` | array\<string\> | Optional. `-I` include directories, resolved relative to the request (same convention as `sources`, `~` and `$VAR` are expanded). Forwarded to `Runner.build(includes=...)`. Defaults to `[]`. |
 | `options.sdf.file` | string | Optional. Path to an IEEE-1497 SDF file, resolved relative to the request like every other path field (`~` and `$VAR` expanded), and back-annotated onto the design through Icarus's `$sdf_annotate` (see "SDF back-annotation"). Requires `engine: "icarus"` at version 13.0 or newer — `options.sdf` with `engine: "verilator"`, against a pre-13.0 `iverilog` (no `-ginterconnect`), or alongside a `FUNCTIONAL` entry in `options.defines`, is exit 1, never a silent no-op, as is a `TIMESCALE` that differs from the HDL unit Icarus uses for a retained delay (issue #7983). A missing/unreadable file is exit 1 (issue #1002). |
 | `options.sdf.corner` | string | Optional, one of `"min"`/`"typ"`/`"max"`, default `"typ"`. Selects one member of each SDF `min:typ:max` triplet, via the compile-time `iverilog -T` flag. It is the only place an annotated request selects the corner: a `-T` in `options.build_args` alongside `options.sdf` is exit 1 (issue #10476), because it would replace this one while `environment.sdf.corner` still echoed it. Only valid inside an `options.sdf` block; an unknown key inside that block is exit 1 rather than silently ignored. |
-| `options.sdf.timing_checks` | boolean | Optional, default `false` (issue #10915). Generates Verilog monitors for the SDF's `TIMINGCHECK` entries, which Icarus drops, so setup, hold, recovery, removal and width limits are evaluated against the simulated pins; `environment.sdf.timing_checks` reports the declared, evaluated and violated counts, each violation, and every unevaluated check by reason, and any violation fails the run. `PERIOD`, `SKEW`, `NOCHANGE` and condition or edge-list forms are listed as unevaluated, never silently dropped. Any value other than `true`/`false` is exit 1. See "Timing checks" under "SDF back-annotation". |
+| `options.sdf.timing_checks` | boolean | Optional, default `false` (issue #10915). Generates Verilog monitors for the SDF's `TIMINGCHECK` entries, which Icarus drops, so setup, hold, recovery, removal and width limits are evaluated against the simulated pins; `environment.sdf.timing_checks` reports the declared, evaluated and violated counts, each violation, and every unevaluated check by reason, and any violation fails the run. A negative setup, hold, recovery or removal limit is evaluated together with its paired limit. `PERIOD`, `SKEW`, `NOCHANGE`, condition or edge-list forms and negative limits that define no window are listed as unevaluated, never silently dropped. Any value other than `true`/`false` is exit 1. See "Timing checks" under "SDF back-annotation". |
 | `options.sdf.entries` | string | Optional, one of `"all"`/`"interconnect"`, default `"all"` (issue #2364). `"all"` annotates every delay entry the SDF carries. `"interconnect"` drops every non-`INTERCONNECT` delay entry (on a real `write_sdf` output, the `IOPATH` population) before annotation and reports the count as the `iopath_interconnect_only` `environment.sdf.dropped` class — the supported net-delay back-annotation configuration for a design whose post-route STA closes (see "SDF back-annotation"). Echoed as `environment.sdf.entries`. An unknown value is exit 1 rather than silently ignored. |
 | `options.from_synthesize` | object | Optional (issue #5684). `{"report": <path>, "netlist": <path>\|null}` — re-simulate the netlist a `klt synthesize` run produced. `report` (required, relative to the request) is that run's `--format json` report; the netlist is its `netlist_path`, resolved from the report's own location (`scope: "repo"`) and prepended to `sources`. `netlist`, when given, wins over the recorded path (relative to the request) and is **required** when the report records `scope: "external"` (a synthesize run outside any git repo). **The hash gate is a requirement, not a courtesy:** before any build the netlist is re-hashed and must equal the report's `netlist_sha256`, and the report's `hdl_toplevel` must equal the request's. A mismatch, a report with no `netlist_sha256`, an unresolvable netlist, or a bare-string/unknown-key value is exit 1 (never exit 3 — a netlist that failed the gate never ran) and names the expected and actual digests. The response gains a top-level `from_synthesize` block `{report, netlist, netlist_sha256, hash_check}` (paths as `{path, scope}` envelopes; additive, absent when unused). Cell-model prepending via the `pdk` block lands beside this key rather than inside it (issue #5782) — a synthesize report carries no PDK install identity to resolve models from, so the request pins the install itself; see "Gate-level cell models: `request.pdk`". |
 | `pdk.cell_library` | string | Required when a `pdk` block is present (issue #5782). The standard-cell library whose behavioural Verilog models (`libs.ref/<cell_library>/verilog/`) are prepended to `sources` in dependency order — see "Gate-level cell models: `request.pdk`". |

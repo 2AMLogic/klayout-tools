@@ -1,18 +1,22 @@
 """``request.latch_map`` against the resolved Liberty (issue #4458): the
-single-control keys of issue #11072, and the step that checks every entry
-and writes the ``techmap`` rule file.
+single-control keys of issue #11072, the control-pin ties of issue #11883,
+and the step that checks every entry and writes the ``techmap`` rule file.
 
 :mod:`klayout_tools.synthesize_driving_cell` reads the Liberty ``latch``
-group and carries the plain ``positive``/``negative`` keys' checks and
-rules; those checks -- the cell exists, its enable polarity, its
-``enable``/``data``/``q`` pins -- run on a single-control entry too. This
-module adds what ``positive_reset``/``negative_reset``/``positive_set``/
-``negative_set`` need. A latch with a reset or a set infers as
-``$_DLATCH_NP0_`` and siblings, an ``R`` port the plain keys do not match,
-and its library cell declares the control in a Liberty ``clear`` or
-``preset``. Both the control pin and its active level are read from there,
-as seen from ``q``, and nothing is guessed: a cell whose control cannot be
-read is refused."""
+group and carries the plain ``positive``/``negative`` keys' checks; those
+checks -- the cell exists, its enable polarity, its ``enable``/``data``/
+``q`` pins -- run on a single-control entry too. This module adds what
+``positive_reset``/``negative_reset``/``positive_set``/``negative_set``
+need. A latch with a reset or a set infers as ``$_DLATCH_NP0_`` and
+siblings, an ``R`` port the plain keys do not match, and its library cell
+declares the control in a Liberty ``clear`` or ``preset``. Both the control
+pin and its active level are read from there, as seen from ``q``, and
+nothing is guessed: a cell whose control cannot be read is refused.
+
+The same two attributes serve a plain key on a cell that *has* a control
+(issue #11883): the primitive has no ``R`` to wire to it, so the rule holds
+the pin at its inactive level instead and the scan no longer reports it
+open. The rule file for every key is rendered here."""
 
 from __future__ import annotations
 
@@ -23,12 +27,11 @@ from .liberty_parse import Group
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_driving_cell import (
     LATCH_MAP_CONTROL_KEYS,
+    LATCH_MAP_POLARITIES,
     _cell_groups,
-    _enable_wiring,
     _parse_liberty_or_none,
     _single_pin,
     latch_map_liberty_error,
-    latch_map_techmap_text,
     liberty_cell_names,
 )
 from .synthesize_script import _write_script_text
@@ -40,6 +43,18 @@ _STATE_ATTRIBUTES = {0: "clear", 1: "preset"}
 #: The two polarities of a ``$_DLATCH_<E><R><v>_`` primitive's ``R`` port:
 #: the suffix letter and the level the control is active at.
 _CONTROL_POLARITIES = (("N", "low"), ("P", "high"))
+
+#: The Liberty ``latch`` attributes that name a control pin, in rule-file
+#: order: the pins a plain entry ties (issue #11883) are read from both.
+_CONTROL_ATTRIBUTES = ("clear", "preset")
+
+#: The level a control pin is *inactive* at, by the level its Liberty
+#: expression is active at: a pin the primitive has no signal for is held
+#: there, so the latch never clears or sets (issue #11883).
+_INACTIVE_LEVELS = {"negative": "high", "positive": "low"}
+
+#: The Verilog constant a rule connects for a tie level.
+_TIE_CONSTANTS = {"high": "1'b1", "low": "1'b0"}
 
 
 def _latches(library: Group, cell: str) -> list[Group]:
@@ -225,6 +240,113 @@ def latch_control_liberty_error(
     return None
 
 
+def latch_control_ties(
+    library: Group, cell: str, entry: dict[str, Any]
+) -> dict[str, str]:
+    """``{pin: level}`` of the control pins a plain ``entry``'s rule holds at
+    their inactive level (issue #11883): every pin the cell's ``latch``
+    groups name as a single-pin ``clear`` or ``preset``, at the level that
+    control is not active at -- ``"high"`` for ``"!RESET_B"``, ``"low"``
+    for ``"R"``. The plain primitive has no signal for either, so tying is
+    the one wiring that keeps the latch's enable, data and ``q`` behaviour.
+    A pin the entry already maps (``enable``, ``data``, ``q``) is left to
+    it, and a control that is not one pin, or one pin named as both a
+    ``clear`` and a ``preset``, is not tied rather than guessed: it stays an
+    open input for the scan to report."""
+    mapped = (entry["enable"], entry["data"], entry["q"])
+    ties: dict[str, str] = {}
+    for attribute in _CONTROL_ATTRIBUTES:
+        control = _control_pin(library, cell, attribute)
+        if control is None:
+            continue
+        pin, active = control
+        if pin in mapped:
+            continue
+        if pin in ties:
+            del ties[pin]
+        else:
+            ties[pin] = _INACTIVE_LEVELS[active]
+    return ties
+
+
+def latch_map_ties(
+    latch_map: dict[str, dict[str, Any]], liberty_path: str
+) -> dict[str, dict[str, str]]:
+    """``{key: {pin: level}}`` for every plain ``latch_map`` key whose cell
+    has a control pin to tie (issue #11883), by :func:`latch_control_ties`
+    against the liberty at ``liberty_path``. A single-control key wires its
+    own control and is refused a second one, so it never appears; nor does
+    a liberty that cannot be read, which yields nothing to tie from."""
+    library = _parse_liberty_or_none(liberty_path)
+    if library is None:
+        return {}
+    return {
+        key: ties
+        for key, entry in latch_map.items()
+        if key in LATCH_MAP_POLARITIES
+        and (ties := latch_control_ties(library, entry["cell"], entry))
+    }
+
+
+def _enable_wiring(key: str, entry: dict[str, Any]) -> tuple[list[str], str]:
+    """``(lines, connection)`` for a rule's enable, the cell's enable-pin
+    connection last. An entry with ``invert_enable`` (issue #9411) names a
+    library latch of the opposite enable polarity, so its rule feeds the
+    primitive's ``E`` through a Yosys ``$_NOT_`` before the cell's enable
+    pin; the later ``abc -liberty`` pass maps that gate onto a library
+    inverter (verified live against gf180mcu: ``$_DLATCH_N_`` + ``latq_1``
+    leaves ``latq_1`` with ``E`` driven by a ``clkinv_1`` of the original
+    enable). Without the flag there are no lines and the direct connection,
+    so the pre-#9411 rule is unchanged. The wire and cell names avoid the
+    ``_TECHMAP_`` prefix, which ``techmap`` reserves for its own
+    directives."""
+    if entry.get("invert_enable") is not True:
+        return [], f".{entry['enable']}(E)"
+    return [
+        f"  // request.latch_map.{key}.invert_enable (issue #9411): the",
+        "  // library latch has the opposite enable polarity, so E is",
+        "  // inverted; abc -liberty maps $_NOT_ onto a library inverter.",
+        "  wire enable_inv;",
+        "  \\$_NOT_ enable_inverter (.A(E), .Y(enable_inv));",
+    ], f".{entry['enable']}(enable_inv)"
+
+
+def latch_map_techmap_text(
+    latch_map: dict[str, dict[str, Any]],
+    ties: dict[str, dict[str, str]] | None = None,
+) -> str:
+    """The Yosys ``techmap`` rule file for ``latch_map`` (issue #4458): one
+    module per mapped polarity, instantiating the library latch in place of
+    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``), its enable
+    wired by :func:`_enable_wiring`. ``ties`` (issue #11883), a plain key's
+    :func:`latch_control_ties`, adds each control pin as a constant
+    connection at its inactive level -- ``.RESET_B(1'b1)`` -- which the
+    script's later ``hilomap`` gives a tie cell where the library has one.
+    Only the plain ``positive``/``negative`` keys are written here, and a
+    map using only those yields the pre-#11072 text byte for byte; the
+    single-control keys' rules follow it
+    (:func:`latch_control_techmap_text`)."""
+    chunks = ["// Generated by klt synthesize from request.latch_map (issue #4458)\n"]
+    for polarity, primitive in LATCH_MAP_POLARITIES.items():
+        entry = latch_map.get(polarity)
+        if entry is None:
+            continue
+        lines = [f"module \\{primitive} (input E, input D, output Q);"]
+        wiring, enable = _enable_wiring(polarity, entry)
+        lines += wiring
+        tied = "".join(
+            f", .{pin}({_TIE_CONSTANTS[level]})"
+            for pin, level in (ties or {}).get(polarity, {}).items()
+        )
+        lines += [
+            f"  {entry['cell']} _TECHMAP_REPLACE_ ({enable}, "
+            f".{entry['data']}(D), .{entry['q']}(Q){tied});",
+            "endmodule",
+        ]
+        chunks.append("\n".join(lines) + "\n")
+    return "\n".join(chunks)
+
+
 def latch_control_techmap_text(
     latch_map: dict[str, dict[str, Any]], liberty_path: str
 ) -> str:
@@ -312,7 +434,12 @@ def _validate_latch_map_against_liberty(
     response's ``latch_map`` block; with no cell list every check is skipped
     (``validated: false``). A single-control key (issue #11072) is the one
     exception: it cannot be served without the Liberty, so it is refused
-    rather than left unchecked (:func:`latch_control_liberty_error`)."""
+    rather than left unchecked (:func:`latch_control_liberty_error`).
+
+    A plain entry whose cell has a control pin gains ``ties`` on its
+    ``mapped`` echo (issue #11883), ``{pin: level}`` by
+    :func:`latch_map_ties`, so the caller can identify the effective tie;
+    an entry with nothing to tie echoes exactly the request, as before."""
     cell_names = liberty_cell_names(liberty_path)
     if cell_names is not None:
         problem = latch_map_liberty_error(latch_map, liberty_path)
@@ -321,8 +448,11 @@ def _validate_latch_map_against_liberty(
     problem = latch_control_liberty_error(latch_map, liberty_path)
     if problem is not None:
         raise SynthesizeError(problem)
+    mapped = {key: dict(entry) for key, entry in latch_map.items()}
+    for key, ties in latch_map_ties(latch_map, liberty_path).items():
+        mapped[key]["ties"] = ties
     return {
-        "mapped": {polarity: dict(entry) for polarity, entry in latch_map.items()},
+        "mapped": mapped,
         "validated": cell_names is not None,
         "techmap_path": None,
     }
@@ -335,14 +465,19 @@ def _prepare_latch_map(
     hdl_toplevel: str,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate ``latch_map`` against the liberty and write its techmap file
-    (issue #4458); ``(report, techmap_path)``, both ``None`` without one."""
+    (issue #4458); ``(report, techmap_path)``, both ``None`` without one.
+    The rule file takes the control-pin ties the report echoes (issue
+    #11883), so the two cannot disagree."""
     if latch_map is None:
         return None, None
     report = _validate_latch_map_against_liberty(latch_map, liberty_path)
+    ties = {
+        key: entry["ties"] for key, entry in report["mapped"].items() if "ties" in entry
+    }
     techmap_path = os.path.join(output_dir, f"{hdl_toplevel}_latch_map.v")
     _write_script_text(
         techmap_path,
-        latch_map_techmap_text(latch_map)
+        latch_map_techmap_text(latch_map, ties)
         + latch_control_techmap_text(latch_map, liberty_path),
     )
     return report, techmap_path

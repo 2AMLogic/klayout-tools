@@ -7,6 +7,7 @@ from typing import Any
 from . import (
     sim_corner_extremes,
     sim_derive_rollup,
+    sim_on_absent,
     sim_population_limits,
     sim_steps,
 )
@@ -128,6 +129,7 @@ def grade_corners(
 
 def _aggregate_measurement_status(
     entries: list[tuple[dict[str, Any], dict[str, Any]]],
+    opted: bool = False,
 ) -> str:
     """One measurement's aggregate status across every corner that reported
     it: ``error > inconclusive > fail > pass``.
@@ -147,13 +149,13 @@ def _aggregate_measurement_status(
     measurements are themselves ``error`` (``_run_corner`` writes that status
     on every measurement it could not extract), so ``error`` already
     propagates through ``m["status"]`` and a second path would be redundant.
+    An ``absent`` entry of a measurement that opted into ``on_absent:
+    "inconclusive"`` (``opted``, issue #11903) counts as ``inconclusive``; a
+    corner inconclusive only because other measurements were absent under that
+    opt-in lends its siblings nothing (:func:`sim_on_absent.rollup_pair_status`).
     """
     statuses = {
-        (
-            _INCONCLUSIVE_STATUS
-            if corner.get("status") == _INCONCLUSIVE_STATUS
-            else m["status"]
-        )
+        sim_on_absent.rollup_pair_status(corner, m, opted=opted)
         for corner, m in entries
     }
     if "error" in statuses:
@@ -195,22 +197,18 @@ def rollup_measurements(
     both of which outrank it); without a declared ``k_sigma`` nothing about
     the existing rollup changes.
 
-    A corner graded ``inconclusive`` contributes ``inconclusive`` to the aggregate
-    regardless of what its own measurement-vs-``limits`` comparison said -- so one
-    distrusted corner masks a concurrent clean ``fail`` at *this* aggregate, exactly as
-    one errored corner already does. That is deliberate (the aggregate reports the
-    strongest claim about trustworthiness, not the union of every corner's verdict);
-    ``corners[]`` and the top-level ``failed``/``inconclusive`` counts retain the
-    per-corner detail. ``worst_case`` still scans every corner, distrusted ones
-    included: it is a pointer to the corner worth looking at, and hiding the worst
-    margin would make an inconclusive rollup harder to debug, not easier.
+    A distrusted corner contributes ``inconclusive`` to each measurement's
+    aggregate. The per-corner verdicts remain in ``corners[]`` and the top-level
+    counts. ``worst_case`` includes distrusted values so the worst margin remains
+    visible in the report.
     """
     rollup: list[dict[str, Any]] = []
     for spec in measurements_spec:
         name = spec["name"]
         entries = sim_corner_extremes.corner_entries(name, corners)
 
-        agg_status = _aggregate_measurement_status(entries)
+        opted = sim_on_absent.opted(spec)
+        agg_status = _aggregate_measurement_status(entries, opted)
 
         worst_case = None
         worst_margin = None
@@ -233,6 +231,7 @@ def rollup_measurements(
             "limits": spec.get("limits"),
             "status": agg_status,
             "worst_case": worst_case,
+            **({"on_absent": spec["on_absent"]} if opted else {}),
             **sim_corner_extremes.corner_extremes(entries),  # issue #5221
             # Additive/optional (issue #2482): `step`/`derived_from` for an
             # `analysis_steps[]` measurement; nothing for any other one.

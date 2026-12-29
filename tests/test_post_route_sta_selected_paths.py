@@ -188,6 +188,8 @@ proc the_path {what} {
     return [dict get {check_role setup slack 1e-9 startpoint S endpoint E} $what]
 }
 proc find_timing_paths {args} {
+    # the resolution's timing preparation (issue #11865) is no entry query
+    if {[lindex $args 0] eq "-path_delay"} { return {} }
     puts [list QUERY $args]
     if {[lindex $args 1] eq "boom/Q"} { error "engine\tsaid\nno" }
     if {[lindex $args 1] eq "ff_b"} { return {} }

@@ -10,7 +10,7 @@ import json
 import os
 import threading
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import (
@@ -285,7 +285,7 @@ def settle_receipt(outdir: str, job_id: str, report: dict[str, Any]) -> None:
             {
                 **receipt,
                 "state": state,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "completed_at": datetime.now(UTC).isoformat(),
             },
         )
     path = os.path.join(outdir, EARLIER_JOBS_FILENAME)

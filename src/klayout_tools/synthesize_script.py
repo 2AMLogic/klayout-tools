@@ -356,6 +356,7 @@ def _write_script_lines(
     repo_root: str | None,
     genlib_path: str | None = None,
     flatten: bool = False,
+    dff_dont_use_globs: tuple[str, ...] = (),
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
@@ -443,7 +444,14 @@ def _write_script_lines(
         tail.append(
             f"tee -q -o {path(pre_map_stats_path)} stat -json -top {hdl_toplevel}"
         )
-    tail += [f"dfflibmap -liberty {liberty_text}", abc_command, "clean"]
+    # Issue #11930: `abc` never chooses a flop, so the exclusions that match a
+    # sequential cell go to `dfflibmap` too (both mapping paths share it).
+    dff_exclusions = "".join(f" -dont_use {glob}" for glob in dff_dont_use_globs)
+    tail += [
+        f"dfflibmap -liberty {liberty_text}{dff_exclusions}",
+        abc_command,
+        "clean",
+    ]
     if tie_cells is not None:
         (hi_cell, hi_port), (lo_cell, lo_port) = tie_cells
         # Issue #1973: resolve every `x` bit to a concrete `0` *before*
