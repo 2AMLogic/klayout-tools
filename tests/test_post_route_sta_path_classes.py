@@ -181,9 +181,9 @@ def test_path_class_lines_guard_every_empty_engine_query():
     # One handler for the whole block: a failed lookup is never swallowed.
     assert script.count("catch") == 1
     fanout = next(i for i, line in enumerate(lines) if "get_fanout -from" in line)
-    assert lines[fanout - 2 : fanout] == [
-        "        if {[llength $klt_pc_classes] > 0",
-        "            && [llength $klt_pc_starts($klt_pc_launch)] > 0} {",
+    assert [line.strip() for line in lines[fanout - 2 : fanout]] == [
+        "if {[llength $klt_pc_classes] > 0",
+        "&& [llength $klt_pc_starts($klt_pc_launch)] > 0} {",
     ]
     assert script.count("get_fanout") == 1
     query = next(
@@ -208,8 +208,10 @@ def test_path_class_lines_query_each_launch_kind_by_its_start_set():
     assert "set klt_pc_starts(port) [all_inputs -no_clocks]" in script
     assert "set klt_pc_starts(reg) [all_registers -output]" in script
     # The clock ports are the inputs `-no_clocks` leaves out.
-    assert "foreach klt_pc_pin [all_inputs] {" in script
+    assert "set klt_pc_sources [all_inputs]" in script
     assert "lappend klt_pc_starts(clock) $klt_pc_pin" in script
+    # So are the other clock sources: a generated clock's internal pin.
+    assert "[get_property $klt_pc_clock sources]" in script
     assert (
         "{port {input_to_reg input_to_async} reg {reg_to_reg reg_to_output} clock {}}"
     ) in script

@@ -138,3 +138,135 @@ def test_live_engine_failed_lookup_is_unavailable_not_an_outside_path(
     for name in (*CLASSES, OUTSIDE):
         for side in ("setup", "hold"):
             assert set(block[name][side].values()) == {None}, (name, side)
+
+
+@_LIVE_ONLY
+def test_live_engine_generated_clock_used_as_data_behind_a_covered_endpoint(tmp_path):
+    """`b/X -> y` launches from a generated clock on an internal pin, and the
+    input `din` also reaches `y`: the hold violation of the clock is disclosed,
+    not hidden because another launch kind covers the endpoint."""
+    _write(
+        tmp_path / "forwarded.v",
+        "module top (input clk, din, output y);\n"
+        "  wire gclk;\n"
+        "  sky130_fd_sc_hd__buf_1 b (.A(clk), .X(gclk));\n"
+        "  sky130_fd_sc_hd__or2_1 g (.A(gclk), .B(din), .X(y));\n"
+        "endmodule\n",
+    )
+    request_path = _live_request(
+        tmp_path,
+        {"verilog": "forwarded.v", "hdl_toplevel": "top"},
+        input_delay_ns=0.9,
+        output_delay_ns=0.1,
+        clock_uncertainty_ns={"hold_ns": 0.35},
+        generated_clocks=[
+            {"source": "clk", "pin": "b/X", "divide_by": 1, "name": "fwd"}
+        ],
+    )
+
+    report = run_sta(request_path, pdk_variant="sky130A")
+
+    block = report["path_classes"]
+    assert (block["status"], block["reason"]) == ("ok", None)
+    outside = block[OUTSIDE]["hold"]
+    assert (outside["timed_endpoints"], outside["violating_endpoints"]) == (1, 1)
+    assert _identity(outside["worst_path"]) == ("output_hold", "b/X", "y")
+    assert outside["worst_path"]["slack_ns"] < 0
+    assert report["hold_violation_count"] == 1 == _violating(block, "hold")
+
+
+@_LIVE_ONLY
+def test_live_engine_generated_clock_on_a_register_output_stays_a_register_launch(
+    tmp_path,
+):
+    """A divider's output is a clock source and a register output: its paths
+    are counted once, as register launches."""
+    _write(
+        tmp_path / "divider.v",
+        "module top (input clk, din, output y);\n"
+        "  wire q, qn;\n"
+        "  sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(qn), .Q(q));\n"
+        "  sky130_fd_sc_hd__inv_1 i (.A(q), .Y(qn));\n"
+        "  sky130_fd_sc_hd__or2_1 g (.A(q), .B(din), .X(y));\n"
+        "endmodule\n",
+    )
+    request_path = _live_request(
+        tmp_path,
+        {"verilog": "divider.v", "hdl_toplevel": "top"},
+        input_delay_ns=0.3,
+        output_delay_ns=0.1,
+        generated_clocks=[
+            {"source": "clk", "pin": "ff/Q", "divide_by": 2, "name": "div"}
+        ],
+    )
+
+    report = run_sta(request_path, pdk_variant="sky130A")
+
+    block = report["path_classes"]
+    assert (block["status"], block["reason"]) == ("ok", None)
+    for side in ("setup", "hold"):
+        assert _identity(block[OUTSIDE][side]["worst_path"])[1:] == ("din", "y")
+        assert _counts(block, "reg_to_reg", side) == (1, 1, 0)
+        assert _counts(block, "reg_to_output", side) == (1, 1, 0)
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize(("cut", "timed"), [([], 1), (["din"], 0)])
+def test_live_engine_register_behind_a_clock_fed_gate_stays_reachable(
+    tmp_path, cut, timed
+):
+    """The engine infers a clock-gating check on an OR gate fed by the clock
+    and `din`, and its structural walk stops there: the register behind the
+    gate is still reachable from `din`, cut or not."""
+    _write(
+        tmp_path / "gated.v",
+        "module top (input clk, din, output q);\n"
+        "  wire n;\n"
+        "  sky130_fd_sc_hd__or2_1 g (.A(clk), .B(din), .X(n));\n"
+        "  sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(n), .Q(q));\n"
+        "endmodule\n",
+    )
+    request_path = _live_request(
+        tmp_path,
+        {"verilog": "gated.v", "hdl_toplevel": "top"},
+        input_delay_ns=0.9,
+        output_delay_ns=0.1,
+        false_path_from=cut,
+    )
+
+    report = run_sta(request_path, pdk_variant="sky130A")
+
+    block = report["path_classes"]
+    assert (block["status"], block["reason"]) == ("ok", None)
+    for side in ("setup", "hold"):
+        assert _counts(block, "input_to_reg", side) == (1, timed, 0)
+
+
+@_LIVE_ONLY
+def test_live_engine_violation_no_launch_query_follows_is_inconsistent(tmp_path):
+    """Data reaches `ff/D` through a transparent latch, which no `-from` query
+    follows. At a 0.4 ns period that path violates and the clock-launched
+    `lat/Q -> ff/D` path passes: the block must not read `ok` with the
+    violation in no bucket."""
+    _write(
+        tmp_path / "latch.v",
+        "module top (input clk, lat_in, output q);\n"
+        "  wire latq;\n"
+        "  sky130_fd_sc_hd__dlxtp_1 lat (.GATE(clk), .D(lat_in), .Q(latq));\n"
+        "  sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(latq), .Q(q));\n"
+        "endmodule\n",
+    )
+    request_path = _live_request(
+        tmp_path,
+        {"verilog": "latch.v", "hdl_toplevel": "top"},
+        input_delay_ns=0.1,
+        output_delay_ns=0.1,
+        clock_period_ns=0.4,
+    )
+
+    report = run_sta(request_path, pdk_variant="sky130A")
+
+    block = report["path_classes"]
+    assert report["setup_violation_count"] > _violating(block, "setup")
+    assert block["status"] == "inconsistent"
+    assert block["reason"].startswith("setup: the launch queries timed ")

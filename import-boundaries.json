@@ -2166,6 +2166,7 @@
         "klayout_tools.post_route_sta_input_arrivals",
         "klayout_tools.post_route_sta_io_constraints",
         "klayout_tools.post_route_sta_limit_census",
+        "klayout_tools.post_route_sta_path_class_rows",
         "klayout_tools.post_route_sta_path_classes",
         "klayout_tools.post_route_sta_path_groups",
         "klayout_tools.post_route_sta_port_check",

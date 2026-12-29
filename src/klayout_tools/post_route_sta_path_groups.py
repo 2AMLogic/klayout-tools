@@ -134,14 +134,14 @@ def parse_path_fields(
     ):
         return None, None, f"malformed {label} record: {line!r}"
     try:
-        slack_s = float(fields[2])
+        slack_ns = float(fields[2]) * 1e9
     except ValueError:
         return None, None, f"malformed {label} slack: {line!r}"
-    if slack_s != slack_s or abs(slack_s) == float("inf"):
+    if not math.isfinite(slack_ns):
         return None, None, f"non-finite {label} slack: {line!r}"
     row: dict[str, Any] = {
         "engine_check_role": fields[1],
-        "slack_ns": slack_s * 1e9,
+        "slack_ns": slack_ns,
         "startpoint": fields[3],
         "endpoint": fields[4],
     }

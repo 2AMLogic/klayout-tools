@@ -3747,7 +3747,9 @@ register-to-register hold was timed and passed.
   | `reg_to_output` | `[all_registers -output]` | `[all_outputs]` |
 
   Each launch kind is queried on its own, and every path end goes to the
-  class of its launch kind and endpoint.
+  class of its launch kind and endpoint. Every other clock source -- a clock
+  port, or a generated clock's source pin that is not a register output --
+  is a third launch kind, for paths that use the clock as data.
 
   `reg_to_reg` is the population of the `reg_to_reg` block (#10955), so
   the same rules hold: a hard macro counts as a register when its Liberty
@@ -3763,10 +3765,12 @@ register-to-register hold was timed and passed.
     the two input classes and captures `reg_to_output`.
   - An input-to-output path (a port launching and an output port
     capturing) is in no class: it is `outside_classes`.
-  - A clock port used as data (a clock sampled by a register, or driving
-    logic to an output) is in neither input class, which start from
-    `all_inputs -no_clocks`: it is `outside_classes`. The registers that
-    port clocks stay in the register classes.
+  - A clock used as data (a clock sampled by a register, or driving logic
+    to an output), from a clock port or from a generated clock's source pin,
+    is in neither input class, which start from `all_inputs -no_clocks`: it
+    is `outside_classes`. The registers that clock drives stay in the
+    register classes. A generated clock declared on a register output stays
+    a register launch.
   - A path into a macro with only setup/hold arcs, into the enable of an
     integrated clock gate, or into the data input of a gating cell (the
     inferred `clock_gating_setup` / `clock_gating_hold` checks) is in no
@@ -3780,7 +3784,10 @@ register-to-register hold was timed and passed.
   - `reachable_endpoints` -- the endpoints of the class that combinational
     logic can reach from its startpoints, before any timing: the engine's
     structural `get_fanout` walk intersected with the class's endpoint
-    set. The same figure on both sides. A cut path, an undelayed input, an
+    set. The walk would end at a pin with an inferred clock-gating check
+    (any gate the clock feeds, an OR into a register's data pin included),
+    so those checks are switched off for the walk alone and restored before
+    any timing. The same figure on both sides. A cut path, an undelayed input, an
     unclocked register and an output port with no `output_delay` all leave
     an endpoint reachable.
   - `timed_endpoints` -- the endpoints of the class the session produced a
@@ -3805,8 +3812,7 @@ register-to-register hold was timed and passed.
 - **`outside_classes`.** Every path the session timed that the four
   classes do not describe, as `timed_endpoints`, `violating_endpoints` and
   `worst_path` per side -- the same row shape, no `reachable_endpoints`
-  (the structural walk does not stop at a pin with an inferred
-  clock-gating check, so a reachable figure would undercount). It is what
+  (it has no endpoint set of its own to count against). It is what
   keeps a failure the classes cannot see from being dropped silently: on
   a design whose only failing paths are a register output into a macro
   with only a setup arc, and the inferred clock-gating checks on a gating
@@ -3828,13 +3834,17 @@ register-to-register hold was timed and passed.
   corner totals count one row per endpoint per path group and the class
   counts are distinct endpoints, so an endpoint captured by two clocks is
   one here. The engine's own figures are cross-checked against each other --
-  a class timing more endpoints than the walk finds reachable, or the
-  per-launch queries and an unqualified query not timing the same endpoints
-  -- and a disagreement is `status: "inconsistent"` with a `reason` naming
+  a class timing more endpoints than the walk finds reachable, the
+  per-launch queries and an unqualified query not timing the same endpoints,
+  or the unqualified query finding a violation at an endpoint where none of
+  them does (a path no query follows, such as data passing through a
+  transparent latch) -- and a disagreement is `status: "inconsistent"` with a `reason` naming
   the figure; the counts are still the engine's and still reported.
 - **Unavailable, never zero.** `status: "unavailable"` with a `reason`
   means the query failed (an engine error inside the block) or its rows
-  are missing, malformed or incomplete; every count is then `null`, never
+  are missing, malformed or incomplete (a slack that is not finite in
+  nanoseconds, or a violating count its worst path's slack contradicts,
+  included); every count is then `null`, never
   `0`, and nothing is partially reported. That is the one way a class
   reads `null`; a class with no member reads `0`.
 - **Same session.** The queries run beside every other path record, after
@@ -3852,7 +3862,7 @@ register-to-register hold was timed and passed.
 - **Cost.** Output is bounded (ten count rows and at most ten path rows
   per session) but the block enumerates every timed path end of the
   session, per side once per launch kind (input ports, registers, clock
-  ports) and once unqualified, so a large design pays for it in engine
+  sources) and once unqualified, so a large design pays for it in engine
   time. Leave it off unless the split
   is wanted.
 - **Text output.** One line per class and side -- the counts, then the
