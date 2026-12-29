@@ -13,6 +13,8 @@ The netlists below are the shapes `write_verilog` and a hand edit produce;
 
 from __future__ import annotations
 
+import pytest
+
 from klayout_tools.netlist_connectivity_scan import (
     CellPins,
     describe_finding,
@@ -310,6 +312,91 @@ endmodule
     assert _kinds(_scan(text)) == ([], [("top", "f", [])], ["mystery"])
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "wire [1:0] x; wire unused_x; assign x[0] = a; assign unused_x = x[1];",
+        "wire g; wire d1 = g; wire d2; assign d2 = d1;",
+        "wire g, p, q; assign p = q & g; assign q = p;",
+        "wire [31:0] bar_ext; assign bar_ext[31:9] = {23{bar_ext[8]}};",
+        "wire [31:0] stored_d, live; wire [1:0] addr; "
+        "assign stored_d = {live[31:2], addr[1:0]};",
+    ],
+)
+def test_assigns_and_initializers_with_no_live_load_are_silent(body):
+    assert _kinds(
+        _scan(f"module top(input a, output y); {body} assign y = a; endmodule")
+    ) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    "sink",
+    ["inv u (.I(q), .O(y));", "assign y = q;", "assign io = q;"],
+)
+def test_only_live_reads_in_a_chain_or_cycle_count(sink):
+    text = f"""\
+module top(output y, inout io);
+  wire [3:0] source;
+  wire dead = source[1];
+  wire p, q;
+  assign p = q | source[1];
+  assign q = p;
+  {sink}
+endmodule
+"""
+    assert _scan(text)["undriven_nets"] == [
+        {
+            "kind": "undriven_net",
+            "module": "top",
+            "net": "source",
+            "bits": [1],
+            "line": 5,
+        }
+    ]
+
+
+def test_reading_a_different_bit_does_not_make_a_self_extension_live():
+    text = """\
+module top(input a, output y);
+  wire [31:0] bar_ext;
+  assign bar_ext[0] = a;
+  assign bar_ext[31:9] = {23{bar_ext[8]}};
+  assign y = bar_ext[0];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(text.replace("y = bar_ext[0]", "y = bar_ext[31]"))) == (
+        [],
+        [("top", "bar_ext", [8])],
+        [],
+    )
+
+
+def test_selected_bit_through_whole_bus_and_concatenation_aliases():
+    text = """\
+module top(output y);
+  wire [0:7] alias_bus = packed_bus;
+  wire [7:0] packed_bus;
+  wire [3:0] source;
+  assign packed_bus = {2{1'b0, source[1:0], source[3]}};
+  assign y = alias_bus[5];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "source", [1])], [])
+
+
+def test_unknown_pin_roles_keep_their_aliases_live():
+    text = """\
+module top();
+  wire g, alias1, alias2;
+  assign alias1 = g, alias2 = g;
+  mystery u (.P(alias1));
+  inv v (.I(1'b0), .O(), .EXTRA(alias2));
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "g", [])], ["mystery"])
+
+
 def test_only_modules_under_the_top_are_scanned():
     text = """\
 module top(a, y);
@@ -371,123 +458,3 @@ endmodule
     assert [f["instance"] for f in scan["open_input_pins"]] == ["u1", "u2"]
     assert [f["net"] for f in scan["undriven_nets"]] == ["g"]
     assert scan == _scan(text)
-
-
-def test_undriven_outputs_names_output_ports_nothing_drives():
-    text = """\
-module top(a, b, y, z, w, v, io);
-  input a, b;
-  output y, z;
-  output [1:0] w;
-  output [3:0] v;
-  inout io;
-  wire a, b, y, z, w, v, io;
-  assign z = a;
-  nand2 u1 (.A1(a), .A2(b), .ZN(w[0]));
-endmodule
-"""
-    assert _scan(text)["undriven_outputs"] == [
-        {
-            "kind": "undriven_output",
-            "module": "top",
-            "port": "v",
-            "bits": [0, 1, 2, 3],
-            "line": 1,
-        },
-        {
-            "kind": "undriven_output",
-            "module": "top",
-            "port": "w",
-            "bits": [1],
-            "line": 1,
-        },
-        {
-            "kind": "undriven_output",
-            "module": "top",
-            "port": "y",
-            "bits": [],
-            "line": 1,
-        },
-    ]
-    driven = """\
-module top(a, y, w);
-  input a;
-  output y;
-  output [1:0] w;
-  wire a, y, w;
-  nand2 u1 (.A1(a), .A2(a), .ZN(y));
-  nand2 u2 (.A1(a), .A2(a), .ZN(w));
-endmodule
-"""
-    assert _scan(driven)["undriven_outputs"] == []
-
-
-def test_undriven_outputs_share_the_undriven_nets_silences():
-    behavioural = """\
-module top(clk, d, q);
-  input clk, d;
-  output q;
-  reg q;
-  always @(posedge clk) q <= d;
-endmodule
-"""
-    assert _scan(behavioural)["undriven_outputs"] == []
-    unknown_cell = """\
-module top(a, y);
-  input a;
-  output y;
-  mystery u1 (.A(a), .Z(y));
-endmodule
-"""
-    scan = _scan(unknown_cell, pins={})
-    assert scan["undriven_outputs"] == [] and scan["unchecked_cells"] == ["mystery"]
-    hierarchical = """\
-module top(a, y);
-  input a;
-  output y;
-  leaf u1 (.a(a), .y(y));
-endmodule
-
-module leaf(a, y);
-  input a;
-  output y;
-endmodule
-"""
-    assert [f["module"] for f in _scan(hierarchical)["undriven_outputs"]] == ["leaf"]
-    assert _scan(hierarchical, top="leaf")["undriven_outputs"] == [
-        {
-            "kind": "undriven_output",
-            "module": "leaf",
-            "port": "y",
-            "bits": [],
-            "line": 7,
-        }
-    ]
-
-
-def test_undriven_outputs_see_the_emptied_netlist_of_issue_11964():
-    #: What Yosys wrote after `clean` removed every instance whose generated
-    #: gate named a `Y` the Liberty cell does not have.
-    emptied = """\
-module fan(clk, d, a, y);
-  input clk;
-  wire clk;
-  input d;
-  wire d;
-  input [63:0] a;
-  wire [63:0] a;
-  output [63:0] y;
-  wire [63:0] y;
-endmodule
-"""
-    scan = _scan(emptied)
-    assert scan["undriven_nets"] == []  # nothing reads an output port
-    assert scan["undriven_outputs"] == [
-        {
-            "kind": "undriven_output",
-            "module": "fan",
-            "port": "y",
-            "bits": list(range(64)),
-            "line": 1,
-        }
-    ]

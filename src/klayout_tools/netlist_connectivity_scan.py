@@ -20,8 +20,8 @@ synthesize-time finding and the P&R rejection cannot drift apart. The scan
 is a tolerant structural read of Verilog, deliberately narrower than a
 grammar: it recognises module headers (ANSI and non-ANSI), port/net
 declarations, continuous assignments, named, positional and ``.*`` instance
-connections and the gate primitives, and treats everything else as noise it
-steps over without guessing.
+connections and the gate and switch primitives, and treats everything else as
+noise it steps over without guessing.
 
 What makes a finding, and what deliberately does not:
 
@@ -31,9 +31,12 @@ What makes a finding, and what deliberately does not:
   a module defined in the netlist, or an entry of the ``pin_directions`` map
   the caller builds from Liberty (:func:`liberty_pin_directions`) or LEF
   (:func:`lef_pin_directions`).
-- **Undriven net** (``undriven_nets``): a net a cell input or an ``assign``
-  reads that nothing drives -- no cell output, no ``assign``, no module
-  input/inout port, no ``supply0``/``supply1`` declaration -- bit by bit.
+- **Undriven net** (``undriven_nets``): a live read of a bit with no driver
+  from a cell output, assignment, module input/inout or supply declaration.
+  An ``assign`` or net initializer reads its sources only when its target
+  reaches a cell input, a module output/inout or a connection of unknown
+  direction, possibly through other assignments. Unused aliases and cycles
+  with no such load are silent.
 - **Undriven output** (``undriven_outputs``): an output port that nothing
   drives, bit by bit -- which no reader in the netlist can reveal (issue
   #11964: the symptom of a ``synthesis.abc_genlib`` mapping whose generated
@@ -46,7 +49,10 @@ What makes a finding, and what deliberately does not:
   netlists omit all three routinely.
 - Never a net a cell of *unknown* pin directions touches: with no way to
   tell its drivers from its loads, such a net could be driven, so it is left
-  alone and the cell type is named in ``unchecked_cells`` instead.
+  alone and the cell type is named in ``unchecked_cells`` instead. It could
+  as well be read, so the assignments feeding it stay live; the same holds for
+  an ``inout`` pin, a bidirectional switch, an ``alias`` and a primitive
+  instance with no name.
 
 The scan never raises on netlist text it does not understand; it simply
 knows less. An unreadable pin source (``pin_directions`` missing an entry)
@@ -58,9 +64,11 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any
 
-from ._netlist_connectivity_lex import _bits_in_order
+from ._netlist_connectivity_lex import _ArrayBounds, _bits_in_order, _expr_refs
+from ._netlist_connectivity_live import input_reads, live_reads
 from ._netlist_connectivity_parse import (
     _GATE_PRIMITIVES,
     _Instance,
@@ -90,15 +98,17 @@ class CellPins:
     order: tuple[str, ...] | None = None
 
 
-#: Each Verilog gate primitive as a cell: its first positional connection
-#: the output, up to eight later ones inputs.
-_GATE_ORDER = ("o", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8")
-_GATE_PINS: dict[str, CellPins] = {
-    name: CellPins(
-        inputs=frozenset(_GATE_ORDER[1:]), outputs=frozenset({"o"}), order=_GATE_ORDER
-    )
-    for name in _GATE_PRIMITIVES
-}
+#: The gate primitives that drive every terminal but the last, their one input.
+#: Every other gate or switch drives only its first terminal.
+_FAN_OUT_GATES = frozenset({"buf", "not"})
+
+
+def _gate_pins(gate: str, terminals: int) -> CellPins:
+    """A gate primitive instance of ``terminals`` connections as a cell."""
+    drivers = max(terminals - 1, 1) if gate in _FAN_OUT_GATES else 1
+    outputs = ["o", *(f"o{k}" for k in range(2, drivers + 1))]
+    inputs = [f"i{k}" for k in range(1, terminals - drivers + 1)]
+    return CellPins(frozenset(inputs), frozenset(outputs), (*outputs, *inputs))
 
 
 def _module_pins(modules: dict[str, _Module]) -> dict[str, CellPins]:
@@ -112,6 +122,17 @@ def _module_pins(modules: dict[str, _Module]) -> dict[str, CellPins]:
         )
         for name, module in modules.items()
     }
+
+
+def _input_widths(module: _Module) -> dict[str, int]:
+    """The bit width of each ``input`` port whose declaration establishes it."""
+    widths = {}
+    for port, direction in module.directions.items():
+        bounds = module.declared.get(port)
+        if direction != "input" or isinstance(bounds, _ArrayBounds) or bounds == ():
+            continue
+        widths[port] = abs(bounds[0] - bounds[1]) + 1 if bounds else 1
+    return widths
 
 
 def _reachable(modules: dict[str, _Module], top: str | None) -> list[_Module]:
@@ -129,29 +150,32 @@ def _reachable(modules: dict[str, _Module], top: str | None) -> list[_Module]:
     return [module for name, module in modules.items() if name in seen]
 
 
-def _bind(module: _Module, instance: _Instance, cell: CellPins) -> None:
+def _bind(
+    module: _Module, instance: _Instance, cell: CellPins, widths: dict[str, int]
+) -> None:
     """Record what ``instance`` reads and drives through its connections. A
-    connection whose pin role is unknown makes its nets uncertain: they may
-    be driven, so they are never reported undriven."""
-    for port, refs in instance.named.items():
-        if port in cell.inputs:
-            module.load(refs, instance.line)
-        elif port in cell.outputs:
-            module.drive(refs)
-        else:
-            module.uncertain.update(base for base, _ in refs)
-    for k, refs in enumerate(instance.positional):
-        pin = cell.order[k] if cell.order and k < len(cell.order) else None
+    connection whose pin role is unknown is unmodelled: its nets may be
+    driven or read (see :meth:`_Module.unmodelled`)."""
+    order = cell.order or ()
+    positional = (
+        (order[k] if k < len(order) else None, expression)
+        for k, expression in enumerate(instance.positional)
+    )
+    for pin, expression in chain(instance.named.items(), positional):
         if pin in cell.inputs:
-            module.load(refs, instance.line)
+            width = None if instance.arrayed else widths.get(pin)
+            module.load(input_reads(module, expression, width), instance.line)
         elif pin in cell.outputs:
-            module.drive(refs)
+            module.drive(_expr_refs(expression))
         else:
-            module.uncertain.update(base for base, _ in refs)
+            module.unmodelled(expression)
     if instance.wildcard:
         explicit = set(instance.named)
         module.load(((pin, None) for pin in cell.inputs - explicit), instance.line)
         module.drive((pin, None) for pin in cell.outputs - explicit)
+        inouts = set(order) - explicit - cell.inputs - cell.outputs
+        module.uncertain.update(inouts)
+        module.observed.update((pin, None) for pin in inouts)
 
 
 def _open_pins(
@@ -170,14 +194,14 @@ def _open_pins(
             or bool(instance.positional)
             or any(port.startswith(f"{pin}[") for port in connected)
         )
-        if not covered or pin in instance.empty:
+        if not covered or instance.named.get(pin) == []:
             findings.append(_pin_finding(module, instance, pin))
-    for k, refs in enumerate(instance.positional):
+    for k, expression in enumerate(instance.positional):
         if (
             cell.order
             and k < len(cell.order)
             and cell.order[k] in cell.inputs
-            and not refs
+            and not expression
         ):
             findings.append(_pin_finding(module, instance, cell.order[k]))
     return findings
@@ -194,6 +218,14 @@ def _pin_finding(module: _Module, instance: _Instance, pin: str) -> dict[str, An
     }
 
 
+def _declared_bits(module: _Module, name: str) -> set[int]:
+    """The declared bit indices of ``name`` (the outer dimension of an array);
+    empty for a scalar, unresolved bounds or an undeclared net."""
+    rng = module.declared.get(name)
+    bounds = rng.outer if isinstance(rng, _ArrayBounds) else rng
+    return set(_bits_in_order(*bounds)) if bounds else set()
+
+
 def _undriven(module: _Module) -> list[dict[str, Any]]:
     """The nets ``module`` reads and nothing drives, one finding per net
     naming its undriven bits (every declared bit of a wholly undriven bus;
@@ -201,13 +233,13 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
     process: its drivers are not visible here."""
     if module.behavioural:
         return []
+    reads = live_reads(module)
     undriven: dict[str, set[int]] = {}
-    for base, index in module.read:
+    for base, index in reads:
         if base in module.uncertain or (base, None) in module.driven:
             continue
         if index is None:
-            rng = module.declared.get(base)
-            bits = set(_bits_in_order(*rng)) if rng else set()
+            bits = _declared_bits(module, base)
             missing = {bit for bit in bits if (base, bit) not in module.driven}
             if bits and not missing:
                 continue
@@ -217,7 +249,7 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
             undriven.setdefault(base, set()).add(index)
     findings = []
     for base in sorted(undriven):
-        line = min(line for (net, _), line in module.read.items() if net == base)
+        line = min(line for (net, _), line in reads.items() if net == base)
         findings.append(
             {
                 "kind": "undriven_net",
@@ -244,8 +276,7 @@ def _undriven_outputs(module: _Module) -> list[dict[str, Any]]:
             continue
         if port in module.uncertain or (port, None) in module.driven:
             continue
-        rng = module.declared.get(port)
-        bits = set(_bits_in_order(*rng)) if rng else set()
+        bits = _declared_bits(module, port)
         missing = {bit for bit in bits if (port, bit) not in module.driven}
         if bits and not missing:
             continue
@@ -278,7 +309,7 @@ def scan_open_inputs(
     Each list is sorted (pins by module, instance and port; nets by module
     and net; cells by name; outputs by module and port) so two scans of one
     netlist compare equal. ``line`` is the 1-based netlist line of the
-    instance, of the first read of the net, or of the module for an
+    instance, of the first live read of the net, or of the module for an
     undriven output. Only the modules under ``top`` are scanned -- a netlist
     that bundles several designs is judged on the one being built.
     ``unchecked_cells`` names every cell type instantiated under ``top``
@@ -292,24 +323,24 @@ def scan_open_inputs(
     """
     modules = parse_modules(netlist_text)
     defined = _module_pins(modules)
+    widths = {name: _input_widths(module) for name, module in modules.items()}
     open_pins: list[dict[str, Any]] = []
     undriven: list[dict[str, Any]] = []
     undriven_outputs: list[dict[str, Any]] = []
     unchecked: set[str] = set()
     for module in _reachable(modules, top):
         for instance in module.instances:
-            cell = (
-                defined.get(instance.cell)
-                or pin_directions.get(instance.cell)
-                or _GATE_PINS.get(instance.cell)
-            )
+            cell = defined.get(instance.cell) or pin_directions.get(instance.cell)
+            if cell is None and instance.cell in _GATE_PRIMITIVES:
+                cell = _gate_pins(instance.cell, len(instance.positional))
             if cell is None:
-                if instance.cell not in _GATE_PRIMITIVES:
-                    unchecked.add(instance.cell)
-                for refs in [*instance.named.values(), *instance.positional]:
-                    module.uncertain.update(base for base, _ in refs)
+                unchecked.add(instance.cell)
+                for expression in chain(instance.named.values(), instance.positional):
+                    module.unmodelled(expression)
+                if instance.wildcard:  # any net may be connected
+                    module.observed.update(module.driven)
                 continue
-            _bind(module, instance, cell)
+            _bind(module, instance, cell, widths.get(instance.cell, {}))
             open_pins.extend(_open_pins(module, instance, cell))
         undriven.extend(_undriven(module))
         undriven_outputs.extend(_undriven_outputs(module))
@@ -345,8 +376,8 @@ def describe_finding(finding: dict[str, Any]) -> str:
 def summarize_open_inputs(
     netlist_path: str, scan: dict[str, list[Any]], *, max_items: int = FINDINGS_TEXT_MAX
 ) -> str:
-    """``netlist '<path>' has N input pin(s) with no connection and M net(s)
-    that cells read and nothing drives:``, then up to ``max_items``
+    """``netlist '<path>' has N input pin(s) with no connection and M undriven
+    net(s) with live loads:``, then up to ``max_items``
     findings one per line and ``(+K more)`` when the lists are longer -- the
     shared body of the P&R rejection message and of ``klt synthesize``'s
     text output."""
@@ -355,7 +386,7 @@ def summarize_open_inputs(
     if pins:
         parts.append(f"{len(pins)} input pin(s) with no connection")
     if nets:
-        parts.append(f"{len(nets)} net(s) that cells read and nothing drives")
+        parts.append(f"{len(nets)} undriven net(s) with live loads")
     shown = [*pins, *nets][:max_items]
     more = len(pins) + len(nets) - len(shown)
     lines = [f"netlist '{netlist_path}' has {' and '.join(parts)}:"]
