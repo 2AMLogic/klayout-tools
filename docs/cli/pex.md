@@ -1455,7 +1455,10 @@ these edits:
   So a testbench drives or ties top-level `vsubs` for the port-less top exactly
   as it would alone, and connects the port top's `vsubs` port to whatever node
   it chooses. The second card only keeps the pair defined when no instance of
-  a port-less top is in the deck. `extraction.substrate_dc_tie` then reads
+  a port-less top is in the deck. It is also one more `1e+12` to ground on
+  `vsubs`, in parallel with the per-instance ties and independent of
+  `--substrate-tie-ohms`, so in this case alone the bench sees less than the
+  `R / N` above. `extraction.substrate_dc_tie` then reads
   `node_scope: "mixed"`, and each `nets[].scope` says which is which. When the
   tops agree (all ports, or all global) nothing is renamed or added.
 
@@ -1886,7 +1889,9 @@ command's own contract changes:
   extracted leg that converged before converges to the same numbers now.
 - **A testbench that already ties the substrate keeps working.** The default
   is idempotent with a hand-authored `.global vsubs` / `Vsubs vsubs 0 DC 0`
-  / `.options rshunt=1e12`; there is nothing to remove. Keep an explicit
+  / `.options rshunt=1e12`; there is nothing to remove, unless you want a
+  `vsubs` *port* to decide the substrate node — a `.global vsubs` overrides
+  the port (issue #11838). Keep an explicit
   `Vvsubs vsubs 0 DC 0` where the *measurement* needs the substrate held at a
   real 0 V **AC** reference (any coupling-capacitance delta does) — 1 Tohm
   anchors the DC solve, it is not a low impedance. This repo's own
