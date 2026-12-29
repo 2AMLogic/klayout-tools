@@ -1384,6 +1384,7 @@
         "klayout_tools.place_and_route_groups",
         "klayout_tools.place_and_route_hints",
         "klayout_tools.place_and_route_io_delays",
+        "klayout_tools.place_and_route_layer_floor",
         "klayout_tools.place_and_route_layer_map",
         "klayout_tools.place_and_route_lef_warnings",
         "klayout_tools.place_and_route_library_limits",
@@ -1459,6 +1460,7 @@
         "klayout_tools.place_and_route_well_overlap",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
+        "klayout_tools.place_and_route_via_index",
         "klayout_tools.place_and_route_via_pad",
         "klayout_tools.place_and_route_via_tip",
         "klayout_tools.place_and_route_via_tip_repair"
