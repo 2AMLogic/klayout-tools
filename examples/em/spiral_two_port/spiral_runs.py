@@ -26,8 +26,11 @@ SURFACE_RESISTANCE_OHM = (2e-6 * (WIDTH_UM + THICKNESS_UM)) / (
 
 Z0_OHM = 50.0
 
-#: The winding's centreline length, um (`R_dc` is this over `sigma * area`).
+#: The winding's centreline length, um.
 PATH_UM = 660.0
+
+#: Its DC resistance, ohm.
+R_DC_OHM = PATH_UM * 1e-6 / (SIGMA_WINDING_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12)
 
 #: Mesh steps shrinking more slowly than this are not extrapolated.
 MAX_RATIO = 0.8
@@ -96,6 +99,10 @@ def _composed(fw: float, sub: str, panel: float) -> dict[str, Any]:
     }
 
 
+#: Direct wafer solves between the anchors, at the preset mesh: what
+#: interpolating the substrate correction is worth (`cross_check`).
+BETWEEN_HZ = [3e9, 8.11e9, 14e9, 27e9, 34e9, 40e9, 64e9]
+
 #: `klt mom` over the ground plane is cheap enough to run at every sample.
 #: Over the wafer the substrate kernel costs minutes per frequency at fine
 #: cells, so it is solved at `ANCHOR_HZ` (`MOM_ANCHOR_RUNS`) and the model is
@@ -109,10 +116,13 @@ MOM_ANCHOR_RUNS: dict[str, dict[str, Any]] = {
         "frequencies_hz": frequencies,
     }
     for segment, frequencies in (
-        (60.0, ANCHOR_HZ),
         (30.0, ANCHOR_HZ),
         (15.0, ANCHOR_FINE_HZ),
     )
+}
+MOM_ANCHOR_RUNS["wafer/between_seg30"] = {
+    **MOM_ANCHOR_RUNS["wafer/anchor_seg30"],
+    "frequencies_hz": BETWEEN_HZ,
 }
 
 MOM_RUNS: dict[str, dict[str, Any]] = {
@@ -127,6 +137,12 @@ MOM_RUNS: dict[str, dict[str, Any]] = {
     "wafer/substrate_step": _composed(3.75, "wafer/anchor_seg30", 5.0),
     "wafer/panel_fine": _composed(7.5, "wafer/anchor_seg15", 2.5),
 }
+
+#: A diagnostic, not the shipped model (#11946): the `fine` run's own `Zs`
+#: and `Y` spread along the path as a transmission line shorted at port 2.
+#: It enters no reference value or error estimate.
+for _stack in STACKS:
+    MOM_RUNS[f"{_stack}/line"] = {**MOM_RUNS[f"{_stack}/fine"], "line": True}
 
 #: How `cross_check` reads them: the reference is `fine` plus the panel change
 #: from `panel_base` to `panel_fine`; the error terms are the other steps.

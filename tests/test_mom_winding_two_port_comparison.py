@@ -87,6 +87,42 @@ def test_mixed_fem_sources_are_refused(compare, recorded):
         compare["cross_check"](results)
 
 
+def test_the_differences_beyond_the_error_are_the_reported_findings(recorded):
+    """Each is filed or explained in the validation guide; a new one, or a
+    widened estimate that hides one, fails here."""
+    found = {
+        (stack, key)
+        for stack in ("grounded_oxide", "wafer")
+        for key, row in recorded["cross_check"][stack]["quantities"].items()
+        if row["exceeds_estimate"]
+    }
+    both = ("q_peak", "q_peak_frequency_hz", "srf_hz")
+    assert found == {
+        *((stack, key) for stack in ("grounded_oxide", "wafer") for key in both),
+        # The return strap and ports, which `klt mom` does not have.
+        ("wafer", "l_1ghz_h"),
+    }
+
+
+def test_the_named_causes_account_for_what_they_are_said_to(recorded):
+    for stack in ("grounded_oxide", "wafer"):
+        check = recorded["cross_check"][stack]
+        # Distributing the shunt closes the SRF gap (#11946) ...
+        srf = check["quantities"]["srf_hz"]["relative_difference"]
+        line = check["line_diagnostic"]["srf_hz"]["relative_difference"]
+        assert abs(line) < 0.025 < 0.08 < srf
+        # ... and then only the current's crowding brings Q back (#12006).
+        q = check["line_diagnostic"]["q_peak"]
+        fem = check["quantities"]["q_peak"]["fem"]
+        assert q["value"] > 1.04 * fem
+        assert q["with_loss_factor"] == pytest.approx(fem, rel=0.06)
+    wafer = recorded["cross_check"]["wafer"]
+    conductors = wafer["unmatched"]["closure_h"] - wafer["unmatched"]["cross_section_h"]
+    assert wafer["quantities"]["l_1ghz_h"]["difference"] == pytest.approx(
+        conductors, abs=5e-12
+    )
+
+
 # The summary and the sampling rule, on a circuit with closed forms: a series
 # R-L branch with a capacitor across the port.
 _R, _L, _C = 3.0, 0.6e-9, 40e-15
@@ -129,15 +165,58 @@ def test_extrapolation_sums_shrinking_steps_only(compare):
     assert compare["extrapolate"]([1.0, 1.5, 1.4])[:2] == pytest.approx((1.4, 0.1))
 
 
+def test_interpolating_the_substrate_correction_is_not_the_disagreement(
+    compare, recorded
+):
+    """Direct `klt mom` solves between the anchors against the interpolation."""
+    check = recorded["cross_check"]["wafer"]["interpolation_check"]
+    assert check["max_relative_to_series_impedance"] < 5e-4
+    assert len(recorded["mom"]["wafer/between_seg30"]["points"]) >= 5
+
+
+def test_closure_filaments_follow_the_neumann_closed_form(compare):
+    closure = runpy.run_path(str(EXAMPLE / "spiral_unmatched.py"))
+    length, apart = 100.0, 20.0
+    bar = ((0.0, 0.0, 0.0), (length, 0.0, 0.0))
+    other = ((0.0, apart, 0.0), (length, apart, 0.0))
+    d = math.hypot(apart, closure["RADIUS_UM"])
+    expected = (
+        2e-7
+        * length
+        * 1e-6
+        * (math.asinh(length / d) - math.hypot(1.0, d / length) + d / length)
+    )
+    assert closure["mutual_h"](bar, other) == pytest.approx(expected, rel=1e-4)
+    across = ((50.0, -10.0, 5.0), (50.0, 10.0, 5.0))
+    assert closure["mutual_h"](bar, across) == 0.0
+
+
+def test_cross_section_solution_follows_the_round_wire_closed_forms(compare):
+    """A round wire over a plane: capacitance `2 pi eps / acosh(h / a)`, and a
+    surface current that loses `h / sqrt(h^2 - a^2)` times a uniform one."""
+    unmatched = runpy.run_path(str(EXAMPLE / "spiral_unmatched.py"))
+    height, radius, sides = 4.0, 2.0, 80
+    circle = [
+        (
+            radius * math.cos(2.0 * math.pi * i / sides),
+            height + radius * math.sin(2.0 * math.pi * i / sides),
+        )
+        for i in range(sides)
+    ]
+    q, loss = unmatched["tem_line"](circle, True)
+    assert q == pytest.approx(1.0 / math.acosh(height / radius), rel=2e-3)
+    assert loss == pytest.approx(height / math.sqrt(height**2 - radius**2), rel=2e-3)
+
+
 def test_recomposed_wafer_model_matches_klt_mom(compare, recorded, tmp_path):
-    """The wafer sweeps recompose `klt mom`'s two-port model from its parts;
-    at the preset's mesh that is the recorded `klt mom` run."""
+    """The wafer sweeps recompose `klt mom`'s two-port model from its parts.
+    At an anchor frequency and the preset's mesh that is the direct solve.
+    The substrate correction and the reference both come from the record, so
+    a later change to that correction does not stale this check."""
     pytest.importorskip("klt_mom_native", reason="klt_mom_native is not built")
-    direct = json.loads((EXAMPLE / "results.json").read_text())["fine"]["points"][5]
     anchors = recorded["mom"]["wafer/anchor_seg30"]["points"]
+    direct = next(p for p in anchors if p["frequency_hz"] == 37e9)
     preset = compare["MOM_RUNS"]["wafer/preset_mesh"]
     evaluate = runpy.run_path(str(EXAMPLE / "spiral_mom.py"))["composed_evaluator"]
     (point,) = evaluate(preset, anchors, tmp_path)([direct["frequency_hz"]])
-    assert point["z_ohm"] == pytest.approx(
-        direct["driving_point_impedance_ohm"], rel=1e-3
-    )
+    assert point["z_ohm"] == pytest.approx(direct["z_ohm"], rel=1e-3)

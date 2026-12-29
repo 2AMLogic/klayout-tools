@@ -6,21 +6,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import math
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from spiral_runs import (
-    MOM_ANCHOR_RUNS,
-    MOM_RUNS,
-    PATH_UM,
-    SIGMA_WINDING_S_PER_M,
-    THICKNESS_UM,
-    WIDTH_UM,
-)
-from spiral_summary import sample
+from spiral_runs import MOM_ANCHOR_RUNS, MOM_RUNS, R_DC_OHM
+from spiral_summary import interpolate, line_impedance, sample
 
 
 def _driver():
@@ -109,26 +101,6 @@ def mom_evaluator(
     return evaluate
 
 
-def interpolate(anchors: list[dict[str, Any]], key: str, frequency_hz: float):
-    """`anchors[key] / (j f)` interpolated in `ln f` by the cubic through the
-    four anchors around `frequency_hz`. Never extrapolates."""
-    f = [a["frequency_hz"] for a in anchors]
-    if not f[0] <= frequency_hz <= f[-1]:
-        raise ValueError(f"{frequency_hz} Hz is outside the anchor frequencies")
-    above = next(i for i, value in enumerate(f) if value >= frequency_hz)
-    start = max(0, min(above - 2, len(f) - 4))
-    near = range(start, start + 4)
-    x = math.log(frequency_hz)
-    total = 0j
-    for i in near:
-        weight = 1.0
-        for k in near:
-            if k != i:
-                weight *= (x - math.log(f[k])) / (math.log(f[i]) - math.log(f[k]))
-        total += weight * complex(*anchors[i][key]) / (1j * f[i])
-    return total * 1j * frequency_hz
-
-
 def series_kernel(
     work: Path, frequencies_hz: list[float], segment_um: float
 ) -> list[complex]:
@@ -158,7 +130,6 @@ def composed_evaluator(
     each frequency on the series mesh, the shunt susceptance over the ground
     plane at the panel mesh (the wafer surface is a ground to the electric
     field), and `Z_sub` and the shunt conductance come from the anchors."""
-    r_dc = PATH_UM * 1e-6 / (SIGMA_WINDING_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12)
     shunt = {"stack": "grounded_oxide", "segment_size_um": 60.0}
     shunt["panel_size_um"] = preset["panel_size_um"]
 
@@ -168,7 +139,7 @@ def composed_evaluator(
         out = []
         for f, z_fw, point in zip(frequencies_hz, fw, shunts, strict=True):
             z_sub = interpolate(anchors, "substrate_impedance_ohm", f)
-            zs = r_dc + z_fw + z_sub
+            zs = R_DC_OHM + z_fw + z_sub
             conductance = [
                 [a["shunt_admittance_s"][0] / a["frequency_hz"] ** 2, a["frequency_hz"]]
                 for a in anchors
@@ -197,6 +168,26 @@ def _linear(table_: list[list[float]], frequency_hz: float) -> float:
     raise ValueError(f"{frequency_hz} Hz is outside the anchor frequencies")
 
 
+def line_evaluator(
+    evaluate: Callable[[list[float]], list[dict[str, Any]]],
+) -> Callable[[list[float]], list[dict[str, Any]]]:
+    """`evaluate`'s `Zs` and total `Y` as a uniform transmission line shorted
+    at its far end, `Z = sqrt(Zs / Y) tanh(sqrt(Zs Y))`, in place of the pi
+    network's `Zs / (1 + Zs Y / 2)`."""
+
+    def line(frequencies_hz: list[float]) -> list[dict[str, Any]]:
+        out = []
+        for point in evaluate(frequencies_hz):
+            z = line_impedance(
+                complex(*point["series_impedance_ohm"]),
+                complex(*point["shunt_admittance_s"]),
+            )
+            out.append({**point, "z_ohm": [z.real, z.imag]})
+        return out
+
+    return line
+
+
 def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, Any]:
     start = time.monotonic()
     preset = {**MOM_ANCHOR_RUNS, **MOM_RUNS}[name]
@@ -204,10 +195,14 @@ def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, 
         points = mom_evaluator({"stack": "wafer", **preset}, work)(
             preset["frequencies_hz"]
         )
-    elif preset["stack"] == "wafer":
-        anchors = results["mom"][preset["substrate_from"]]["points"]
-        points = sample(composed_evaluator(preset, anchors, work))
     else:
-        points = sample(mom_evaluator(preset, work))
+        if preset["stack"] == "wafer":
+            anchors = results["mom"][preset["substrate_from"]]["points"]
+            evaluate = composed_evaluator(preset, anchors, work)
+        else:
+            evaluate = mom_evaluator(preset, work)
+        if preset.get("line"):
+            evaluate = line_evaluator(evaluate)
+        points = sample(evaluate)
     print(f"[klt mom] {name}: {len(points)} samples, {time.monotonic() - start:.0f}s")
     return {"preset": preset, "points": points}

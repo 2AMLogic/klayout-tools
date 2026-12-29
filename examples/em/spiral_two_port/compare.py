@@ -51,6 +51,7 @@ from spiral_runs import (
 from spiral_summary import (
     check_comparable,
     cross_check,
+    extrapolate,
     sample,
     summarize,
     table,
@@ -62,6 +63,7 @@ __all__ = [
     "MOM_RUNS",
     "check_comparable",
     "cross_check",
+    "extrapolate",
     "summarize",
 ]
 

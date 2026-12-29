@@ -5,6 +5,7 @@ no solver is needed to replay the recorded results.
 
 from __future__ import annotations
 
+import cmath
 import math
 from collections.abc import Callable
 from typing import Any
@@ -17,8 +18,10 @@ from spiral_runs import (
     MOM_ROLES,
     MOM_RUNS,
     QUANTITIES,
+    R_DC_OHM,
     STACKS,
 )
+from spiral_unmatched import closure_h, cross_section
 
 #: The frequencies every run starts from, Hz.
 INITIAL_HZ = [1e9, 2e9, 4e9, 6e9, 9e9, 13e9, 19e9, 27e9, 36e9, 46e9, 60e9]
@@ -160,6 +163,62 @@ def sample(evaluate: Callable[[list[float]], list[dict[str, Any]]]) -> list[dict
     raise ValueError("the sampling did not settle")
 
 
+def interpolation_check(mom: dict[str, Any]) -> dict[str, Any]:
+    """How far the interpolated substrate correction of the recomposed wafer
+    model is from direct `klt mom` solves between the anchor frequencies, as
+    the largest difference relative to the series impedance."""
+    anchors = mom["wafer/anchor_seg30"]["points"]
+    worst, at = 0.0, None
+    for point in mom["wafer/between_seg30"]["points"]:
+        f = point["frequency_hz"]
+        difference = abs(
+            interpolate(anchors, "substrate_impedance_ohm", f)
+            - complex(*point["substrate_impedance_ohm"])
+        ) / abs(complex(*point["series_impedance_ohm"]))
+        if difference > worst:
+            worst, at = difference, f
+    return {"max_relative_to_series_impedance": worst, "at_hz": at}
+
+
+def interpolate(anchors: list[dict[str, Any]], key: str, frequency_hz: float):
+    """`anchors[key] / (j f)` interpolated in `ln f` by the cubic through the
+    four anchors around `frequency_hz`. Never extrapolates."""
+    f = [a["frequency_hz"] for a in anchors]
+    if not f[0] <= frequency_hz <= f[-1]:
+        raise ValueError(f"{frequency_hz} Hz is outside the anchor frequencies")
+    above = next(i for i, value in enumerate(f) if value >= frequency_hz)
+    start = max(0, min(above - 2, len(f) - 4))
+    near = range(start, start + 4)
+    x = math.log(frequency_hz)
+    total = 0j
+    for i in near:
+        weight = 1.0
+        for k in near:
+            if k != i:
+                weight *= (x - math.log(f[k])) / (math.log(f[i]) - math.log(f[k]))
+        total += weight * complex(*anchors[i][key]) / (1j * f[i])
+    return total * 1j * frequency_hz
+
+
+def line_impedance(zs: complex, y: complex) -> complex:
+    """`sqrt(zs / y) tanh(sqrt(zs y))`: the impedance of a uniform line with
+    total series impedance `zs` and shunt admittance `y`, shorted at its far
+    end."""
+    return cmath.sqrt(zs / y) * cmath.tanh(cmath.sqrt(zs * y))
+
+
+def with_resistance(points: list[dict[str, Any]], extra_ohm: float) -> list[dict]:
+    """The line diagnostic's samples with `extra_ohm` added to `Zs`."""
+    out = []
+    for point in points:
+        z = line_impedance(
+            complex(*point["series_impedance_ohm"]) + extra_ohm,
+            complex(*point["shunt_admittance_s"]),
+        )
+        out.append({**point, "z_ohm": [z.real, z.imag]})
+    return out
+
+
 def check_comparable(results: dict[str, Any]) -> None:
     """Refuse runs of another preset, solver revision, driver or mesh source."""
     for side, presets in (("fem", FEM_RUNS), ("mom", {**MOM_ANCHOR_RUNS, **MOM_RUNS})):
@@ -246,7 +305,36 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
                 "estimate": estimate,
                 "exceeds_estimate": abs(difference) > estimate,
             }
-        out[stack] = {"quantities": rows, "fem_runs": fem, "klt_mom_runs": mom}
+        section = cross_section(stack)
+        lossy = summarize(
+            with_resistance(
+                results["mom"][f"{stack}/line"]["points"],
+                (section["loss_factor"] - 1.0) * R_DC_OHM,
+            )
+        )
+        out[stack] = {
+            # What the two sides cannot match, estimated by neither of them.
+            "unmatched": {
+                "closure_h": closure_h(stack),
+                "cross_section_h": section["inductance_h"],
+                "loss_factor": section["loss_factor"],
+            },
+            "quantities": rows,
+            "fem_runs": fem,
+            "klt_mom_runs": mom,
+            # A diagnostic, outside every reference and estimate above.
+            "line_diagnostic": {
+                key: {
+                    "value": mom["line"][key],
+                    "relative_difference": (rows[key]["fem"] - mom["line"][key])
+                    / rows[key]["fem"],
+                    # ... and with `R_dc` scaled by the loss factor.
+                    "with_loss_factor": lossy[key],
+                }
+                for key in QUANTITIES
+            },
+        }
+    out["wafer"]["interpolation_check"] = interpolation_check(results["mom"])
     out["wafer"]["strap_wide_minus_medium"] = {
         key: out["wafer"]["fem_runs"]["strap_wide"][key]
         - out["wafer"]["fem_runs"]["medium"][key]
@@ -257,8 +345,9 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
 
 def table(check: dict[str, Any]) -> str:
     lines = [
-        "| stack | quantity | FEM | klt mom | FEM - klt mom | estimate | exceeds |",
-        "|---|---|---:|---:|---:|---:|---|",
+        "| stack | quantity | FEM | klt mom | FEM - klt mom | estimate "
+        "| exceeds | line diagnostic | line with loss factor |",
+        "|---|---|---:|---:|---:|---:|---|---:|---:|",
     ]
     units = {
         "q_peak": (1.0, "Q peak"),
@@ -269,12 +358,15 @@ def table(check: dict[str, Any]) -> str:
     for stack in STACKS:
         for key, row in check[stack]["quantities"].items():
             scale, label = units[key]
+            line = check[stack]["line_diagnostic"][key]
             lines.append(
                 f"| {stack} | {label} | {row['fem'] * scale:.4g} "
                 f"| {row['klt_mom'] * scale:.4g} "
                 f"| {row['difference'] * scale:+.3g} "
                 f"({row['relative_difference']:+.1%}) "
                 f"| {row['estimate'] * scale:.3g} "
-                f"| {'yes' if row['exceeds_estimate'] else 'no'} |"
+                f"| {'yes' if row['exceeds_estimate'] else 'no'} "
+                f"| {line['value'] * scale:.4g} "
+                f"| {line['with_loss_factor'] * scale:.4g} |"
             )
     return "\n".join(lines)

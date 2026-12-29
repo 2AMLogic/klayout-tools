@@ -1119,6 +1119,18 @@ the `examples/em/substrate_eddy` wafer: finite S-parameters, an interior Q
 maximum and a first reactance crossing, each bracketed; the refusals; the
 Touchstone comments); numbers in `docs/design/mom-validation.md`.
 
+**Accuracy against a full-wave FEM.** On the two-turn benchmark spiral
+(660 µm of 2 x 2 µm wire, over a ground plane and over the wafer) geode-fem
+puts the SRF about 10% above this result, because the shunt is lumped
+([#11946](https://github.com/2AMLogic/klayout-tools/issues/11946)). The Q
+peak is 3 to 6% above the FEM's, and its frequency differs by 5 to 8%. That Q
+agreement is partly chance: `R_dc` omits how the current crowds round the
+conductor (about 1.25 to 1.3 times the loss), which offsets the lumped shunt
+([#12006](https://github.com/2AMLogic/klayout-tools/issues/12006)). These
+values use 3.75 µm cells and 5 µm panels; coarse panels move the SRF by
+several percent. See
+[the comparison](../design/mom-validation.md#the-independent-solver-comparison-of-the-two-port-result).
+
 ### Worked example: two-wire transmission line
 
 A rectangular loop — the same 4x4 µm, 60 µm-apart two-wire geometry as the
