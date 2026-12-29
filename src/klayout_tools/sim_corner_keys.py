@@ -78,9 +78,14 @@ def unknown_key_warnings(
     ] + remote_key_warnings(request)
 
 
-def _unknown_remote_key_message(key: str) -> str:
+def _unknown_remote_key_message(key: str, *, command_list: bool) -> str:
     message = f"unknown request key 'remote.{key}' (ignored by klt sim)"
     if key == "max_units_per_job":
+        if command_list:  # one job whatever the cap says, on either key or flag
+            return (
+                f"{message}; a batch command list runs as one job, so no per-job "
+                "unit cap applies to it"
+            )
         return (
             f"{message}; the per-job unit cap is 'batch.max_units_per_job' "
             "(or --max-units-per-job)"
@@ -95,15 +100,28 @@ def remote_key_warnings(request: dict[str, Any]) -> list[str]:
     remote = request.get("remote")
     if not isinstance(remote, dict):
         return []
+    command_list = "commands" in request
     return [
-        _unknown_remote_key_message(key)
+        _unknown_remote_key_message(key, command_list=command_list)
         for key in sorted(remote.keys() - KNOWN_REMOTE_KEYS)
     ]
 
 
-def warn_unknown_remote_keys(request: dict[str, Any]) -> None:
-    """Put :func:`remote_key_warnings` on stderr, so a real run says it too."""
+def warn_unknown_remote_keys(request: dict[str, Any]) -> list[str]:
+    """Put :func:`remote_key_warnings` on stderr, so a real run says it too, and
+    return them. Under ``--format json`` a run that ends in the error envelope
+    (perhaps after its job was submitted) carries them in ``error.warnings``."""
     from .cli._stdout_encoding import escaped  # ``cli`` imports this module
 
-    for warning in remote_key_warnings(request):
-        _warn.warn(f"klt sim: warning: {escaped(warning)}")
+    warnings = remote_key_warnings(request)
+    for warning in warnings:
+        _warn.warn(f"klt sim: warning: {escaped(warning)}", retain=warning)
+    return warnings
+
+
+def plan_remote_key_warnings(
+    request: dict[str, Any], plan_out: dict[str, Any] | None
+) -> list[str]:
+    """The warnings of a ``--batch-set`` member's preflight. Only a dry run
+    (``plan_out`` given) warns here: no ``run_sim``, which warns, follows it."""
+    return [] if plan_out is None else warn_unknown_remote_keys(request)

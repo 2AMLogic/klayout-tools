@@ -217,3 +217,112 @@ def test_ceiling_message_offers_no_split_when_one_unit_is_too_long(tmp_path, che
     assert "No remote.hosts value fits" in message
     assert "max_units_per_job" not in message
     assert "max-units-per-job" not in message
+
+
+_ONE_JOB_CAP = (
+    "unknown request key 'remote.max_units_per_job' (ignored by klt sim); "
+    "a batch command list runs as one job, so no per-job unit cap applies to it"
+)
+
+
+def _commands_request(tmp_path: Path, **overrides) -> dict:
+    """A two-unit command list: the batch backend submits it as one job."""
+    units = [{"id": unit, "argv": ["true"]} for unit in ("u1", "u2")]
+    return {"backend": "batch", "commands": units, **overrides}
+
+
+def _outputs_missing(monkeypatch) -> _FakeRunner:
+    """A job that is launched and finishes, but leaves no ``report.json``."""
+    runner = _fleet(monkeypatch)
+    runner.outputs = {}
+    return runner
+
+
+def _envelope(err: str) -> dict:
+    """The error envelope that ends ``err``, behind any batch progress lines
+    (``docs/json-contract.md``, "Error shape")."""
+    assert "klt sim: warning:" not in err  # carried by the envelope instead
+    return json.loads(err[0 if err.startswith("{") else err.rindex("\n{") + 1 :])
+
+
+def test_error_envelope_after_launch_keeps_the_misplaced_cap(
+    tmp_path, capsys, monkeypatch
+):
+    runner = _outputs_missing(monkeypatch)
+    path = _request(
+        tmp_path,
+        corners={"temperature_c": [27, 85]},
+        remote={"max_units_per_job": 1},
+    )
+    saved = tmp_path / "saved.json"
+
+    argv = ["sim", path, "--format", "json", "--report-out", str(saved)]
+    assert main(argv) == 1
+
+    envelope = _envelope(capsys.readouterr().err)
+    assert envelope["error"]["code"] == "batch_outputs_missing"
+    assert envelope["error"]["warnings"] == [_MISPLACED_CAP]
+    assert json.loads(saved.read_text()) == envelope
+    assert runner.calls
+
+
+def test_unwritable_report_out_keeps_the_misplaced_cap(tmp_path, capsys, monkeypatch):
+    _fleet(monkeypatch)
+    path = _request(tmp_path, remote={"max_units_per_job": 1})
+    unwritable = tmp_path / "no-such-dir" / "report.json"
+
+    argv = ["sim", path, "--format", "json", "--report-out", str(unwritable)]
+    assert main(argv) == 1
+
+    error = _envelope(capsys.readouterr().err)["error"]
+    assert error["message"].startswith("could not write report to")
+    assert error["warnings"] == [_MISPLACED_CAP]
+
+
+def test_text_format_prints_the_line_ahead_of_the_error(tmp_path, capsys, monkeypatch):
+    _outputs_missing(monkeypatch)
+    path = _request(tmp_path, remote={"max_units_per_job": 1})
+
+    assert main(["sim", path]) == 1
+
+    err = capsys.readouterr().err
+    assert err.count(f"klt sim: warning: {_MISPLACED_CAP}") == 1
+
+
+def test_retained_warnings_do_not_reach_the_next_invocation(tmp_path, capsys):
+    path = _request(tmp_path, remote={"max_units_per_job": 1})
+    assert main(["sim", path, "--dry-run", "--format", "json"]) == 0
+    capsys.readouterr()
+
+    assert main(["sim", str(tmp_path / "missing.json"), "--format", "json"]) == 1
+
+    assert "warnings" not in json.loads(capsys.readouterr().err)["error"]
+
+
+@pytest.mark.parametrize("form", ["corners", "decks", "commands"])
+def test_batch_set_dry_run_names_the_misplaced_cap(tmp_path, capsys, form):
+    remote = {"max_units_per_job": 3}
+    expected = _MISPLACED_CAP
+    if form == "corners":
+        _write_body(tmp_path)
+        request = _batch_request(tmp_path, remote=remote)
+    elif form == "decks":
+        request = deck_request(tmp_path, backend="batch", remote=remote)
+    else:
+        request = _commands_request(tmp_path, remote=remote)
+        expected = _ONE_JOB_CAP
+    path = str(_write_request(tmp_path, request))
+
+    argv = ["sim", "--batch-set", path, "--dry-run", "--format", "json"]
+    assert main(argv) == 0
+
+    captured = capsys.readouterr()
+    plan = json.loads(captured.out)["requests"][0]["plan"]
+    assert plan["warnings"] == [expected]
+    assert captured.err.count(f"klt sim: warning: {expected}") == 1
+
+
+def test_command_list_hint_offers_no_cap():
+    request = {"commands": [], "remote": {"max_units_per_job": 1}}
+
+    assert remote_key_warnings(request) == [_ONE_JOB_CAP]

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from . import (
     sim_batch,
@@ -52,7 +52,7 @@ def never_started(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
         return False  # it got an instance, or may still get one
     if job.entry["state"] != "launching" or not isinstance(started, str):
         return False
-    age = datetime.now(timezone.utc) - datetime.fromisoformat(started)
+    age = datetime.now(UTC) - datetime.fromisoformat(started)
     return (
         age.total_seconds() >= sim_batch._BATCH_PROVISION_SLACK_S
         and not listed(config, job.job_id)

@@ -12,7 +12,7 @@ import tempfile
 import threading
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -439,7 +439,7 @@ def _receipt(
         "bucket": config0.bucket,
         "region": config0.region,
         "jobs_prefix": config0.jobs_prefix,
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": sim_batch_shards.request_sha256(request),
         "unit_count": unit_start,
         "job_ceiling": largest.ceiling,

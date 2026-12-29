@@ -44,6 +44,7 @@ from . import (
     sim_decks,
     sim_decks_pool_width,
     sim_decks_resume,
+    sim_decks_thread_pin,
     sim_remote,
     sim_staging,
 )
@@ -51,6 +52,7 @@ from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
+from .sim_corner_keys import remote_key_warnings
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
@@ -89,7 +91,9 @@ def _deck_batch_command(
     documents for any ``batch`` job; one that states it is forwarded as is,
     and the host and memory caps stay the worker's. The worker records its
     pool in the job's output root, beside the report it may not live to
-    write."""
+    write. A job in scope of the implicit thread pin also carries the step
+    that supplies it to a runner predating it (issue #11748,
+    :func:`sim_decks_thread_pin.job_step`)."""
     return (
         sim_batch._job_stderr_capture_prefix()
         + sim_batch.runner_preflight_script(
@@ -99,6 +103,7 @@ def _deck_batch_command(
             required_features=tuple(sim_batch._request_features(worker_request)),
         )
         + sim_batch._deck_preflight_lines()
+        + sim_decks_thread_pin.job_step(worker_request, version_check)
         + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
         "--backend local-parallel --format json"
@@ -165,6 +170,12 @@ def assess_deck_list(
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
+    config = sim_decks_thread_pin.assess_prelaunch(
+        config,
+        request.get("options") or {},
+        slices,
+        lambda ref: sim_decks_thread_pin.read_file(ref["staged"]),
+    )
     # Ceiling and memory policy are common to all slices. Match the receipt:
     # take the first slice with the greatest job_bound_s. Adding startup slack
     # can make different serial sums tie, and a stated timeout ties every slice.
@@ -216,6 +227,7 @@ def preflight_deck_member(
     )
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
+        plan_out["warnings"][:0] = remote_key_warnings(request)  # issue #12019
     return largest
 
 
@@ -290,6 +302,13 @@ def _prepare_decks_batch(
     )
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
+    local_paths = {item.staged_name: str(item.local_path) for item in files}
+    config = sim_decks_thread_pin.assess_prelaunch(
+        config,
+        request.get("options") or {},
+        [units],
+        lambda ref: sim_decks_thread_pin.read_file(local_paths[ref["staged"]]),
+    )
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(

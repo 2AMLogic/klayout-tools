@@ -133,6 +133,7 @@ from . import (
     sim_probit_sigma,
     sim_report_destination,
     sim_search,
+    sim_search_progress,
     sim_settled,
     sim_slope_band_meas,
     sim_snm_meas,
@@ -1366,7 +1367,7 @@ def run_sim(
       or graded -- to the selected backend. Same arguments minus the
       corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
       ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
-      than 1, and ``resume`` on ``remote`` or with ``require_pdk_match``:
+      than 1, and ``resume`` on ``remote``:
       all refused by name. See
       :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
@@ -1715,7 +1716,7 @@ def _dispatch_deck_request(
         resume = attach_job_id is None and bool(
             sim_errors.request_options(request).get("resume")
         )
-    sim_decks_resume.refuse(request, resume, resolved_backend)
+    sim_decks_resume.refuse(resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
@@ -4963,6 +4964,8 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
+                phase = sim_search_progress.killed_clause(measurements_spec, log_text)
+                tail_suffix = phase + tail_suffix  # issue #11980
                 diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
             classified = _classify_engine_diagnostics(
@@ -5002,16 +5005,12 @@ def _run_corner(
                 engine_aborted = True
 
         # Both engines fold a `.meas`/`.measure` card's name to lower-case in
-        # their own report output (Xyce actually upper-cases, but
-        # `_parse_xyce_measurements` lower-cases its keys to normalize that);
-        # `_parse_engine_measurements` -> `_parse_measurements` for ngspice does
-        # the same, storing keys exactly as the (already lower-cased) log
-        # printed them. `_harvest_measurement_value` folds the requested `name`
-        # to lower-case on a miss for both engines and both measurement forms
-        # (#2546) -- an upper/mixed-case `spice`-form name (e.g. `Vout`) still
-        # harvests even though ngspice's own report prints `vout = ...`. The
-        # *response* below still echoes the caller's original `name` spelling --
-        # only the internal lookup is case-folded.
+        # their own report output (Xyce upper-cases, but
+        # `_parse_xyce_measurements` lower-cases its keys to normalize that).
+        # `_harvest_measurement_value` folds the requested `name` to lower-case
+        # on a miss for both engines and both measurement forms (#2546), so a
+        # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
+        # below still echoes the caller's original `name` spelling.
         measurement_values = _parse_engine_measurements(log_text, engine)
         # Issue #2868: crossings series are read from this corner's own working
         # directory now, before it is cleaned up below -- so the reduced array is

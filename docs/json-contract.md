@@ -1458,7 +1458,10 @@ caller mirroring one `dont_use` list between the two verbs gets the same
 signal from each. (`validated` cannot take the third value it can on
 synthesize, "nothing to check": place-and-route validates the request list
 non-empty before emitting the block.) Synthesize additionally reports `mode`
-and `engine_supports_dont_use`, which have no place-and-route analogue.
+and `engine_supports_dont_use`, which have no place-and-route analogue, and,
+only when a sequential cell in the netlist still matches a pattern, moves that
+pattern from `effective` to `not_applied` (issue #11930; see
+`engine_supports_dfflibmap_dont_use` in the synthesize page).
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).
 
@@ -1987,6 +1990,21 @@ with the row in `missing` while `worker_environment.threads_per_worker` stays
 `null`. The fields describe the launch configuration. A caller init line or
 a netlist `.control` command can override the pin afterwards. The fields
 are additive and keep the same `schema_version`.
+
+**Forwarded deck-list thread pin (issue #11748).** A `batch` deck-list job
+that needs the implicit one-thread pin and ran on a runner predating it
+carries `environment.remote.deck_thread_pin` (per job under
+`remote.shards[].remote` for a split run): `{status, reason}`. `status` is
+`forwarded` (`reason: null`; the instance added `set num_threads=1` to
+`options.ngspice_init`), `unpinned` or `refused`; `reason` is then
+`staged_spiceinit`, `runner_lacks_ngspice_init` or `pin_step_failed`. The key
+is absent otherwise. When the job-wide pin is not supplied (some units may
+still set their own),
+`runner_request_features.missing` names `decks[] implicit thread pin` and
+`status` is `unsupported`; a pre-launch refusal is
+`batch_runner_feature_unsupported`, and a `warn` run carries
+`batch_runner_request_feature_predated` with that name in `features[]`. See
+`docs/cli/sim.md`, "Threads per worker". Additive; same `schema_version`.
 
 **Deck-list pool width (issue #10710).** A `mode: "decks"` report's
 `environment.max_workers` is the pool the worker ran, read from the worker's
@@ -4880,6 +4898,11 @@ produces a report, the CLI sends the warnings to stderr, including for a
 violations report with exit code `3`. Under `--format text`, and for
 library callers that never arm the deferral, the warnings print as they
 happen, byte-identical to before, ahead of the plain-text error line.
+
+One warning is not lost with the rest: `klt sim`'s unknown `remote` key
+warning (issue #12019), because the run it fails may already have submitted a
+job. Its error envelope, on stderr and in a saved report, lists each message in
+`error.warnings[]` (additive; absent otherwise).
 
 Not deferred, by design: streaming batch progress/heartbeat lines, the
 curated `klt drc` engine's slow-rule progress lines (issue #8307, see

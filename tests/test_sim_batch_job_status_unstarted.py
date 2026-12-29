@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch_async as sba
@@ -23,7 +23,7 @@ def _pending_with_job_age(tmp_path, monkeypatch, written, now):
 
 
 def test_job_status_reports_never_started_past_provision_slack(tmp_path, monkeypatch):
-    now = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
     status = _pending_with_job_age(
         tmp_path, monkeypatch, "2026-11-11T10:00:00+00:00", now
     )
@@ -37,7 +37,7 @@ def test_job_status_reports_never_started_past_provision_slack(tmp_path, monkeyp
 def test_job_status_pending_within_provision_slack_has_no_diagnostic(
     tmp_path, monkeypatch
 ):
-    now = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
     status = _pending_with_job_age(
         tmp_path, monkeypatch, "2026-11-11T11:50:00+00:00", now
     )
