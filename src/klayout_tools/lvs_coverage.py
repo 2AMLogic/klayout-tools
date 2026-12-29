@@ -1,9 +1,10 @@
 """Device dimension diagnostics and coverage classification for ``klt lvs``
-(issues #2461/#5653/#11267).
+(issues #2461/#5653/#11267/#12000).
 
 Which device-class families participate in the ``device_parameter_coverage``
 block, which of those additionally raise the
-``device.geometry_not_compared`` warning, and -- issue #11267 -- the prose a
+``device.geometry_not_compared`` warning, the sentence in that warning which
+says what this run compared (issue #12000), and -- issue #11267 -- the prose a
 family that does *not* raise it carries on its entry in place of the
 warning. Split out of ``lvs.py`` (the same decomposition as
 ``lvs_combine.py``); the names are re-imported there, so
@@ -31,20 +32,25 @@ _IMPLAUSIBLE_DIMENSION_UM = 100_000
 #: Issue #2461: the device-class families whose *geometry* sits entirely
 #: outside a default compare, keyed by the `klayout.db` class name (resolved
 #: lazily, the way ``_COMBINE_PARAMETER_CONSERVATION_RULES`` is) to the
-#: `device_kind` label reported for them. Both are matched with `isinstance`,
+#: `device_kind` label reported for them. All are matched with `isinstance`,
 #: so each one's `*WithBulk` flavour -- a subclass declaring the identical
 #: parameter set -- is covered without being listed.
 #:
-#: Deliberately *only* these two. A MOS class's own geometry (`L`/`W`) is
+#: Deliberately *only* these three. A MOS class's own geometry (`L`/`W`) is
 #: primary and therefore compared; its secondary `AS`/`AD`/`PS`/`PD` diffusion
 #: parameters are a genuinely narrower gap and reporting them here would add a
 #: warning to essentially every `klt lvs` run for no new information about
 #: whether the device was *sized* correctly. For a resistor/capacitor there is
 #: no such consolation: `R`/`C` is the only primary parameter, so no dimension
-#: of the drawn device is compared at all.
+#: of the drawn device is compared at all. Issue #12000 adds the diode, the
+#: widest case of the three: ``kdb.DeviceClassDiode`` declares ``A``/``P`` and
+#: marks *neither* primary, so a reference diode whose area is wrong reads
+#: ``match`` by default -- and, until the class was listed here, nothing in
+#: the report said the area had not been compared.
 _GEOMETRY_DISCLOSURE_CLASS_KINDS: tuple[tuple[str, str], ...] = (
     ("DeviceClassResistor", "resistor"),
     ("DeviceClassCapacitor", "capacitor"),
+    ("DeviceClassDiode", "diode"),
 )
 
 #: Issue #5653: the device-class families that appear in the
@@ -62,7 +68,8 @@ _COVERAGE_ONLY_CLASS_KINDS: tuple[tuple[str, str], ...] = (
 
 def _geometry_disclosure_kind(device_class: Any, kdb_module: Any) -> str | None:
     """The :data:`_GEOMETRY_DISCLOSURE_CLASS_KINDS` label for ``device_class``
-    (``"resistor"``/``"capacitor"``), or ``None`` for every other class."""
+    (``"resistor"``/``"capacitor"``/``"diode"``), or ``None`` for every other
+    class."""
     for class_name, kind in _GEOMETRY_DISCLOSURE_CLASS_KINDS:
         klayout_class = getattr(kdb_module, class_name, None)
         if klayout_class is not None and isinstance(device_class, klayout_class):
@@ -99,7 +106,8 @@ def _warning_absent(
     """``{WARNING_ABSENT_REASON: <text>}`` to spread into one coverage entry
     (issue #11267), or ``{}`` when there is nothing to explain: the class
     raises the ``device.geometry_not_compared`` warning itself
-    (``warns``, a resistor/capacitor) or has no ``"secondary"`` parameter.
+    (``warns``, a resistor/capacitor/diode) or has no ``"secondary"``
+    parameter.
 
     The text is what that warning says about *its* classes -- the
     ``secondary`` parameters took no part in the compare and each is NOT
@@ -128,15 +136,49 @@ def _warning_absent(
         "and each is NOT verified: they could differ between the two sides by "
         "any amount and this run would still report 'match'. No "
         "device.geometry_not_compared entry is raised for them. That warning "
-        "is reserved for resistor and capacitor classes, whose whole geometry "
-        "sits outside a default compare; a MOS class's L/W are primary and "
-        "compared by default, so a warning here would land on essentially "
-        f"every klt lvs run. {scope} Only this block names these secondary "
-        "parameters: mismatches[] and category_counts carry nothing about "
-        "them, so a gate that must reject an unverified parameter has to read "
-        "not_compared (see docs/cli/lvs.md, 'device.geometry_not_compared')."
+        "is reserved for resistor, capacitor and diode classes, whose whole "
+        "geometry sits outside a default compare; a MOS class's L/W are "
+        "primary and compared by default, so a warning here would land on "
+        f"essentially every klt lvs run. {scope} Only this block names these "
+        "secondary parameters: mismatches[] and category_counts carry nothing "
+        "about them, so a gate that must reject an unverified parameter has to "
+        "read not_compared (see docs/cli/lvs.md, "
+        "'device.geometry_not_compared')."
     )
     return {WARNING_ABSENT_REASON: text}
+
+
+def _geometry_warning_scope(
+    compared: list[str], secondary: list[str], not_compared: list[dict[str, str]]
+) -> str:
+    """The sentence in the ``device.geometry_not_compared`` warning that says
+    what *this run* compared (issue #12000).
+
+    ``compared`` non-empty names it, so a class narrowed by
+    ``options.compare_parameters`` is described as it was compared. An empty
+    ``compared`` has two causes and the sentence must name the true one. A
+    resistor under ``reference.form: "subckt-call"`` compares nothing because
+    its one *primary* parameter was excluded from this run, and that
+    exclusion has its own ``mismatches[]`` entry to point at. A diode
+    compares nothing because *every* parameter ``kdb.DeviceClassDiode``
+    declares is secondary (``secondary`` then covers ``not_compared``
+    entirely): no other entry names them, so the warning is their only
+    disclosure and must not send the reader looking for one.
+    """
+    if compared:
+        return f"The compared parameter(s) were {compared}. "
+    if len(secondary) == len(not_compared):
+        return (
+            "No parameter of this class was compared at all: every "
+            "parameter this class declares is secondary, so the two sides "
+            "were paired on topology alone. "
+        )
+    return (
+        "No parameter of this class was compared at all: the remaining "
+        "parameter(s) were separately excluded from this run (see the "
+        "device.placeholder_value/device.parameter_excluded entries), so the "
+        "two sides were paired on topology alone. "
+    )
 
 
 def _implausible_dimensions(
