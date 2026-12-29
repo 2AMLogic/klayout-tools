@@ -4723,7 +4723,7 @@ stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",
 | `7` | `unexpected_shard` | a report shares no corner with the plan |
 | `8` | `corner_mismatch` | a report overlaps the plan but is not exactly one shard's corners |
 | `9` | `request_mismatch` | a planned request file is unreadable or not the one the plan pinned |
-| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, the simulated netlist or `schema_version` |
+| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, the simulated netlist, `schema_version` or `coverage.capture_only` |
 
 When several classes apply the exit code is the first in the order `9, 8, 7, 6,
 5, 10`; the message lists every problem. Other exits: `1` could not run, with the usual error envelope on stderr
@@ -18095,16 +18095,22 @@ What does **not** change between the forms: `status`, the exit code,
 *shape*, so a run with every sample errored is still `not_checked`/`error`
 with its reasons, and a run with some samples unchecked is still
 `pass_partial`. `klt signoff` credits a bound from a summarised block only
-when its group is in `checked` **and** no sample skipped it — the same two
-facts it reads from the per-corner identities. `klt sim-merge` accepts
+when its group is in `checked`, no sample skipped it **and** every reported
+corner's own measurement was graded `pass`/`fail` (a group alone proves only
+one sample). `klt sim-merge` accepts
 summarised shards and keeps the form when every shard has it (a mixed set
 falls back to per-corner rows); `--regrade` rebuilds its own block and
 `--check` compares like with like. `environment.remote.corner_ids` is left
 as is: it is ~24 kB at n=1000, it is the evidence the `--resume`
 model-library comparison lists per library
 ([rule](#resume-models-lib-reuse)), and `corners[]` itself is far larger.
-Any request may set the option; a request that does not is unchanged, and a
-non-boolean value is a request error (exit 1).
+Any corner request may set the option; a request that does not is unchanged,
+and a non-boolean value is a request error (exit 1). Deck-list (`decks`) and
+command-list (`commands`) requests build no per-corner block: they neither
+read nor validate it. The `summary` counts are described as non-negative
+integers in [`coverage.schema.json`](../schemas/coverage.schema.json).
+`klt sim-merge` carries `capture_only` into the merged block, and refuses
+(`inconsistent_shards`) shards that disagree on it.
 
 ### Complex-valued (`ac`/`sp`) rawfiles
 

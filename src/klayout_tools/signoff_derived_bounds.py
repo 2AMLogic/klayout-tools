@@ -93,14 +93,33 @@ def derived_bounds_checked(
     )
 
 
-def grouped_limits_checked(name: str, keys: list[str], checked: set[str]) -> bool:
-    """Whether a summarised block (issue #11820) lists every bound in ``keys``
-    of ``name`` as one checked sample group, ``limit_group:[name, key]``.
+def grouped_limits_checked(
+    name: str, keys: list[str], checked: set[str], corners: list[Any]
+) -> bool:
+    """Whether a summarised block (issue #11820) shows every bound in ``keys``
+    of ``name`` checked at every one of the report's ``corners``.
 
-    The producer emits a group only for bounds at least one sample checked,
-    and one counted skip record for every sample that did not -- so the
-    caller's "no skipped bound for this measurement" test is what turns the
-    group into "every sample checked", exactly as it does for the per-corner
-    identities. An unsummarised block never carries the domain, so this is
-    ``False`` there and the per-corner check decides."""
-    return all(work_id("limit_group", name, key) in checked for key in keys)
+    A checked sample group, ``limit_group:[name, key]``, only proves that *at
+    least one* sample applied the bound, and the block's skip records can be
+    incomplete or belong to another run. So each reported corner must also
+    carry its own graded result for ``name``. An unsummarised block never
+    carries the domain, so this is ``False`` there and the per-corner check
+    decides."""
+    return all(work_id("limit_group", name, key) in checked for key in keys) and all(
+        _graded_at(corner, name) for corner in corners
+    )
+
+
+def _graded_at(corner: Any, name: str) -> bool:
+    """Whether ``corner`` shows ``name`` compared with its limits: a value
+    graded ``pass``/``fail``, the producer's own test for a checked bound."""
+    measurements = corner.get("measurements") if isinstance(corner, dict) else None
+    if not isinstance(measurements, list):
+        return False
+    return any(
+        isinstance(m, dict)
+        and m.get("name") == name
+        and m.get("value") is not None
+        and m.get("status") in ("pass", "fail")
+        for m in measurements
+    )

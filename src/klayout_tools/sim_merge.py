@@ -337,6 +337,12 @@ def _check_consistent(
                 f"{report.get('schema_version')!r} differs from "
                 f"{reports[0].get('schema_version')!r}"
             )
+        if _capture_only(report) != _capture_only(reports[0]):
+            problems.append(
+                f"shard {shard['id']!r}: coverage.capture_only "
+                f"{_capture_only(report)} differs from "
+                f"{_capture_only(reports[0])} on shard {first_id!r}"
+            )
         if _measurement_specs(report) != first_specs:
             problems.append(
                 f"shard {shard['id']!r}: measurement names or declarations "
@@ -383,6 +389,14 @@ def merge_reports(manifest_path: str, report_paths: list[str]) -> dict[str, Any]
     return _merge(manifest, reports)
 
 
+def _capture_only(report: dict[str, Any]) -> bool:
+    """Whether a shard's request declared ``options.capture_only`` (issue
+    #3158), as its ``coverage`` block records it. The rebuilt block needs that
+    intent, or clean waveform captures would merge as ``not_checked``."""
+    block = report.get("coverage")
+    return isinstance(block, dict) and block.get("capture_only") is True
+
+
 def _all_summarised(reports: list[dict[str, Any]]) -> bool:
     """Whether every shard's ``coverage`` is a summarised block (issue #11820).
 
@@ -404,7 +418,10 @@ def _merge(manifest: dict[str, Any], reports: list[dict[str, Any]]) -> dict[str,
 
     measurements = sim_report_rollup.rollup_measurements(specs, corners, None)
     coverage = sim_report_rollup.build_coverage(
-        measurements, corners, summarise=_all_summarised(reports)
+        measurements,
+        corners,
+        capture_only=_capture_only(reports[0]),  # agreed: _check_consistent
+        summarise=_all_summarised(reports),
     )
     graded = sim_report_rollup.grade_corners(corners, measurements, coverage)
 

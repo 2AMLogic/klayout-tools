@@ -72,9 +72,10 @@ def summarise_coverage_requested(options: dict[str, Any]) -> bool:
     Absent means ``False``. ``true`` folds the report's per-corner checked-work
     rows into one group row per ``(measurement, bound, outcome)`` so a large
     Monte Carlo run's ``coverage`` block stops growing with ``n`` -- see
-    ``docs/cli/sim.md``, "Summarised coverage". Any request may set it: the
-    block is built client-side after the corners are collected, so it behaves
-    the same on every backend.
+    ``docs/cli/sim.md``, "Summarised coverage". Any corner request may set it:
+    the block is built client-side after the corners are collected, so it
+    behaves the same on every backend. Deck-list and command-list requests
+    build no per-corner block and never reach this check.
     """
     value = options.get("summarise_coverage", False)
     if not isinstance(value, bool):

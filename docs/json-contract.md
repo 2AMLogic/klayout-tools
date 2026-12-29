@@ -4339,8 +4339,10 @@ identities and `corners_simulated`, `measurements_declared`,
 `nothing_checked`, `nothing_checked_reasons`, `status` and the exit code are
 unchanged, and `klt signoff` grades the two forms identically. An opt-in
 additive field set on the sim (v3) envelope; no `schema_version` bump, and
-a request without the option is byte-identical to before. The
-`coverage.schema.json` block stays valid (`additionalProperties: true`).
+a request without the option is byte-identical to before.
+`coverage.schema.json` describes `summary`: exactly those three keys, each a
+non-negative integer. Signoff credit from a summarised block also needs every
+reported corner's own measurement graded `pass`/`fail`.
 Field-level record: [`cli/sim.md`](cli/sim.md), "Summarised coverage for
 large sample sets"; the identity rule is
 [coverage-contract.md](coverage-contract.md)'s "Summarised sample groups".

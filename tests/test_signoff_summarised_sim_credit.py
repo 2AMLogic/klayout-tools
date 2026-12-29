@@ -12,7 +12,10 @@ import pytest
 
 from klayout_tools import sim
 from klayout_tools.coverage import coverage_refusal_reason, work_id
-from klayout_tools.signoff_derived_bounds import limit_work_names
+from klayout_tools.signoff_derived_bounds import (
+    grouped_limits_checked,
+    limit_work_names,
+)
 from test_signoff_derived_rows import SIM_FAIL_ENVELOPE, _item5, _write
 
 _ROWS = ["A", "B"]
@@ -108,6 +111,63 @@ def test_a_bound_any_sample_did_not_check_is_withheld_in_both_forms(
         item = _grade(tmp_path, envelope)
         assert item["detail"]["failed_rows"] == ["A", "B"]
         assert item["detail"]["row_sources"] == {}
+
+
+def _without_skips(partial: dict, clean: dict) -> dict:
+    return {**partial["coverage"], "skipped": []}
+
+
+def _from_sample_zero(partial: dict, clean: dict) -> dict:
+    return clean["coverage"]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [_without_skips, _from_sample_zero],
+    ids=["incomplete", "stale"],
+)
+def test_a_summary_missing_the_skip_does_not_credit_the_row(tmp_path, damage):
+    # The group is in `checked`, nothing is listed as skipped and A still rolls
+    # up `pass`, but sample 1 itself shows A was never compared with its limits.
+    unreached = _sample("tt/mc1", (None, "not_reached"), (1.7, "fail"))
+    corners = [_samples(1)[0], unreached]
+    partial = _envelope(corners, summarise=True)
+    clean = _envelope(corners[:1], summarise=True)
+    damaged = {**partial, "coverage": damage(partial, clean)}
+    assert not damaged["coverage"]["skipped"]
+    assert work_id("limit_group", "A", "min") in damaged["coverage"]["checked"]
+
+    item = _grade(tmp_path, damaged)
+    assert item["detail"]["failed_rows"] == ["A", "B"]
+    assert item["detail"]["row_sources"] == {}
+
+
+@pytest.mark.parametrize(
+    "corner",
+    [
+        _sample("tt/mc1", (None, "not_reached"), (1.7, "fail")),
+        _sample("tt/mc1", (None, "error"), (1.7, "fail")),
+        _sample("tt/mc1", (1.7, "inconclusive"), (1.7, "fail")),
+        None,
+        {},
+        {"measurements": None},
+        {"measurements": [None]},
+    ],
+    ids=[
+        "not_reached",
+        "error",
+        "implausible",
+        "not_a_dict",
+        "no_list",
+        "null_list",
+        "bad_entry",
+    ],
+)
+def test_a_group_needs_a_graded_result_at_every_corner(corner):
+    checked = {work_id("limit_group", "A", "max")}
+    graded = _sample("tt/mc0", (1.7, "pass"), (1.7, "fail"))
+    assert grouped_limits_checked("A", ["max"], checked, [graded])
+    assert not grouped_limits_checked("A", ["max"], checked, [graded, corner])
 
 
 def test_summarised_block_never_turns_a_skipped_run_into_a_pass(tmp_path):

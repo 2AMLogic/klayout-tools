@@ -187,9 +187,8 @@ def _bounds_checked(
 
     A summarised block (issue #11820) carries one group identity per checked
     sample group instead of the per-corner ones, so that form is settled by
-    :func:`~.signoff_derived_bounds.grouped_limits_checked` -- still behind
-    the ``name in skipped`` gate, which a sample that did not check the bound
-    trips exactly as it does here."""
+    :func:`~.signoff_derived_bounds.grouped_limits_checked`, which reads each
+    corner's graded result -- still behind the ``name in skipped`` gate."""
     name = measurement.get("name")
     keys = _limit_keys(measurement.get("limits"))
     if not isinstance(name, str) or not name or not keys:
@@ -201,7 +200,7 @@ def _bounds_checked(
     checked, skipped = record
     if name in skipped or not isinstance(corners, list) or not corners:
         return False
-    if grouped_limits_checked(name, keys, checked):
+    if grouped_limits_checked(name, keys, checked, corners):
         return True
     for index, corner in enumerate(corners):
         corner_id = corner.get("corner_id") if isinstance(corner, dict) else None

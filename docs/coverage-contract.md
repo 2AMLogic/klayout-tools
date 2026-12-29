@@ -292,8 +292,10 @@ count from a group's presence. Grid-wide identities (`derived_limit:`,
 `grid_limit:`, `simulation:corner_matrix`) are not folded and gain no
 `count`. The option is opt-in and a request without it is byte-identical to
 before; no `schema_version` changes. `klt signoff` credits a bound from a
-summarised block only when its group is checked **and** no sample skipped
-it, exactly the two facts the per-corner identities carry. See
+summarised block only when its group is checked, no sample skipped it
+**and** every reported corner's own measurement was graded `pass`/`fail` — a
+group alone proves only one sample, so an incomplete or stale summary earns
+no credit. See
 [cli/sim.md](cli/sim.md), "Summarised coverage for large sample sets".
 
 ## Signoff consumption
