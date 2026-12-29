@@ -389,9 +389,8 @@ from .lvs_resistor_offset import (
     post_combine_resistor_offset,
 )
 from .lvs_runset import RUNSET_ENGINE, runset_lvs_response
-from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
-from .lvs_runset_pin_anchors import pin_anchor_rerun_excludes
+from .lvs_runset_pin_anchors import runset_rerun_excludes
 from .lvs_same_nets import declare_same_nets_hints
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
@@ -2088,8 +2087,7 @@ def rerun_lvs_report(
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)
         | pin_order_rerun_excludes(committed, fresh, (layout, reference))
-        | legacy_stock_mode_excludes(committed, fresh)
-        | pin_anchor_rerun_excludes(committed, fresh)
+        | runset_rerun_excludes(committed, fresh)
     )
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str

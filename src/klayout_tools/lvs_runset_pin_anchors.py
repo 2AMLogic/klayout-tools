@@ -43,6 +43,7 @@ from typing import Any, NamedTuple
 from .lvs_base import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED, LvsError
 from .lvs_mismatch import _mismatch
 from .lvs_runset_findings import _paired_ok
+from .lvs_runset_name_binding import legacy_stock_mode_excludes
 
 #: The request option, shared with the ``"klayout"`` engine (issue #2692).
 ANCHOR_OPTION = "anchor_top_level_pins"
@@ -340,3 +341,14 @@ def pin_anchor_rerun_excludes(
     if fresh_counts != committed.get("category_counts"):
         return set()
     return {("mismatches",), ("mismatch_count",), ("category_counts",)}
+
+
+def runset_rerun_excludes(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> set[tuple[str, ...]]:
+    """Every ``--check --rerun`` exclusion owed to the age of a committed
+    ``klayout-runset`` report: one written before name binding (#8560) and one
+    written before the crossed-pin disclosure (#11984)."""
+    return legacy_stock_mode_excludes(committed, fresh) | pin_anchor_rerun_excludes(
+        committed, fresh
+    )

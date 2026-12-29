@@ -26,6 +26,7 @@ from klayout_tools.lvs_runset_pin_anchors import (
     crossed_pin_findings,
     pin_anchor_rerun_excludes,
     read_pin_anchors,
+    runset_rerun_excludes,
 )
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by name
@@ -302,6 +303,19 @@ def test_an_omitted_mismatches_report_predating_the_feature_is_skipped_too():
     committed, fresh = _report(mismatches_omitted=True)
     committed["mismatches"] = fresh["mismatches"] = []
     assert pin_anchor_rerun_excludes(committed, fresh) == {
+        ("mismatches",),
+        ("mismatch_count",),
+        ("category_counts",),
+    }
+
+
+def test_the_rerun_takes_both_age_exclusions_of_a_runset_report():
+    """``rerun_lvs_report`` calls one helper: it must carry the pre-name-
+    binding ``comparison_mode`` skip as well as the pre-disclosure one."""
+    committed, fresh = _report(provenance={"runset": {}})
+    fresh["provenance"] = {"runset": {"comparison_mode": "foundry_runset"}}
+    assert runset_rerun_excludes(committed, fresh) == {
+        ("provenance", "runset", "comparison_mode"),
         ("mismatches",),
         ("mismatch_count",),
         ("category_counts",),
