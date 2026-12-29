@@ -1198,12 +1198,12 @@ reduces to `R(k) = (k - g) / (k + g)`. Literature only; no ASITIC source or
 derivative was consulted.
 
 The mutual correction of two axial mesh cells of the full-wave solve is
-`j omega mu0 / (4 pi)` times the double line integral of this kernel over
-the two cells times their `dl . dl'`,
-the static Neumann kernel of `fullwave.rs` with `exp(-kL)` replaced by the
-correction's spectrum. The double integral is taken, not sampled at the two
-cell centres ([#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)):
-the kernel varies on the image distance `L` of the two heights, which can be
+`j omega mu0 / (4 pi)` times `(û · v̂) ∫∫ G(ρ(s, t)) ds dt`. Here `û` and
+`v̂` are the unit directions of the cells, and `s` and `t` measure length
+along them. The kernel is the static Neumann kernel of `fullwave.rs` with
+`exp(-kL)` replaced by the correction's spectrum. The fill integrates over
+both cells ([#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)).
+The kernel varies on the image distance `L` of the two heights, which can be
 far shorter than a cell. Cells no longer than a fifth of the distance
 between them take two Gauss points each. Longer ones are integrated after
 the substitution `s = s0 + L sinh(tau)` about the closest approach, one

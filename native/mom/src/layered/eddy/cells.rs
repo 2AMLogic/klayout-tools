@@ -175,7 +175,7 @@ fn graded(lo: f64, hi: f64, s0: f64, width: f64, f: &impl Fn(f64) -> Complex64) 
 
 /// `Int Int g(rho(s, t)) ds dt` over two horizontal cells, `rho` the
 /// horizontal distance between their points and `scale_um` the length `g`
-/// varies on. `dl . dl'` is the caller's factor.
+/// varies on. The caller multiplies by the dot product of the unit directions.
 pub(in crate::layered) fn pair_integral(
     a: &Cell,
     b: &Cell,
