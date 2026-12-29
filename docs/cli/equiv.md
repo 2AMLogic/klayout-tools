@@ -2249,8 +2249,9 @@ is not compared.
 **Everything else still refuses**: conflicting drivers; a macro input or design
 output fed through a tristate, undriven or `z` net, or through logic that can
 produce an `x` (an `x` constant, a divisor that can be zero, an out-of-range
-select, a RAM with an `if`-guarded write); open or mismatched pins; interface
-and parameter mismatches; `inout` ports; and SystemVerilog two-state types.
+select, a RAM with an `if`-guarded write); a pin open or `x` on one side only;
+interface and parameter mismatches; `inout` ports; and SystemVerilog two-state
+types.
 
 **Latches are not covered.** The register-transition check does not model them,
 so a latch-based clock gate stays `"inconclusive"` under any cut, with or
