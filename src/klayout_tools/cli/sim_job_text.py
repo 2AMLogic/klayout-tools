@@ -24,9 +24,14 @@ def print_job_status_text(status: dict) -> None:
         "unit_count",
         "shard_index",
         "shard_count",
+        "never_started",
+        "unstarted_seconds",
+        "diagnostic",
     ):
         if key in status:
             print(f"{key}: {status[key]}")
+    for line in getattr(status, "terminal_lines", ()):
+        print(line)
     instance = status.get("instance") or {}
     if instance:
         kind = instance.get("instance_type", "-")
