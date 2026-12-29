@@ -6,18 +6,20 @@ Both used to reach the Liberty writer as the request gave them: a string
 while ``-1`` and ``true`` were written as ``area : -1;`` and ``area : 1;``
 without complaint. They are now refused when the cell is resolved, before a
 deck is built, and an optional ``footprint`` is written as the cell's
-``cell_footprint``. These tests need no simulator: ``_never_simulate`` makes
-"before any simulation" a guarantee rather than an assumption -- a validator
-that lets a bad value through fails the test instead of launching one.
+``cell_footprint``. The rejection tests use ``_never_simulate`` to assert
+validation happens before simulation. The round-trip test uses ngspice
+and Statime on the worked characterization example.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
+from helpers.tool_probes import SKIP_NO_NGSPICE
 from klayout_tools import characterize, characterize_attributes, liberty_writer
 from klayout_tools.cli import main
 
@@ -39,6 +41,9 @@ BAD_FOOTPRINTS = [
     pytest.param(None, id="null"),
     pytest.param("", id="empty"),
     pytest.param("   ", id="blank"),
+    pytest.param("inv\nname", id="newline"),
+    pytest.param("inv\x00name", id="nul"),
+    pytest.param("inv\ud800", id="surrogate"),
     pytest.param(1, id="number"),
     pytest.param(True, id="boolean"),
     pytest.param(["inv_1"], id="array"),
@@ -46,7 +51,7 @@ BAD_FOOTPRINTS = [
 ]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _never_simulate(monkeypatch):
     def refuse(**_kwargs):
         raise AssertionError("a bad cell attribute reached simulation")
@@ -170,6 +175,7 @@ def test_resolve_refuses_a_footprint_that_is_not_a_non_blank_string(bad):
 
 
 @pytest.mark.parametrize("bad", BAD_AREAS)
+@pytest.mark.usefixtures("_never_simulate")
 def test_run_refuses_a_bad_area_before_any_simulation(tmp_path, bad):
     cell = _inv_cell(tmp_path)
     cell["area"] = bad
@@ -177,6 +183,7 @@ def test_run_refuses_a_bad_area_before_any_simulation(tmp_path, bad):
 
 
 @pytest.mark.parametrize("bad", BAD_FOOTPRINTS)
+@pytest.mark.usefixtures("_never_simulate")
 def test_run_refuses_a_bad_footprint_before_any_simulation(tmp_path, bad):
     cell = _inv_cell(tmp_path)
     cell["footprint"] = bad
@@ -184,6 +191,7 @@ def test_run_refuses_a_bad_footprint_before_any_simulation(tmp_path, bad):
 
 
 @pytest.mark.parametrize("bad", [None, "6.6", -1.0, True, float("nan")])
+@pytest.mark.usefixtures("_never_simulate")
 def test_run_names_the_batch_entry_whose_area_is_bad(tmp_path, bad):
     """The first cell is fine; the second is not. Every cell is resolved
     before any is simulated, so the refusal names ``cells[1]`` and the good
@@ -198,7 +206,8 @@ def test_run_names_the_batch_entry_whose_area_is_bad(tmp_path, bad):
     )
 
 
-@pytest.mark.parametrize("bad", [None, ""])
+@pytest.mark.parametrize("bad", [None, "", "inv\rname"])
+@pytest.mark.usefixtures("_never_simulate")
 def test_run_names_the_batch_entry_whose_footprint_is_bad(tmp_path, bad):
     good, bad_cell = _inv_cell(tmp_path), _nand2_cell(tmp_path)
     good["footprint"] = "inv_1"
@@ -219,6 +228,7 @@ def test_run_names_the_batch_entry_whose_footprint_is_bad(tmp_path, bad):
         ("footprint", '""', "request.cell.footprint must be a non-empty string"),
     ],
 )
+@pytest.mark.usefixtures("_never_simulate")
 def test_a_bad_attribute_in_the_request_file_is_refused_through_the_cli(
     tmp_path, capsys, field, literal, expected
 ):
@@ -346,3 +356,22 @@ def test_a_footprint_is_written_as_an_escaped_string_after_the_area():
         "  cell (inv_demo) {",
         '    cell_footprint : "inv_1";',
     ]
+
+
+@SKIP_NO_NGSPICE
+def test_escaped_footprint_round_trips_through_statime(tmp_path):
+    pytest.importorskip("klt_statime_native")
+    example = Path(__file__).parent.parent / "examples" / "characterize"
+    workdir = tmp_path / "characterize"
+    shutil.copytree(example, workdir)
+    path = workdir / "request.json"
+    request = json.loads(path.read_text())
+    request["cell"]["footprint"] = 'in"v\\_1'
+    path.write_text(json.dumps(request))
+
+    report = characterize.run_characterize(str(path))
+    roundtrip = report["liberty"]["roundtrip"]
+    assert roundtrip["status"] == "pass", roundtrip["message"]
+    assert (
+        r'cell_footprint : "in\"v\\_1";' in Path(report["liberty"]["path"]).read_text()
+    )

@@ -23,8 +23,6 @@ from .output import emit_error, emit_success
 
 
 def run_check(args: argparse.Namespace) -> int:
-    if args.check_area and args.lef is None:
-        return emit_error("liberty check", "--check-area requires --lef", args.format)
     tolerance = args.area_tolerance
     if tolerance is not None and not args.check_area:
         return emit_error(

@@ -826,6 +826,7 @@
         "klayout_tools.cli.liberty_cmd",
         "klayout_tools.cli.parsers.liberty",
         "klayout_tools.liberty_check",
+        "klayout_tools.liberty_check_area",
         "klayout_tools.liberty_check_tables"
       ]
     },

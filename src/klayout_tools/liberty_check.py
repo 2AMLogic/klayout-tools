@@ -28,13 +28,13 @@ simply not reported, never a finding by itself.
 
 from __future__ import annotations
 
-import math
 import os
 from decimal import Decimal
 from typing import Any
 
 from ._jsonnum import is_finite_number
 from .lef_header import read_lef_header
+from .liberty_check_area import check_area
 from .liberty_check_tables import PIN_KINDS, Findings, Where, check_tables, finding
 from .liberty_parse import (
     Group,
@@ -78,19 +78,27 @@ def check_liberty(
     library can disagree with its own LEF. Raises :class:`OSError` if the LEF
     cannot be read -- that is the one input every file shares, so there is no
     report to make. Raises :class:`LibertyCheckError` for a negative or
-    non-finite tolerance.
+    non-finite tolerance, or a tolerance supplied without ``lef``.
     """
-    if area_tolerance is not None and (
-        not is_finite_number(area_tolerance) or area_tolerance < 0
-    ):
-        raise LibertyCheckError(
-            "--area-tolerance must be a finite, non-negative fraction of the LEF area"
-        )
-    macros = read_lef_header(lef)["macros"] if lef is not None else None
+    tolerance = None
+    if area_tolerance is not None:
+        if lef is None:
+            raise LibertyCheckError("--check-area requires --lef")
+        if not is_finite_number(area_tolerance) or area_tolerance < 0:
+            raise LibertyCheckError(
+                "--area-tolerance must be a finite, non-negative fraction "
+                "of the LEF area"
+            )
+        tolerance = Decimal(str(area_tolerance))
+    macros = None
+    if lef is not None:
+        macros = read_lef_header(
+            lef, include_macro_size_literals=tolerance is not None
+        )["macros"]
     files: list[dict[str, Any]] = []
     findings: Findings = []
     for path in paths:
-        record, found = _check_file(path, macros, lef or "", area_tolerance)
+        record, found = _check_file(path, macros, lef or "", tolerance)
         files.append(record)
         findings.extend(found)
     return {
@@ -109,7 +117,7 @@ def _check_file(
     path: str,
     macros: list[dict[str, Any]] | None,
     lef: str,
-    area_tolerance: float | None,
+    area_tolerance: Decimal | None,
 ) -> tuple[dict[str, Any], Findings]:
     findings: Findings = []
     record: dict[str, Any] = {"path": path}
@@ -363,7 +371,7 @@ def _lef_checks(
     root: str,
     lef: str,
     findings: Findings,
-    area_tolerance: float | None,
+    area_tolerance: Decimal | None,
 ) -> None:
     """Compare every LEF ``MACRO``'s pins with the Liberty cell of the same
     name, and -- when ``area_tolerance`` is given -- its ``SIZE`` with the
@@ -408,79 +416,15 @@ def _lef_checks(
                     finding(code, message, path, where, lef=lef, pins=missing)
                 )
         if area_tolerance is not None:
-            cell["lef"]["area"] = _area_check(
-                groups[name], macro, path, where, lef, area_tolerance, findings
+            cell["lef"]["area"] = check_area(
+                groups[name].attributes.get("area"),
+                macro,
+                path,
+                where,
+                lef,
+                area_tolerance,
+                findings,
             )
-
-
-def _area_check(
-    cell: Group,
-    macro: dict[str, Any],
-    path: str,
-    where: Where,
-    lef: str,
-    tolerance: float,
-    findings: Findings,
-) -> dict[str, Any]:
-    """Compare the cell's ``area`` with the MACRO's ``SIZE`` (width x
-    height); the record of both, with a finding when they differ by more
-    than ``tolerance`` of the LEF area.
-
-    Liberty states no area unit; the comparison holds when ``area`` is in
-    square micrometres, as a LEF ``SIZE`` is. A side that is missing -- a
-    cell with no ``area``, one that is not a finite number, a MACRO with no
-    ``SIZE`` or one whose product is zero or non-finite -- is recorded as
-    ``None`` and is never a match.
-    """
-    liberty_area = _finite_number(cell.attributes.get("area"))
-    width, height = macro["width_um"], macro["height_um"]
-    record = {"liberty": liberty_area, "lef": None}
-    if not width or not height:
-        return record
-
-    # Use the decimal values of the parsed dimensions and area so the
-    # inclusive tolerance boundary survives multiplication and subtraction.
-    size = Decimal(str(width)) * Decimal(str(height))
-    lef_area = float(size)
-    if not lef_area or not math.isfinite(lef_area):
-        return record
-    record["lef"] = lef_area
-    if liberty_area is None:
-        return record
-
-    delta = Decimal(str(liberty_area)) - size
-    if abs(delta) <= abs(size) * Decimal(str(tolerance)):
-        return record
-
-    message = (
-        f"{where.label}: area {liberty_area:g} differs from LEF MACRO "
-        f"'{macro['name']}' SIZE {width:g} x {height:g} = {lef_area:g} um^2 "
-        f"by {delta / size:+.2%} (tolerance {tolerance:.2%})"
-    )
-    findings.append(
-        finding(
-            "lef_area_mismatch",
-            message,
-            path,
-            where,
-            lef=lef,
-            liberty_area=liberty_area,
-            lef_area=lef_area,
-        )
-    )
-    return record
-
-
-def _finite_number(declared: str | None) -> float | None:
-    """A declared attribute as a finite number; ``None`` when it is absent
-    or is not one."""
-    if declared is None:
-        return None
-    try:
-        value = float(declared)
-    except ValueError:
-        return None
-    return value if math.isfinite(value) else None
 
 
 def _physical_names(cell: dict[str, Any]) -> set[str]:

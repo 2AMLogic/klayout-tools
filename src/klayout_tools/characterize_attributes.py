@@ -34,7 +34,7 @@ def resolve(
     or ``request.cells[i]``), each ``None`` when the request omits it.
 
     ``area`` must be a finite, non-negative JSON number and ``footprint`` a
-    string with non-blank content; anything else raises ``error_cls`` naming
+    printable string with non-blank content; anything else raises ``error_cls`` naming
     the field.
     """
     area = spec.get("area")
@@ -45,10 +45,13 @@ def resolve(
         )
     footprint = spec.get("footprint")
     if "footprint" in spec and (
-        not isinstance(footprint, str) or not footprint.strip()
+        not isinstance(footprint, str)
+        or not footprint.strip()
+        or not footprint.isprintable()
     ):
         raise error_cls(
-            f"{where}.footprint must be a non-empty string (got {footprint!r}); "
+            f"{where}.footprint must be a non-empty string of printable characters "
+            f"(got {footprint!r}); "
             "it is written as the cell's Liberty `cell_footprint`"
         )
     return (None if area is None else float(area)), footprint

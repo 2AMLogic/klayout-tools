@@ -16,7 +16,11 @@ import json
 import pytest
 
 from helpers.liberty_check_fixtures import check, go_offline, library, write
-from klayout_tools.liberty_check import DEFAULT_AREA_TOLERANCE, check_liberty
+from klayout_tools.liberty_check import (
+    DEFAULT_AREA_TOLERANCE,
+    LibertyCheckError,
+    check_liberty,
+)
 
 _BUS_BITS = [f"D[{bit}]" for bit in range(8)]
 _PINS = ["A", "Y", "VPWR", "VGND", *_BUS_BITS]
@@ -115,7 +119,7 @@ def test_check_area_reports_a_mismatch_naming_the_cell_and_both_values(
     assert finding["liberty_area"] == 1.0
     assert finding["lef_area"] == pytest.approx(3.7536)
     assert finding["message"] == (
-        "library(inv)/cell(inv): area 1 differs from LEF MACRO 'inv' "
+        "library(inv)/cell(inv): area 1.0 differs from LEF MACRO 'inv' "
         "SIZE 1.38 x 2.72 = 3.7536 um^2 by -73.36% (tolerance 1.00%)"
     )
     assert report["files"][0]["cells"][0]["lef"]["area"] == {
@@ -125,8 +129,19 @@ def test_check_area_reports_a_mismatch_naming_the_cell_and_both_values(
     code, out, _ = check(capsys, str(lib), "--lef", str(lef), "--check-area")
     assert (code, len(out.splitlines())) == (1, 2)
     assert "lef_area_mismatch  " in out
-    assert "library(inv)/cell(inv): area 1 differs from LEF MACRO 'inv'" in out
+    assert "library(inv)/cell(inv): area 1.0 differs from LEF MACRO 'inv'" in out
     assert "3.7536 um^2 by -73.36% (tolerance 1.00%)" in out
+
+
+def test_text_report_distinguishes_areas_at_tight_tolerance(tmp_path, capsys, offline):
+    lib = write(tmp_path, "inv.lib", _library_with_area("3.753601"))
+    lef = _size_lef(tmp_path)
+    code, out, err = check(
+        capsys, str(lib), "--lef", str(lef), "--check-area", "--area-tolerance", "0"
+    )
+    assert (code, err) == (1, "")
+    assert "area 3.753601 differs from LEF MACRO 'inv' SIZE 1.38 x 2.72 = 3.7536" in out
+    assert "by +0.0000266% (tolerance 0.00%)" in out
 
 
 @pytest.mark.parametrize(
@@ -155,8 +170,17 @@ def test_check_area_tolerance_is_a_fraction_of_the_lef_area(
         (("1", "1"), "1.01", "0.01", 0),
         (("1", "1"), "0.9899999999999999", "0.01", 1),
         (("1", "1"), "1.0100000000000002", "0.01", 1),
+        (("1", "1"), "1.0100000000000001", "0.01", 1),
         (("0.1", "0.1"), "0.01", "0", 0),
         (("0.1", "0.1"), "0.010000000000000002", "0", 1),
+        (("1e-400", "1e400"), "1", "0", 0),
+        (("1.23456789", "1.23456789"), "1.5241578750190521", "0", 0),
+        (
+            ("1.234567890123456789", "1.234567890123456789"),
+            "1.524157875323883675019051998750190521",
+            "0",
+            0,
+        ),
     ],
 )
 def test_area_tolerance_includes_the_decimal_boundary(
@@ -170,7 +194,9 @@ def test_area_tolerance_includes_the_decimal_boundary(
 
 
 @pytest.mark.parametrize(
-    "declared", [None, '"abc"', "NaN"], ids=["absent", "text", "nan"]
+    "declared",
+    [None, '"abc"', "1__2", "NaN", "sNaN", "1e999"],
+    ids=["absent", "text", "malformed-number", "nan", "signaling-nan", "overflow"],
 )
 def test_check_area_is_no_match_when_the_liberty_cell_has_no_usable_area(
     tmp_path, capsys, offline, declared
@@ -187,8 +213,15 @@ def test_check_area_is_no_match_when_the_liberty_cell_has_no_usable_area(
 
 @pytest.mark.parametrize(
     "size",
-    [None, ("0", "2.72"), ("1e-200", "1e-200"), ("1e200", "1e200")],
-    ids=["no-size", "zero-size", "underflow", "overflow"],
+    [
+        None,
+        (".", "2.72"),
+        ("0", "2.72"),
+        ("1e-200", "1e-200"),
+        ("1e200", "1e200"),
+        ("1e9999999", "1"),
+    ],
+    ids=["no-size", "malformed-size", "zero-size", "underflow", "overflow", "extreme"],
 )
 def test_check_area_is_no_match_when_the_macro_has_no_usable_size(
     tmp_path, capsys, offline, size
@@ -254,6 +287,11 @@ def test_check_area_without_lef_is_an_error_with_no_report(
         )
     else:
         assert err == "klt liberty check: --check-area requires --lef\n"
+
+
+def test_library_api_requires_lef_when_area_check_is_enabled():
+    with pytest.raises(LibertyCheckError, match="requires --lef"):
+        check_liberty(["unread.lib"], area_tolerance=0)
 
 
 def test_area_tolerance_without_check_area_is_an_error(tmp_path, capsys, offline):

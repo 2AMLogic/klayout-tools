@@ -165,8 +165,11 @@ in, and what `klt characterize`'s `cell.area` should be given in.
   carries `liberty_area`, `lef_area` and `lef` (the LEF path). The comparison
   is recorded on the cell either way (`lef.area` in the cell record below).
 
-The tolerance includes both endpoints. With `SIZE 1 BY 1`, the default
-accepts areas from `0.99` through `1.01` inclusive.
+The check compares the source decimal area and dimensions. The tolerance
+includes both endpoints. With `SIZE 1 BY 1`, the default accepts areas
+from `0.99` through `1.01` inclusive. The JSON area fields are floating-point
+numbers, so the text message can show distinct values that round to the
+same number in those fields.
 
 The report records `null` for a missing or non-finite Liberty `area` and
 for a missing LEF `SIZE` or a product that is zero or non-finite in the
