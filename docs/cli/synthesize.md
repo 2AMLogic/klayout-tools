@@ -904,8 +904,12 @@ ABC failure quotes ABC's own `Error:` line, which used to be left in the log).
 ```
 
 `abc_genlib` is a boolean, `false` when omitted. `true` generates a SIS-style
-gate library from the resolved liberty — one `GATE <cell> <area> Y=<function>`
-per cell, from the Liberty's own `area` and pin `function` attributes — into
+gate library from the resolved liberty — one
+`GATE <cell> <area> <output>=<function>` per cell, from the Liberty's own
+`area` and pin `function` attributes, the gate's output named after the
+cell's own output pin (`X` for most sky130 gates: Yosys writes the mapped
+instances against the Liberty's cell, so a gate named `Y` for an `X` cell
+left an empty netlist with `status: "ok"`, issue #11964) — into
 `<top>_abc.genlib` beside the script, and maps with `abc -genlib <file>`
 instead of `abc -liberty`. The mapping targets are therefore exactly the
 Liberty's cells: an INV + NAND2 library maps `y = (a & b) | c` to one `INV`
@@ -919,11 +923,12 @@ Which cells become gates — and what the rest of the Liberty does:
 
 - A cell is a gate only when it is combinational (no `ff`/`latch` group), has
   exactly one output pin carrying a `function` over **every** one of its input
-  pins, and a finite positive `area`. Sequential cells, physical-only cells, a
-  multi-output cell (a `conb`-style dual tie, a full adder) and a cell with no
-  usable `function` or `area` are left out; the response names each with its
-  reason (`synthesis.abc_genlib.skipped_cells`), so a tiny library that did not
-  map the way you expected is readable from the report.
+  pins, that pin's name is a plain identifier (the one shape a genlib can
+  spell), and a finite positive `area`. Sequential cells, physical-only
+  cells, a multi-output cell (a `conb`-style dual tie, a full adder) and a
+  cell with no usable `function` or `area` are left out; the response names
+  each with its reason (`synthesis.abc_genlib.skipped_cells`), so a tiny
+  library that did not map the way you expected is readable from the report.
 - Liberty `function` syntax is translated operator for operator (`'` becomes
   prefix `!`, `&`/`*` become `*`, `+`/`|` become `+`, `^` stays). A function
   this reader cannot express — a bus bit-select, a constant nested inside a
@@ -942,6 +947,22 @@ Which cells become gates — and what the rest of the Liberty does:
   klt_abc_buf. The liberty has no cell ABC could use for that function, so
   the netlist is not implementable.
   ```
+- **Undriven outputs.** The path generated the mapping targets itself, so it
+  also verifies that the mapped netlist still drives every design output,
+  which `structural` cannot see (nothing in the netlist *reads* an output
+  port). An output the RTL drives that nothing drives in the netlist fails
+  the run naming it — the shape `clean` leaves behind when a generated gate
+  named a pin the cell lacks (issue #11964):
+
+  ```
+  request.synthesis.abc_genlib left design output(s) undriven in the
+  mapped netlist: fan.y (64 bits), fan.z. Nothing drives them there, so
+  the netlist is not implementable.
+  ```
+
+  An output the RTL never drove is not this failure: Yosys drives it with
+  `1'hx`, and the run reports it through the `undriven_wire` and
+  `netlist_x_constants` warning categories as the `-liberty` path does.
 
 **What the path cannot do.** A genlib carries no timing arcs, so whatever the
 request asks for, this path passes `abc` no `-constr`, no `-D` and no

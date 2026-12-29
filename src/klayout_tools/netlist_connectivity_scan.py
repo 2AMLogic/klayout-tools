@@ -34,9 +34,16 @@ What makes a finding, and what deliberately does not:
 - **Undriven net** (``undriven_nets``): a net a cell input or an ``assign``
   reads that nothing drives -- no cell output, no ``assign``, no module
   input/inout port, no ``supply0``/``supply1`` declaration -- bit by bit.
-- Never an unconnected *output*, an ``inout``, or a supply pin (Liberty
-  ``pg_pin`` groups and LEF pins whose ``USE`` is ``POWER``/``GROUND`` are
-  not inputs to this scan): gate-level netlists omit all three routinely.
+- **Undriven output** (``undriven_outputs``): an output port that nothing
+  drives, bit by bit -- which no reader in the netlist can reveal (issue
+  #11964: the symptom of a ``synthesis.abc_genlib`` mapping whose generated
+  gates named pins the Liberty cells lack, after ``clean`` removed every
+  instance). Reported, not judged: ``klt synthesize`` fails a genlib-path
+  run on it; the P&R pre-flight does not reject on it.
+- Never an unconnected *output* (one an instance leaves unmentioned), an
+  ``inout``, or a supply pin (Liberty ``pg_pin`` groups and LEF pins whose
+  ``USE`` is ``POWER``/``GROUND`` are not inputs to this scan): gate-level
+  netlists omit all three routinely.
 - Never a net a cell of *unknown* pin directions touches: with no way to
   tell its drivers from its loads, such a net could be driven, so it is left
   alone and the cell type is named in ``unchecked_cells`` instead.
@@ -223,6 +230,37 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
     return findings
 
 
+def _undriven_outputs(module: _Module) -> list[dict[str, Any]]:
+    """The output ports of ``module`` nothing drives, one finding per port
+    naming its undriven bits (every declared bit of a wholly undriven bus;
+    none for a scalar or an undeclared net). The same two silences as
+    :func:`_undriven`: a module with a process, and a net a cell of unknown
+    pin directions touches."""
+    if module.behavioural:
+        return []
+    findings = []
+    for port in sorted(module.directions):
+        if module.directions[port] != "output":
+            continue
+        if port in module.uncertain or (port, None) in module.driven:
+            continue
+        rng = module.declared.get(port)
+        bits = set(_bits_in_order(*rng)) if rng else set()
+        missing = {bit for bit in bits if (port, bit) not in module.driven}
+        if bits and not missing:
+            continue
+        findings.append(
+            {
+                "kind": "undriven_output",
+                "module": module.name,
+                "port": port,
+                "bits": sorted(missing),
+                "line": module.line,
+            }
+        )
+    return findings
+
+
 def scan_open_inputs(
     netlist_text: str,
     *,
@@ -234,25 +272,29 @@ def scan_open_inputs(
         {"open_input_pins": [{"kind", "module", "instance", "cell", "port",
                              "line"}, ...],
          "undriven_nets":   [{"kind", "module", "net", "bits", "line"}, ...],
-         "unchecked_cells": [cell type, ...]}
+         "unchecked_cells": [cell type, ...],
+         "undriven_outputs": [{"kind", "module", "port", "bits", "line"}, ...]}
 
     Each list is sorted (pins by module, instance and port; nets by module
-    and net; cells by name) so two scans of one netlist compare equal.
-    ``line`` is the 1-based netlist line of the instance, or of the first
-    read of the net. Only the modules under ``top`` are scanned -- a netlist
+    and net; cells by name; outputs by module and port) so two scans of one
+    netlist compare equal. ``line`` is the 1-based netlist line of the
+    instance, of the first read of the net, or of the module for an
+    undriven output. Only the modules under ``top`` are scanned -- a netlist
     that bundles several designs is judged on the one being built.
     ``unchecked_cells`` names every cell type instantiated under ``top``
     that neither ``pin_directions`` nor the netlist's own module
     definitions describe: its pins were neither checked for a connection
-    nor trusted as drivers or loads.
+    nor trusted as drivers or loads. ``undriven_outputs`` is the one list
+    no caller rejects on by default (module docstring).
 
     Never raises on the netlist text; a file this scan cannot read as
-    Verilog yields three empty lists rather than a guess.
+    Verilog yields four empty lists rather than a guess.
     """
     modules = parse_modules(netlist_text)
     defined = _module_pins(modules)
     open_pins: list[dict[str, Any]] = []
     undriven: list[dict[str, Any]] = []
+    undriven_outputs: list[dict[str, Any]] = []
     unchecked: set[str] = set()
     for module in _reachable(modules, top):
         for instance in module.instances:
@@ -270,12 +312,16 @@ def scan_open_inputs(
             _bind(module, instance, cell)
             open_pins.extend(_open_pins(module, instance, cell))
         undriven.extend(_undriven(module))
+        undriven_outputs.extend(_undriven_outputs(module))
     return {
         "open_input_pins": sorted(
             open_pins, key=lambda f: (f["module"], f["instance"], f["port"])
         ),
         "undriven_nets": sorted(undriven, key=lambda f: (f["module"], f["net"])),
         "unchecked_cells": sorted(unchecked),
+        "undriven_outputs": sorted(
+            undriven_outputs, key=lambda f: (f["module"], f["port"])
+        ),
     }
 
 

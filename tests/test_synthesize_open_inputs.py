@@ -302,6 +302,7 @@ def test_scan_of_an_unreadable_netlist_is_empty(tmp_path):
         "open_input_pins": [],
         "undriven_nets": [],
         "unchecked_cells": [],
+        "undriven_outputs": [],
     }
 
 

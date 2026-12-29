@@ -346,6 +346,7 @@ from .synthesize_equiv_declarations import build_equiv_request
 # the liberty and writing its rule file -- the single-control keys need the
 # liberty for every entry, so that step moved there under this file's size
 # ratchet. The two `X as X` re-exports keep `synthesize.<name>` importable.
+from .synthesize_genlib_checks import check_mapping
 from .synthesize_latch_map import (
     _prepare_latch_map as _prepare_latch_map,
 )
@@ -1239,9 +1240,7 @@ def run_synthesize(
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
     )
-    synthesize_genlib.check_placeholders(
-        genlib_report, instance_counts_by_type, SynthesizeError
-    )
+    check_mapping(genlib_report, instance_counts_by_type, scan, SynthesizeError)
     cell_facts = _read_liberty_cell_facts(liberty_path, instance_counts_by_type)
     leakage_power_nw, leakage_by_type_nw = _compute_leakage(
         cell_facts, instance_counts_by_type

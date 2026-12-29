@@ -2307,6 +2307,7 @@
         "klayout_tools.synthesize_elaborated",
         "klayout_tools.synthesize_equiv_declarations",
         "klayout_tools.synthesize_genlib",
+        "klayout_tools.synthesize_genlib_checks",
         "klayout_tools.synthesize_latch_map",
         "klayout_tools.synthesize_library_hint",
         "klayout_tools.synthesize_memory",
