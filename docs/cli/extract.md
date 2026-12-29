@@ -519,6 +519,9 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph_max_net_seconds` | number | `--resistance-graph-max-net-seconds` (issue #11175): positive and finite, fractions allowed, requires `resistance_graph` |
 | `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}`, or `{"name", "net", "terminals"}` (issue #10676), or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
 | `resistance_subcircuit` | string | `--resistance-subcircuit` (issue #10677): where the declared ports' resistor network is written as a standalone SPICE deck; relative paths resolve against the document's directory. Requires `resistance_ports`. See "Declared-port resistor network export" |
+| `on_resistance_ports` | array\<object\|string\> | repeatable `--on-resistance-port` (issue #12011): exactly two, spelled like `resistance_ports` entries without `terminals`; requires `parasitics`. See "Switch on-resistance between two ports" |
+| `on_resistance_channels` | array\<object\|string\> | repeatable `--on-resistance-channel`: each `{"class", "ohm_um", "contact_ohm"}` (`contact_ohm` optional), or the flag's own spec string |
+| `on_resistance_current` / `on_resistance_max_nodes` | number / integer | `--on-resistance-current` (A, positive) / `--on-resistance-max-nodes` |
 | `load_solve` | string | `--load-solve` (issue #12099): path of the load-case JSON file, relative to the document's directory; requires `parasitics`. See "Load-vector DC solve" |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
@@ -11887,6 +11890,167 @@ not sliced from the netlist. `PATH` must not be the netlist's own path, which
 the same run writes first. Like `--subcircuit`, the flag is not replayed by
 `--check --rerun`, so a committed report from a run with it shows drift under
 `--rerun`; use cheap `--check`.
+
+### Switch on-resistance between two ports (`--on-resistance-port`, issue #12011)
+
+For a multi-finger switch, `--on-resistance-*` answers one question: with the
+channels of the selected MOS classes conducting, what resistance is there between
+two physical ports on two different nets, and where does it come from? The
+channels are solved together with the routing of both nets, so a finger far from
+a port carries less current than a near one. It requires `--parasitics` (which
+supplies the sheet, via and contact resistances) and is off by default: without
+these flags the report and netlist are unchanged.
+
+It is a DC, linear, layout-level estimate. It does not derive a channel
+resistance from a gate bias, run a compact model, or claim silicon calibration.
+
+This draws an 80-finger SKY130 switch and measures it
+(see [`examples/on-resistance/`](../../examples/on-resistance/README.md); run
+from the repository root):
+
+```bash
+python3 examples/on-resistance/switch_array.py --fingers 80 -o switch.gds
+klt extract switch.gds --deck sky130 --parasitics -o switch.spice \
+  --on-resistance-port name=A,net=S,layer=metal1,box=0:-1.600:0.3:-0.600 \
+  --on-resistance-port name=B,net=D,layer=metal1,box=48.960:2.600:49.260:3.600 \
+  --on-resistance-channel class=nfet,ohm_um=2000,contact_ohm=150 \
+  --on-resistance-current 0.1 --format json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--on-resistance-port` | Given exactly twice. `name=ID,net=NET,layer=ROLE,box=X0:Y0:X1:Y1`, or `edge=SIDE` in place of `box`; the keys, coordinates (µm) and box/edge coverage are those of [`--resistance-port`](#declared-measurement-ports---resistance-port-issue-10675). The two ports are on distinct nets; the port current enters the first and leaves the second. `layer` is a modelled conductor (`poly`, `metal<i>` or a sub-metal), not `diffusion`, and `terminals=` is not accepted. |
+| `--on-resistance-channel` | Repeatable, one per class: `class=CLASS,ohm_um=VALUE[,contact_ohm=VALUE]`. `ohm_um` is the width-normalized on-resistance in **Ω·µm**: a finger of width `W_um` is a resistor of `ohm_um / W_um` Ω. It is positive and finite. `contact_ohm` is the resistance in Ω of **one** source/drain diffusion contact cut. |
+| `--on-resistance-current` | The port current in **A**, positive and finite, at which peak loads are stated. |
+| `--on-resistance-max-nodes` | Node cap of the network (default 500000). The same number caps mesh cells per polygon; edges, channels included, are capped at four times it. |
+
+A request document carries `on_resistance_ports` (the flag's spec strings or
+objects), `on_resistance_channels` (spec strings or
+`{"class", "ohm_um", "contact_ohm"}` objects), `on_resistance_current` and
+`on_resistance_max_nodes`.
+
+**Selecting classes.** `CLASS` is the device class as in `devices[].class`, with
+one refinement: a voltage or threshold flavour has its own on-resistance, so it
+is selected as `<class>_<flavour>`. On sky130, `nfet` is the 1.8 V core device
+only, and `nfet_lvt`, `nfet_hvi` and `nfet_nvt` are separate classes (the
+netlist and `devices[]` call all of them `nfet`). Every device that is not
+selected is left **open**, whatever its gate is connected to. A selected class
+with no device in the layout is refused, and the diagnostic lists the classes
+there are.
+
+**Supported geometry.** Planar MOS devices whose source and drain are each one
+diffusion region, including diffusion shared between fingers. A selected device
+conducts when its source and drain are on the two port nets (or both on one of
+them). A selected device that reaches a third net stays open
+(`open_channels.dead_end`); if selected devices join two different
+source/drain regions of the port nets *through* a third net, the measurement is
+refused. That covers a series stack between the ports, and also a branch that
+could carry current around part of one port's own routing. Asymmetric-drain
+MOS are refused when selected. Devices and conductors that another option or a dummy marker
+removes from extraction (`--abstract-cells`, for one) are not part of the
+measurement. Only sky130 is tested.
+
+**Model assumptions.** `model` in the report names the ones that change what the
+number means.
+
+- **Channel.** `ohm_um / W_um`, constant. No bias, temperature or body
+  dependence beyond what you put in the coefficient.
+- **Diffusion is ideal (0 Ω/sq).** One source/drain region is one node, so no
+  source/drain sheet resistance is included, and fingers that share a region
+  share that node. Add its effect to `ohm_um` or `contact_ohm` if it matters.
+  The port nets' diffusion is routing whether or not the channels beside it are
+  selected, so a region with two or more contacts can carry current between
+  them. A drain extension of an asymmetric MOS is left out.
+- **Contacts.** The resistance per diffusion contact cut comes from the parasitics
+  deck, or from `contact_ohm`, which overrides it. A requested class prices
+  every contact on its polarity's diffusion, even when it contributes zero
+  conducting fingers. Classes of the same polarity must agree on the override.
+  Where neither gives a value for a selected channel's diffusion the
+  result is `contact_resistance_unknown`: a missing term is never a short. Other
+  diffusion without a value (a polarity with no selected channel) is left out
+  and reported as `passive_diffusion_omitted`; the value then **may read high**.
+  `contact_ohm=0` declares the contacts ideal. The mesh also treats a cut
+  edge below 1e-9 Ω as ideal. In both cases `unresolved_loads` names the
+  affected cut type, and its peak current and location are `null`.
+- **Routing.** Poly on a port net conducts through a MOS gate at the same
+  sheet resistance as the rest of the strap. The deck's coefficients apply
+  to poly, sub-metals, metals and vias (`--deck-option parasitic_corner=…`
+  selects the corner). These layers use the same mesh as the
+  [resistance graph](#terminal-aware-resistance-graph---resistance-graph-issue-2982)
+  does. A mesh reported as `spreading_mesh_reduced` **may read
+  high**. Other nets, substrate and self-heating are not modelled.
+- **Ports.** Each port holds the conductor it covers at one potential. It must
+  reach exactly one conductor polygon (`ambiguous_port`), so a selector can
+  never tie two pieces of metal that the layout joins only through resistance.
+
+**Report.** `on_resistance` is added to the extract report. When `status` is
+`unsupported`, `resistance_ohm`, `voltage_v`, `contributions_ohm`, `balance`,
+`network` and `open_channels` are `null`, the lists are empty and `diagnostics`
+says why; the command still exits 0, so check `status`. Malformed flags, a net
+name no net has, and missing `--parasitics` are errors (exit 1).
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok` or `unsupported`. |
+| `resistance_ohm` | Port-to-port resistance, Ω. |
+| `current_a`, `voltage_v` | The stated port current (A) and the voltage it drops (V). |
+| `contributions_ohm` | `{channels, conductors, cuts}`, Ω: the shares of `resistance_ohm`. |
+| `ports[]` | `{name, net}`, plus `layer` and `box_um` or `edge`/`edge_um` when solved. |
+| `model` | `{channel, diffusion, gate_poly, unselected_channels, current_density_basis}`. The `gate_poly` value `poly_sheet` uses the deck's poly sheet resistance across the gate. |
+| `channels[]` | Per selected class: `class`, `ohm_um`, `contact_ohm_per_cut`, `contact_source` (`caller`, `deck` or `null` when no contact is on that diffusion), `count`, `total_width_um`, `resistance_ohm` (its share), `peak_current_a` (largest finger current), `peak_current_density_a_per_um` (finger current over finger width, the largest) and `peak_at_um` (that finger). A class with no finger between the ports has `count` 0 and `null` peaks. |
+| `open_channels` | `{unselected, dead_end}`: devices on the port nets that were left open. |
+| `conductors[]` | Per routing layer: `layer`, `sheet_res_ohm_sq`, `resistance_ohm`, `peak_current_density_a_per_um`, with the cross section it was found on: `peak_width_um`, `peak_current_a` (the current through that one mesh interface, not the whole wire) and `peak_at_um`. |
+| `cuts[]` | Per cut type: `cut`, `lower`, `upper`, `ohm_per_cut`, `source` (`deck` or `caller`), `count`, `resistance_ohm`, `peak_current_a` (largest absolute current through one physical cut) and `peak_at_um`. Both peak fields are `null` if the mesh treated any cut of this type as ideal. |
+| `unresolved_loads[]` | `{element, reason}`: loads this model cannot determine. |
+| `balance` | `{contribution_sum_ohm, relative_error, tolerance}`. |
+| `network` | `{nodes, edges, excitations}`; `excitations` is always 1. |
+| `diagnostics[]` | `{code, message, detail}`, below. |
+
+Current density is current per unit **width** (A/µm); no metal thickness is
+assumed. The width is that of the mesh interface or port face the current
+crosses. Crowding under a port or a cut footprint is not solved.
+
+**Contributions.** Each element's share is its dissipation `I²r` divided by the
+square of the port current, so `contributions_ohm` and the per-entry
+`resistance_ohm` values add up to `resistance_ohm`. The report checks that sum
+against the solved port voltage; a relative difference above **1e-6** gives
+`status: unsupported` with `dissipation_balance_failed`. The recovered branch
+currents must also balance at each electrical node after ideal connections are
+merged. A mismatch above **1e-6** of the port current gives
+`current_balance_failed` and suppresses the measurement. The network is linear
+and solved once, for 1 A, so another `--on-resistance-current` gives the same
+resistance and proportionally scaled loads. No terminal-pair matrix is built.
+
+| Diagnostic | Meaning |
+|---|---|
+| `contact_resistance_unknown`, `sheet_resistance_unknown`, `via_resistance_unknown` | Model data is missing. |
+| `unattached_port`, `ambiguous_port` | A port covers no conductor, or more than one (or its net name identifies more than one net). |
+| `ports_disconnected` | No conducting path joins the ports. |
+| `channel_class_not_found`, `no_selected_channels` | Nothing of a selected class can conduct between the ports. |
+| `series_channels_unsupported`, `unsupported_channel_geometry`, `conflicting_contact_resistance`, `unsupported_geometry` | Outside what this measurement models. |
+| `graph_too_large` | A resource cap was exceeded; raise `--on-resistance-max-nodes`. |
+| `singular_system`, `dissipation_balance_failed`, `current_balance_failed`, `non_finite_result` | The network could not be solved accurately enough, or a result (at this current or these coefficients) is outside the supported numeric range. |
+| `uncontacted_diffusion`, `spreading_mesh_reduced`, `passive_diffusion_omitted` | Can accompany an `ok` result: selected diffusion with no contact (those channel ends are open), a coarsened mesh, or diffusion left out for want of a contact resistance (for the last two the value may read high). |
+
+**Cost.** Run time and memory grow with the mesh, and `--parasitics` itself is
+part of both. One recorded run of the whole command on 2000 fingers:
+
+```bash
+python3 examples/on-resistance/switch_array.py --fingers 2000 -o switch.gds
+/usr/bin/time -v klt extract switch.gds --deck sky130 --parasitics -o switch.spice \
+  --on-resistance-port name=A,net=S,layer=metal1,box=0:-1.600:0.3:-0.600 \
+  --on-resistance-port name=B,net=D,layer=metal1,box=1220.160:2.600:1220.460:3.600 \
+  --on-resistance-channel class=nfet,ohm_um=2000,contact_ohm=150 \
+  --on-resistance-current 0.1 --format json
+```
+
+Intel Xeon Platinum 8488C, 16 logical CPUs, 30 GiB, Linux, shared and loaded
+(load average 23–37), 2026-12-29: **38.5 s** wall, **552 MiB** peak RSS
+(565220 kB). Result: `ok`, R = 83.897 Ω (channels 2.492, conductors 80.826,
+cuts 0.579), 148096 nodes, 236160 edges, 1 excitation,
+`spreading_mesh_reduced`. The contact and channel values are illustrative.
+
+`--check --rerun` does not replay `--parasitics` or these flags; use `--check`.
 
 ### Load-vector DC solve (`--load-solve`, issue #12099)
 

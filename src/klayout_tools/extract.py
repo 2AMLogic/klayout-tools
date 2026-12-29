@@ -295,7 +295,11 @@ from .extract_hierarchical_account import (
     _HIERARCHICAL_PASSTHROUGH,
     _hierarchical_unsupported,
 )
-from .extract_hierarchical_preflight import _validate_hierarchical_request
+from .extract_hierarchical_preflight import (
+    _normalize_hierarchical_cells,
+    _validate_hierarchical_request,
+    _validate_hierarchical_selection,
+)
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_labelled_mos_capacitor import (
@@ -352,6 +356,7 @@ from .extract_netlist_write import (
     write_spice_netlist,
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
+from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -728,6 +733,7 @@ def run_extract(
     load_solve: str | Mapping[str, Any] | None = None,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     resistance_subcircuit: str | None = None,
+    on_resistance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -794,6 +800,7 @@ def run_extract(
 
     ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
     the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
+    ``on_resistance`` (``--on-resistance-*``, #12011) adds that report block.
     ``load_solve`` (``--load-solve``, #12099): see :mod:`.extract_load_solve`.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
@@ -2235,6 +2242,7 @@ def run_extract(
         emits_graph=emit_selected_resistance or emit_resistance_network,
     )
     require_port_pins(resistance_subcircuit, declared_ports)
+    switch = resolve_on_resistance(on_resistance, parasitics_deck)
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2401,6 +2409,9 @@ def run_extract(
     else:
         devices, device_counts, nets = [], {}, []
     device_census = finfet_device_census(deck, circuit)  # before parasitic injection
+    switch_field = measure_on_resistance(
+        switch, netlist, extractors, deck, top_cell_name, dbu_um
+    )
 
     # Snapshotted *here* -- before `_inject_parasitics` below can add a single
     # R/C/L -- so `--subcircuit` (issue #2245) can tell a real device from an
@@ -2617,6 +2628,7 @@ def run_extract(
     )
 
     result.update(device_census)
+    result.update(switch_field)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
     if port_renames and reported_netlist_path is not None:
         result["global_port_renames"] = port_renames
@@ -2629,52 +2641,6 @@ def run_extract(
 # --------------------------------------------------------------------------- #
 # --check / --rerun: verify a previously committed report (issue #1149)
 # --------------------------------------------------------------------------- #
-
-
-def _normalize_hierarchical_cells(
-    hierarchical_cells: Sequence[str],
-    *,
-    parasitics: bool,
-    subcircuit_cell: str | None,
-    abstract_cell_patterns: tuple[str, ...],
-    abstract_cell_lef_paths: tuple[str, ...],
-) -> tuple[str, ...]:
-    """Normalize ``--hierarchical-cells`` (issue #2722) to a sorted, de-duped
-    tuple (``()`` when omitted) and reject the option combinations it does
-    not support -- before the extraction engine runs."""
-    names = tuple(sorted({name.strip() for name in hierarchical_cells}))
-    if not hierarchical_cells:
-        return ()
-    if not all(names) or not names:
-        raise ExtractError("--hierarchical-cells was given an empty cell name")
-    from .extract_hierarchy import HierarchyError, reject_unsupported_combinations
-
-    try:
-        reject_unsupported_combinations(
-            parasitics=parasitics,
-            subcircuit_cell=subcircuit_cell,
-            abstract_cell_patterns=abstract_cell_patterns,
-            abstract_cell_lef_paths=abstract_cell_lef_paths,
-        )
-    except HierarchyError as exc:
-        raise ExtractError(str(exc)) from exc
-    return names
-
-
-def _validate_hierarchical_selection(
-    layout: Any, top_cell: Any, names: tuple[str, ...]
-) -> None:
-    """Validate ``--hierarchical-cells`` against the live hierarchy (absent /
-    top / unreachable) before any extraction work (issue #2722).
-    No-op when the option was omitted."""
-    if not names:
-        return
-    from .extract_hierarchy import HierarchyError, validate_selection
-
-    try:
-        validate_selection(layout, top_cell, names)
-    except HierarchyError as exc:
-        raise ExtractError(str(exc)) from exc
 
 
 def _collect_hierarchy_placements(

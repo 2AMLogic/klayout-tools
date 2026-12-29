@@ -115,10 +115,10 @@ def test_digest_and_coefficients_come_from_one_read(tmp_path, compress):
 
 
 def test_new_parameters_keep_the_positional_slots():
-    run = list(inspect.signature(run_extract).parameters)
-    assert run[7] == "top_cell_pins_only" and run[-5] == "parasitics_file"
-    assert run[-4] == "parasitics_exclude_mom_cap_metal"  # keyword-only from here
-    assert run[-3:] == ["load_solve", "resistance_ports", "resistance_subcircuit"]
+    outer = inspect.signature(run_extract).parameters
+    run = [n for n, p in outer.items() if p.kind != p.KEYWORD_ONLY]
+    assert run[7] == "top_cell_pins_only" and run[-1] == "parasitics_file"
+    assert list(outer)[len(run)] == "parasitics_exclude_mom_cap_metal"  # keyword-only
     inner = inspect.signature(extract_netlist_from_layout).parameters  # by position:
     pos = [n for n, p in inner.items() if p.kind == p.POSITIONAL_OR_KEYWORD]
     assert [pos.index("lvs_net_names"), pos.index("deck"), len(pos)] == [42, 48, 49]
