@@ -82,6 +82,16 @@ the circuit to omit whole islands. Containment of at least 99 % of the
 runset area identifies *candidate* metal roles. A match requires exactly one
 candidate, equal island geometry, and no equally good non-metal source.
 This distinguishes a via inside a pad from the metal that surrounds it.
+
+An exact copy of a metal on another layer/datatype is such an equally good
+source (issue #11907). Nothing in the database says which of the two an
+anonymous layer came from, and neither an unnamed source mask nor its absence
+as a named database layer is evidence, because derived layers lose that
+identity. The nets stay withheld, and the report names every fitting pair
+(`coincident_layers`). The one way to set a copy aside is the user's explicit
+`correspondence_ignore_layers` declaration in the parasitics file. It is
+refused for a pair the deck reads or the database itself connects (shapes or
+text labels), and it is echoed in the report.
 The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact
@@ -169,6 +179,16 @@ choices, and what they rest on:
   values would be a guess that could also differ from net to net. An even
   share keeps the group's total, is independent of device order, and is
   marked on each leg (`group.resistance_rule`).
+
+**Explaining a refusal (issue #12072).** An `ambiguous_device` row carries
+`ambiguity`: the groups the allowed pairs link to its device, a `cause`
+(`multiple_partner_groups`, `group_size_mismatch`, `group_not_whole`) and the
+`unverified_nets[]` that kept the join from checking them against each other
+(field reference in
+[`../cli/pex.md`](../cli/pex.md#why-a-terminal-is-ambiguous_device)). It adds
+no pairing rule, and the netlist is unchanged by it. In particular, groups that
+differ only in size on the same nets are still refused: pairing them would mean
+comparing parameters across the two extractions, which this join does not do.
 
 The selected subcircuit owns these cards. A cluster ID joins each probe match
 to the curated R/C row even when disconnected islands share a label.

@@ -297,8 +297,9 @@ def test_real_capture_only_corner(tmp_path, args, samples, options, status):
         assert diagnostics[code]["message"].endswith(
             "the captured waveform completed the DC sweep)"
         )
+    assert diagnostics["transient_op_recovery"]["severity"] == "info"
     if status == "pass":
-        assert set(diagnostics) == STEPPING
+        assert set(diagnostics) == STEPPING | {"transient_op_recovery"}
 
 
 @real_ngspice

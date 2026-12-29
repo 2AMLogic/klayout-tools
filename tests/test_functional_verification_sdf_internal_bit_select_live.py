@@ -7,8 +7,8 @@ pins the raw-simulator verdicts the fix rests on (raw ``iverilog``/``vvp``
 bit-selected internal net at any fanout, the byte-identical scalar-net
 control annotating cleanly) and the end-to-end behavior through
 ``klt``'s own pipeline (real cocotb + Icarus; the 0-of-4 fixture completes
-with the class counted, a mixed net still fails loudly on its non-zero
-member). Skipped, not failed, on machines without the tools -- the
+with the class counted, a mixed net is refused before the build on its
+non-zero member). Skipped, not failed, on machines without the tools -- the
 sibling integration fixtures' posture.
 
 The fixtures (``_DUT_V``, ``_sdf_text``, the writers) are shared with the
@@ -188,9 +188,17 @@ def test_integration_real_icarus_internal_bus_net_zero_delay_is_dropped(tmp_path
 
 @SKIP_NO_COCOTB
 @SKIP_NO_ICARUS
-def test_integration_real_icarus_internal_bus_net_mixed_keeps_failing(tmp_path):
-    """The #5769 boundary, pinned live: the non-zero entry on the same net
-    survives the drop pass and still fails the run loudly."""
+def test_integration_internal_bus_net_mixed_is_refused_before_the_build(
+    tmp_path, monkeypatch
+):
+    """The #5769 boundary through the verb: the non-zero entry on the same net
+    is never dropped, and the run is refused before compilation (issue
+    #11977), with the three zero-delay entries still counted."""
+
+    def _no_build(*args, **kwargs):
+        raise AssertionError("compilation started")
+
+    monkeypatch.setattr(fv, "_run_build", _no_build)
     _write(tmp_path / "dut.v", _DUT_V)
     _write(tmp_path / "test_dut.py", _TESTBENCH_PY)
     _write(
@@ -207,5 +215,11 @@ def test_integration_real_icarus_internal_bus_net_mixed_keeps_failing(tmp_path):
         "testbench": {"module": "test_dut"},
         "options": {"sdf": {"file": "route.sdf", "corner": "typ"}},
     }
-    with pytest.raises(fv.FunctionalVerificationError, match="did not fully apply"):
+    with pytest.raises(
+        fv.FunctionalVerificationError,
+        match=r"u_src\.Y → u_l4\.A \(shared bit 'soc_bus\[3\]'\)",
+    ) as excinfo:
         run_functional_verification(_write_request(tmp_path / "request.json", request))
+
+    dropped = excinfo.value.details["sdf"]["dropped"]
+    assert dropped[SDF_INTERNAL_BUS_NET_DROPPED_CLASS]["count"] == 3

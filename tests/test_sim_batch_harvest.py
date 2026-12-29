@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+from pathlib import Path
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, job_id_of
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_harvest as sbh
+from klayout_tools.sim_batch_errored_retry import SUPERSEDED_FIELD
 from test_sim_batch import _corner_points, _status
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture, _report_ids
 
@@ -131,6 +133,31 @@ def test_on_collected_receives_the_shards_fleet_slot_and_nothing_for_a_skip(
     assert [(job, index) for job, index, _ in seen] == [(jobs[0], 0)]
     assert seen[0][2] == environment["fleet"][0]  # the very slot the merge keeps
     assert seen[0][2]["resumed"] is True
+
+
+def test_concurrent_harvest_skips_a_superseded_job_with_a_contested_unit(
+    tmp_path, monkeypatch
+):
+    runner, request, payload = _harvest_fixture(tmp_path, monkeypatch)
+    path = Path(payload["manifest_path"])
+    document = json.loads(path.read_text())
+    old, *current = document["shards"]
+    old[SUPERSEDED_FIELD] = "2026-12-29T00:00:00+00:00"
+    path.write_text(json.dumps(document))
+    launches = len(runner.argvs_matching("launch"))
+    downloaded: list[str] = []
+    _Downloads(monkeypatch).hook = downloaded.append
+
+    corners, _, environment = _harvest(
+        tmp_path, request, contested=frozenset({"tt_1.800_0"})
+    )
+
+    expected = [entry["job_id"] for entry in current]
+    assert sorted(downloaded) == sorted(expected)
+    assert [entry["job_id"] for entry in environment["fleet"]] == expected
+    assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(4, 10)}
+    assert json.loads(path.read_text())["shards"][0] == old
+    assert len(runner.argvs_matching("launch")) == launches
 
 
 @pytest.mark.parametrize("max_concurrent", [1, 2])

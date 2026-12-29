@@ -251,10 +251,10 @@ def test_body_unverified_counts_matches_raw_klayout_anonymous_prefix():
     deck = _gf180mcu_like_deck()
 
     _netlist, anonymous = _one_device_circuit(body_net_name=None)
-    device = next(iter(anonymous.each_device()))
+    ((_class, body),) = lvs_body.body_net_placements(anonymous, lambda _: True)
     # KLayout's own raw spelling -- no backslash anywhere in it.
-    assert lvs_body._device_body_net_name(device).startswith("$")
-    assert "\\" not in lvs_body._device_body_net_name(device)
+    assert body.startswith("$")
+    assert "\\" not in body
     inspected, unverified = lvs_body._body_inspected_and_unverified_counts(
         anonymous, deck
     )
@@ -278,7 +278,7 @@ def test_body_unverified_counts_flags_pmos_body_reaching_no_net_at_all():
     device = next(iter(circuit.each_device()))
     device.disconnect_terminal("B")
 
-    assert lvs_body._device_body_net_name(device) is None
+    assert lvs_body.body_net_placements(circuit, lambda _: True) == {("pfet", None): 1}
     inspected, unverified = lvs_body._body_inspected_and_unverified_counts(
         circuit, _gf180mcu_like_deck()
     )

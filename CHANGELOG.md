@@ -27,8 +27,10 @@ not `klt --version`, if you need to detect this kind of drift. See
   policy gf180mcu's `0.001` already uses: the DEF is still read and every
   repair pass still runs at the tech LEF's dbu, and the finished stream is
   refined onto the deck's grid in the `dbu_refine` pass — a lossless x4
-  integer refinement, so the default `gds_path` is byte-identical to the
-  one the explicit workaround produced. The refinement (this default, and
+  integer refinement, so on this version the default `gds_path` is
+  byte-identical to the one an explicit `output_dbu_um: 0.00025` writes
+  (the bytes can differ from what an earlier release wrote for that same
+  request). The refinement (this default, and
   any finer explicit `output_dbu_um`) keeps every cell's name: a master
   placed in several orientations is no longer split into `<name>$VAR<n>`
   copies, which `--from-def --gds` read as a DEF/GDS mismatch, and stored
@@ -40,10 +42,16 @@ not `klt --version`, if you need to detect this kind of drift. See
   stream at `0.00025` even when the install ships a readable tech LEF
   (before: the LEF's `0.001`, unreadable by the deck), and `klt
   gen-compose` refines coarser blocks onto `0.00025` for asap7 instead of
-  inheriting the LEF's dbu. gf180mcu and undeclared families are unchanged.
+  writing at the finest input block's dbu. Both refinements are refused,
+  with nothing written, when a stored value (including a path centerline
+  point that lies outside the drawn outline) would not fit the signed
+  32-bit coordinate range once scaled. gf180mcu and undeclared families
+  are unchanged.
   See [`docs/cli/place-and-route.md`](docs/cli/place-and-route.md)
   (`output_dbu_um`) and [`docs/cli/pdk.md`](docs/cli/pdk.md)
   ("Stream vs. tech-LEF dbu resolution").
+
+## 0.10.16 (2026-12-29)
 
 - **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
   `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`

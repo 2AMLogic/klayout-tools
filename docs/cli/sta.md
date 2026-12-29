@@ -157,9 +157,9 @@ primary clock’s ideal slew during analysis.
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. This is the field a corner sweep varies across runs — the `def`/`verilog` above stays byte-identical across every run in the sweep. Mutually exclusive with `pdk.corners` below (issue #1871) — a request giving both is a request error. |
 | `pdk.corners` | array of string \| omitted | Additive field (issue #1871). A **list** of corner names to characterize the *same* loaded geometry against, in one request/response round trip, instead of a caller hand-rolling an external loop of N single-corner requests (see "Multi-corner characterization" below). Mutually exclusive with the scalar `pdk.corner` above. Must be a non-empty list of non-empty, mutually-distinct strings — unlike `klt place-and-route`'s `pdk.sweep_corners` (which *narrows* an already-enumerated shipped-corner set, so `[]` meaningfully means "sweep zero of them"), `corners` here *is* the primary corner selection, so an empty list is a request error, not "characterize nothing". |
-| `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). The period must be a finite number > 0: a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts) or an integer too large for a float is a request error naming the field, raised before the engine runs (issue #10237). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. |
+| `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). The period must be a finite number > 0: a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts) or an integer too large for a float is a request error naming the field, raised before the engine runs (issue #10237). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. `clock_port` must name a port of the design: see [Clock port names](#clock-port-names-issue-11853). |
 | `constraints.clock_duty_pct` | number \| omitted | Additive field (issue #11013). The primary clock's duty cycle for the `clock_port`/`clock_period_ns` shorthand: its high time as a percentage of the period, a finite number strictly between 0 and 100 (a boolean, a string, a bare `NaN` / `Infinity`, `0` and `100` are request errors naming the field, raised before the engine runs). Emits `create_clock -name <port> -period <P> -waveform {0 <P * duty / 100>} [get_ports <port>]`. Like `clock_period_ns`, it may be a `{"<corner>": <value>}` map with `pdk.corners`, under the same exact-key rule. Omitted or `null`, the clock keeps OpenSTA's 50 % default and the generated Tcl and response are unchanged. Giving it together with `constraints.clocks` is a request error: declare `duty_pct` on that list's entry instead. See [Clock duty cycle](#clock-duty-cycle-issue-11013). |
-| `constraints.clocks` | array\<{port, period_ns, duty_pct?}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive, finite `period_ns` (the non-finite refusal of `clock_period_ns` above applies to every period below); unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. The scalar `input_delay_ns` is not applied to any port declared here, primary or secondary (issue #10494); the `input_transition_ns` and `driving_cell` defaults still exclude only the primary clock's port. Per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and [Clock uncertainty](#clock-uncertainty-constraintsclock_uncertainty_ns-issue-4240), whose value derates every clock declared here as well (issue #10934). With `propagated_clock: true`, port and generated clocks are marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric/non-finite value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. An entry may also carry `duty_pct`, its duty cycle (issue #11013) as a scalar or the same per-corner map, emitted as `-waveform` on that entry's `create_clock`; see [Clock duty cycle](#clock-duty-cycle-issue-11013). |
+| `constraints.clocks` | array\<{port, period_ns, duty_pct?}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port`, naming a port of the design (see [Clock port names](#clock-port-names-issue-11853)), and a positive, finite `period_ns` (the non-finite refusal of `clock_period_ns` above applies to every period below); unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. The scalar `input_delay_ns` is not applied to any port declared here, primary or secondary (issue #10494); the `input_transition_ns` and `driving_cell` defaults still exclude only the primary clock's port. Per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and [Clock uncertainty](#clock-uncertainty-constraintsclock_uncertainty_ns-issue-4240), whose value derates every clock declared here as well (issue #10934). With `propagated_clock: true`, port and generated clocks are marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric/non-finite value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. An entry may also carry `duty_pct`, its duty cycle (issue #11013) as a scalar or the same per-corner map, emitted as `-waveform` on that entry's `create_clock`; see [Clock duty cycle](#clock-duty-cycle-issue-11013). |
 | `constraints.virtual_clocks` | array\<{name, period_ns, duty_pct?}\> \| omitted | Additive field (issue #10192). Port-less (virtual) clocks for a domain that never enters the block — the `create_clock -name <n> -period <p>` with no source object that an input launched by an external asynchronous domain needs (see [Timing exceptions](#timing-exceptions)). Each entry needs a unique `name` and a positive, finite `period_ns` under the port-clock rule, including the per-corner `{"<corner>": <period>}` map with `pdk.corners`; unknown keys, a non-array or a malformed entry are errors. One `create_clock -name <name> -period <p>` is emitted per entry, after every port clock and before any `clock_groups` group or I/O delay that names it; a request without the field (or with `[]`) generates the previous Tcl byte for byte. `input_delays[].clock`, `output_delays[].clock` and `clock_groups` may name a virtual clock exactly like a port clock, while the primary port clock stays the default I/O clock. A `name` repeated in the list, or already belonging to the primary clock, a `constraints.clocks` port or a generated clock (its explicit `name` or the default `klt_gen_clk_<i>`), is a request error: OpenSTA silently **redefines** a clock created again under an existing name, which would detach a port clock from its port. `name` is a literal with no whitespace, control characters, leading dash or `\ { } $ ; " * ? [ ]` (a numeric bus index such as `[0]` is allowed). A virtual clock cannot be a `generated_clocks[].source`, which traces its master through a linked pin, and `propagated_clock: true` leaves it ideal: OpenSTA refuses (`STA-0450 virtual clock <name> can not be propagated`), since there is no network to propagate. An entry may also carry `duty_pct`, its duty cycle (issue #11013) as a scalar or the same per-corner map, emitted as `-waveform` on its `create_clock` line. Echoed as `clock_targets.virtual_clocks`. |
 | `constraints.generated_clocks` | array of objects | Per derived clock: a source clock port, a linked target `pin` or top-level `port` (issue #10193), either a divider of at least one or three edge indices, an optional `name` for the clock, and an optional `source_latency_ns` supplying that clock's source insertion delay (issue #10035). See [Generated clocks](#generated-clocks). |
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clocks that form one group — `clock_port`/`clocks` ports and `virtual_clocks` names (issue #10192); emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every name must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
@@ -172,6 +172,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.report_instances` | list of strings \| omitted | Additive field (issue #5754). Literal hierarchical **instance** names (e.g. `ff_a`, `u_macro/u_core`) whose own worst setup and hold paths are reported as `instance_paths` — per instance, the worst path **into** its input pins and **out of** its output pins. Same literal-name rules as `report_ports`: no wildcards, whole buses or Tcl; entries must be unique non-empty strings. Names are verified against the loaded design's instance enumeration in-session before any timing is reported (an unknown name is a request error, `constraints.report_instances rejected: ...`). Omitted or `[]` emits nothing. See "Per-instance path queries" below. |
 | `constraints.report_ports` | list of strings \| omitted | Additive field (issue #3042). Literal port names (one scalar port or one bus bit such as `data[3]`) whose **own** worst setup and hold path is reported as `port_paths`, alongside the global `worst_*_path`. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown and ambiguous names are request errors. Any direction is allowed. Omitted or `[]` emits nothing. See "Per-port path queries" below. |
 | `constraints.report_paths` | array\<object\> \| omitted | Additive field (issue #10679). List of `{from, to, through?}` selections whose **own** worst setup and hold path is reported as `selected_paths`: the path between two named ends, even when other paths are worse at both. Takes the selector keys of `constraints.multicycle_paths` below — per side exactly one of `from` / `from_port` (resp. `to` / `to_port`), optional `through`, `from_edge`, `to_edge` — and no `setup` / `hold`: it is read-only, declares no exception and adds no engine session. A malformed entry, an unknown key, a selector that matches nothing and an unclocked register are request errors naming `constraints.report_paths[<i>]`; a selection with no timed path is reported as `no_paths`. Omitted or `[]` emits nothing. See "Selected path queries" below. Issue #11198: an entry may add `max_paths` (1 to 100) for its N worst paths per side, each with a stage table, and name `from_registers` / `to_registers` instead of a pattern: every clocked register that is not a hard macro (an instance of a `request.macros` cell). See "Worst-N paths of a selection" below. |
+| `constraints.report_nets` | array\<object\> \| omitted | Additive field (issue #11998). **`verilog` mode only.** List of `{"pin": "<driver pin>"}` / `{"net": "<net>"}` selections, each measured as one electrical net and reported in request order as `net_electrical`. See "Selected net measurements". |
 | `constraints.report_path_stages` | boolean \| omitted | Additive field (issue #5783). `true` makes each `worst_setup_path` / `worst_hold_path` record also carry a `stages` block — that one path's own per-stage `{pin, cell, incr_ns, path_ns}` table (launch-to-capture order), so a failing path can be split for retiming from the committed record instead of endpoints-and-a-total; since issue #11198 every stage also carries `fanout`, `cap_pf` and `slew_ns`. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted or `false` emits no Tcl and leaves the response byte-identical. Any non-boolean value is a request error. See "Per-stage delay breakdown" below. |
 | `constraints.report_path_group_stages` | boolean \| omitted | Additive field (issue #11855). `true` adds `path_group_stages` to the single-corner response and to every `corners[]` entry: the worst setup-side and hold-side path of **every path group**, each with its path group name and its own stage table. It is the cheap way to a per-group table: one query per group and side in the main session, no `report_paths` selection. Works in both `def` and `verilog` modes. Omitted or `false` adds no Tcl and leaves the response unchanged. A supplied value that is not a boolean, `null` included, is a request error. See "Stage tables for every path group" below. |
 | `constraints.report_reg_to_reg` | boolean \| omitted | Additive field (issue #10955). `true` adds `reg_to_reg` to the single-corner response and to every `corners[]` entry: per path group, the worst setup-side and hold-side path among the paths that **start and end at a register**. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. This is the figure `worst_slack_ns` and `worst_paths_by_group` mix with port paths, so it is the one to read when port budgets are assumed rather than known. A path an input port launches or an output port captures is never a row of its own, but time borrowed through a transparent latch carries a port's input delay into the latch's row. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response, and is measured in the same session as every other path record: after `read_spef`, with the request's exceptions applied. Omitted or `false` adds no Tcl and leaves the timing results unchanged. The request digest includes an explicit `false`. A supplied value that is not a boolean, `null` included, is a request error. See "Register-to-register paths" below. |
@@ -195,6 +196,39 @@ primary clock’s ideal slew during analysis.
 | `spef_annotation_full_lists` | boolean \| omitted | Additive field (issue #11187). **Requires `spef`.** `true` adds `spef_annotation.full_lists`: every uncorrelated design net and every gating unannotated driver, where the `*_sample` fields stop at 20. Omitted or `false` (the default) adds nothing and leaves the generated Tcl and the response unchanged. Any non-boolean value, and `true` without `spef`, is a request error (exit 1). See "Complete lists" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
+
+### Clock port names (issue #11853)
+
+`constraints.clock_port` and every `constraints.clocks[].port` must name
+**exactly one input or inout port** of the design, by its full name:
+
+- The name is literal. A wildcard (`clk*`) is not expanded, and a whole bus
+  name does not stand for its bits: name one bit, such as `clk[0]`.
+- A colon inside brackets denotes a range. Both clock declaration forms
+  reject names such as `clk[1:0]` before starting OpenROAD, even when an
+  escaped identifier gives a single port that literal name.
+- A name may not contain whitespace, control characters, a leading dash or any
+  of `\ { } " * ?`, even if a port is literally called that (an escaped
+  identifier such as `\clk* `). The engine looks the name up again as a
+  pattern, so `clk*` would also clock `clk_aux`. This is rejected before the
+  engine runs.
+- A name that two distinct ports report (DEF `bus[0]` and `bus\[0\]`) is a
+  request error. The engine must also resolve the declared spelling to that
+  same port. For example, if looking up the literal input `clk[00]` returns
+  the bus bit `clk[0]`, the request fails before either receives a clock.
+- A name that matches no port, or names an output port, is a request error:
+  exit 1 with the standard error envelope and no timing result, in both `def`
+  and `verilog` mode. The message names the field and the value, for example
+  `constraints.clocks[1].port 'nope': no port with exactly this name in the
+  design`.
+- A clock the block forwards out through an output port is declared in
+  `constraints.generated_clocks`. A clock that never enters the block is
+  declared in `constraints.virtual_clocks`, which names no port.
+
+The port lookup runs in the engine session, after the design is loaded and
+before the first `create_clock`. Without it OpenSTA accepts a name that matches
+nothing and leaves a clock with no source, so the run succeeds with every
+register unclocked.
 
 ## Response
 
@@ -892,6 +926,129 @@ appears in them; those pins are the classes' `limit_census.skipped_count`.
 Report only: no pass/fail verdict is derived from these counts. This is
 independent of `place-and-route`'s in-flow `max_transition_violation_count`
 / `max_capacitance_violation_count`, which are a global-route *estimate*.
+
+## Selected net measurements: `constraints.report_nets` (issue #11998)
+
+A timing path reports fanout, capacitance and slew only for the pins it goes
+through, and `electrical_checks` keeps counts and one worst pin per limit
+class. Neither says which branch of a buffered control net has the largest
+load or transition. `constraints.report_nets` names the nets to measure:
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 2.0,
+  "report_nets": [{ "net": "ctrl_a" }, { "pin": "u_b/X" }, { "pin": "ctrl" }]
+}
+```
+
+Each entry is an object with exactly one of:
+
+- `pin`: a **driver** pin, either an instance output (`u_b/X`, `u_sub/b0/X`)
+  or a top-level input or inout port.
+- `net`: a net of the linked design (`ctrl_a`, `u_sub/local_n`, `y[0]`).
+
+Names are literal, as `get_full_name` spells them: no wildcards or patterns.
+One entry is one electrical net. A buffered tree is covered by listing each
+branch driver; nothing is traversed through a buffer.
+
+The key is accepted only with `request.verilog`; a `def` request that supplies
+it at all, `null` and `[]` included, is a request error. A value that is not a list of such
+objects, or repeats one, is a request error naming the field. Omitting it (or
+`null`, or in `verilog` mode `[]`) leaves the generated script and the response
+unchanged. An older `klt` ignores the key, so a missing `net_electrical` means
+nothing was measured.
+
+### Response: `net_electrical`
+
+On the single-corner response and on every `corners[]` entry, one result per
+selection, in request order:
+
+```json
+{
+  "index": 0,
+  "selection": { "net": "ctrl_a" },
+  "status": "measured",
+  "reason": null,
+  "driver_pin": "u_a/X",
+  "net": "ctrl_a",
+  "load_count": 10,
+  "capacitance_pf": 0.34999,
+  "worst_rise_slew": { "status": "measured", "value_ns": 4.01425, "pin": "load_a0/A" },
+  "worst_fall_slew": { "status": "measured", "value_ns": 1.77476, "pin": "load_a0/A" },
+  "max_capacitance": {
+    "status": "violated", "unit": "pF", "checked_pin_count": 1,
+    "violation_count": 1,
+    "violators": [{ "pin": "u_a/X", "value": 0.34999, "limit": 0.13002 }],
+    "unlimited_pins": [], "skipped_pins": []
+  },
+  "max_transition": {
+    "status": "violated", "unit": "ns", "checked_pin_count": 11,
+    "violation_count": 11,
+    "violators": [{ "pin": "load_a0/A", "value": 4.01425, "limit": 1.5 }],
+    "unlimited_pins": [], "skipped_pins": []
+  }
+}
+```
+
+(`violators` is abbreviated to one row here; the response lists all of them.)
+
+`status` of a result. Every member from `driver_pin` to `max_transition`
+except `net` is `null` unless it is `measured`, and `reason` is then set:
+
+| `status` | Meaning |
+| --- | --- |
+| `measured` | The net was measured. |
+| `not_found` | No pin, port or net has exactly this name. |
+| `not_a_driver` | The `pin` is an instance input or an output port. |
+| `unconnected` | The `pin` is on no net. |
+| `no_driver` | The `net` has no driver. |
+| `multiple_drivers` | The `net` has more than one driver. Select one by `pin`; `reason` lists them. |
+| `unavailable` | The engine's answer for this selection failed or could not be read. |
+
+What the measurements include:
+
+- `load_count`: every instance input pin and every output port on the net,
+  plus any other inout pin, excluding the reported driver. `0` is a measured
+  zero.
+- `capacitance_pf`: the engine's own total for the net at this corner, the
+  largest of rise and fall. It is the sum of the pin capacitances (including
+  `output_load_pf` / `output_loads` on an output port) and the wire
+  capacitance of the session's wire-load model. No SPEF is involved, since the
+  key is `verilog`-only. `null` means it could not be read.
+- `worst_rise_slew` / `worst_fall_slew`: the largest slew over every pin on
+  the net, driver included, with the pin it was measured on (the first by name
+  on a tie). `status` is `measured`, `ideal_clock` (every pin is in an
+  ideal clock's fanout, where timing does not use computed slews), `constant`
+  (the net never switches) or `unavailable`; `value_ns` and `pin` are `null`
+  unless `measured`. An input port with no input transition measures `0.0`.
+
+The two limit checks are the rows of the engine's own design-wide
+`report_check_types` tables for the net's pins and ports, so their violators are
+the ones a direct OpenSTA report lists.
+`max_capacitance` covers the net's driver pins only (OpenSTA has no
+capacitance check on a load pin); `max_transition` covers every pin and port
+on the net. A pin that was not compared is in exactly one of:
+
+- `unlimited_pins`: the Liberty and constraints give it no limit of this
+  class. A sky130 top-level input port has limits only when something such as
+  `constraints.driving_cells` gives it one.
+- `skipped_pins`: the engine does not check it, `{pin, reason}` with `reason`
+  `ideal_clock` or `constant`. OpenSTA compares a constant pin for maximum
+  transition and not for maximum capacitance, so `constant` appears under
+  `max_capacitance`.
+
+| check `status` | Meaning |
+| --- | --- |
+| `violated` | At least one pin exceeds its limit; `violators` lists all of them. |
+| `met` | Every pin of the check was compared and none exceeds its limit. |
+| `partial` | No compared pin exceeds its limit, but `unlimited_pins` or `skipped_pins` is not empty. Not a pass. |
+| `not_checked` | No pin was compared. `violation_count` and `violators` are `null`. |
+| `unavailable` | The engine's table could not be read. Every member but `unit` is `null`. |
+
+A net driven by the clock is skipped by both checks, because `verilog` mode is
+always ideal-clock (see "Limit census"): its result still has `load_count` and
+`capacitance_pf`.
 
 ## Violation counts: check families (issue #2741)
 

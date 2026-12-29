@@ -294,6 +294,7 @@ def coefficient_deck(document: Mapping[str, Any], n_metals: int) -> ParasiticsDe
             "gate_sidewalls",
             "sub_metals",
             "layers",
+            "correspondence_ignore_layers",
         ),
     )
     _require_keys(_ROOT, document, COEFFICIENT_KEYS)

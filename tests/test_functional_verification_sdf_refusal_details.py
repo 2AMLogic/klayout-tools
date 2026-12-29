@@ -338,11 +338,11 @@ _FAN_SDF = """\
 """
 
 #: The request SDF above is 14 lines and both entries touch bus port `a`,
-#: so the #1619 split defers both: a 14-line safe file (entries cut in
-#: place, line count unchanged) then a 14-line deferred file whose first
+#: so the #1619 split defers both: an 11-line safe file (the emptied DELAY
+#: is removed, #12016) then a 14-line deferred file whose first
 #: entry sits on its line 10. Icarus reports that rejection as
-#: 14 (safe lines) + 10 = line 24 of the deferred file.
-_FAN_DEFERRED_LINE = 24
+#: 11 (safe lines) + 10 = line 21 of the deferred file.
+_FAN_DEFERRED_LINE = 21
 
 
 def _intermodpath_line(path: Path, line: int) -> str:

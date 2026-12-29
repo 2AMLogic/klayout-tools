@@ -305,16 +305,20 @@ def parse_placement_routability(stdout: str) -> dict[str, Any]:
     }
 
 
-def detailed_route_convergence(metrics: dict[str, Any]) -> dict[str, Any]:
+def detailed_route_convergence(
+    metrics: dict[str, Any], *, first_pass_ran: bool = True
+) -> dict[str, Any]:
     """Per-iteration violation series of the *first* ``detailed_route`` pass
     (the primary route, before any antenna-repair reroute) from the saved
     metrics. That pass is scoped ``route_pass:0__`` when antenna-repair passes
-    follow it (see :func:`detailed_route_lines`) and unqualified otherwise."""
-    prefix = "route_pass:0__"
-    series = _iteration_series(metrics, prefix)
-    if not series:
-        prefix = ""
-        series = _iteration_series(metrics, prefix)
+    follow it (see :func:`detailed_route_lines`) and unqualified otherwise.
+    ``first_pass_ran`` false (a route stage resumed from a pass-0 checkpoint,
+    issue #11979) drops the unqualified fallback: that series is the last
+    pass's own, not the first's, so the block reports the first pass as
+    unmeasured rather than mislabelling a later pass."""
+    series = _iteration_series(metrics, "route_pass:0__")
+    if not series and first_pass_ran:
+        series = _iteration_series(metrics, "")
     if not series:
         return {
             "first_iteration_drc_violation_count": None,
