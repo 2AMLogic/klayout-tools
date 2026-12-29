@@ -202,3 +202,12 @@ def test_a_resumed_local_checkpoint_grid_still_refuses_the_wait(tmp_path):
             capacity_wait_s=600,
             artifacts_dir=str(artifacts),
         )
+
+
+@pytest.mark.parametrize(
+    "extra", [{"submit_only": True}, {"attach_job_id": "job-1"}], ids=["submit", "att"]
+)
+def test_a_deck_dry_run_still_refuses_submit_and_attach(tmp_path, extra):
+    """That refusal moved beside the ``--hosts`` one to make room in ``sim``."""
+    with pytest.raises(SimError, match="--dry-run cannot be combined"):
+        sim.run_sim(_deck_request(tmp_path), backend="batch", dry_run=True, **extra)
