@@ -209,13 +209,15 @@ def constrained_timing_fields(
         if count > 1:
             scope += f" through constraints.multicycle_paths[{count - 1}]"
         raise SynthesizeError(f"mapped-netlist STA for {scope}: {exc}") from exc
-    return {
-        "constrained_timing": {
-            "basis": "klt sta Verilog mode on the mapped netlist",
-            "geometry_source": report["geometry_source"],
-            "worst_slack_ns": report["worst_slack_ns"],
-            "worst_hold_slack_ns": report["worst_hold_slack_ns"],
-            "timing_status": report["timing_status"],
-            "multicycle_paths": report["multicycle_paths"],
-        }
+    timing = {
+        "basis": "klt sta Verilog mode on the mapped netlist",
+        "geometry_source": report["geometry_source"],
+        "worst_slack_ns": report["worst_slack_ns"],
+        "worst_hold_slack_ns": report["worst_hold_slack_ns"],
+        "timing_status": report["timing_status"],
+        "multicycle_paths": report["multicycle_paths"],
     }
+    # Issue #11854: OpenSTA cannot read `#(...)`; say what it did not see.
+    if copy := report.get("engine_netlist"):
+        timing["removed_parameter_overrides"] = copy["removed_parameter_overrides"]
+    return {"constrained_timing": timing}

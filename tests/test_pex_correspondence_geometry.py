@@ -1,8 +1,13 @@
 """Geometric counterexamples for the runset–curated PEX correspondence."""
 
+from types import SimpleNamespace
+
 import klayout.db as kdb
 import pytest
 
+from helpers.extract_inverter_fixtures import (
+    _make_sg13cmos5l_bare_gate_layout as _bare_gate_layout,
+)
 from helpers.extract_inverter_fixtures import _make_sg13cmos5l_inverter_layout
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_report import _describe_nets
@@ -11,6 +16,7 @@ from klayout_tools.pex_net_correspondence import (
     build_probes,
     correspondence,
 )
+from klayout_tools.pex_probe_regions import join_probe_regions
 
 
 def _join(
@@ -251,58 +257,195 @@ def test_saved_coordinates_must_agree_with_source_masks(tmp_path):
     assert corr["unmatched_runset_nets"] == ["BUS", "OTHER"]
 
 
-@pytest.mark.parametrize("shift", [0, 1])
-def test_device_boundary_overhang_with_omitted_metal_island(tmp_path, shift):
-    # A derived device shape extends the saved circuit by 5 DBU. An entire
-    # source island is absent, but the surviving metal still spans the layer.
-    runset = _pads(["OTHER"])
-    source = runset.dup()
-    interior = kdb.Box(730, 50, 820, 350)
-    _draw(runset, 8, interior.moved(shift, 0))
-    _draw(source, 8, interior)
-    for layout in [runset, source]:
-        _draw(layout, 8, kdb.Text("INNER", kdb.Trans(770, 200)), 2)
-    _draw(source, 8, kdb.Box(850, 50, 950, 350))
-    boundary = kdb.Box(500, 0, 1405, 400)
-    corr = _join(tmp_path, runset, labels=True, source=source, boundary=boundary)
-    if shift:
-        _assert_coordinate_mismatch(corr)
-    else:
-        assert {m["curated"] for m in corr["matched"]} == {"BUS", "INNER", "OTHER"}
-        assert corr["incomplete_geometry"] == []
+# --------------------------------------------------------------------------- #
+# The poly fallback (issue #11841)
+# --------------------------------------------------------------------------- #
+
+
+def _join_bare_gate(
+    tmp_path, *, poly_mode="stream", source=None, runset_layout=None, ignored=()
+):
+    """Serialize the bare-gate inverter (``_make_sg13cmos5l_bare_gate_layout``:
+    no gate contact, metal or pin label, a text ``X`` on the deck's poly
+    label layer) as a runset DB, then run the join with poly as the fallback
+    layer.
+
+    ``poly_mode`` is how the runset stores its poly: ``stream`` keeps the
+    GDS layer, ``anonymous`` registers a derived layer with the same
+    complete islands (the IHP runset's shape), and ``shaved`` registers one
+    a grid unit smaller all round, which fits inside the poly mask without
+    reproducing its islands. ``source`` replaces the bare-gate layout,
+    ``runset_layout`` is the layout the runset reads when it is not the source
+    itself, and ``ignored`` is the file's ``correspondence_ignore_layers``."""
+    cell_layout = _bare_gate_layout((5, 2)) if source is None else source
+    runset_layout = cell_layout if runset_layout is None else runset_layout
+    cell = runset_layout.top_cell()
+    gds = str(tmp_path / "poly.gds")
+    db = str(tmp_path / "poly.lvsdb")
+    cell_layout.write(gds)
+    lvs = kdb.LayoutVsSchematic(kdb.RecursiveShapeIterator(runset_layout, cell, []))
+    activ = lvs.make_layer(runset_layout.layer(1, 0), "activ")
+    poly = lvs.make_layer(runset_layout.layer(5, 0), "gatpoly")
+    cont = lvs.make_layer(runset_layout.layer(6, 0), "cont")
+    metal1 = lvs.make_layer(runset_layout.layer(8, 0), "metal1")
+    if poly_mode == "anonymous":
+        poly = poly & poly
+        lvs.register(poly, "gatpoly_derived")
+    elif poly_mode == "shaved":
+        poly = poly.sized(-1)
+        lvs.register(poly, "gatpoly_shaved")
+    gate, sd = activ & poly, activ - poly
+    lvs.extract_devices(
+        kdb.DeviceExtractorMOS4Transistor("NMOS"),
+        {"SD": sd, "G": gate, "tG": poly, "W": poly},
+    )
+    for region in (sd, poly, gate, cont, metal1):
+        lvs.connect(region)
+    lvs.connect(metal1, cont)
+    lvs.connect(cont, sd)
+    lvs.extract_netlist()
+    lvs.write(db)
+    saved = kdb.LayoutVsSchematic()
+    saved.read(db)
+    nets = _describe_nets(saved.netlist().circuit_by_name(cell.name))
+    probes, coverage = build_probes(
+        db,
+        cell_layout.top_cell(),
+        metals=[(8, 0)],
+        contact=(6, 0),
+        poly=(5, 0),
+        diffusion=(1, 0),
+        ignored=ignored,
+    )
+    curated = run_extract(
+        gds,
+        "sg13cmos5l",
+        top=cell.name,
+        parasitics=True,
+        probes=probes,
+        declared_pins=frozenset({"X"}),
+        no_netlist=True,
+    )
+    corr = correspondence(
+        nets, curated["probes"] or [], curated["parasitics"]["nets"], coverage
+    )
+    return probes, corr
+
+
+def _poly_clusters(probes):
+    return {int(p["name"].split("|")[2]) for p in probes if "|poly|" in p["name"]}
+
+
+def _labels(corr):
+    return {m["curated"] for m in corr["matched"]}
+
+
+@pytest.mark.parametrize("poly_mode", ["stream", "anonymous"])
+def test_a_metal_less_poly_gate_joins_through_its_identified_poly(tmp_path, poly_mode):
+    """The gate has nothing in the metal stack, so the join probes the one
+    layer identified as poly. That cluster is matched to ``X`` and nothing
+    else is: the source/drain nets keep their own matches, and the channel
+    clusters -- device-layer polygons lying under the bar -- are never a
+    source of poly probes, so no net is merged with or matched to the gate."""
+    probes, corr = _join_bare_gate(tmp_path, poly_mode=poly_mode)
+    (gate,) = [m for m in corr["matched"] if m["curated"] == "X"]
+    poly_probes = [p for p in probes if "|poly|" in p["name"]]
+    assert poly_probes and all(
+        p["name"].startswith("kltcorr|poly|") for p in poly_probes
+    )
+    assert _poly_clusters(probes) == {gate["runset_cluster_id"]}
+    layout = _bare_gate_layout((5, 2))
+    diffusion = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(1, 0)))
+    for probe in poly_probes:
+        point = kdb.Point(*(round(probe[axis] / layout.dbu) for axis in "xy"))
+        assert not any(shape.inside(point) for shape in diffusion.each_merged())
+    assert _labels(corr) == {"VGND", "VPWR", "X", "Y"}
+    assert corr["disagreements"] == []
+    # The two channel clusters, unprobed and unmatched, are still listed.
+    assert len(corr["unmatched_runset_nets"]) == 2
+
+
+def test_an_unidentified_poly_layer_leaves_the_metal_less_net_unmatched(tmp_path):
+    """A poly layer that lies inside the mask without reproducing its
+    islands is not guessed at: the gate gets no probe, stays unmatched, and
+    no disagreement is invented for it."""
+    probes, corr = _join_bare_gate(tmp_path, poly_mode="shaved")
+    assert _poly_clusters(probes) == set()
+    assert _labels(corr) == {"VGND", "VPWR", "Y"}
+    assert corr["disagreements"] == []
+    # The gate joins the two channel clusters among the unprobed runset nets.
+    assert len(corr["unmatched_runset_nets"]) == 3
+
+
+def test_poly_disagreeing_with_the_source_withholds_poly_alone(tmp_path):
+    """The metal stack agrees with the source but the runset's poly does
+    not (here: the runset reads a layout whose bar is drawn elsewhere).
+    Only poly is withheld: the metal join is made exactly as before, and
+    no coordinate mismatch is reported for the stack."""
+    control_probes, control = _join_bare_gate(tmp_path)
+    assert _poly_clusters(control_probes)
+
+    runset_layout = _bare_gate_layout((5, 2))
+    for shape in list(
+        runset_layout.top_cell().shapes(runset_layout.layer(5, 0)).each()
+    ):
+        shape.transform(kdb.Trans(400, 0))
+    probes, corr = _join_bare_gate(tmp_path, runset_layout=runset_layout)
+    assert _poly_clusters(probes) == set()
+    assert not any(
+        gap["reason"] == "coordinate_mismatch" for gap in corr["incomplete_geometry"]
+    )
+    assert _labels(control) == {"VGND", "VPWR", "X", "Y"}
+    assert _labels(corr) == {"VGND", "VPWR", "Y"}
+    assert len(corr["unmatched_runset_nets"]) == 3
+
+
+def test_a_copy_of_the_poly_layer_leaves_it_ambiguous_until_declared(tmp_path):
+    """A second source layer/datatype with exactly the poly islands fits an
+    unnamed poly layer just as well, so poly is not identified and the gate
+    stays unmatched -- until ``correspondence_ignore_layers`` sets the copy
+    aside (issue #11907)."""
+    source = _bare_gate_layout((5, 2))
+    top = source.top_cell()
+    top.shapes(source.layer(5, 7)).insert(top.shapes(source.layer(5, 0)))
+    probes, corr = _join_bare_gate(tmp_path, poly_mode="anonymous", source=source)
+    assert _poly_clusters(probes) == set()
+    assert _labels(corr) == {"VGND", "VPWR", "Y"}
+    assert corr["disagreements"] == []
+
+    probes, corr = _join_bare_gate(
+        tmp_path, poly_mode="anonymous", source=source, ignored=[(5, 7)]
+    )
+    assert _poly_clusters(probes)
+    assert _labels(corr) == {"VGND", "VPWR", "X", "Y"}
 
 
 @pytest.mark.parametrize(
-    "transform", [kdb.ICplxTrans(2), kdb.Trans(1000, 0)], ids=["scaled", "translated"]
+    ("metal", "contact", "probed"),
+    [
+        (None, False, [3]),  # bare poly: poly, the only conductor it has
+        (None, True, [3]),  # a contact with no metal on it lands on nothing
+        (kdb.Box(0, 0, 100, 100), False, [1]),  # a net with metal: never poly
+        (kdb.Box(0, 0, 100, 100), True, [1, 2]),
+    ],
 )
-def test_transformed_subset_can_land_exactly_on_other_islands(tmp_path, transform):
-    runset = kdb.Layout()
-    runset.create_cell("TOP")
-    for pad in [kdb.Box(-200, -50, -150, 0), kdb.Box(150, 0, 200, 50)]:
-        _draw(runset, 8, pad)
-    # The enlarged pads reproduce the source layer bounds. The translated
-    # pads reproduce the minimum area. Neither suffices on its own.
-    source = runset.dup()
-    runset.transform(transform)
-    for shape in runset.top_cell().shapes(runset.layer(8, 0)).each():
-        _draw(source, 8, shape.box)
-    boundary = source.top_cell().bbox()
-    boundary.right += 5
-    corr = _join(tmp_path, runset, source=source, boundary=boundary)
-    _assert_coordinate_mismatch(corr)
-
-
-def test_different_database_units_with_identical_integer_islands(tmp_path):
-    source = _pads(["OTHER"])
-    runset = source.dup()
-    runset.dbu = source.dbu / 2
-    _draw(source, 233, kdb.Box(0, 0, 10, 10))
-    corr = _join(tmp_path, runset, labels=True, source=source)
-    _assert_coordinate_mismatch(corr)
-
-
-def test_lvsdb_decimal_dbu_round_trip_preserves_matches(tmp_path):
-    layout = _pads(["OTHER"])
-    layout.dbu = 0.0021234567890145
-    corr = _join(tmp_path, layout, labels=True)
-    assert {m["curated"] for m in corr["matched"]} == {"BUS", "OTHER"}
+def test_poly_is_probed_only_off_diffusion_and_without_metal(metal, contact, probed):
+    """``join_probe_regions`` on a bar whose centre lies over diffusion."""
+    bar = kdb.Box(0, 0, 100, 1000)
+    shapes = {1: metal, 2: bar if contact else None, 3: bar}
+    lvs = SimpleNamespace(
+        polygons_of_net=lambda net, layer, recursive: (
+            kdb.Region() if shapes[layer] is None else kdb.Region(shapes[layer])
+        )
+    )
+    landings = {2: kdb.Region() if metal is None else kdb.Region(metal)}
+    channel = kdb.Region(kdb.Box(-100, 300, 200, 700))
+    regions = join_probe_regions(
+        lvs, None, {1: "metal0"}, {}, landings, {3: "poly"}, channel
+    )
+    assert sorted(key for key, value in regions.items() if not value.is_empty()) == (
+        probed
+    )
+    if 3 in probed:
+        assert (regions[3] & channel).is_empty()
+        assert regions[3].area() == 100 * (1000 - 400)

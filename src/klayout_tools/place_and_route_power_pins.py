@@ -6,6 +6,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from .place_and_route_asap7 import RVT_LIBRARIES
+
 #: Per-cell-library ``add_global_connection`` pin-pattern rules for the
 #: optional ``request.power`` PDN stage (issue #1091) -- same not-derivable-
 #: from-the-install, verified-not-guessed posture as
@@ -110,7 +112,27 @@ def applied_power_pins(
     return _POWER_PIN_PATTERNS[cell_library]
 
 
-_RAIL_LABELS = (("VPWR", "power"), ("VGND", "ground"))
+#: The ``(power, ground)`` pin/rail names each library's own cells draw, for
+#: every library whose rail mapping the response echoes as
+#: ``power.library_rail_labels``. The names match each library's primary
+#: :data:`_POWER_PIN_PATTERNS` entries and the net-name text on its cell GDS
+#: rails (sky130's ``VPWR``/``VGND``; ``VDD``/``VSS`` on the rest, ASAP7
+#: from :data:`~klayout_tools.place_and_route_asap7.RVT_LIBRARY_DEFAULTS`).
+#: ``klt erc --pnr-response`` reads the same table (issue #11813).
+_LIBRARY_RAILS: dict[str, tuple[str, str]] = {
+    "sky130_fd_sc_hd": ("VPWR", "VGND"),
+    **dict.fromkeys(
+        (
+            "gf180mcu_fd_sc_mcu7t5v0",
+            "gf180mcu_fd_sc_mcu9t5v0",
+            "sg13g2_stdcell",
+            "sg13cmos5l_stdcell",
+            "asap7sc7p5t_28",
+            *RVT_LIBRARIES,
+        ),
+        ("VDD", "VSS"),
+    ),
+}
 
 
 def _may_rerail(rule: dict[str, Any], label: str, role: str) -> bool:
@@ -125,23 +147,27 @@ def _may_rerail(rule: dict[str, Any], label: str, role: str) -> bool:
         return True
 
 
-def hd_rail_labels(
-    power: dict[str, Any], pins: Sequence[tuple[str, str, bool]]
+def library_rail_labels(
+    power: dict[str, Any],
+    pins: Sequence[tuple[str, str, bool]],
+    rails: tuple[str, str],
 ) -> dict[str, str] | None:
-    """Identify only independently known HD rail labels with unambiguous rules.
+    """Identify only independently known rail labels with unambiguous rules.
 
-    Arbitrary OpenROAD regular expressions stay opaque. A literal that only
-    partly matches a rail is also inconclusive without the engine's matcher.
-    So is a table a caller's ``global_connections`` rule may re-rail: one
-    that can match ``VPWR`` or ``VGND`` and names the other role's net.
+    ``rails`` is the library's ``(power, ground)`` rail names. Arbitrary
+    OpenROAD regular expressions stay opaque. A literal that only partly
+    matches a rail is also inconclusive without the engine's matcher. So is a
+    table a caller's ``global_connections`` rule may re-rail: one that can
+    match either rail and names the other role's net.
     """
+    roles_by_rail = dict(zip(rails, ("power", "ground"), strict=True))
     if any(
         _may_rerail(rule, label, role)
         for rule in power.get("global_connections", ())
-        for label, role in _RAIL_LABELS
+        for label, role in roles_by_rail.items()
     ):
         return None
-    matched: dict[str, set[str]] = {"VPWR": set(), "VGND": set()}
+    matched: dict[str, set[str]] = {label: set() for label in rails}
     for role, pattern, _primary in pins:
         literal = re.fullmatch(r"\^?([A-Za-z0-9_]+)\$?", pattern)
         if literal is None:
@@ -152,18 +178,19 @@ def hd_rail_labels(
                 roles.add(role)
             elif name in label:
                 return None
-    if matched != {"VPWR": {"power"}, "VGND": {"ground"}}:
+    if matched != {label: {role} for label, role in roles_by_rail.items()}:
         return None
-    return {"VPWR": power["power_net"], "VGND": power["ground_net"]}
+    return {rails[0]: power["power_net"], rails[1]: power["ground_net"]}
 
 
 def rail_label_evidence(
     power: dict[str, Any], cell_library: str, library: dict[str, Any] | None
 ) -> dict[str, Any]:
-    if cell_library != "sky130_fd_sc_hd":
+    rails = _LIBRARY_RAILS.get(cell_library)
+    if rails is None:
         return {}
     return {
-        "library_rail_labels": hd_rail_labels(
-            power, applied_power_pins(cell_library, library)
+        "library_rail_labels": library_rail_labels(
+            power, applied_power_pins(cell_library, library), rails
         )
     }

@@ -5,7 +5,8 @@ uses this join to attach curated parasitics to the runset device nodes.
 See docs/design/runset-pex-net-correspondence.md for the measured decision.
 
 Every metal polygon of the selected runset circuit contributes a strictly
-interior probe to the curated extractor. The layer's metal role comes from
+interior probe to the curated extractor; a net with no metal contributes
+its poly instead. The layer's role comes from
 :mod:`klayout_tools.pex_layer_roles`: the source GDS layer/datatype or, for
 an anonymous layer, an unambiguous comparison with complete stream polygons.
 Confirmed hits on multiple curated clusters
@@ -19,11 +20,12 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from .pex_errors import PexError
 from .pex_layer_roles import layer_roles, union_of_net_regions
-from .pex_probe_regions import net_probe_regions
+from .pex_probe_regions import join_probe_regions
 
 
 def _is_anonymous(name: str) -> bool:
@@ -125,6 +127,16 @@ def _layer_probes(
     return probes, incomplete
 
 
+def _stream_region(layout: Any, cell: Any, pair: tuple[int, int] | None) -> Any:
+    """The source shapes on ``pair`` under ``cell``; empty when it has none."""
+    import klayout.db as kdb
+
+    index = None if pair is None else layout.find_layer(*pair)
+    if index is None:
+        return kdb.Region()
+    return kdb.Region(cell.begin_shapes_rec(index))
+
+
 def _contact_landings(
     lvs: Any,
     layout: Any,
@@ -169,7 +181,7 @@ def _coordinates_agree(
     lvs: Any,
     circuit: Any,
     cell: Any,
-    metals: Sequence[tuple[int, int]],
+    gds_by_role: Mapping[str, tuple[int, int]],
     roles: Mapping[int, str],
     landings: Mapping[int, Any],
 ) -> bool:
@@ -193,7 +205,7 @@ def _coordinates_agree(
         pair = (
             (info.layer, info.datatype)
             if info.layer >= 0
-            else metals[int(roles[layer][5:])]
+            else gds_by_role[roles[layer]]
         )
         stream_layer = layout.find_layer(*pair)
         region = union_of_net_regions(lvs, nets, layer)
@@ -215,6 +227,8 @@ def build_probes(
     *,
     metals: Sequence[tuple[int, int]],
     contact: tuple[int, int] | None = None,
+    poly: tuple[int, int] | None = None,
+    diffusion: tuple[int, int] | None = None,
     ignored: Collection[tuple[int, int]] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Probe every identified metal polygon and record gaps in net coverage.
@@ -224,6 +238,10 @@ def build_probes(
 
     Probes of candidate roles on an unidentified layer can rule out another
     net's exclusive match. They never establish a match or disagreement.
+
+    A net with nothing in the metal stack (a bare poly gate line) is probed
+    on its identified ``poly`` instead, outside the source's ``diffusion``
+    (issue #11841).
     """
     import klayout.db as kdb
 
@@ -238,19 +256,30 @@ def build_probes(
             f"'{top}', so its nets cannot be joined with the curated deck's"
         )
     roles, uncertain, coincident = layer_roles(
-        lvs, circuit, layout, top_cell, metals, ignored
+        lvs, circuit, layout, top_cell, metals, ignored, poly
     )
+    # Poly is a fallback with its own rules, so keep it out of the metal stack.
+    poly_layers = {layer: "poly" for layer, role in roles.items() if role == "poly"}
+    stack = {layer: role for layer, role in roles.items() if role != "poly"}
     landings = _contact_landings(lvs, layout, top_cell, contact, metals)
-    if not _coordinates_agree(lvs, circuit, top_cell, metals, roles, landings):
+    gds_by_role = {f"metal{i}": pair for i, pair in enumerate(metals)}
+    gds_by_role |= {"poly": poly} if poly is not None else {}
+    agrees = partial(_coordinates_agree, lvs, circuit, top_cell, gds_by_role)
+    if not agrees(stack, landings):
         return [], [
             {"runset_cluster_id": net.cluster_id, "reason": "coordinate_mismatch"}
             for net in circuit.each_net()
         ]
-    probe_roles = {**roles, **dict.fromkeys(landings, "metal0")}
+    if poly_layers and not agrees(roles, landings):
+        poly_layers = {}  # disagreeing poly withholds poly alone
+    probe_roles = {**stack, **poly_layers, **dict.fromkeys(landings, "metal0")}
     probes = []
     incomplete = []
+    channel = _stream_region(layout, top_cell, diffusion)
     for net in circuit.each_net():
-        regions = net_probe_regions(lvs, net, roles, uncertain, landings)
+        regions = join_probe_regions(
+            lvs, net, stack, uncertain, landings, poly_layers, channel
+        )
         for layer, region in regions.items():
             candidates = (
                 [probe_roles[layer]] if layer in probe_roles else uncertain[layer]
