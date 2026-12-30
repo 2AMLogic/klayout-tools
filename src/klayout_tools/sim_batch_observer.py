@@ -248,17 +248,10 @@ def check_capacity_retry_inputs(identify: Callable[[], object]) -> None:
 
 def retained_retry_units(report: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """Reuse the previous report's units except those reporting a capacity stall."""
-    from .sim_batch_contract import (
-        BATCH_CONCURRENCY_CAP_CODE,
-        BATCH_NO_CAPACITY_CODE,
-        BATCH_POLL_TIMEOUT_CODE,
-    )
+    from .sim_batch_contract import BATCH_POLL_TIMEOUT_CODE
+    from .sim_batch_refusal import UNLAUNCHED_LAUNCH_CODES
 
-    retry_codes = {
-        BATCH_CONCURRENCY_CAP_CODE,
-        BATCH_NO_CAPACITY_CODE,
-        BATCH_POLL_TIMEOUT_CODE,
-    }
+    retry_codes = UNLAUNCHED_LAUNCH_CODES | {BATCH_POLL_TIMEOUT_CODE}
     return [
         unit
         for unit in report.get(key, ())

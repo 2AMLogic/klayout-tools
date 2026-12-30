@@ -147,7 +147,11 @@ from .sim_batch_fleet_rollups import comparison_blocks
 from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
-from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
+from .sim_batch_interrupt import (
+    _abortable_sleep,
+    _client_interrupted,
+    _raise_client_interrupted,
+)
 from .sim_batch_job_identity import JobIdentityFields, identified_job_id
 from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
@@ -160,6 +164,7 @@ from .sim_batch_launch import (
     _verify_launch_limit,
     launch_limit,
 )
+from .sim_batch_launch_bounds import LaunchBounds
 from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
     lost_shard_error,
@@ -191,7 +196,7 @@ from .sim_batch_reattach import (
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
-from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import BUDGET_EXPIRED_CODE, UNLAUNCHED_LAUNCH_CODES
 from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
@@ -479,6 +484,7 @@ class BatchConfig(JobIdentityFields):
     #: arguments so a positional capacity_retries still sets the retry count.
     capacity_backoff_cap_s: float | None = None
     launch_timeout_s: float = _BATCH_LAUNCH_TIMEOUT_S  #: Per paid launch (#11162).
+    capacity_spent: bool = False  #: A run-wide budget ran out: send nothing (#12243).
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -1115,23 +1121,21 @@ def launch_job(
     on_phase: Callable[[str], None] = sim_batch_observer.ignore_phase,
     history: CapacityWaitLedger | None = None,
     abort: Callable[[], None] | None = None,
+    bounded: bool = False,
+    shard: int | None = None,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
 
-    Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered capped
+    Capacity, vCPU-budget and concurrency-cap refusals retry with jittered capped
     backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling ``on_refusal``
-    before each sleep (#4018) and tracking elapsed wait in ``history`` (#9729). So does
-    an unconfirmed reservation, up to its own retry limit (#10485,
-    :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All other failures (including
-    :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Every launch gets the AWS
-    metadata timeout/attempt defaults. ``on_phase`` records ``launching`` before each
-    paid command, ``launch_refused`` on such a refusal, and ``allocated`` when the fleet
-    confirms an instance. Launcher commands are bounded per process and serialized after
-    a capacity refusal (#11274, #11975); backoff ends early once a fleet status fits the
-    named hold (#11399). ``abort`` raises before a retry or while queued, once
-    interrupted. ``capacity_backoff_cap_s`` caps each retry delay (#11352).
-    ``capacity_wait_s`` sets the total wait budget.
+    before each sleep (#4018) and tracking the wait in ``history`` (#9729); so does an
+    unconfirmed reservation, up to its own limit (#10485). Other failures raise at
+    once. ``on_phase`` records ``launching``, ``launch_refused`` and ``allocated``.
+    Commands are gated per process (#11274, #11975); ``abort`` raises before a retry.
+    ``bounded`` (every ``klt sim`` launch, #12243) makes ``capacity_wait_s`` a
+    deadline over the whole admission phase, with progress for ``shard``
+    (:class:`~klayout_tools.sim_batch_launch_bounds.LaunchBounds`).
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1144,26 +1148,39 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
+    bounds = LaunchBounds(config, job_id, monotonic, shard) if bounded else None
     wait = RefusalWait(config, monotonic, on_phase, run, sleep, abort)
-    attempts = 0
+    attempts, refusal = 0, None
     while True:
         attempts += 1
         try:
             with sim_batch_transport.apply_launch_metadata_env():
                 if needs_report:
-                    _verify_launch_limit(config, [*launch, *options], run, abort)
+                    _verify_launch_limit(
+                        config, [*launch, *options], run, abort, bounds
+                    )
                     needs_report = False
                 config.announce_held()  # a retry launches without uploading
                 allocated = run_paid_launch(
-                    config, job_id, argv, run, on_phase=on_phase, abort=abort
+                    config,
+                    job_id,
+                    argv,
+                    run,
+                    on_phase=on_phase,
+                    abort=abort,
+                    bounds=bounds,
                 )
             sim_batch_observer.report_launched(job_id, allocated)
             if allocated:
                 on_phase("allocated")
             return tally.observed(allocated)
         except BatchError as exc:
+            if refusal is not None and exc.code == BUDGET_EXPIRED_CODE:
+                raise wait.exhausted(refusal, attempts - 1) from exc
             sim_batch_observer.report_launch_error(job_id, exc.code)
-            remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
+            need_s = 0.0 if bounds is None else bounds.window_s()
+            remaining = wait.remaining_s(exc, attempts, need_s)  # or ends the launch
+            refusal = exc
             if on_refusal is not None:
                 on_refusal(exc, attempts)
             cap = config.capacity_backoff_cap_s
@@ -2792,25 +2809,6 @@ def _prerecord_shards(
         manifest.prerecord(shards, retain=retain, before_publish=before_publish)
 
 
-def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
-    """A ``sleep`` that raises :class:`BatchClientInterrupted` once ``abort``
-    is set, in slices of at most one second, so a shard thread left behind by
-    an absorbed interrupt exits promptly instead of holding the process open
-    for its whole poll interval (issue #4018)."""
-
-    def _sleep(seconds: float) -> None:
-        remaining = seconds
-        while True:
-            _client_interrupted(abort)
-            if remaining <= 0:
-                return
-            step = min(1.0, remaining)
-            time.sleep(step)
-            remaining -= step
-
-    return _sleep
-
-
 def _credential_corners(
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
@@ -2907,9 +2905,10 @@ class _BatchFleetRun:
         remaining = self.config.capacity_wait_s
         if not self.watch.per_shard_budget(self.config.max_concurrent_jobs):
             remaining -= time.monotonic() - self.started
-        if remaining <= 0:
-            self.budget_spent.set()  # one attempt, no waiting
-        return replace(self.config, capacity_wait_s=max(remaining, 0.0))
+        if spent := remaining <= 0:
+            self.budget_spent.set()  # no launch command is sent
+        remaining = max(remaining, 0.0)
+        return replace(self.config, capacity_wait_s=remaining, capacity_spent=spent)
 
     def _phase_hook(
         self, index: int | None, job_id: str, points: list[CornerPoint]
@@ -2937,7 +2936,7 @@ class _BatchFleetRun:
     def _launch_kwargs(
         self, shard_config: BatchConfig, index: int | None
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"history": self.capacity_history}
+        kwargs: dict[str, Any] = {"history": self.capacity_history, "shard": index}
         kwargs["abort"] = partial(_client_interrupted, self.abort)
         # The shard watch owns refusals even with no wait between launches.
         if index is not None:
@@ -3031,7 +3030,7 @@ class _BatchFleetRun:
             raise BatchError(f"{prefix}{exc}", code=exc.code) from exc
         if type(exc) is not BatchError:
             raise exc
-        if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
+        if index is not None and exc.code in UNLAUNCHED_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
@@ -3089,7 +3088,7 @@ class _BatchFleetRun:
                 None,
             )
         except BatchError as exc:
-            if exc.code in _RETRYABLE_LAUNCH_CODES:
+            if exc.code in UNLAUNCHED_LAUNCH_CODES:
                 from .sim_batch_capacity_retry import refused_shard_result
 
                 self.capacity_refused.add(index)

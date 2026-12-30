@@ -33,7 +33,7 @@ from . import (
 from .output_lock import hold_output_dir
 from .sim_batch_capacity_retry import CapacityRetryPasses
 from .sim_batch_launch_record import RECEIPT_UNWRITABLE_CODE
-from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import UNLAUNCHED_LAUNCH_CODES
 from .sim_decks_shard_map import (
     SLICES_KEY,
     DeckShardManifest,
@@ -287,7 +287,7 @@ def _run_prepared(
             error = exc
             if isinstance(exc, sim_batch.BatchClientInterrupted):
                 interrupted.set()
-            retryable = launching and exc.code in RETRYABLE_LAUNCH_CODES
+            retryable = launching and exc.code in UNLAUNCHED_LAUNCH_CODES
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",

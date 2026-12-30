@@ -123,7 +123,7 @@ def test_job_status_reports_state_fields(tmp_path, monkeypatch, state):
 
 def test_job_status_pending_when_no_status_json_yet(tmp_path, monkeypatch):
     runner = _FakeRunner()
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed("", 1, "An error occurred (404)"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
 
     status = sba.read_job_status(_batch_request(tmp_path), "klt-sim-deadbeef")
@@ -436,7 +436,7 @@ def test_job_status_progress_absent_when_runner_publishes_none(tmp_path, monkeyp
 
     running = sba.read_job_status(_batch_request(tmp_path), "klt-sim-deadbeef")
     runner.default = fake_completed("")
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed("", 1, "An error occurred (404)"))
     pending = sba.read_job_status(_batch_request(tmp_path), "klt-sim-deadbeef")
 
     assert "progress" not in running
@@ -573,7 +573,7 @@ def test_job_status_bad_updated_at_makes_no_stale_claim(
 
 def test_job_status_pending_is_not_stale(tmp_path, monkeypatch):
     runner = _FakeRunner()
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed("", 1, "An error occurred (404)"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
 
     status = sba.read_job_status(

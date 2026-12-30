@@ -477,6 +477,8 @@ def _dispatch_shards(
                         job_id,
                         runner=runner,
                         on_phase=partial(manifest.mark, index),
+                        bounded=True,
+                        shard=index,
                     )
                 manifest.mark(index, "launched")
             elif state == "launching":

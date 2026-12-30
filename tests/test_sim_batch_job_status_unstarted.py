@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim
 from klayout_tools import sim_batch_async as sba
 from klayout_tools.cli import main, sim_job_status
 from test_sim_batch import (
@@ -168,23 +169,11 @@ def test_attach_never_started_note_says_it_is_still_waiting(tmp_path, capsys):
 @pytest.mark.parametrize(
     "reads",
     [
-        [_failed_read("SlowDown", "GetObject")] * 2,
-        [_failed_read("AccessDenied")] * 2,
-        [fake_completed("", returncode=1)] * 2,
-        [fake_completed("{not json")] * 2,
         [_failed_read("404"), _failed_read("SlowDown", "GetObject")],
         [_failed_read("SlowDown", "GetObject"), fake_completed(_status("pending"))],
         [_failed_read("404"), subprocess.TimeoutExpired("aws", 60.0)],
     ],
-    ids=[
-        "throttled",
-        "denied",
-        "silent-failure",
-        "malformed",
-        "unconfirmed",
-        "throttled-then-pending-record",
-        "confirmation-timed-out",
-    ],
+    ids=["unconfirmed", "throttled-then-pending-record", "confirmation-timed-out"],
 )
 def test_job_status_inconclusive_read_gives_no_never_started_verdict(
     tmp_path, monkeypatch, capsys, reads
@@ -203,6 +192,39 @@ def test_job_status_inconclusive_read_gives_no_never_started_verdict(
     assert "never_started" not in status
     assert "unstarted_seconds" not in status
     assert "diagnostic" not in status
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        _failed_read("SlowDown", "GetObject"),
+        _failed_read("AccessDenied"),
+        fake_completed("", returncode=1),
+        fake_completed("{not json"),
+        subprocess.TimeoutExpired("aws", 15.0),
+    ],
+    ids=["throttled", "denied", "silent-failure", "malformed", "hung"],
+)
+def test_job_status_unreadable_status_is_an_error_not_pending(
+    tmp_path, monkeypatch, read
+):
+    """Issue #12243: an existing job.json does not make an unread status
+    ``pending``, however old the job is."""
+    runner = _FakeRunner()
+    runner.queue("status.json", read)
+    runner.queue("status.json", read)
+    head = json.dumps({"LastModified": "2026-11-11T10:00:00+00:00"})
+    runner.queue("head-object", fake_completed(head))
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+
+    with pytest.raises(sim.SimError) as err:
+        sba.read_job_status(_batch_request(tmp_path), "klt-sim-deadbeef")
+
+    assert err.value.code == "batch_status_unreadable"
+    assert "job.json exists, so the job was submitted" in str(err.value)
+    assert "does not show the job is pending or never started" in str(err.value)
+    assert len(runner.argvs_matching("status.json")) == 2
+    assert runner.argvs_matching("launch") == []
 
 
 @pytest.mark.parametrize("state", ["running", "done"])

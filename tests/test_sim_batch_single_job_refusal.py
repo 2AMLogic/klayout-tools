@@ -257,13 +257,13 @@ def test_launch_job_on_its_own_reports_nothing(tmp_path, capsys):
 def test_a_refusal_that_ends_the_launch_is_not_announced_as_waited_out(
     tmp_path, capsys
 ):
-    """The fourth refusal spends the budget: no backoff follows it, and the
-    error envelope reports it, as before."""
+    """The third refusal leaves no time for another attempt to answer (issue
+    #12243): no backoff follows it, and the error envelope reports it."""
     runner = _FakeRunner()
     clock = _FakeClock()
     _queue_refusals(runner, 10)
 
-    with pytest.raises(sb.BatchError, match="exhausted after 4 launch attempt"):
+    with pytest.raises(sb.BatchError, match="exhausted after 3 launch attempt"):
         sb.launch_single_job(
             _config(tmp_path, capacity_wait_s=100.0),
             "job-1",

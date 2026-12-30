@@ -18,6 +18,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_headroom import HeadroomWait
+from .sim_batch_launch_bounds import BatchLaunchBudgetExpired, LaunchBounds
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_refusal import capacity_code, capacity_limit
 from .sim_batch_transport import (
@@ -118,27 +120,39 @@ def _verify_launch_limit(
     argv: list[str],
     run: remote_transport.CommandRunner,
     abort: Callable[[], None] | None = None,
+    bounds: LaunchBounds | None = None,
 ) -> None:
     limit = config.max_launch_attempts
     if limit is None:
         return
+    phase = "reading the launch report"
     delays = iter(CREDENTIAL_RETRY_DELAYS)
     while True:
         try:
-            with hold_launch(argv[3], abort, paid=False):  # argv[3] is the job id
-                report = _run_checked(
-                    run,
-                    argv,
-                    _BATCH_LAUNCH_TIMEOUT_S,
-                    "batch-fleet-provision.sh launch report",
-                    classify=_classify_launch_failure,
-                    launch_profile=config.image_profile,
-                    redact=config.bucket,
-                )
+            # argv[3] is the job id
+            with hold_launch(argv[3], abort, paid=False, bounds=bounds):
+                timeout_s = _BATCH_LAUNCH_TIMEOUT_S
+                watching: AbstractContextManager[None] = contextlib.nullcontext()
+                if bounds is not None:
+                    bounds.check(phase, paid=False)
+                    timeout_s = bounds.cap(timeout_s)
+                    watching = bounds.watching("launch report", timeout_s)
+                with watching:
+                    report = _run_checked(
+                        run,
+                        argv,
+                        timeout_s,
+                        "batch-fleet-provision.sh launch report",
+                        classify=_classify_launch_failure,
+                        launch_profile=config.image_profile,
+                        redact=config.bucket,
+                    )
             break
-        except BatchClientInterrupted:
+        except (BatchClientInterrupted, BatchLaunchBudgetExpired):
             raise
         except (BatchError, UnicodeError) as exc:
+            if bounds is not None:  # past the deadline, that is what ended it
+                bounds.check(phase, paid=False)
             # The report launches nothing, so a lookup that timed out is replayed.
             transient = isinstance(exc, BatchCredentialError) and exc.transient
             delay = next(delays, None) if transient else None
@@ -198,8 +212,9 @@ class RefusalWait:
         self._unconfirmed = 0
         self._headroom = HeadroomWait(config, run, sleep, monotonic, abort)
 
-    def remaining_s(self, exc: BatchError, attempts: int) -> float:
-        """The budget left to sleep in before launching the same job again.
+    def remaining_s(self, exc: BatchError, attempts: int, need_s: float = 0.0) -> float:
+        """The budget left to sleep in before launching the same job again,
+        keeping ``need_s`` of it for that launch itself.
 
         ``attempts`` is the number of launches made so far. Raises ``exc``
         when it is not such a refusal or no wait was asked for, and ``exc``
@@ -219,15 +234,25 @@ class RefusalWait:
         if self._unconfirmed > RESERVATION_RETRY_LIMIT:
             spent = f"retry limit of {RESERVATION_RETRY_LIMIT} reached"
         else:
-            remaining = self._budget_s - (self._monotonic() - self._started)
+            remaining = self._budget_s - (self._monotonic() - self._started) - need_s
             if remaining > 0:
                 return remaining
             spent = f"capacity wait budget of {self._budget_s:g}s exhausted"
-        raise BatchError(
+        raise self._spent(exc, spent, attempts) from exc
+
+    def exhausted(self, exc: BatchError, attempts: int) -> BatchError:
+        """The refusal ``exc`` as the end of a launch whose deadline passed
+        before it could be tried again: it keeps its classification."""
+        spent = f"capacity wait budget of {self._budget_s:g}s exhausted"
+        return self._spent(exc, spent, attempts)
+
+    def _spent(self, exc: BatchError, spent: str, attempts: int) -> BatchError:
+        unconfirmed = exc.code == BATCH_RESERVATION_UNCONFIRMED_CODE
+        return BatchError(
             f"{exc.detail} ({spent} after {attempts} launch attempt(s))",
             code=exc.code,
-            recovery_hint=hint,
-        ) from exc
+            recovery_hint=RESERVATION_HINT if unconfirmed else exc.recovery_hint,
+        )
 
     def backoff(self, exc: BatchError, delay: float) -> float:
         """Sleep ``delay`` before the next launch of the same job, or less:
@@ -389,15 +414,22 @@ _launch_gate = LaunchGate()
 
 
 def hold_launch(
-    job_id: str, abort: Callable[[], None] | None = None, *, paid: bool = True
+    job_id: str,
+    abort: Callable[[], None] | None = None,
+    *,
+    paid: bool = True,
+    bounds: LaunchBounds | None = None,
 ) -> contextlib.AbstractContextManager[None]:
     """This process's :class:`LaunchGate`, held around one launcher command for
     ``job_id``: ``paid`` for ``launch --apply``, not for the report-only form.
-    A queued command leaves without running once the run is stopped or
-    ``abort`` raises."""
+    A queued command leaves without running once the run is stopped, ``abort``
+    raises, or the launch's ``bounds`` run out."""
 
     def _while_queued() -> None:
         launch_process.refuse_if_stopped(job_id)
+        if bounds is not None:
+            bounds.check("queued at the launch gate", paid=paid)
+            bounds.queued()
         if abort is not None:
             abort()
 

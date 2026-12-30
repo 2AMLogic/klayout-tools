@@ -2,8 +2,8 @@
 
 The SIGINT/SIGTERM handler that ends a sharded run's wait or a job's poll,
 and the check a shard runs once its run's abort flag is set: the slices of
-its abortable sleep (:func:`klayout_tools.sim_batch._abortable_sleep`) and a
-launch queued at the launch gate (issue #11274). Split out of
+its abortable sleep (:func:`_abortable_sleep`) and a launch queued at the
+launch gate (issue #11274). Split out of
 :mod:`klayout_tools.sim_batch` (file-size ratchet, issue #11274). Both also
 serve :mod:`~klayout_tools.sim_batch_launch_process`: the handler ends this
 process's launchers before it raises (issue #11158).
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import signal
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from . import sim_batch_launch_process as launch_process
@@ -29,6 +30,26 @@ def _client_interrupted(abort: threading.Event) -> None:
             job_id="",
             signum=signal.SIGINT,
         )
+
+
+def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
+    """A ``sleep`` that raises :class:`BatchClientInterrupted` once ``abort``
+    is set, in slices of at most one second, so a shard thread left behind by
+    an absorbed interrupt exits promptly instead of holding the process open
+    for its whole poll interval (issue #4018)."""
+    from . import sim_batch  # its ``time``, so a patched clock is honoured
+
+    def _sleep(seconds: float) -> None:
+        remaining = seconds
+        while True:
+            _client_interrupted(abort)
+            if remaining <= 0:
+                return
+            step = min(1.0, remaining)
+            sim_batch.time.sleep(step)
+            remaining -= step
+
+    return _sleep
 
 
 @launch_process.stops_launchers

@@ -250,9 +250,9 @@ def test_a_shard_lost_for_another_reason_is_never_retried(
 
 def test_the_retry_pass_gets_a_fresh_wait_budget(tmp_path, monkeypatch):
     clock = _FakeClock()
-    # The refused shard spends the whole 100s run-wide budget waiting in pass
-    # one; the retry pass must wait out a fresh budget too (without the reset
-    # it would be a single no-wait attempt and total ~105s).
+    # The refused shard backs off for 70s of the 100s run-wide budget in pass
+    # one (#12243); the retry pass must do so again with a fresh budget (without
+    # the reset it would be a single no-wait attempt and total ~75s).
     _, _, (corners, _, _) = _fleet(
         tmp_path,
         monkeypatch,
@@ -263,7 +263,7 @@ def test_the_retry_pass_gets_a_fresh_wait_budget(tmp_path, monkeypatch):
         clock=clock,
     )
     assert _lost(corners) == [True, False]
-    assert sum(clock.sleeps) > 190.0
+    assert sum(clock.sleeps) == pytest.approx(145.0)
 
 
 def test_resume_after_exhausted_retries_launches_the_shard_once(tmp_path, monkeypatch):

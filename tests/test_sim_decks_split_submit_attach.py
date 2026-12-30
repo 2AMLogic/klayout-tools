@@ -171,7 +171,7 @@ def test_a_refused_launch_that_outlives_its_budget_fails_the_submit_and_keeps_th
     assert "shard 1" in message and job in message and str(map_path) in message
     assert [e["state"] for e in shards] == ["launched", "submitted", "launched"]
     assert shards[1]["launched_at"] is None
-    assert fleet.launcher.attempts[job] == 6 and clock.now == 600.0
+    assert fleet.launcher.attempts[job] == 6 and clock.now == 570.0
     captured = capsys.readouterr()
     assert captured.out == ""
     assert _capacity_lines(captured.err) == [

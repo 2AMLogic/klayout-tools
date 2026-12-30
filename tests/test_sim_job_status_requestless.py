@@ -68,7 +68,7 @@ def test_cli_job_status_without_request_unknown_job_exits_1_with_code(
     tmp_path, monkeypatch, capsys
 ):
     runner = _FakeRunner()
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed("", 1, "An error occurred (404)"))
     runner.queue("head-object", fake_completed("", returncode=254, stderr="Not Found"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _requestless_batch_env(tmp_path, monkeypatch)

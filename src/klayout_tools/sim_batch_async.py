@@ -32,7 +32,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_submit_record
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_oneshot,
+    sim_batch_receipt,
+    sim_batch_submit_record,
+)
 from ._batch_common import JOB_ID_RE as _JOB_ID_RE
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
@@ -42,7 +48,6 @@ from .sim_batch import (
     BatchError,
     _aws_argv,
     _prepare_batch_job_spec,
-    _read_status,
     job_uri,
     new_job_id,
     resolve_batch_config,
@@ -54,7 +59,7 @@ from .sim_batch_job_identity import status_fields
 from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
-from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import UNLAUNCHED_LAUNCH_CODES
 from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
@@ -71,7 +76,7 @@ from .sim_batch_submit_plan import (
     recorded_submit_shards,
     submit_batch_shards,
 )
-from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
+from .sim_batch_transport import run_aws
 from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
 from .sim_batch_upload import staged_job
 from .sim_errors import SimError
@@ -354,7 +359,7 @@ def launch_prepared_job(
             recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
         error = SimError(f"batch backend failed: {exc}", code=exc.code)
-        if staged_identity is not None and exc.code in RETRYABLE_LAUNCH_CODES:
+        if staged_identity is not None and exc.code in UNLAUNCHED_LAUNCH_CODES:
             prefix = config.jobs_prefix.replace(config.bucket, "<bucket>")
             error.details = {**staged_identity, "jobs_prefix": prefix}
         raise error from exc
@@ -425,7 +430,8 @@ def read_job_status(
     with no ``job.json`` is a :class:`~klayout_tools.sim.SimError` carrying
     :data:`BATCH_JOB_NOT_FOUND_CODE`. Submits nothing and re-launches
     nothing, whatever the state (an ``interrupted`` job is the fleet's own
-    reconcile to relaunch).
+    reconcile to relaunch). All reads share one time budget, and an unreadable
+    ``status.json`` is an error, not ``pending`` (:mod:`.sim_batch_oneshot`).
 
     A non-terminal job whose ``updated_at`` is older than its staleness
     threshold additionally carries ``stale: true`` and ``stale_seconds``
@@ -448,11 +454,13 @@ def read_job_status(
         check_runner=False,
         check_budget_ceiling=False,
     )
+    run = sim_batch_oneshot.BoundedRunner(run, sim_batch_oneshot.STATUS_BUDGET_S)
     try:
-        status, job_head = _read_status_and_head(config, job_id, run)
+        status, job_head = sim_batch_oneshot.read_status_and_head(config, job_id, run)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     status, never_s = confirm_unstarted(config, job_id, status, job_head, now, run)
+    run.optional()
 
     state = PENDING_STATE if status is None else str(status.get("state") or "")
     document = status or {}
@@ -475,26 +483,8 @@ def read_job_status(
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(status_fields(config, job_id, job_head, run))
+    run.warn_if_cut(job_id)
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance
     return with_unstarted_fields(payload, config, job_id, never_s, request_path)
-
-
-def _read_status_and_head(
-    config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """``(status, job.json head)``; neither present is a not-found error.
-
-    A one-shot read has no poll loop behind it, so a credential lookup that
-    timed out is replayed here before it is reported (issue #10485)."""
-    status = _read_status(config, job_id, run, retry_delays=CREDENTIAL_RETRY_DELAYS)
-    if status is not None:
-        return status, None
-    job_head = _job_head(config, job_id, run)
-    if job_head is None:
-        raise SimError(
-            f"no batch job {job_id!r} under {config.bucket}/{config.jobs_prefix}/",
-            code=BATCH_JOB_NOT_FOUND_CODE,
-        )
-    return None, job_head

@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, ParamSpec, TypeVar
 
+from . import sim_batch_launch_bounds as launch_bounds
 from ._broken_pipe import print_diagnostic
 from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import BatchClientInterrupted
@@ -322,7 +323,7 @@ def run(
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout_s, env=env
         )
-    return _run_launcher(argv, timeout_s, env)
+    return _run_launcher(argv, launch_bounds.capped_timeout(argv, timeout_s), env)
 
 
 def _recovery(job_id: str, *, outstanding: bool) -> str:
@@ -430,11 +431,15 @@ def _communicate(
     timeout_s: float,
 ) -> tuple[str, str]:
     try:
-        return supervisor.communicate(timeout=timeout_s)
+        return launch_bounds.communicate(supervisor, timeout_s)
     except BaseException as exc:  # the launch timeout, Ctrl-C, a signal handler
         lifeline.close()
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
-            supervisor.communicate(timeout=TERM_GRACE_S + _REPORT_SLACK_S)
         if isinstance(exc, subprocess.TimeoutExpired):
-            raise subprocess.TimeoutExpired(argv, timeout_s) from None
+            launch_bounds.stopping()
+        output = None
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            output = supervisor.communicate(timeout=TERM_GRACE_S + _REPORT_SLACK_S)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            stdout, stderr = output or (exc.output, exc.stderr)
+            raise subprocess.TimeoutExpired(argv, timeout_s, stdout, stderr) from None
         raise

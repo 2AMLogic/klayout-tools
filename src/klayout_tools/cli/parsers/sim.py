@@ -101,6 +101,7 @@ def add_sim_parser(
     add_submit_only_args(sim_parser)
     add_wait_for_capacity_arg(
         sim_parser,
+        "Here a positive wait is also the deadline of the launch (#12243). "
         "Also applies with --submit-only (issue #3564). With --batch-set, "
         "applies to each member. Ignored with a notice with --attach and "
         "--find-completed. See docs/cli/sim.md.",
@@ -110,7 +111,9 @@ def add_sim_parser(
         metavar="JOB_ID",
         help=(
             "read one batch job's state by id (one status.json read; "
-            "state `pending` before the instance writes one) and exit. "
+            "state `pending` before the instance writes one; a read that "
+            "fails is batch_status_unreadable, and the command ends within "
+            "40 s) and exit. "
             "The positional request, when given, supplies the "
             "bucket/region/profile; without one they resolve from the "
             "KLT_BATCH_* environment and the fleet batch-fleet.env "
@@ -141,7 +144,8 @@ def add_sim_parser(
             "file. --dry-run conflicts with --cancel. A refusal saying "
             "nothing to cancel has error.code "
             "batch_cancel_nothing_to_cancel; a finished job's refusal has "
-            "none. See docs/cli/sim.md."
+            "none. Ends within 60 s; a script stopped by that bound is "
+            "batch_cancel_unconfirmed and is not retried. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

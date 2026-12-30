@@ -485,7 +485,7 @@ def test_retry_reports_capacity_wait_for_the_recorded_job(
     with pytest.raises(sim.SimError) as retry:
         _submit(tmp_path, request, capacity_wait_s=60)
     assert retry.value.code == sb.BATCH_NO_CAPACITY_CODE
-    assert clock.now == 60
+    assert clock.now == 30
     lines = capsys.readouterr().err.splitlines()
     assert any(
         "waiting for capacity" in line and f"shard 1 ({job})" in line for line in lines

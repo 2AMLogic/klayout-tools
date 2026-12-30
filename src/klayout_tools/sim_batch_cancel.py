@@ -30,7 +30,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from . import remote_transport, sim_batch
+from . import remote_transport, sim_batch, sim_batch_oneshot
 from .sim_batch_async import (
     _JOB_ID_RE,
     _MISSING_HEAD_CODES,
@@ -70,7 +70,8 @@ _S3_READ_ERROR = re.compile(
     r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
 )
 
-#: One cancel is an instance listing, one S3 write and one terminate call.
+#: A set's queued-only withdrawal: an instance listing, one S3 write and one
+#: terminate call. ``--cancel`` is bounded much tighter (``sim_batch_oneshot``).
 _CANCEL_TIMEOUT_S = 900.0
 
 #: Schema version of the cancel envelope (a new document, so it starts at 1).
@@ -147,7 +148,9 @@ def cancel_job(
     (before any subprocess), :class:`BatchCancelNothingToCancel` when the
     fleet reports nothing live to cancel (its ``hint`` set when one status
     read then sees the job ``pending``, issue #8359), and the script's
-    bucket-redacted stderr for any other failure."""
+    bucket-redacted stderr for any other failure. The script and the follow-up
+    reads share one time budget; a script stopped by it is
+    ``batch_cancel_unconfirmed`` and is not retried (issue #12243)."""
     payload, _, _ = cancel_job_with_destination(request, job_id, runner=runner)
     return payload
 
@@ -200,18 +203,27 @@ def _run_cancel(
     ]
     if config.region:
         argv += ["--region", config.region]
+    # The one-shot verb is time-bounded; a set's cancel-queued is not.
+    limited = sim_batch_oneshot.cancel_runner(run) if verb == "cancel" else None
     try:
         result = sim_batch._run_checked(
-            run,
+            limited or run,
             argv,
-            _CANCEL_TIMEOUT_S,
+            sim_batch_oneshot.CANCEL_COMMAND_TIMEOUT_S
+            if limited
+            else _CANCEL_TIMEOUT_S,
             f"batch-fleet-provision.sh {verb}",
             classify=_classify_cancel_failure,
             redact=config.bucket,
         )
     except BatchError as exc:
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
-            raise _nothing_to_cancel(config, job_id, run, exc) from exc
+            if limited:
+                limited.optional()
+            raise _nothing_to_cancel(config, job_id, limited or run, exc) from exc
+        if limited:
+            failure = sim_batch_oneshot.cancel_failure(config, job_id, limited, exc)
+            raise failure from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return config, result
 

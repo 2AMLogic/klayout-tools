@@ -18,8 +18,12 @@ from ._broken_pipe import ignore_closed_stderr, print_best_effort
 from .sim_batch_capacity import CapacityWaitLedger
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import current_job_observer, report_awaiting_retry
-from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
-from .sim_batch_refusal import one_line_reason, refusal_fields
+from .sim_batch_refusal import (
+    BUDGET_EXPIRED_CODE,
+    UNLAUNCHED_LAUNCH_CODES,
+    one_line_reason,
+    refusal_fields,
+)
 from .sim_batch_staged import staged_job_message
 
 if TYPE_CHECKING:
@@ -276,7 +280,9 @@ class _CapacityWatch:
             )
 
         try:
-            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self._history)
+            kwargs: dict[str, Any] = dict(
+                on_refusal=on_refusal, history=self._history, shard=index
+            )
             if self.sleep is not None:
                 kwargs["sleep"] = self.sleep
             if attached is not None:
@@ -292,11 +298,11 @@ class _CapacityWatch:
                 )
             else:
                 observed = sim_batch.launch_job(
-                    config, job_id, on_phase=on_phase, **kwargs
+                    config, job_id, on_phase=on_phase, bounded=True, **kwargs
                 )
                 launched_at = sim_batch._utc_now()
         except BatchError as exc:
-            if exc.code in _RETRYABLE_LAUNCH_CODES:
+            if exc.code in UNLAUNCHED_LAUNCH_CODES:
                 self.launch_abandoned(index, job_id, exc, config)
             raise
         self.launched(index)
@@ -320,10 +326,11 @@ class _CapacityWatch:
         heartbeat printed after this line does not count it."""
         reason = refusal_reason(exc, config.capacity_wait_s)
         evidence = _refusal_evidence(exc)
+        ended = "not sent" if exc.code == BUDGET_EXPIRED_CODE else "refused"
         with self._lock:
             self._forget_waiting(index)
             self._emit(
-                f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}]"
+                f"klt sim: shard {index} ({job_id}): launch {ended} [{exc.code}]"
                 + (f" ({', '.join(evidence)})" if evidence else "")
                 + f" -- {reason}; shard left submitted, not launched"
                 + (self.passes.refusal_notice() if self.passes is not None else "")
@@ -465,6 +472,7 @@ def launch_single_job(
     member ends. Every other keyword is :func:`sim_batch.launch_job`'s own."""
     from . import sim_batch
 
+    kwargs["bounded"] = True  # every ``klt sim`` launch (issue #12243)
     on_refusal: Callable[[BatchError, int], None] | None = kwargs.pop(
         "on_refusal", None
     )
@@ -478,7 +486,7 @@ def launch_single_job(
     try:
         return sim_batch.launch_job(config, job_id, on_refusal=on_refusal, **kwargs)
     except BatchError as exc:
-        if exc.code in _RETRYABLE_LAUNCH_CODES and current_job_observer() is None:
+        if exc.code in UNLAUNCHED_LAUNCH_CODES and current_job_observer() is None:
             print_best_effort(
                 staged_job_message(
                     job_id, exc.code, refusal_reason(exc, config.capacity_wait_s)

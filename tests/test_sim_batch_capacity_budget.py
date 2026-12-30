@@ -226,9 +226,10 @@ def test_a_retry_pass_under_a_cap_gives_each_queued_shard_its_own_budget(
     )
 
     assert _lost(corners) == [True, True]
-    # Two shards x two passes, each waiting out its own 100 s budget, plus
-    # the retry pass's 5 s backoff (poll sleeps are 0 s).
-    assert sum(clock.sleeps) == pytest.approx(405.0)
+    # Two shards x two passes, each backing off for 70 s of its own 100 s
+    # budget (its last attempt keeps 30 s to answer, #12243), plus the retry
+    # pass's 5 s backoff (poll sleeps are 0 s).
+    assert sum(clock.sleeps) == pytest.approx(285.0)
 
 
 # --------------------------------------------------------------------------- #

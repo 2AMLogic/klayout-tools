@@ -92,7 +92,7 @@ def test_the_environment_default_is_a_budget_not_an_order_to_keep_waiting(
         _run_single(tmp_path, monkeypatch, runner, clock, env="100")
 
     assert excinfo.value.code == "batch_no_capacity"
-    assert clock.sleeps == [30.0, 60.0, 10.0]
+    assert clock.sleeps == [30.0, 40.0]  # the last attempt keeps 30 s (#12243)
 
 
 def test_a_blank_environment_default_is_no_setting(tmp_path, monkeypatch):
@@ -416,7 +416,7 @@ def test_a_command_list_that_outwaits_the_default_is_an_exit_four_report(
     # The refusal is a failed unit in the report on stdout, never the exit-1
     # error envelope a corner sweep or deck list raises.
     assert code == 4
-    assert clock.sleeps == [1.0]
+    assert clock.sleeps == [0.5]
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "error"
     assert report["units"][0]["diagnostics"][0]["code"] == "batch_no_capacity"

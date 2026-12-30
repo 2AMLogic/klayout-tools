@@ -85,7 +85,7 @@ def test_deck_pass_relaunches_only_refused_jobs(
         first["job_id"]: 4,
         second["job_id"]: 3 if all_refused else 1,
     }
-    assert first["capacity_wait"]["waited_s"] == 20
+    assert first["capacity_wait"]["waited_s"] == 10
     assert report["environment"]["remote"]["capacity_retry_passes"] == {
         "0": 1,
         "1": int(all_refused),

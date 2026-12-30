@@ -434,7 +434,8 @@ def test_klt_sim_without_the_cap_keeps_the_default_schedule(tmp_path, monkeypatc
         _run_single(tmp_path, monkeypatch, fleet, clock)
 
     assert excinfo.value.code == "batch_no_capacity"
-    assert fleet.launched_at == DEFAULT_ATTEMPTS
+    # The last attempt is sent 30 s before the deadline, to answer (#12243).
+    assert fleet.launched_at == [*DEFAULT_ATTEMPTS[:-1], DEFAULT_ATTEMPTS[-1] - 30.0]
 
 
 def test_overnight_wait_at_minimum_cap_reaches_its_deadline(tmp_path, monkeypatch):
@@ -447,4 +448,4 @@ def test_overnight_wait_at_minimum_cap_reaches_its_deadline(tmp_path, monkeypatc
 
     assert excinfo.value.code == "batch_no_capacity"
     assert len(fleet.launched_at) > 1024
-    assert fleet.launched_at[-1] == sum(clock.sleeps) == budget
+    assert fleet.launched_at[-1] == sum(clock.sleeps) == budget - 30  # #12243

@@ -88,9 +88,22 @@ def test_a_relaunch_after_a_capacity_wait_keeps_the_value(tmp_path, monkeypatch)
     runner.queue("--apply", fake_completed(returncode=1, stderr=_CAPACITY_REFUSAL))
     request = _corner_request(tmp_path, launch_timeout_s=1800.5)
 
-    assert _submit(tmp_path, request, "--wait-for-capacity", "600") == 0
+    assert _submit(tmp_path, request, "--wait-for-capacity", "7200") == 0
 
     assert runner.paid == [1800.5, 1800.5]
+
+
+def test_a_wait_shorter_than_the_value_cuts_each_attempt_off(tmp_path, monkeypatch):
+    """Issue #12243: the capacity wait is a deadline, so a longer per-launch
+    limit gets only what is left of it."""
+    runner = _install_fake_batch_transport(monkeypatch, runner=_TimedRunner())
+    runner.queue("--apply", fake_completed(returncode=1, stderr=_CAPACITY_REFUSAL))
+    request = _corner_request(tmp_path, launch_timeout_s=1800.5)
+
+    assert _submit(tmp_path, request, "--wait-for-capacity", "600") == 0
+
+    first, second = runner.paid
+    assert 0 < second < first <= 600.0
 
 
 def test_the_launch_report_keeps_the_default(tmp_path):
