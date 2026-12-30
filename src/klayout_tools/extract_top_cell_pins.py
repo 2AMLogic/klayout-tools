@@ -94,22 +94,12 @@ def _top_cell_label_nets(
     metals: list[kdb.Region],
 ) -> dict[int, set[str]]:
     """Map ``cluster_id`` -> top-cell text strings drawn directly in ``top_cell``."""
-    return probe_top_cell_labels(
-        l2n, layout, top_cell, _label_probe_targets(deck, poly, nwell, tap, metals)
-    )
-
-
-def probe_top_cell_labels(
-    l2n: kdb.LayoutToNetlist,
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    targets: Iterable[tuple[tuple[int, int] | None, list[kdb.Region]]],
-) -> dict[int, set[str]]:
-    """Resolve literal top-cell texts on the extractor's own conductors."""
     import klayout.db as kdb
 
     nets: dict[int, set[str]] = {}
-    for layer_pair, probe_regions in targets:
+    for layer_pair, probe_regions in _label_probe_targets(
+        deck, poly, nwell, tap, metals
+    ):
         if layer_pair is None:
             continue
         layer_index = layout.find_layer(*layer_pair)

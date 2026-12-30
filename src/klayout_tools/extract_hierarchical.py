@@ -268,15 +268,25 @@ def _occurrence_port_labels(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     roles: Sequence[LabelRole],
-    resolver: OccurrenceResolver,
+    records: Sequence[tuple[kdb.Net, str, int, int]],
 ) -> dict[int, set[str]] | None:
+    """The top-cell texts among ``records``, which already probed each label."""
     if not enabled:
         return None
+    import klayout.db as kdb
+
+    drawn: set[tuple[str, int, int]] = set()
+    for label_layer, _, _ in roles:
+        if label_layer is None:
+            continue
+        index = layout.find_layer(*label_layer)
+        if index is not None:
+            texts = kdb.Texts(top_cell.shapes(index))
+            drawn.update((text.string, text.x, text.y) for text in texts.each())
     selected: dict[int, set[str]] = {}
-    for net, text, _, _ in _label_records(
-        layout, top_cell, label_scope=LABEL_SCOPE_TOP, roles=roles, resolver=resolver
-    ):
-        selected.setdefault(net.cluster_id, set()).add(text)
+    for net, text, x, y in records:
+        if (text, x, y) in drawn:
+            selected.setdefault(net.cluster_id, set()).add(text)
     return selected
 
 
@@ -347,7 +357,7 @@ def extract_hierarchical_netlist(
         resolver=resolver,
     )
     port_labels = _occurrence_port_labels(
-        capture_port_labels, layout, top_cell, label_roles, resolver
+        capture_port_labels, layout, top_cell, label_roles, records
     )
     labelled = _reconcile_occurrence_names(records)
     # Every other pin the extractor left unbound on some instance too, so no

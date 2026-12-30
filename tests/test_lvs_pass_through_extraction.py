@@ -171,3 +171,39 @@ def test_export_preserves_evidence_when_ports_are_reordered(tmp_path, capsys):
     assert report["status"] == "match"
     assert report["counts"]["pins"]["layout"] == 4
     assert not _of(report, _UNCHECKED)
+
+
+def _port_rows(netlist: str) -> list[list[str]]:
+    record = Path(netlist).read_text().partition("\n* klt-port-labels-v1 ")[2]
+    return sorted(json.loads(record)[2])
+
+
+def test_netlist_export_reads_port_names_without_probing(tmp_path, capsys, monkeypatch):
+    """Every netlist write collects port evidence, so it must cost no label
+    probe: extraction's probe count is budgeted (issue #10077)."""
+    layout = _gds(tmp_path, _CORRECT, child_labels=["o1", "o0"])
+    probes = []
+    real = kdb.LayoutToNetlist.probe_net
+
+    def counting(l2n, *args):
+        probes.append(args)
+        return real(l2n, *args)
+
+    monkeypatch.setattr(kdb.LayoutToNetlist, "probe_net", counting)
+
+    netlist = _extracted(tmp_path, capsys, layout)["netlist"]
+
+    assert probes == []
+    assert _port_rows(netlist) == [["i0", "o0"], ["i1", "o1"]]
+
+
+def test_hierarchical_extraction_reads_only_top_cell_port_names(tmp_path):
+    layout = _gds(tmp_path, _CORRECT, child_labels=["o1", "o0"])
+    layout["hierarchical"] = True
+
+    report = run_lvs(json.dumps(_request(tmp_path, layout, _WIRES_ONLY)))
+
+    assert report["status"] == "match"
+    assert report["error_count"] == 0
+    assert report["counts"]["pins"]["layout"] == 4
+    assert not _of(report, _UNCHECKED)

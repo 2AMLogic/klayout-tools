@@ -13,8 +13,8 @@ from ._spice_text import numbered_spice_cards
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+    from .decks import ExtractionDeck
     from .decks.finfet import FinFETExtractionDeck
-    from .extract_finfet import _Layers
 
 _PROPERTY = "klt_selected_port_labels"
 _SPICE_TRAILER = "\n* klt-port-labels-v1 "
@@ -96,25 +96,61 @@ def read_spice_port_labels(text: str, circuit: kdb.Circuit) -> list[list[str]] |
     return rows
 
 
-def record_finfet_port_labels(
-    enabled: bool,
-    circuit: kdb.Circuit | None,
-    declared_pins: frozenset[str] | None,
+def _pin_net_labels(
     l2n: kdb.LayoutToNetlist,
     layout: kdb.Layout,
     top_cell: kdb.Cell,
-    deck: FinFETExtractionDeck,
-    layers: _Layers,
-) -> None:
-    from .extract_top_cell_pins import probe_top_cell_labels
+    circuit: kdb.Circuit,
+    deck: ExtractionDeck | FinFETExtractionDeck,
+) -> dict[int, set[str]]:
+    """Top-cell texts on each pin's net, keyed by ``cluster_id``.
 
+    Read from the text connectivity extraction already built, never with
+    ``probe_net``: every netlist write collects these, so a label sweep here
+    would undo the probe caching of issue #10077.
+    """
+    import klayout.db as kdb
+
+    drawn: set[tuple[str, int, int]] = set()
+    for layer_pair in (deck.well_label, deck.poly_label, *deck.metal_labels):
+        if layer_pair is None:
+            continue
+        index = layout.find_layer(*layer_pair)
+        if index is not None:
+            texts = kdb.Texts(top_cell.shapes(index))
+            drawn.update((text.string, text.x, text.y) for text in texts.each())
+    # Conductor layers carry no texts, so only the label layers answer.
+    layers = list(l2n.layer_indexes())
+    by_cluster: dict[int, set[str]] = {}
+    for pin in circuit.each_pin():
+        net = circuit.net_for_pin(pin.id())
+        if net is None or net.cluster_id == 0 or net.cluster_id in by_cluster:
+            continue
+        by_cluster[net.cluster_id] = {
+            text.string
+            for index in layers
+            for text in l2n.texts_of_net(net, index, False).each()
+            if (text.string, text.x, text.y) in drawn
+        }
+    return by_cluster
+
+
+def record_extracted_port_labels(
+    enabled: bool,
+    circuit: kdb.Circuit | None,
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck | FinFETExtractionDeck,
+    *declared_sets: Set[str] | None,
+    selected: Mapping[int, Set[str]] | None = None,
+) -> None:
+    """Record a flat extraction's port evidence while ``l2n`` is alive.
+
+    ``selected`` (``pin_source_cells`` runs) replaces the top-cell texts.
+    """
     if not enabled or circuit is None:
         return
-    targets = [
-        (deck.well_label, [layers.well]),
-        (deck.poly_label, [layers.gate]),
-        *zip(deck.metal_labels, ([metal] for metal in layers.metals), strict=False),
-    ]
-    record_port_labels(
-        circuit, probe_top_cell_labels(l2n, layout, top_cell, targets), declared_pins
-    )
+    if selected is None:
+        selected = _pin_net_labels(l2n, layout, top_cell, circuit, deck)
+    record_port_labels(circuit, selected, *declared_sets)

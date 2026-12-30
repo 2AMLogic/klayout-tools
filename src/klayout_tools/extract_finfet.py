@@ -69,7 +69,7 @@ from .extract_abstract import (
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
 from .extract_net_locations import extracted_netlist
-from .extract_port_labels import record_finfet_port_labels
+from .extract_port_labels import record_extracted_port_labels
 from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
 
@@ -888,15 +888,14 @@ def _extract_with_parasitics(
     if declared_pins is not None:
         _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
     _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
-    record_finfet_port_labels(
+    record_extracted_port_labels(
         capture_port_labels,
         netlist.circuit_by_name(top_cell.name),
-        declared_pins,
         l2n,
         layout,
         top_cell,
         deck,
-        layers,
+        declared_pins,
     )
     _extend_finfet_probes(l2n, netlist, top_cell, probes, probe_results, layout, layers)
 

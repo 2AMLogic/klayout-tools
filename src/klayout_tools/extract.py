@@ -404,7 +404,7 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_pin_split import pin_label_scope, retie_split_pins
-from .extract_port_labels import record_port_labels
+from .extract_port_labels import record_extracted_port_labels
 from .extract_port_network import require_port_pins, write_port_network_deck
 from .extract_preflight import (
     preflight_layout,
@@ -500,7 +500,7 @@ from .extract_substrate_nets import (
 # by this path).
 from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
-from .extract_top_cell_pins import _reconcile_below_top_pins, _top_cell_label_nets
+from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
 from .extract_user_deck import user_deck_run
 from .extract_validate import validate_run_extract_args
@@ -4708,30 +4708,6 @@ def _extract_connected_netlist(
         l2n.extract_netlist()
 
 
-def _record_flat_port_labels(
-    enabled: bool,
-    circuit: kdb.Circuit | None,
-    selected: dict[int, set[str]] | None,
-    declared_pins: frozenset[str] | None,
-    def_pins: frozenset[str] | None,
-    l2n: kdb.LayoutToNetlist,
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    deck: ExtractionDeck,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> None:
-    if not enabled or circuit is None:
-        return
-    if selected is None:
-        selected = _top_cell_label_nets(
-            l2n, layout, top_cell, deck, poly, nwell, tap, metals
-        )
-    record_port_labels(circuit, selected, declared_pins, def_pins)
-
-
 def _extract_netlist(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
@@ -6802,20 +6778,16 @@ def _extract_netlist(
     # parasitics pass and the label geometry below all read this same object.
     final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
 
-    _record_flat_port_labels(
+    record_extracted_port_labels(
         capture_port_labels,
         final_circuit_for_labels,
-        selected_by_cluster,
-        declared_pins,
-        def_pins,
         l2n,
         layout,
         top_cell,
         deck,
-        poly,
-        nwell,
-        tap,
-        metals,
+        declared_pins,
+        def_pins,
+        selected=selected_by_cluster,
     )
 
     # `--probe` (issue #2986): point-to-net queries against this same live
