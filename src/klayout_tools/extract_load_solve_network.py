@@ -136,6 +136,8 @@ def _net_geometry(
     for name, rc, include, subtract in _build_non_metal_roles(
         deck, layers, pdeck, resistance_graph=True
     ):
+        if rc is not None and rc.sheet_res_ohm_sq is None:
+            continue  # capacitance-only poly (#12312): no resistive conductor
         region = _polygons(l2n, nets, include) - _polygons(l2n, nets, subtract)
         if not region.is_empty():
             sheet = rc.sheet_res_ohm_sq if rc else None

@@ -20,7 +20,8 @@ def coupled_by_net(
     nets sharing a label each list only their own pairs (issue #9516), and
     each net's counterparts are sorted by ``(name, net_id)`` before escaping
     their names (issue #1162). A pair the cross-layer pass fed (issue #11237)
-    also carries its ``cross_layer_pairs``; no other entry does."""
+    also carries its ``cross_layer_pairs``, and one the poly passes fed (issue
+    #12312) its ``poly_pairs``; no other entry does."""
     pairs_by_net: dict[int, list[dict[str, Any]]] = {}
     for pair in coupled_pairs:
         for this_id, other_id, other_name in (
@@ -39,12 +40,12 @@ def coupled_by_net(
                     # contributed lateral coupling to this pair. Always `[]`
                     # unless `--critical-net` named one side of the pair.
                     "lateral_levels": pair["lateral_levels"],
-                    # Additive field (issue #11237): only where this pass fed.
-                    **(
-                        {"cross_layer_pairs": pair["cross_layer_pairs"]}
-                        if "cross_layer_pairs" in pair
-                        else {}
-                    ),
+                    # Additive fields (issues #11237, #12312): only where fed.
+                    **{
+                        key: pair[key]
+                        for key in ("cross_layer_pairs", "poly_pairs")
+                        if key in pair
+                    },
                 }
             )
     for entries in pairs_by_net.values():

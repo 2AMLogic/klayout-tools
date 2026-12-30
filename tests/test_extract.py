@@ -12934,7 +12934,7 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["model"] == PARASITIC_MODEL_SCOPE
     # `model_revision` (issue #2957): bump PARASITICS_MODEL_REVISION (and the
     # CHANGELOG) whenever R/C extraction semantics change.
-    assert para["model_revision"] == 5
+    assert para["model_revision"] == 6
     assert set(para["model"]) == {"capacitance", "coupling", "resistance", "frequency"}
     # sky130's PARASITICS.metals/metal_overlaps are fully populated (issue
     # #547's regression target was gf180mcu, not sky130) -- no gap for this
@@ -13474,7 +13474,7 @@ def test_parasitics_coefficients_sourced_from_pdk_tech():
     # Metal1(idx0)<->Metal2(idx1) vertical-overlap coupling: `defaultoverlap
     # allm2 metal2 allm1 metal1 67.225`.
     assert sg13g2.PARASITICS.metal_overlaps[0] == pytest.approx(0.067225)
-    # No diffusion/poly role curated (out of scope for issue #1277/#1281).
+    # No diffusion role and no poly sheet resistance (#12312: capacitance only).
     assert sg13g2.PARASITICS.diffusion is None
     assert sg13g2.PARASITICS.poly is None
     # Every declared metal level is index-aligned with EXTRACTION_DECK.metals

@@ -87,6 +87,7 @@ def build_parasitics_report(
         _inject_parasitics,
         spice_safe_net_name,
     )
+    from .extract_parasitics_poly import describe_conductor_capacitance_gaps
     from .extract_report_checks import (
         _critical_net_coupling_fields,
         _describe_parasitics_metal_gaps,
@@ -101,23 +102,20 @@ def build_parasitics_report(
         ground_nets, coupled_pairs, _unmodelled_overlap_fields = parasitic_nets
         # `--mom-net` (issue #798): swap this one net's lumped-RC ground
         # capacitance for `klt mom`'s field-solved value *before*
-        # `_inject_parasitics` reads `ground_nets` below, so both the
-        # written SPICE `C` card and `parasitics.nets[]` for this net carry
-        # the MoM value -- "extracted via klt mom instead of lumped RC" per
-        # the epic's own Phase 1b acceptance criterion, not merely reported
-        # alongside it. Every other net's entry is untouched. Validated
-        # above (an unresolvable net or a solve with no metal-role geometry
-        # already raised `ExtractError`), so `mom_crosscheck` here is always
-        # a dict with a non-`None` `mom_capacitance_ff` when `mom_net` was
-        # given.
+        # `_inject_parasitics` reads `ground_nets` below, so both the written
+        # SPICE `C` card and `parasitics.nets[]` for this net carry the MoM
+        # value -- "extracted via klt mom instead of lumped RC" per the epic's
+        # own Phase 1b acceptance criterion, not merely reported alongside it.
+        # Every other net's entry is untouched. Validated above (an
+        # unresolvable net or a solve with no metal-role geometry already
+        # raised `ExtractError`), so `mom_crosscheck` here is always a dict
+        # with a non-`None` `mom_capacitance_ff` when `mom_net` was given.
         #
         # The entry to swap is resolved from the solve's own `net_id`, not by
-        # re-matching the `--mom-net` *name* against `ground_nets` a second
-        # time (issue #811) -- see `_mom_ground_entry_for_crosscheck`. A
-        # layout label is not a net identity, so two by-name lookups over two
-        # differently-ordered net lists are not guaranteed to select the same
-        # island; keying on the id the solve already carries removes the
-        # question.
+        # re-matching the `--mom-net` *name* (issue #811) -- see
+        # `_mom_ground_entry_for_crosscheck`. A layout label is not a net
+        # identity, so two by-name lookups over two differently-ordered net
+        # lists are not guaranteed to select the same island.
         if mom_net is not None:
             assert mom_crosscheck is not None
             matched_entry = _mom_ground_entry_for_crosscheck(
@@ -258,6 +256,10 @@ def build_parasitics_report(
         # `parasitics_deck` is only non-None when `--parasitics` was given
         # (see above), which is exactly when `parasitic_nets is not None`.
         assert parasitics_deck is not None
+        # Additive field (issue #12312): conductors with no capacitance model.
+        parasitics_report["conductors_without_capacitance_coefficient"] = (
+            describe_conductor_capacitance_gaps(deck, parasitics_deck)
+        )
         metal_gaps = _describe_parasitics_metal_gaps(deck, parasitics_deck)
         parasitics_report["metals_without_coefficient"] = metal_gaps
         if metal_gaps:
@@ -479,9 +481,8 @@ def build_parasitics_report(
         # so a consumer can tell a model change from a mere tool bump.
         parasitics_report["model_revision"] = PARASITICS_MODEL_REVISION
         # Additive field (issue #798): `None` unless `--mom-net` was given,
-        # in which case it is the swap-and-measure report built above -- see
-        # `run_extract`'s `mom_net` docstring paragraph and
-        # `docs/cli/extract.md`'s `--mom-net` section.
+        # else the swap-and-measure report built above -- see `run_extract`'s
+        # `mom_net` paragraph and `docs/cli/extract.md`'s `--mom-net` section.
         parasitics_report["mom_crosscheck"] = mom_crosscheck_report
         # Additive field (issue #2561): `None` unless `--substrate-spreading`
         # was given, in which case it is the two-terminal closed-form
@@ -492,9 +493,8 @@ def build_parasitics_report(
         # See `docs/cli/extract.md`'s `--substrate-spreading` section.
         parasitics_report["substrate_spreading"] = substrate_spreading
         # Additive field (issue #988, Epic #709 Phase 3a): `None` unless
-        # `--mom-rlc-net` was given, in which case it is the substitution
-        # report built above -- see `run_extract`'s `mom_rlc_net` docstring
-        # paragraph and `docs/cli/extract.md`'s `--mom-rlc-net` section.
+        # `--mom-rlc-net` was given, else the substitution report built above
+        # -- see `docs/cli/extract.md`'s `--mom-rlc-net` section.
         parasitics_report["mom_rlc_override"] = mom_rlc_override_report
 
     return parasitics_report

@@ -88,7 +88,6 @@ from .extract_parasitic_body import (
 from .extract_parasitic_body import (
     star_hub_only_indices as star_hub_only_indices,
 )
-from .extract_parasitics_coupling import compute_coupling
 from .extract_parasitics_coupling_report import (
     coupled_by_net,
     coupling_reference_rows,
@@ -109,6 +108,7 @@ from .extract_parasitics_emit import (
 )
 from .extract_parasitics_ground_c import _finalize_net_ground_c
 from .extract_parasitics_mom_cap import MomCapMetal, mom_cap_metal_treatment
+from .extract_parasitics_poly import PolySource, compute_coupling_with_poly
 from .extract_parasitics_roles import (
     _build_non_metal_roles,
     _build_top_cell_masks,
@@ -116,6 +116,7 @@ from .extract_parasitics_roles import (
     gate_reference_regions,
     measure_coupling_regions,
     role_ports,
+    sheet_r_ohm,
 )
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
@@ -172,8 +173,9 @@ if TYPE_CHECKING:
 #: (series-R squares per merged net); ``2``: squares per conductor fragment
 #: (#2392); ``3``: coupling keyed by net id, so same-labelled nets couple
 #: (#9516); ``4``: a mixed net's dead-end gate poly on its gate legs (#9918);
-#: ``5``: SG13G2 MiM bottom plate shields the landing above it (#11781).
-PARASITICS_MODEL_REVISION = 5
+#: ``5``: SG13G2 MiM bottom plate shields the landing above it (#11781);
+#: ``6``: SG13G2 GatPoly capacitance, ground and coupling (#12312).
+PARASITICS_MODEL_REVISION = 6
 
 
 def _net_area_perim_um(
@@ -387,13 +389,9 @@ def _measure_non_metal_roles(
             continue
         state.role_regions.setdefault(role_name, {})[net] = role_region
         role_drawn = drawn.get(role_name)
-        graph_collector.add_role(
-            net,
-            role_name,
-            layer_rc.sheet_res_ohm_sq if layer_rc else None,
-            role_region,
-            role_drawn,
-        )
+        sheet = layer_rc.sheet_res_ohm_sq if layer_rc else None
+        if layer_rc is None or sheet is not None:  # not capacitance-only (#12312)
+            graph_collector.add_role(net, role_name, sheet, role_region, role_drawn)
         if layer_rc is None:
             continue
         role_c_ff = (
@@ -401,7 +399,8 @@ def _measure_non_metal_roles(
         )
         frag_sq: list[float] = []
         ports = role_ports(role_name, net_contacts, state.sub_ports)
-        role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
+        role_r_ohm = sheet_r_ohm(
+            sheet,
             role_region,
             dbu,
             port_region=ports,
@@ -409,9 +408,9 @@ def _measure_non_metal_roles(
             fragment_squares=frag_sq,
         )
         # Dead-end gate poly, issue #9918; its path search knows no `sub_metals`.
-        if role_name == "poly" and subtract and "poly" not in state.sub_ports:
+        if sheet is not None and subtract and "poly" not in state.sub_ports:  # poly
             dead_ohm = poly_dead_end_ohm(
-                l2n, net, dbu, layer_rc.sheet_res_ohm_sq, role_region, role_r_ohm,
+                l2n, net, dbu, sheet, role_region, role_r_ohm,
                 frag_sq, subtract, net_contacts, role_drawn,
             )  # fmt: skip
             if dead_ohm is not None:
@@ -426,7 +425,8 @@ def _measure_non_metal_roles(
                 top_area_um2 * layer_rc.cap_area_ff_um2
                 + top_perim_um * layer_rc.cap_perim_ff_um
             )
-            top_r_ohm += layer_rc.sheet_res_ohm_sq * _region_n_squares(
+            top_r_ohm += sheet_r_ohm(
+                sheet,
                 top_role_region,
                 dbu,
                 port_region=ports,
@@ -726,11 +726,10 @@ def _compute_parasitics(
     recognised capacitor's top plate cut out first so the device's own capacitance
     is not double-counted (issue #3021) -- and two lateral passes, each for
     ``critical_nets`` only and *not* deducted from either net's ground term:
-    same-layer sidewall coupling (issue #976) and cross-layer coupling between
-    two conductor roles (issue #11237), in the coupling and cross modules named
-    above. The exact geometry, the edge cases each pass skips and why the
-    lateral passes are scoped to a caller-declared net set rather than run
-    unconditionally are documented on each module's ``compute_*`` functions.
+    same-layer sidewall (issue #976) and cross-layer (issue #11237) coupling.
+    A ``poly_capacitance`` deck adds poly overlap and sidewall terms (issue
+    #12312). Each pass's geometry and edge cases are documented in the
+    ``coupling``, ``cross`` and ``poly`` modules.
 
     **Scoping the ground pass itself (issue #1700, the cost half of issue
     #1699):** ``parasitics_nets`` (``klt extract --parasitics-net``,
@@ -935,7 +934,7 @@ def _compute_parasitics(
         parasitics_top_cell_only=parasitics_top_cell_only,
         excluded_metal=excluded_metal,
     )
-    deduction_um2, coupled_pairs = compute_coupling(
+    deduction_um2, coupled_pairs = compute_coupling_with_poly(
         circuit,
         parasitics_deck,
         dbu,
@@ -945,6 +944,7 @@ def _compute_parasitics(
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
         deck=deck,
+        poly=PolySource(l2n, layer_index, state.role_regions.get("poly", {}), drawn),
     )
     for net in counted("gate_reference_geometry", references, unit="nets"):
         measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)

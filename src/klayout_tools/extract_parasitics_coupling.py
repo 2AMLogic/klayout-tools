@@ -454,6 +454,7 @@ def compute_coupling(
     critical_nets: frozenset[str] | None = None,
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
     deck: ExtractionDeck | None = None,
+    extra_deductions: Mapping[tuple[kdb.Net, int], kdb.Region] | None = None,
 ) -> tuple[dict[tuple[kdb.Net, int], float], list[dict[str, Any]]]:
     """Both coupling passes over the ground pass's per-net geometry, as
     ``(deduction_um2, coupled_pairs)``: the per-``(net, level)`` area claimed
@@ -462,7 +463,8 @@ def compute_coupling(
     ``net_ids`` maps each measured net to its cluster id -- the key every
     pair is keyed by (issue #9516); ``net_names`` is read only by the
     lateral pass's ``critical_nets`` check and the pair entries' names.
-    ``deck`` adds the shielded capacitor landings to the deduction (#11781)."""
+    ``deck`` adds the shielded capacitor landings to the deduction (#11781);
+    ``extra_deductions`` the metal area another pass claimed (#12312)."""
     deduction_regions, coupling_ff, coupling_levels = compute_vertical_coupling(
         metal_regions, net_ids, parasitics_deck, dbu, circuit, capacitor_top_regions
     )
@@ -470,6 +472,10 @@ def compute_coupling(
     add_shielded_landing_deductions(
         deduction_regions, circuit, deck, capacitor_top_regions, metal_regions, net_ids
     )
+    import klayout.db as kdb
+
+    for ded_key, region in (extra_deductions or {}).items():
+        deduction_regions.setdefault(ded_key, kdb.Region()).insert(region)
     phase("lateral_coupling")
     lateral_coupling_ff, lateral_coupling_levels = compute_lateral_coupling(
         metal_regions, net_ids, net_names, parasitics_deck, dbu, critical_nets

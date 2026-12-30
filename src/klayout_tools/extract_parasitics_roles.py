@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from .decks.parasitics import CONTACT_ROLE, GATE_ROLE
 from .extract_base import spice_safe_net_name
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
+from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_mos import shared_net_gates
 from .extract_sub_metals import conductor_key
 
@@ -130,6 +131,16 @@ def gate_reference_regions(
     return regions
 
 
+def sheet_r_ohm(
+    sheet: float | None, region: kdb.Region, dbu: float, **how: Any
+) -> float:
+    """``sheet`` ohm/sq times ``region``'s squares, counted as
+    :func:`~klayout_tools.extract_fragment_resistance._region_n_squares` takes
+    ``how``. ``None`` is a capacitance-only role (issue #12312): no R, and no
+    squares counted."""
+    return 0.0 if sheet is None else sheet * _region_n_squares(region, dbu, **how)
+
+
 def role_ports(
     role: str,
     contacts: kdb.Region | None,
@@ -160,6 +171,11 @@ def _build_non_metal_roles(
     handled separately in :func:`_measure_metal_roles` since they participate
     in the vertical-overlap coupling pass.
 
+    A poly role with a ``poly_capacitance`` model (issue #12312) carries that
+    :class:`~klayout_tools.decks.parasitics_poly.PolyCapacitance` in the
+    ``LayerRC`` slot; its ``sheet_res_ohm_sq`` is ``None``, meaning no R. A
+    deck setting both ``poly`` and ``poly_capacitance`` is refused.
+
     Every declared MOS flavour's own SD/gate registrations (issue #1111,
     ``layer_index[f"nfet_sd_{flavour}"]`` etc. -- see ``_extract_netlist``'s
     own registration loop) are folded in alongside the default ``nfet_sd``/
@@ -187,7 +203,12 @@ def _build_non_metal_roles(
                 [],
             )
         )
-    if parasitics_deck.poly is not None or "poly" in parasitics_deck.cross_layer_roles:
+    poly_rc: Any = parasitics_deck.poly
+    if parasitics_deck.poly_capacitance is not None:
+        if poly_rc is not None:
+            raise ValueError("a parasitics deck sets poly or poly_capacitance")
+        poly_rc = parasitics_deck.poly_capacitance
+    if poly_rc is not None or "poly" in parasitics_deck.cross_layer_roles:
         # Exclude the transistor gate regions from the poly role (issue #226):
         # gate poly sits over the channel (not the substrate these coefficients
         # describe) and its capacitance is already in the device model, so the
@@ -197,7 +218,7 @@ def _build_non_metal_roles(
         non_metal_roles.append(
             (
                 "poly",
-                parasitics_deck.poly,
+                poly_rc,
                 [layer_index["poly"]],
                 [
                     *[layer_index[key] for key in _gate_keys(deck)[:2]],

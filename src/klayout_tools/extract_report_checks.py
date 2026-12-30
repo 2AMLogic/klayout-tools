@@ -428,7 +428,8 @@ def _describe_parasitics_cross_layer_gaps(
         )
         if rc is not None or i in cross_roles
     }
-    if parasitics_deck.poly is not None or POLY_ROLE in cross_roles:
+    poly_model = parasitics_deck.poly or parasitics_deck.poly_capacitance
+    if poly_model is not None or POLY_ROLE in cross_roles:
         layers[POLY_ROLE] = deck.poly
     for rc, level in zip(parasitics_deck.sub_metals, deck.sub_metals, strict=False):
         if rc is not None or level.name in cross_roles:
