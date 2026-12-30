@@ -870,6 +870,18 @@ a cell (several sky130, gf180mcu and sg13g2 set/reset flops do): both sides and
 the replay shared the wrong model. Run `klt equiv <request>` again without
 `--resume`; `--check` compares input hashes and does not re-prove.
 
+Only the values `L` and `H` are modelled. Yosys reads `X` as "`clear` wins",
+so a design that uses a cell declaring `X` (or any other value) is refused with
+an error naming the cell and the Liberty file
+(`klt_unsupported_liberty_ff:cell=...`). Such a cell blocks nothing while unused.
+
+A sequential counterexample replay applies both controls as levels, as the proof
+does. Where the flattened netlist has a flip-flop with two asynchronous
+controls, the replay compiles `equiv_seq_replay_netlist.v`, a copy of
+`equiv_seq_netlist.v` that also re-applies them whenever either changes, so
+controls that assert or release in one time step are not ordered by the
+simulator.
+
 Latches are not covered (#12155): Yosys ignores `clear_preset_var*` on a
 `latch` group and lets `preset` win.
 

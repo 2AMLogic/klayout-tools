@@ -372,6 +372,7 @@
         "klayout_tools.equiv_paths",
         "klayout_tools.equiv_pdk",
         "klayout_tools.equiv_replay",
+        "klayout_tools.equiv_replay_async",
         "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_replay_testbench",
         "klayout_tools.equiv_report",

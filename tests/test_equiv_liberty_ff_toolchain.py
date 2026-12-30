@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.equiv import run_equiv
+from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv_replay_async import level_async_controls
 from klayout_tools.equiv_yosys import _side_read_lines
 from test_synthesize_latch_map_polarity import (
     _find_real_library_variant,
@@ -127,9 +128,7 @@ _POLARITIES = {
 def _testbench(clear_on: int, preset_on: int) -> str:
     """Drive every control state and print ``q qn`` after each step.
 
-    While both controls assert, the outputs are sampled after a clock edge:
-    the exported ``posedge`` set/reset cannot order two controls that arrive
-    in one time step, but each edge reads their settled levels.
+    Both controls assert, and release, in one time step with the clock low.
     """
     clear_off, preset_off = 1 - clear_on, 1 - preset_on
     edge = "#1 clk=1; #1 clk=0;"
@@ -149,9 +148,13 @@ def _testbench(clear_on: int, preset_on: int) -> str:
         f"d=0; {edge}",
         f"sn={preset_off};",
         f"d=0; {edge}",
-        # both: the declared value, whatever the data
-        f"rn={clear_on}; sn={preset_on}; d=0; {edge}",
+        # both at once: the declared value, with no clock edge
+        f"rn={clear_on}; sn={preset_on};",
+        f"d=0; {edge}",
         f"d=1; {edge}",
+        # both released at once: the state holds, and `d` is not clocked in
+        f"d=0; rn={clear_off}; sn={preset_off};",
+        f"sn={preset_on}; rn={clear_on};",
         # release each while the other holds
         f"rn={clear_off}; d=0; {edge}",
         f"rn={clear_on}; d=1; {edge}",
@@ -175,7 +178,7 @@ def _expected(var1: str, var2: str) -> list[str]:
     clocked = ["1 0", "0 1", "1 0"]
     clear_alone = ["0 1", "0 1", "0 1", "1 0", "0 1"]
     preset_alone = ["1 0", "1 0", "1 0", "0 1"]
-    both_then_release = [both, both, "1 0", both, "0 1"]
+    both_then_release = [both] * 5 + ["1 0", both, "0 1"]
     return clocked + clear_alone + preset_alone + both_then_release
 
 
@@ -203,6 +206,9 @@ def test_the_imported_model_follows_the_liberty_controls(
     subprocess.run(["yosys", "-q", "-s", str(tmp_path / "m.ys")], check=True)
 
     # `m.v` holds the imported DFFSR and the wrapper, which `tb` leaves unused.
+    # Simulate it as a counterexample replay does.
+    model = (tmp_path / "m.v").read_text(encoding="utf-8")
+    _write(tmp_path, m_dot_v=level_async_controls(model))
     subprocess.run(
         ["iverilog", "-s", "tb", "-o", "tb.vvp", "tb.v", "m.v"],
         cwd=tmp_path,
@@ -256,6 +262,52 @@ def test_the_inverted_data_pair_is_a_confirmed_counterexample(
     report = json.loads(capsys.readouterr().out)
     assert exit_code == 3, report["diagnostics"]
     assert report["counterexample"]["confirmed_by_simulation"] is True
+    assert list(tmp_path.rglob("equiv_seq_replay_netlist.v"))
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize(
+    "written,continued",
+    [("ff (IQ", "ff \\\n(IQ"), ("clear :", "clear \\\r\n:")],
+    ids=["group", "attribute-crlf"],
+)
+def test_a_line_continuation_does_not_change_the_verdicts(
+    tmp_path, capsys, written, continued, mode
+):
+    library = _library("!RN", "!SN", "L", "L").replace(written, continued)
+    assert continued in library
+    (tmp_path / "c.lib").write_bytes(library.encode("utf-8"))
+    _write(
+        tmp_path,
+        gold_dot_v=_reference("L", "L"),
+        gate_dot_v=_WRAPPER,
+        inverted_dot_v=_WRAPPER_INVERTED,
+    )
+    gold = _side("gold.v")
+
+    for gate, expected in (("gate.v", 0), ("inverted.v", 3)):
+        _run(tmp_path, gold, _side(gate, **{mode: "c.lib"}))
+        exit_code = main(["equiv", str(tmp_path / "req.json"), "--format", "json"])
+        report = json.loads(capsys.readouterr().out)
+        assert exit_code == expected, report["diagnostics"]
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("var1,var2", [("X", "X"), ("L", "X")])
+def test_a_used_cell_with_an_unmodelled_value_is_refused(tmp_path, var1, var2, mode):
+    _write(
+        tmp_path,
+        c_dot_lib=_library("!RN", "!SN", var1, var2),
+        gold_dot_v=_reference("L", "H"),
+        gate_dot_v=_WRAPPER,
+    )
+
+    with pytest.raises(EquivError) as refused:
+        _run(tmp_path, _side("gold.v"), _side("gate.v", **{mode: "c.lib"}))
+
+    message = str(refused.value)
+    for part in ("cell=DFFSR:", "clear_preset_var=X:", f"liberty={tmp_path}/c.lib"):
+        assert part in message
 
 
 @pytest.mark.parametrize("mode", _MODES)
@@ -322,18 +374,20 @@ endmodule
     assert report["status"] == "equivalent", report["diagnostics"]
 
 
+@pytest.mark.parametrize("value", ["L", "X"])
 @pytest.mark.parametrize("key", ["liberty", "liberty_fallback", "blackbox_liberty"])
-def test_an_unused_gated_cell_does_not_block_a_comparison(tmp_path, key):
-    value = ["c.lib"] if key == "blackbox_liberty" else "c.lib"
+def test_an_unused_gated_cell_does_not_block_a_comparison(tmp_path, key, value):
+    library = _library("!RN", "!SN", value, value)
+    listed = ["c.lib"] if key == "blackbox_liberty" else "c.lib"
     _write(
         tmp_path,
-        c_dot_lib=_library("!RN", "!SN", "L", "L"),
+        c_dot_lib=library,
         top_dot_v="module top(input clk, d, output reg q);\n"
         "  always @(posedge clk) q <= d;\nendmodule\n",
     )
 
     report = _run(
-        tmp_path, _side("top.v", **{key: value}), _side("top.v", **{key: value})
+        tmp_path, _side("top.v", **{key: listed}), _side("top.v", **{key: listed})
     )
 
     assert report["status"] == "equivalent", report["diagnostics"]
