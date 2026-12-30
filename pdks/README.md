@@ -202,6 +202,20 @@ is tracked. The pinned compiler is Linux x86-64; elsewhere point
 [`docs/cli/sim.md`](../docs/cli/sim.md) ("ASAP7 FinFET (BSIM-CMG)
 simulation") for the card adaptation and the `options.osdi_preload` request.
 
+**The ASAP7 module is portable by default.** The script compiles it with
+`openvaf-r --target_cpu generic` (also with an `OPENVAF_R_BIN` override), not
+for the build host's own CPU, so a module copied to an older machine of the
+same architecture does not abort ngspice with
+`internal error -- illegal instruction` (which the load check alone cannot
+catch: it evaluates no device).
+
+**Refreshing an existing script-managed installation:** re-run
+`scripts/fetch-asap7-sim-toolchain.sh` (no flag needed). An
+`osdi/.compiled-version` without `target_cpu=generic` marks a native-CPU
+build, so the module is rebuilt once and reused from then on; a failed rebuild
+is retried on the next run. Then re-copy `bsimcmg.osdi` to any host holding a
+copy.
+
 ### `ihp130` (lambdapdk) vs. SG13G2 (IHP-Open-PDK) — do not conflate these
 
 **`lambdapdk/lambdapdk/ihp130/` is not SG13G2.** They share the "IHP"/"ihp"
