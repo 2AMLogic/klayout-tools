@@ -17,6 +17,7 @@ from pathlib import Path
 import klayout.db as kdb
 
 from klayout_tools.decks.asap7_rules import DECK_PATH
+from klayout_tools.drc_klayout_progress import strip_progress
 
 from . import asap7_drc_fixtures as fx
 
@@ -184,7 +185,8 @@ def _region(marker: str) -> kdb.Region:
 def run_markers(
     gds: Path, work: Path, mode: str, deck: Path = DECK_PATH
 ) -> tuple[dict[str, list[kdb.Region]], str]:
-    """``({rule: [marker geometry, ...]}, deck stdout)`` for one run."""
+    """``({rule: [marker geometry, ...]}, deck stdout)`` for one run, the
+    stdout without the deck's progress lines."""
     lines = deck.read_text(encoding="utf-8").split("\n")
     at = next(i for i, line in enumerate(lines) if line.startswith("report("))
     lines.insert(at + 1, _DUMP)
@@ -208,7 +210,7 @@ def run_markers(
     return {
         rule: [_region(body) for body in sorted(bodies)]
         for rule, bodies in markers.items()
-    }, done.stdout
+    }, strip_progress(done.stdout)
 
 
 def _union(regions: list[kdb.Region]) -> kdb.Region:

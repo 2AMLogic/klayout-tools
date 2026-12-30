@@ -35,6 +35,11 @@ from .drc_klayout_abort import (
     deck_aborted_error,
 )
 from .drc_klayout_artifacts import run_with_raw_logs
+from .drc_klayout_progress import (
+    KlayoutDeckTimeout,
+    strip_progress,
+    timeout_progress,
+)
 from .pdk_native_drc import gf180_main_path
 
 
@@ -148,10 +153,11 @@ def launch_klayout_deck(
     except subprocess.TimeoutExpired as exc:
         # Both spellings (issue #11420): with a request document -- the only
         # form a batch job runs -- the flag is refused as mutually exclusive.
-        raise DrcError(
+        raise KlayoutDeckTimeout(
             f"klayout did not complete within {timeout_s}s (raise "
             "--timeout-s, or timeout_s in the request document, to allow "
-            "more time)"
+            "more time)",
+            timeout_progress(exc, raw_log_dir),  # issue #12297
         ) from exc
 
 
@@ -208,10 +214,13 @@ _DECK_OUTPUT_WORKDIR_PLACEHOLDER = "<klt-drc-klayout-workdir>"
 def _klayout_deck_output(stdout: str | None, work_dir: str) -> dict[str, Any]:
     """Keep the deck's stdout as evidence, replacing the temporary work path.
 
-    Preserve short logs verbatim after scrubbing. For longer logs, retain the
-    tail (including any final summary) and report the original line count.
+    Progress marker lines (issue #12297) are dropped first. Preserve short logs
+    verbatim after scrubbing. For longer logs, retain the tail (including any
+    final summary) and report the line count.
     """
-    text = (stdout or "").replace(work_dir, _DECK_OUTPUT_WORKDIR_PLACEHOLDER)
+    text = strip_progress(stdout or "").replace(
+        work_dir, _DECK_OUTPUT_WORKDIR_PLACEHOLDER
+    )
     lines = text.splitlines()
     if len(lines) <= _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES:
         return {"stdout": text, "truncated": False, "line_count": len(lines)}
