@@ -1722,7 +1722,10 @@ carries neither, and both read as `null`.
 For sharded batch simulation, `environment.remote.run` records whole-run
 completion, the original host count, observed rounds, distinct jobs with launch
 evidence and the observed launch-to-terminal span. `environment.remote.fleet`
-covers jobs harvested or dispatched during the reporting invocation. The
+covers jobs harvested or dispatched during the reporting invocation. On a
+`--resume` report, `environment.remote.run.jobs[]` also lists the run's earlier
+jobs, each with its retained record or `record_status: "unknown"`
+([whole-run job list](cli/sim.md#whole-run-job-list)). The
 `history_coverage` field identifies partial history from older artifacts.
 See the [simulation report contract](cli/sim.md#whole-run-batch-summary) for
 the fields and their null semantics.

@@ -143,6 +143,7 @@ from .sim_batch_features import (
     collected_report_env,
     refusal_diagnostic,
 )
+from .sim_batch_fleet_rollups import comparison_blocks
 from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
@@ -1449,14 +1450,10 @@ def attach_staged_model_comparison(
     stamp-based comparison unchanged."""
     if not isinstance(remote_environment, dict):
         return
-    entries = [remote_environment]
-    fleet = remote_environment.get("fleet")
-    if isinstance(fleet, list):
-        entries = [entry for entry in fleet if isinstance(entry, dict)]
     client_stamp = _client_pdk_stamp(request)
     models = (request or {}).get("models") or {}
     expected_variant = models.get("pdk")
-    for entry in entries:
+    for entry in comparison_blocks(remote_environment):
         worker_env = entry.get("worker_environment")
         if not isinstance(worker_env, dict):
             continue
@@ -1486,11 +1483,7 @@ def attach_engine_build_comparison(
     a batch ``environment.remote`` (single job or ``fleet[]``), in place."""
     if not isinstance(remote_environment, dict):
         return
-    entries = [remote_environment]
-    fleet = remote_environment.get("fleet")
-    if isinstance(fleet, list):
-        entries = [entry for entry in fleet if isinstance(entry, dict)]
-    for entry in entries:
+    for entry in comparison_blocks(remote_environment):
         worker_env = entry.get("worker_environment")
         if isinstance(worker_env, dict):
             worker_env["engine_build_comparison"] = _compare_engine_builds(
