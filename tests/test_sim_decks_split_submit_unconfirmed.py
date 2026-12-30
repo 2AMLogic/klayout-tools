@@ -64,8 +64,11 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
     message = error["message"]
     assert f"Unconfirmed job(s): {jobs[0]}, {jobs[2]}." in message
     command = shlex.join(["klt", "sim", path])
-    for flag in ("--job-status <job-id>", "--cancel <job-id>", "--list-jobs"):
-        assert f"`{command} {flag}`" in message
+    for job in (jobs[0], jobs[2]):
+        assert f"`{command} --job-status {job}`" in message
+        assert f"`{command} --cancel {job}`" in message
+    assert f"--cancel {jobs[1]}" not in message
+    assert f"`{command} --list-jobs`" in message
 
     observed = {jobs[1]: "done"}
 
@@ -75,7 +78,7 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
 
     monkeypatch.setattr(sb, "_read_status", read_status)
     attach = shlex.split(
-        re.search(r"collect the available work with `([^`]+)`", message)[1]
+        re.search(r"Collect the available work with `([^`]+)`", message)[1]
     )
     assert attach[:5] == ["klt", "sim", path, "--attach", str(out / _MAP)]
     calls.clear()

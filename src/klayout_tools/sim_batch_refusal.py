@@ -223,18 +223,22 @@ class SplitSubmitUnconfirmed(SimError):
             carried=(manifest_path,),
         )
         self.manifest_path = manifest_path
+        self.job_ids = tuple(job_ids)
 
     def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
         command = shell_join(["klt", "sim", request])
         attach = batch_attach_command(
             request, self.manifest_path, {**options, "backend": "batch"}
         )
+        status, cancel = (
+            ", ".join(f"`{command} {flag} {shell_arg(job)}`" for job in self.job_ids)
+            for flag in ("--job-status", "--cancel")
+        )
         return (
-            f"Check each unconfirmed job with `{command} --job-status <job-id>`, "
-            "and collect the available work "
+            f"Check each unconfirmed job: {status}. Collect the available work "
             f"with `{attach} --collect-partial`. To give up unconfirmed jobs: "
-            f"(1) run `{command} --cancel <job-id>` for each one; (2) go on only "
-            "once --job-status reads `cancelled` for each and "
+            f"(1) run {cancel}; (2) go on only once --job-status reads "
+            "`cancelled` for each cancelled job and "
             f"`{command} --list-jobs`, on the same fleet, shows no live instance "
             "for it; (3) repeat the submit command with --resume in place of "
             "--submit-only (same request file, split settings and -o directory). "

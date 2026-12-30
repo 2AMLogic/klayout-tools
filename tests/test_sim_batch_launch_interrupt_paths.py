@@ -121,7 +121,8 @@ def _assert_repeat_submit_explains_recovery(fleet, client_args, first_output):
         assert "launches nothing for a launching row" in text
         assert f"Unconfirmed job(s): {', '.join(unconfirmed)}." in text
         assert str(map_path) in text
-        assert "--cancel <job-id>" in text and "--resume in place of" in text
+        assert all(f"--cancel {job}" in text for job in unconfirmed)
+        assert "--resume in place of" in text
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
