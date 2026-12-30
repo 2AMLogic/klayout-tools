@@ -73,6 +73,7 @@ def test_another_requests_live_jobs_stay_recoverable(tmp_path, store, finished, 
         lambda row: row.pop("status"),
         lambda row: row.pop("diagnostics"),
         lambda row: row.update(measurements=[{"name": "v", "status": "incomplete"}]),
+        lambda row: row.update(measurements=["v"]),
     ],
 )
 def test_ungradable_row_is_a_collection_failure(tmp_path, store, finished, change):
@@ -86,6 +87,19 @@ def test_ungradable_row_is_a_collection_failure(tmp_path, store, finished, chang
     assert exc.value.details["job_id"] == job
     assert exc.value.details["units"] == [p.corner_id for p in _points()]
     assert store.writes() == []
+
+
+def test_gradable_measurement_rows_are_collected(tmp_path, store, finished):
+    path, job = finished
+    rows = [
+        {"name": "v", "value": 1.0, "status": "pass", "margin": None},
+        {"name": "w", "status": "absent"},
+    ]
+    _set_report(store, job, lambda row: row.update(measurements=rows))
+
+    report = _run(path, tmp_path / "new")
+
+    assert report["corners"][0]["measurements"] == rows
 
 
 def test_pending_job_that_finishes_before_inventory_is_collected(
