@@ -365,12 +365,20 @@ def test_ring_and_tap_pads_clear_the_gate_poly_above(tmp_path, generator, extra)
 @pytest.mark.parametrize(
     "name, layer_params, added",
     [
-        ("mos_array", _mos_array_layer_params, ["tap_poly_space_um"]),
-        ("diff_pair", _diff_pair_layer_params, ["tap_poly_space_um"]),
+        (
+            "mos_array",
+            _mos_array_layer_params,
+            ["tap_poly_space_um", "gap_contact_enclosure_um"],
+        ),
+        (
+            "diff_pair",
+            _diff_pair_layer_params,
+            ["tap_poly_space_um", "gap_contact_enclosure_um", "row_poly_space_um"],
+        ),
         (
             "esd_device",
             _esd_device_layer_params,
-            ["gate_pad_clearance_um", "tap_poly_space_um"],
+            ["gate_pad_clearance_um", "tap_poly_space_um", "gap_contact_enclosure_um"],
         ),
     ],
 )
