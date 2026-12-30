@@ -3200,9 +3200,7 @@ def _select_resolve_and_combine(
     _prune_extra_top_circuits(layout_netlist, layout_circuit)
     _prune_extra_top_circuits(reference_netlist, reference_circuit)
     flatten_warnings.extend(
-        _hierarchy_mismatch_warnings(
-            layout_netlist, reference_netlist, opts.flatten_reference
-        )
+        _hierarchy_mismatch_warnings(layout_netlist, reference_netlist, opts)
     )
 
     # Issue #2813: FinFET comparison setup -- reference fingers merged with the
