@@ -3803,10 +3803,16 @@ repeated ([#11816](https://github.com/2AMLogic/klayout-tools/issues/11816)).
 `--timeout-s` is not among them, so repeat it on the attach. A receipt or
 submit-only shard map records the submitted
 `options.timeout_s` as `submitted_timeout_s`, and a `resume_fingerprint_mismatch`
-against a request with another value says which `--timeout-s` to pass (an
-integer value can only be restored in the request file, since the flag is read
-as a float). A record without the field keeps the plain refusal
+against a request with another value says which `--timeout-s` to pass. An
+integer value, or a float at or below zero, can only be restored in the request
+file, since the flag is read as a float and must be positive. A record without
+the field keeps the plain refusal
 ([#11882](https://github.com/2AMLogic/klayout-tools/issues/11882)).
+The refusal itself launches nothing, but the attach it advises is an ordinary
+one: on a shard map left by an interrupted submit, a plain `--attach` launches
+the shard still recorded as `submitted`, if it never started, under its recorded
+job id. The message then says so; `--attach --collect-partial` launches
+nothing.
 New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before

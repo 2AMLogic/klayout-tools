@@ -196,21 +196,35 @@ def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
     """The clause a request-mismatch refusal appends when ``record`` (a receipt
     or shard map) holds a timeout ``request`` does not carry, else ``""``.
 
-    ``--timeout-s`` is parsed as a float, and ``600.0`` digests apart from
-    ``600``: a recorded integer can only be restored in the request file."""
+    ``--timeout-s`` is parsed as a float that must be positive, and ``600.0``
+    digests apart from ``600``: a recorded integer, or a float at or below
+    zero, can only be restored in the request file.
+
+    A shard-map ``--attach`` also launches a shard the submit left unlaunched,
+    so a map listing one as ``submitted`` says that too."""
     recorded = record.get(SUBMITTED_TIMEOUT_KEY)
     current = (request.get("options") or {}).get("timeout_s")
     if not isinstance(recorded, (int, float)) or (
         type(current) is type(recorded) and current == recorded
     ):
         return ""
-    if isinstance(recorded, int):
-        return (
-            f"; submitted with options.timeout_s {recorded}, an integer "
+    if isinstance(recorded, float) and recorded > 0:
+        shown = int(recorded) if recorded.is_integer() else recorded
+        hint = f"; submitted with options.timeout_s {shown}: pass --timeout-s {shown}"
+    else:
+        kind = "an integer" if isinstance(recorded, int) else "a value"
+        hint = (
+            f"; submitted with options.timeout_s {recorded}, {kind} "
             "--timeout-s cannot express: set it in the request file"
         )
-    shown = int(recorded) if recorded.is_integer() else recorded
-    return f"; submitted with options.timeout_s {shown}: pass --timeout-s {shown}"
+    rows = record.get("shards") or []  # a shard map's; a receipt has none
+    if any(isinstance(row, dict) and row.get("state") == "submitted" for row in rows):
+        hint += (
+            "; the map lists a shard as submitted: if it never started, a plain "
+            "--attach or --resume launches it (--attach --collect-partial "
+            "launches nothing)"
+        )
+    return hint
 
 
 def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
