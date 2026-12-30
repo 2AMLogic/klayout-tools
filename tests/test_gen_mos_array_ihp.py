@@ -115,6 +115,7 @@ def test_streamed_geometry_and_connectivity(tmp_path, family, flavor, hv, single
     )
     if hv:
         assert (active.interacting(poly).sized(270) - oxide).is_empty()  # TGO.a
+        assert (oxide.sized(270) & (active - oxide)).is_empty()  # TGO.b
     else:
         assert oxide.is_empty()
     _check_ports(layout, report, matched, has_tap, single)
@@ -164,7 +165,16 @@ def test_targeted_rules_on_maximal_deck(tmp_path, family, flavor, hv, single, ca
         ]
     )
     drc = json.loads(capsys.readouterr().out)
-    checked = {"Act.c", "Gat.c", "CntB.a", "CntB.a1", "CntB.f", "Cnt.f", "TGO.a"}
+    checked = {
+        "Act.c",
+        "Gat.c",
+        "CntB.a",
+        "CntB.a1",
+        "CntB.f",
+        "Cnt.f",
+        "TGO.a",
+        "TGO.b",
+    }
     assert checked | {"LU.a"} <= set(drc["coverage"]["rule_categories"])
     assert checked.isdisjoint(drc["rule_counts"]), drc["rule_counts"]
     if drc["rule_counts"].get("LU.a"):

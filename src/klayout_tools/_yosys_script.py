@@ -21,6 +21,7 @@ and writers, which handle backslashes differently.
 
 from __future__ import annotations
 
+import os
 import re
 
 #: What splits a bare token, ends its command or starts a comment.
@@ -52,6 +53,33 @@ def yosys_path_token(path: object) -> str:
     is written."""
     text = str(path)
     return f'"{text}"' if yosys_path_needs_quoting(text) else text
+
+
+def write_json_lines(path: str | os.PathLike[str]) -> list[str]:
+    """Finish a producer script with its JSON and a counter-only RTLIL dump.
+
+    The empty selection omits all modules. Resetting the design would reset
+    the counter as well on 0.72.
+    """
+    return [
+        f"write_json {yosys_path_token(path)}",
+        "select -none",
+        "write_rtlil -selected",
+    ]
+
+
+def read_json_lines(path: str | os.PathLike[str], autoidx: int) -> list[str]:
+    """Restore the producer's name counter before importing its design JSON.
+
+    Yosys 0.72 omits the counter from JSON. RTLIL's ``autoidx`` raises it
+    without replacing a larger value in the reader.
+    """
+    return [
+        "read_rtlil <<EOT",
+        f"autoidx {autoidx}",
+        "EOT",
+        f"read_json {yosys_path_token(path)}",
+    ]
 
 
 def literal_path_problem(path: str, *, allow_patterns: bool = False) -> str | None:

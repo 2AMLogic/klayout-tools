@@ -19,7 +19,8 @@ touches the wire wherever the original pad did; otherwise the pad is left
 alone. Without a cut layer in the layer map, or with no cut under the pad,
 nothing is shrunk. The separate M1 extension pass measures complete facing
 sides of placed V1 pads and can add metal along them when a local clearance
-and connectivity check succeeds. Its count refers to placed pairs.
+and connectivity check succeeds. Its count refers to placed pairs; an edge a
+protruding pad cut to an ``M1.S.3`` tip is lengthened too (issue #12102).
 
 The returned report carries a ``tip_check`` sub-object
 (:mod:`~klayout_tools.place_and_route_via_tip`): what the packaged deck's own
@@ -59,6 +60,7 @@ halves of the rule set this pass is answerable to are uniform:
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from .pdk_families import pdk_variant_family
@@ -383,38 +385,32 @@ def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
     addition creates (issue #11085), so a tip marker no pass can change no
     longer blocks a legal addition.
     """
-    total_pads = total_wires = total_enclosures = total_tips = 0
+    totals = Counter()
     while True:
         counts, refused = {}, []
         pads = repair_m1_landing_pairs(
             kdb, layout, top, lef_to_gds, report=counts, refused=refused
         )
-        wires = counts["m1_landing_pad_wire_pairs_extended"]
         enclosures, remaining, blocked = repair_m1_v1_enclosures(
             kdb, layout, top, lef_to_gds
         )
-        total_pads += pads
-        total_wires += wires
-        total_enclosures += enclosures
-        if pads or wires or enclosures:
+        counts.update(
+            m1_landing_pairs_extended=pads, m1_v1_enclosures_repaired=enclosures
+        )
+        totals.update(counts)
+        if any(counts.values()):
             continue
         tips = repair_m1_landing_wire_tips(kdb, layout, top, refused, blocked)
-        total_tips += tips
+        totals["m1_landing_wire_tips_retracted"] += tips
         if tips:
             continue
         enclosures, remaining, _ = repair_m1_v1_enclosures(
             kdb, layout, top, lef_to_gds, created_only=True
         )
-        total_enclosures += enclosures
+        totals["m1_v1_enclosures_repaired"] += enclosures
         if not enclosures:
             break
-    report.update(
-        m1_landing_pairs_extended=total_pads,
-        m1_landing_pad_wire_pairs_extended=total_wires,
-        m1_v1_enclosures_repaired=total_enclosures,
-        m1_v1_enclosures_remaining=remaining,
-        m1_landing_wire_tips_retracted=total_tips,
-    )
+    report.update(totals, m1_v1_enclosures_remaining=remaining)
 
 
 def trim_via_pads(

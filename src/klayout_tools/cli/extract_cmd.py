@@ -320,6 +320,7 @@ def run(args: argparse.Namespace) -> int:
             parasitics_top_cell_only=args.parasitics_top_cell_only,
             parasitics_delay=args.parasitics_delay,
             parasitics_exclude_mom_cap_metal=args.parasitics_exclude_mom_cap_metal,
+            load_solve=args.load_solve,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
@@ -330,10 +331,9 @@ def run(args: argparse.Namespace) -> int:
             resistance_ports=args.resistance_ports,
             resistance_subcircuit=args.resistance_subcircuit,
             on_resistance=_on_resistance(args),
-            # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
-            # the star/Gamma-shunt R/C model with a distributed ladder for
-            # every `--critical-net`-named net. `False` when the flag was
-            # never given, unchanged from every call site that predates it.
+            # `--distributed-rc` (#977, Epic #709 Phase 2b): replaces the
+            # star/Gamma-shunt R/C model with a distributed ladder for every
+            # `--critical-net`-named net. `False` when the flag was not given.
             distributed_rc=args.distributed_rc,
             # `--substrate-tie-ohms` (issue #3089): `None` when the flag was
             # never given -- the default 1e12 tie.

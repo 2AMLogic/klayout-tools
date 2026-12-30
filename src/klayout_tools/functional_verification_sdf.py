@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import cache
 from typing import Any
 
@@ -64,6 +64,7 @@ from .functional_verification_base import (
     FunctionalVerificationError,
     _CarriedMessageError,
 )
+from .functional_verification_hdl_units import _timescale_directive
 from .functional_verification_sdf_instance import (
     _ANSI_PORT_TOKEN_RE,
     _describe_sdf_unresolvable_endpoints,
@@ -130,14 +131,8 @@ def _resolve_sdf_option(
 ) -> dict[str, Any] | None:
     """Validate the optional ``request.options.sdf`` block (issue #1002) and
     return ``{"file": <abs path>, "corner": ..., "entries": ...}`` -- plus
-    the optional ``scope`` and ``timing_checks`` keys -- or ``None`` when absent.
-
-    Unknown keys are rejected rather than ignored. The block's whole surface
-    is three fields, and each of the plausible typos (``"corners"``,
-    ``"path"``, ``"entry"``) would otherwise degrade to a *silently different
-    run* -- the wrong timing corner, no annotation at all, or every delay
-    annotated when only net delays were meant -- which is precisely the class
-    of failure this feature's own transcript gate exists to prevent.
+    optional scope, timing-check and IOPATH-bound settings -- or ``None`` when
+    absent. Reject unknown fields so a typo cannot silently change the run.
     """
     if sdf is None:
         return None
@@ -150,12 +145,13 @@ def _resolve_sdf_option(
             "point through this flow)"
         )
 
-    unknown = sorted(set(sdf) - {"file", "corner", "entries", "scope", "timing_checks"})
+    supported = ("file", "corner", "entries", "scope", "timing_checks", "bound_iopaths")
+    unknown = sorted(set(sdf).difference(supported))
     if unknown:
         raise FunctionalVerificationError(
             "request.options.sdf has unknown field(s): "
             + ", ".join(unknown)
-            + " (supported: file, corner, entries, scope, timing_checks)"
+            + f" (supported: {', '.join(supported)})"
         )
 
     path = _resolve_sdf_file(sdf.get("file"), request_dir)
@@ -174,6 +170,13 @@ def _resolve_sdf_option(
         )
 
     resolved = {"file": os.path.abspath(path), "corner": corner, "entries": entries}
+    bound = sdf.get("bound_iopaths", False)
+    if not isinstance(bound, bool):
+        raise FunctionalVerificationError(
+            "request.options.sdf.bound_iopaths must be true or false"
+        )
+    if bound:
+        resolved["bound_iopaths"] = True
     resolved.update(_resolve_sdf_extras(sdf))
     return resolved
 
@@ -246,32 +249,24 @@ def _sdf_scope_reference(scope: str) -> str:
     )
 
 
-def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> None:
+def _write_sdf_annotate_shim(
+    path: str,
+    *,
+    sdf_paths: list[str],
+    scope: str,
+    timescale: tuple[str, str] | None = None,
+) -> None:
     """Write the extra elaboration root that carries the ``$sdf_annotate``
     call(s) (spike §2.1, verified live; the same shape cocotb's own Icarus
     runner generates for waveform dumping).
 
-    Every path in ``sdf_paths`` must already be absolute -- ``vvp`` runs with
-    its own working directory, so a relative path here is one ``SDF
-    WARNING`` away from a silent zero-delay run. ``scope`` is the Verilog
-    hierarchical reference ``$sdf_annotate``'s SDF paths resolve relative to
-    -- since issue #1056, this is **not** ``hdl_toplevel`` directly, but
-    ``<SDF_WRAPPER_MODULE>.<SDF_WRAPPER_DUT_INSTANCE>``: the DUT nested one
-    level under the generated pass-through wrapper (see
-    :func:`_write_sdf_dut_wrapper`), which is what lets Icarus resolve a
-    bare top-level-port ``INTERCONNECT`` endpoint at all. The DUT's own
-    hierarchy (the thing the Python testbench addresses as ``dut.<port>``,
-    now via the wrapper's identically-named ports) is untouched either way.
+    Icarus applies INTERCONNECT delays in this root's unit and precision.
+    An explicit cocotb timescale takes effect here after all user sources.
+    With no explicit timescale the root inherits the build's HDL timing.
 
-    ``sdf_paths`` normally has one entry (the SDF snapshot or a rewrite).
-    It carries a *second* entry only when
-    :func:`_split_sdf_bus_port_interconnects` found a bit-selected
-    top-level-port ``INTERCONNECT`` entry to defer to its own, later call
-    (issue #1619) -- in which case both ``$sdf_annotate`` calls run
-    sequentially in the same ``initial`` block, in the order given, which is
-    exactly what makes the deferral work: nothing in the second file's own
-    entries runs *after* the poisoning entry on its own net, so nothing is
-    left to fail.
+    Use absolute file paths since vvp has its own working directory. Annotate
+    the nested DUT (#1056) in call order, with any deferred bit-selected
+    top-level ports in their own final call (#1619).
     """
 
     def _escape(sdf_path: str) -> str:
@@ -286,7 +281,7 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
             "// Extra elaboration root carrying the $sdf_annotate call(s),\n"
             "// since a cocotb regression's hdl_toplevel is the DUT itself\n"
             "// and has nowhere to host an initial block (issue #1002).\n"
-            f"module {SDF_ANNOTATE_MODULE}();\n"
+            f"{_timescale_directive(timescale)}module {SDF_ANNOTATE_MODULE}();\n"
             f"  initial begin\n{calls}\n  end\n"
             "endmodule\n"
         )
@@ -1516,14 +1511,10 @@ def _drop_sdf_zero_delay_bus_port_source_interconnects(
 #   one Icarus edge-sensitive modpath can carry only one (rise, fall) pair --
 #   whichever entry landed last would silently time the other sense too.
 #
-# This is a counted drop (the issue's direction 3). Icarus discards the
-# target modpath at elaboration, so removing the entry preserves its
-# simulated timing. In #2363, Icarus can annotate only the last-declared load
-# and the drop is timing-neutral because every delay value is zero. The
-# `ifnone` arcs run with **no** module-path delay because Icarus discards
-# the model's placeholder delay along with the path. `environment.sdf.dropped`
-# names every dropped arc by cell type so a consumer can see exactly which
-# cells were not timed.
+# By default the drop is timing-neutral: Icarus discarded both the path and
+# its placeholder delay. The listed arcs run without their characterised
+# delay. The explicit bound_iopaths approximation (#12090) can replace a
+# proved pair in a build copy after combining the SDF delays for its arc.
 #
 # The exemption is decided structurally from the run's own cell models,
 # never from the diagnostic text, and every ambiguity resolves toward *not*
@@ -1642,8 +1633,17 @@ def _parse_specify_path(
     return ifnone, edge is not None, sources, destinations
 
 
+def _verilog_cell_code_chunks(
+    cell: str, indexes: Sequence[_VerilogModuleIndex]
+) -> Iterator[str]:
+    """Every definition of module ``cell``, comments and directives blanked."""
+    for index in indexes:
+        for chunk in index.chunks(cell):
+            yield _VERILOG_DIRECTIVE_RE.sub(" ", _VERILOG_COMMENT_RE.sub(" ", chunk))
+
+
 def _verilog_cell_discarded_arcs(
-    cell: str, source_texts: list[str]
+    cell: str, indexes: Sequence[_VerilogModuleIndex]
 ) -> set[tuple[str, str]]:
     """Every ``(input, output)`` arc of Verilog module ``cell`` whose only
     module paths are ``ifnone`` + edge-sensitive -- the paths Icarus discards
@@ -1655,25 +1655,19 @@ def _verilog_cell_discarded_arcs(
     parsed: every uncertainty resolves toward leaving the SDF entry in place,
     where it fails loudly rather than silently disappearing.
     """
-    pattern = re.compile(
-        _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(cell)), re.DOTALL
-    )
     discarded: set[tuple[str, str]] = set()
     kept: set[tuple[str, str]] = set()
-    for text in source_texts:
-        for chunk_match in pattern.finditer(text):
-            chunk = _VERILOG_COMMENT_RE.sub(" ", chunk_match.group(0))
-            chunk = _VERILOG_DIRECTIVE_RE.sub(" ", chunk)
-            for block in _VERILOG_SPECIFY_BLOCK_RE.findall(chunk):
-                for statement in block.split(";"):
-                    path = _parse_specify_path(statement)
-                    if path == _UNPARSEABLE_PATH:
-                        return set()
-                    if path is None:
-                        continue
-                    ifnone, edge, sources, destinations = path  # type: ignore[str-unpack]
-                    target = discarded if ifnone and edge else kept
-                    target.update((s, d) for s in sources for d in destinations)
+    for chunk in _verilog_cell_code_chunks(cell, indexes):
+        for block in _VERILOG_SPECIFY_BLOCK_RE.findall(chunk):
+            for statement in block.split(";"):
+                path = _parse_specify_path(statement)
+                if path == _UNPARSEABLE_PATH:
+                    return set()
+                if path is None:
+                    continue
+                ifnone, edge, sources, destinations = path  # type: ignore[str-unpack]
+                target = discarded if ifnone and edge else kept
+                target.update((s, d) for s in sources for d in destinations)
     return discarded - kept
 
 
@@ -1772,10 +1766,11 @@ def _drop_sdf_unsupported_edge_modpath_iopaths(
     if text is None or "IOPATH" not in text:
         return None
 
+    indexes = [_VerilogModuleIndex(source) for source in source_texts]
     return _drop_sdf_iopath_arcs(
         text,
         _sdf_iopath_arc,
-        cell_arcs=lambda celltype: _verilog_cell_discarded_arcs(celltype, source_texts),
+        cell_arcs=lambda celltype: _verilog_cell_discarded_arcs(celltype, indexes),
     )
 
 
@@ -1826,7 +1821,7 @@ def _verilog_bus_output_names(chunk: str) -> set[str]:
 
 
 def _verilog_cell_whole_vector_arcs(
-    cell: str, source_texts: list[str]
+    cell: str, indexes: Sequence[_VerilogModuleIndex]
 ) -> set[tuple[str, str]]:
     """Every ``(input, output)`` arc of Verilog module ``cell`` whose output
     is a declared bus and whose module paths onto it are all whole-vector
@@ -1837,29 +1832,23 @@ def _verilog_cell_whole_vector_arcs(
     when any path statement cannot be parsed, or for an output that has any
     bit-indexed module path (its per-bit entries may then match).
     """
-    pattern = re.compile(
-        _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(cell)), re.DOTALL
-    )
     buses: set[str] = set()
     whole: set[tuple[str, str]] = set()
     indexed: set[str] = set()
-    for text in source_texts:
-        for chunk_match in pattern.finditer(text):
-            chunk = _VERILOG_COMMENT_RE.sub(" ", chunk_match.group(0))
-            chunk = _VERILOG_DIRECTIVE_RE.sub(" ", chunk)
-            buses |= _verilog_bus_output_names(chunk)
-            for block in _VERILOG_SPECIFY_BLOCK_RE.findall(chunk):
-                for statement in block.split(";"):
-                    path = _parse_specify_path(statement)
-                    if path == _UNPARSEABLE_PATH:
-                        return set()
-                    if path is None:
-                        continue
-                    _, _, sources, destinations = path  # type: ignore[str-unpack]
-                    raw = _strip_specify_condition(statement.strip())
-                    if raw is not None and re.search(r"(?:=>|\*>)[^;]*\[", raw[1]):
-                        indexed.update(destinations)
-                    whole.update((s, d) for s in sources for d in destinations)
+    for chunk in _verilog_cell_code_chunks(cell, indexes):
+        buses |= _verilog_bus_output_names(chunk)
+        for block in _VERILOG_SPECIFY_BLOCK_RE.findall(chunk):
+            for statement in block.split(";"):
+                path = _parse_specify_path(statement)
+                if path == _UNPARSEABLE_PATH:
+                    return set()
+                if path is None:
+                    continue
+                _, _, sources, destinations = path  # type: ignore[str-unpack]
+                raw = _strip_specify_condition(statement.strip())
+                if raw is not None and re.search(r"(?:=>|\*>)[^;]*\[", raw[1]):
+                    indexed.update(destinations)
+                whole.update((s, d) for s in sources for d in destinations)
     return {(s, d) for s, d in whole if d in buses and d not in indexed}
 
 
@@ -1900,12 +1889,11 @@ def _drop_sdf_bit_selected_bus_iopaths(
     if text is None or "IOPATH" not in text or "[" not in text:
         return None
 
+    indexes = [_VerilogModuleIndex(source) for source in source_texts]
     return _drop_sdf_iopath_arcs(
         text,
         _sdf_bit_selected_iopath_arc,
-        cell_arcs=lambda celltype: _verilog_cell_whole_vector_arcs(
-            celltype, source_texts
-        ),
+        cell_arcs=lambda celltype: _verilog_cell_whole_vector_arcs(celltype, indexes),
     )
 
 

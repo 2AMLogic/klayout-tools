@@ -107,11 +107,11 @@ run in CI.
 
 ## Generate a supply spec from a routed block
 
-Save the JSON response from a successful Sky130A or Sky130B HD standard-cell
-route with an explicit PDN. Both `ok` and `ok_partial` qualify. A skipped
-technology-LEF rule is recorded in the route's `lef_rule_coverage.skipped_rules`
-and does not change the supply spec. Generate and validate an editable spec
-offline, then run ERC on the GDS from that route.
+Save the JSON response from a successful standard-cell route with an explicit
+PDN. Both `ok` and `ok_partial` qualify. A skipped technology-LEF rule is
+recorded in the route's `lef_rule_coverage.skipped_rules` and does not change
+the supply spec. Generate and validate an editable spec offline, then run ERC
+on the GDS from that route.
 
 ```sh
 klt erc --pnr-response run.json --format json > supply.json
@@ -120,22 +120,63 @@ klt erc routed.gds supply.json --findings-only -o erc.json
 klt erc --check erc.json --format json
 ```
 
-Generation writes the spec itself. It uses the Sky130 extraction deck's
-gate, active, li1–met5, label and cut layers. Each `ties[]` entry requires
-a dedicated tap connected through a drawn licon1 cut to li1 and its
-declared net: the n-well tie (`nwell_tap`, `well_layer` `64/20`) to the
-power net, and beside it the substrate tie (`substrate_tap`,
-`well_layer: null` with `well_complement_of` naming that same n-well
-layer, issue #11661) to the ground net. The response must identify the HD
-library, its tap master, a resolved Sky130 layer map and supported strap
-layers. Macro grids are outside this profile.
+### Supported platforms
+
+The generator has one entry per standard-cell library whose tap convention
+was read from the library's own cell geometry. It reads
+`provenance.deck.name` (`<cell_library>__<corner>`), `provenance.pdk.name`,
+`layer_map` and the `power` block. It does not read `power.preset`, so a
+preset run and a run with explicit straps are treated alike.
+
+| `cell_library` | `provenance.pdk.name` | LEF/DEF map | `power.tapcell_master` | Library rails |
+| --- | --- | --- | --- | --- |
+| `sky130_fd_sc_hd` | `sky130A`, `sky130B` | `sky130.map` | `sky130_fd_sc_hd__tapvpwrvgnd_1` | `VPWR`, `VGND` |
+| `gf180mcu_fd_sc_mcu7t5v0`, `gf180mcu_fd_sc_mcu9t5v0` | `gf180mcuA` to `D` | `gf180mcu.map` | the library's `__filltie` | `VDD`, `VSS` |
+| `sg13g2_stdcell` | `ihp-sg13g2` | `sg13g2.map` | `null` (tapless) | `VDD`, `VSS` |
+| `sg13cmos5l_stdcell` | `ihp-sg13cmos5l` | `sg13cmos5l.map` | `null` (tapless) | `VDD`, `VSS` |
+| `asap7sc7p5t_28`, `asap7sc7p5t_rvt`, `asap7sc7p5t_28_R` | `asap7*` | `asap7.map` | `TAPCELL_ASAP7_75t_R` | `VDD`, `VSS` |
+
+In each case the variant-named map (`<variant>.map`) is accepted too. Every
+strap layer must be a metal of that platform's extraction deck.
+
+Everything else is refused with exit 1 and no spec: a library with no entry
+(including the ASAP7 LVT, SLVT and SRAM libraries and any caller-defined
+library), a different tap master (for example a `request.library.tapcell`
+override), a run with macros, without a PDN, or short of the `route` stage.
+
+### What the spec declares
+
+The stackup is the extraction deck's gate layer, every deck metal, and every
+cut between them (ASAP7 adds `LISD` under `M1`, reached from below by `SDT`
+and from above by `V0`), so it covers each strap and the whole via chain
+between them. Each metal's `label_layer` is where that platform's merged GDS
+carries net names. This is the deck's metal label layer except on SG13CMOS5L,
+where the cells and `sg13cmos5l.map` write datatype `25`, not the deck's `2`.
+
+`ties[]` holds an n-well tie (`nwell_tap`) to the power net and a substrate
+tie (`substrate_tap`, `well_layer: null` with `well_complement_of` naming the
+same n-well layer, issue #11661) to the ground net. Each requires the tap to
+reach its net through the first cut:
+
+| Platform | n-well tap | substrate tap | `through` → `connect_to` | Drawn by |
+| --- | --- | --- | --- | --- |
+| Sky130 | dedicated `tap` 65/44 (`tap_is_dedicated`) | the same | `licon1` → `li1` | tap cell |
+| gf180mcu | `Comp` 22/0, `tap_requires` `Nplus` 32/0 | `tap_requires` `Pplus` 31/0 | `Contact` → `Metal1` | `filltie`, `endcap` |
+| SG13G2, SG13CMOS5L | `Activ` 1/0, `tap_excludes` `pSD` 14/0 | `tap_requires` `pSD` 14/0 | `Cont` → `Metal1` | every cell |
+| ASAP7 | `Active` 11/0, `tap_requires` `Nselect` 12/0 | `tap_requires` `Pselect` 13/0 | `SDT` → `LISD` | `TAPCELL` |
+
+The IHP libraries draw no `nSD` (7/0), so the n-well tap is told apart by the
+absence of `pSD`. Because a tap is selected by its implant, a tap of the other
+class on the same rail does not satisfy the tie.
 
 For renamed supplies, `power.library_rail_labels` records which configured
-nets the applied global-connect rules tie to VPWR and VGND. The generator
-declares each renamed pair with `same_net_as`. Older responses work when
-both supplies already have their native names. If the mapping is missing
-for renamed supplies, rerun P&R or write and verify the aliases in your
-spec. A custom pin regex with ambiguous matches requires an explicit spec.
+nets the applied global-connect rules tie to the library's rail names. The
+generator declares each renamed pair with `same_net_as`. Older responses work
+when both supplies already have their native names. If the mapping is missing
+for renamed supplies, rerun P&R or write and verify the aliases in your spec.
+A custom pin regex with ambiguous matches requires an explicit spec.
+
+### Reading the result
 
 The generated substrate tie assumes a bulk p-substrate: its region is the
 **selected** top cell's bounding box minus the drawn n-well, so it follows
@@ -155,11 +196,16 @@ layout run's `erc_findings` and `erc_coverage` to see which physical
 checks ran: with both taps intact, `erc_coverage.checked` names
 `erc.missing_tie:["nwell_tap"]` and `erc.missing_tie:["substrate_tap"]`,
 and `checked_by_well_assertion` the substrate tie; a missing tap or
-licon1 cut on one side reports `erc.missing_tie` for that tie alone.
+contact on one side reports `erc.missing_tie` for that tie alone.
 
-The generator declares a `label_layer` on all seven conductor levels
-without reading the layout. A level the block leaves without text — `poly`,
-or a strap metal no label sits on — prints the advisory stderr warning of
+On ASAP7, read the generated spec for supplies and ties only: the spec model
+cannot express the gate contact, so `erc.floating_gate` is not a layout
+verdict there (see [ASAP7: `erc.floating_gate` and `erc.unconnected_net` are
+not meaningful yet](#asap7-ercfloating_gate-and-ercunconnected_net-are-not-meaningful-yet-issue-4610)).
+
+The generator declares a `label_layer` on the gate and every metal without
+reading the layout. A level the block leaves without text — `poly`, or a
+strap metal no label sits on — prints the advisory stderr warning of
 issue #2401 ("declares `label_layer`, but that layer carries no text"). It
 changes no `erc_findings`, `status` or exit code, and
 `provenance.label_layers[].label_text_count` records `0` for exactly those

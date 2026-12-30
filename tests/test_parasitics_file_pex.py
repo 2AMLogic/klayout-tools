@@ -248,8 +248,8 @@ def test_merged_route_with_a_file_and_no_deck(tmp_path, fake_klayout, wiring_run
     assert extraction["parasitics_carried"] is True
     correspondence = extraction["net_correspondence"]
     assert correspondence["deck"] is None
-    assert sorted(m["curated"] for m in correspondence["matched"]) == ["D", "S"]
-    assert correspondence["attached_card_count"] == 5  # R + C for S and D, the tie
+    assert sorted(m["curated"] for m in correspondence["matched"]) == ["D", "S", "\\$3"]
+    assert correspondence["attached_card_count"] == 7  # R + C for S, D, gate; the tie
     assert report["provenance"]["deck"]["name"] == "pdk.lvs"  # the runset's own
     assert report["provenance"]["curated_deck"]["name"] == "coeff.json"
     assert extraction["coefficient_file"]["name"] == "coeff.json"
@@ -259,15 +259,15 @@ def test_merged_route_with_a_file_and_no_deck(tmp_path, fake_klayout, wiring_run
         "geometric net correspondence" in text
     )
     assert _cards(text, "R") == pytest.approx(
-        {"D": 1.0, "S": 4.75, "vsubs": 1e12}, rel=1e-5
+        {"D": 1.0, "S": 4.75, "\\$3": 20.0, "vsubs": 1e12}, rel=1e-5
     )
     assert _cards(text, "C") == pytest.approx(
-        {"D": 0.072e-15, "S": 0.312e-15}, rel=1e-5
+        {"D": 0.072e-15, "S": 0.312e-15, "\\$3": 0.088e-15}, rel=1e-5
     )
-    # The gate has no metal to probe, so it is listed, never guessed.
-    assert [c["curated"] for c in correspondence["unmatched_curated_clusters"]] == [
-        "\\$3"
-    ]
+    # The gate has no metal, so it is joined through its poly (issue #11841)
+    # and its own parasitics reach the netlist: nothing is left to guess at.
+    assert correspondence["unmatched_curated_clusters"] == []
+    assert correspondence["disagreements"] == []
 
 
 def test_file_backed_merged_report_uses_written_node_names(

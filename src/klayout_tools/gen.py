@@ -241,6 +241,10 @@ from .gen_layer_params import (
     resolve_expected_device_class as resolve_expected_device_class,
 )
 from .gen_mos_array_dummy import _mos_array_dummy_cells
+from .gen_mos_array_well_tap import (
+    WELL_TAP_ENCLOSURE_MARGIN_UM,
+    _mos_array_well_tap_layout,
+)
 from .gen_mos_gate_contacts import check_gate_contacts, gate_comb
 from .gen_pcells import (
     _build_asap7_pcells,
@@ -325,12 +329,6 @@ from .gen_snap import (  # noqa: E402 -- re-exported
 #: Gap (um) between a ``dogbone_terminals`` S/D head and the neighbouring gate
 #: stripe (issue #4851); clears sg13g2's 0.07um GatPoly-to-Activ spacing.
 DOGBONE_GATE_GAP_UM = 0.1
-
-#: Margin (um) the well keeps around a ``mos_array`` well-tie tap pad
-#: (:func:`_mos_array_well_tap_layout`) -- exceeds sg13cmos5l's
-#: ``nwell.enclosing.nactiv.1`` (NW.e, 0.24um), which the generic
-#: :data:`WELL_ENCLOSURE_MARGIN_UM` does not clear (issue #3573).
-WELL_TAP_ENCLOSURE_MARGIN_UM = 0.25
 
 #: Minimum spacing (um) between two well regions held at **different**
 #: potentials -- the rule ``well_island`` (issue #1421) enforces between its
@@ -1055,53 +1053,6 @@ def _centroid_order(rows: int, cols: int) -> list[tuple[int, int]]:
     return ordered
 
 
-def _mos_array_well_tap_layout(min_y0_um: float, max_x1_um: float) -> dict[str, Any]:
-    """Well-tie tap pad for ``mos_array``'s ``flavor='pfet'`` well, on a PDK
-    family whose curated deck derives a well tie from an implant-covered
-    ``"active"`` shape inside the well rather than a distinct tap mask (issue
-    #1473 -- see the ``"well_tap_implant"`` role in :data:`PDK_ROLE_LAYERS`,
-    e.g. ``sg13cmos5l``'s ``nSD``/``EXTRACTION_DECK.tap_nplus``).
-
-    One pad ties the *entire* shared well: :func:`_mos_array_layout`'s own
-    ``well_box_um`` already merges every unit device's well enclosure into a
-    single shape, and the curated deck's own tie derivation
-    (``tap_nplus_region & active & nwell``) connects that single ``nwell``
-    conductor -- and therefore every PMOS body terminal sitting in it -- to
-    whatever this one pad's contact/metal reach. So this is drawn once per
-    array, never once per unit device, mirroring the "one net biases the
-    whole tub" fact the derivation itself relies on.
-
-    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the right edge
-    (``max_x1_um``) of the array's own active bounding box, bottom-aligned
-    with it (``min_y0_um``) -- the same box :func:`_mos_array_layout` margins
-    into ``well_box_um`` -- on the
-    *same* shared ``"active"`` role every unit device's own source/drain
-    diffusion uses -- comfortably inside a curated deck's own same-layer
-    spacing floor (e.g. sg13cmos5l's ``activ.space.1``, 0.21um), so the
-    differently-implanted tap pad never collides with a real unit device's
-    diffusion under DRC."""
-    contact_region_um = CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
-    x0 = max_x1_um + MIN_SAME_LAYER_SPACING_UM
-    y0 = min_y0_um
-    x1 = x0 + contact_region_um
-    y1 = y0 + contact_region_um
-    contact_half = CONTACT_SIZE_UM / 2.0
-    cx = (x0 + x1) / 2.0
-    cy = (y0 + y1) / 2.0
-    return {
-        "active": (x0, y0, x1, y1),
-        "contact": (
-            cx - contact_half,
-            cy - contact_half,
-            cx + contact_half,
-            cy + contact_half,
-        ),
-        "metal": (x0, y0, x1, y1),
-        "width_um": contact_region_um,
-        "xy": (cx, cy),
-    }
-
-
 def _shared_sd_col_pitch(
     unit: dict[str, Any], min_col_pitch: float, share_sd: bool
 ) -> float:
@@ -1368,10 +1319,8 @@ def _mos_array_layout(
 
     margin = well_enclosure_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
-    # `voltage_flavor` marker box (issue #1054, margin widened by #1577):
-    # independent of `well_box` -- see `_voltage_flavor_mark_margin_um`'s own
-    # docstring for why gf180mcu needs a bigger margin here than the well
-    # itself does.
+    # `voltage_flavor` marker box (#1054, widened by #1577), independent of
+    # `well_box`: see `_voltage_flavor_mark_margin_um` for gf180mcu's margin.
     mark_margin = voltage_flavor_mark_margin_um
     voltage_flavor_mark_box = (
         min_x0 - mark_margin,
@@ -1382,7 +1331,9 @@ def _mos_array_layout(
 
     well_tap = None
     if draw_well_tap:
-        well_tap = _mos_array_well_tap_layout(min_y0, max_x1)
+        well_tap = _mos_array_well_tap_layout(
+            min_y0, max_x1, sd_implant_margin_um, mark_margin
+        )
         tap_box = well_tap["active"]
         tap_margin = max(margin, WELL_TAP_ENCLOSURE_MARGIN_UM)
         well_box = (

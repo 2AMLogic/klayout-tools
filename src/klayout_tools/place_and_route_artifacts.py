@@ -1,12 +1,35 @@
 """Output artifacts a ``klt place-and-route`` report names beyond the ones the
-flow builds inline.
+flow builds inline, and the request's ``outputs`` object saying where they go.
 """
 
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from ._digest import content_hash
+from ._paths import reject_unknown_keys
+from .place_and_route_base import PlaceAndRouteError
+
+#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
+#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
+_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
+
+
+def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
+    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
+    if "outputs" not in request:
+        return
+    outputs = request["outputs"]
+    if not isinstance(outputs, dict):
+        raise PlaceAndRouteError("request.outputs must be an object")
+    reject_unknown_keys(
+        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
+    )
+    if "dir" in outputs:
+        out_dir = outputs["dir"]
+        if not isinstance(out_dir, str) or not out_dir.strip():
+            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
 
 
 def unrouted_def_path(

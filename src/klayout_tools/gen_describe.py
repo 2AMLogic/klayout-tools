@@ -55,6 +55,7 @@ from .gen_cap_describe import (  # noqa: F401 -- re-exported
     _cap_array_describe,
     _cap_array_validate,
 )
+from .gen_device_implant import _sd_implant_hints
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_validate`/`_diff_pair_describe` moved to
     # `gen_diff_pair_describe.py` (file-size ratchet); re-exported here so
@@ -81,7 +82,6 @@ from .gen_layer_params import (
     UNIT_MIN_W_UM,
     _bjt_unit_implant_margin_um,
     _contact_gate_extra_offset_um,
-    _device_implant,
     _gate_bottom_endcap_um,
     _gate_top_endcap_um,
     _metal_res_geometry_min_um,
@@ -412,23 +412,6 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
         inner_w_um,
         inner_h_um,
     )
-
-
-def _sd_implant_hints(
-    family: str, params: dict[str, Any], notes: list[str]
-) -> dict[str, Any]:
-    """Report the same layer and active enclosure used by the drawing PCell."""
-    flavor = params.get("flavor", "nfet")
-    sd_implant_role = "nplus" if flavor == "nfet" else "pplus"
-    layer, margin, _ = _device_implant(family, flavor)
-    present = layer is not None and margin > 0
-    if not present:
-        notes.append(
-            f"family '{family}' declares no S/D implant role "
-            f"('{sd_implant_role}') for flavor '{flavor}' -- no implant "
-            "mask was drawn"
-        )
-    return {"sd_implant_present": present}
 
 
 def _fmt_um(value_um: float) -> str:

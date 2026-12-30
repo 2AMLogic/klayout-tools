@@ -160,7 +160,7 @@ def test_shared_keep_extracted_is_listed_once_among_the_known_options(tmp_path, 
 def test_runset_allowlist_is_the_exclusive_keys_plus_the_shared_options():
     """The refusal and the runset parser share one definition, so they cannot
     drift: the engine's own allowlist (its message order, its report echo) is
-    the runset-only keys, then the two the ``klayout`` engine reads too."""
+    the runset-only keys, then the three the ``klayout`` engine reads too."""
     assert lvs_runset.RUNSET_ONLY_OPTIONS == (
         "runset_timeout_s",
         "klayout_binary",
@@ -169,9 +169,12 @@ def test_runset_allowlist_is_the_exclusive_keys_plus_the_shared_options():
     assert lvs_runset._ALLOWED_OPTIONS == (
         *lvs_runset.RUNSET_ONLY_OPTIONS,
         "power_connectivity",
+        "anchor_top_level_pins",
         "keep_extracted",
     )
-    # The two shared keys are no runset-only option: the other engines read them.
-    assert not {"power_connectivity", "keep_extracted"} & set(
-        lvs_runset.RUNSET_ONLY_OPTIONS
-    )
+    # The three shared keys are no runset-only option: the other engines read them.
+    assert not {
+        "power_connectivity",
+        "keep_extracted",
+        "anchor_top_level_pins",
+    } & set(lvs_runset.RUNSET_ONLY_OPTIONS)

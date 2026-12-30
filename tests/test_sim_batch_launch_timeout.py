@@ -221,6 +221,7 @@ def test_shared_launch_error_has_no_sim_attach_advice(tmp_path):
         sb.launch_job(_config(tmp_path), "drc-job", runner=runner)
     assert raised.value.code == "batch_launch_unknown"
     assert "drc-job may still start" in str(raised.value)
+    assert "testbench" not in str(raised.value)
     assert "--attach" not in str(raised.value)
 
 

@@ -867,7 +867,7 @@ diffusion *inside* `NWell` (`EXTRACTION_DECK.tap_nplus`) — `flavor="pfet"`
 additionally draws one small well-tie tap pad (active + contact + local
 metal, implanted with `nSD`, plus a fixed `"WELL_TAP"` net-name label so the
 tied well is never KLayout's anonymous `$<n>` placeholder) clear of every
-unit device's own diffusion by `MIN_SAME_LAYER_SPACING_UM`, and reports it
+unit device's own diffusion by at least `MIN_SAME_LAYER_SPACING_UM`, and reports it
 as a shared `WELL_TAP` port (`ports[]`) a caller can route externally —
 `klt extract --deck sg13cmos5l` on the result reports an empty
 `unbiased_pmos_body_nets[]`. This is deliberately scoped to `sg13cmos5l`
@@ -970,6 +970,19 @@ least 0.31 µm for low-voltage devices and 0.62 µm for high-voltage devices.
 In ring-enabled LV and HV differential pairs, the curated deck reports zero
 violations and the device pSD stays clear of the separate well-tap active. Check `drc_hints.sd_implant_present`
 for the unit-device implant and `drc_hints.notes` for a reported omission.
+
+**SG13CMOS5L PFET implant (issue #12103).** `mos_array` covers each PFET unit's
+active (including array dummies) with pSD (14/0), grown by 0.30 µm, or 0.40 µm
+with `voltage_flavor: "hv"`, and joins implant islands across gaps below
+0.31 µm. The channel ends on the active's edge, so these are the PDK's PFET-gate
+enclosures `pSD.i`/`pSD.i1`, which only the PDK's maximal deck checks; both
+also clear `pSD.c`'s 0.18 µm. NWell encloses the active by at least 0.31 µm
+(0.62 µm for `hv`), and the `WELL_TAP` pad stays outside the pSD. With `hv` it
+also stays 0.27 µm clear of ThickGateOx (`TGO.b`), 0.14 µm further out than
+the `lv` pad. `flavor="nfet"` draws no implant. A clean curated deck is not a
+PDK sign-off: the maximal deck reports other findings on this generator's
+output that the curated deck does not check (e.g. `Gat.a4` when `hv` is drawn
+with `l_um` below 0.40 µm).
 
 **Marker over the ring's well (issues #6025, #6458).** With `add_guard_ring` on a
 `flavor="pfet"` `mos_array` or `diff_pair` (`diff_pair`'s default is a ring), the

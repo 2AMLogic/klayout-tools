@@ -1,0 +1,1 @@
+- `klt pex` now identifies the testbench setting `batch.launch_timeout_s` when a Batch launch times out unconfirmed. Its help explains how to resume a completed single-job leg from the same output directory (#12135).
