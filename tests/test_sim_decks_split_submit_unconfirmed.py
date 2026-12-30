@@ -65,8 +65,10 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
     assert f"Unconfirmed job(s): {jobs[0]}, {jobs[2]}." in message
     command = shlex.join(["klt", "sim", path])
     for job in (jobs[0], jobs[2]):
-        assert f"`{command} --job-status {job}`" in message
-        assert f"`{command} --cancel {job}`" in message
+        # The nested single-job error supplies the ID, but only the outer
+        # split error supplies recovery commands.
+        assert message.count(f"`{command} --job-status {job}`") == 1
+        assert message.count(f"`{command} --cancel {job}`") == 1
     assert f"--cancel {jobs[1]}" not in message
     assert f"`{command} --list-jobs`" in message
 

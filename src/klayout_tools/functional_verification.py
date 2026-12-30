@@ -1686,7 +1686,6 @@ def run_functional_verification(
     # Renames (#2897), output concats (#7534), annotated copies (#5769).
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
-    sdf_paths: list[str] = []
     sdf_vvp_args: list[str] = []  # after the design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
@@ -1697,6 +1696,7 @@ def run_functional_verification(
             sources=sources,
             hdl_toplevel=hdl_toplevel,
             verilog_tb=verilog_tb,
+            timescale=timescale if (options or {}).get("timescale") else None,
             parameters=parameters,
             user_build_args=user_build_args,
             output_dir=output_dir,
@@ -1707,7 +1707,6 @@ def run_functional_verification(
         build_hdl_toplevel = prepared.build_hdl_toplevel
         run_inputs.pin_sdf(sdf)
         build_args += prepared.build_args
-        sdf_paths = prepared.sdf_paths
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
@@ -1739,10 +1738,10 @@ def run_functional_verification(
         sdf["model_path_delays_in_force"] = model_path_delays_in_force(sdf, build_args)
         _check_sdf_time_units(
             sdf,
-            sdf_paths,
+            prepared.sdf_paths,
             sources,
             verilog_tb["dut_instance"] if verilog_tb else hdl_toplevel,
-            timescale[0] if verilog_tb is None else None,
+            timescale if verilog_tb is None else None,
             includes,
             defines,
             user_build_args,

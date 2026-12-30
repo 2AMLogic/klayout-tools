@@ -14,6 +14,7 @@ from ._tcl import tcl_literal
 from .place_and_route_base import (
     _ANTENNA_CANDIDATES_BEGIN,
     _ANTENNA_CANDIDATES_END,
+    _ANTENNA_CANDIDATES_FAILED,
     _CONGESTION_REPORT_VAR,
 )
 from .place_and_route_detour import detour_lines
@@ -179,6 +180,21 @@ def _failing_script_line(stdout: str, stderr: str, script_name: str) -> int | No
     return int(trailers[-1][2]) if trailers else None
 
 
+def _guarded_command_line(lines: list[str], reported: int, stdout: str) -> int:
+    """OpenROAD can locate an error at the closing brace of a Tcl 'if'.
+    Its last flushed boundary identifies a command only while it is active."""
+    if not 1 <= reported <= len(lines) or lines[reported - 1] != "}":
+        return reported
+    boundaries = re.findall(r"^KLT_ROUTE_OP_(BEGIN|END) (\S+) t=\d+$", stdout, re.M)
+    if boundaries and boundaries[-1][0] == "BEGIN":
+        operation = boundaries[-1][1]
+        marker = f'puts "KLT_ROUTE_OP_BEGIN {operation} t=[clock seconds]"'
+        # route_operation_lines emits the marker, flush stdout, then the call.
+        if marker in lines[:reported]:
+            return lines.index(marker) + 3
+    return reported
+
+
 def _repair_loop_step(
     script_lines: list[str], line_number: int
 ) -> tuple[str, str, int, int] | None:
@@ -200,22 +216,23 @@ def _repair_loop_step(
         if line.startswith(_REPAIR_STEP + " ")
     )
     if command.startswith(_REPAIR_STEP + " "):
-        # The line is itself the (passes_before + 1)-th repair call.
-        return (
-            _REPAIR_STEP,
-            repairs[passes_before].split()[1],
-            passes_before + 1,
-            len(repairs),
-        )
-    if passes_before and command.startswith(_REROUTE_STEP + " "):
-        # The reroute that closes repair pass `passes_before`.
-        return (
-            _REROUTE_STEP,
-            repairs[passes_before - 1].split()[1],
-            passes_before,
-            len(repairs),
-        )
-    return None
+        ordinal = passes_before
+        step = _REPAIR_STEP
+    elif passes_before and command.startswith(_REROUTE_STEP + " "):
+        ordinal = passes_before - 1
+        step = _REROUTE_STEP
+    else:
+        return None
+    # A checkpoint resume can begin at repair pass 2 or later.
+    first = next(
+        (
+            int(m[1])
+            for line in script_lines
+            if (m := re.match(r'puts "KLT_ROUTE_OP_BEGIN repair_antennas:(\d+) ', line))
+        ),
+        1,
+    )
+    return step, repairs[ordinal].split()[1], first + ordinal, first + len(repairs) - 1
 
 
 def _repair_candidates(
@@ -232,9 +249,14 @@ def _repair_candidates(
         pass_line = _REPAIR_PASS_LINE_RE.search(body)
         if pass_line is None or int(pass_line[1]) != pass_index:
             continue
+        if f"\n{_ANTENNA_CANDIDATES_FAILED}" in body:
+            nets, count = None, None
+            continue
         nets = list(dict.fromkeys(_CANDIDATE_NET_RE.findall(body)))
         count_line = _CANDIDATE_COUNT_RE.search(body)
         count = int(count_line[1]) if count_line else None
+        if not nets and count != 0:
+            nets = None
     return nets, count
 
 
@@ -270,6 +292,7 @@ def antenna_repair_failure(
     line_number = _failing_script_line(stdout, stderr, os.path.basename(script_path))
     if line_number is None:
         return None
+    line_number = _guarded_command_line(script_lines, line_number, stdout)
     step = _repair_loop_step(script_lines, line_number)
     if step is None:
         return None

@@ -1053,7 +1053,8 @@ klt place-and-route request.json --resume --route-checkpoint 0
 
 The session reads the checkpoint with `read_db` in place of the CTS ODB: no
 `global_route`, no row-rail redraw, no `detailed_route` up to `<pass>`. The
-repair passes after it and every finishing step -- guides, the antenna
+route checks the loaded design before its next repair. Any necessary repair
+passes and every finishing step -- guides, the antenna
 report, the unrouted-net count, filler placement, the metrics, `write_def`,
 `write_verilog`, the stage ODB -- run as before, the stage commits like any
 other (`resume.resumed_stages` lists the reused stages;
@@ -1075,14 +1076,16 @@ floorplan or seed refuses it. Also refused: a pass the request does not have
 (`--route-checkpoint 1` with `max_antenna_repair_iterations: 0`), no record
 on disk, and a record whose pass never completed (no `.odb`). A resumed run
 keeps only the pass it stands on: the other passes' files are deleted, and
-the passes after `<pass>` are written again.
+later checkpoints appear only for reroutes that actually ran.
 
 A resumed stage reports less of `congestion`, honestly: `global_route` did
 not run in the session, so `congestion.global_route` (and the overflow
 regions) are `null` with the usual `null_reasons`, and `congestion.detailed_route`
 -- the *first* pass's series -- is `null` too rather than mislabelling a
 later pass's; the interrupted run's retained log holds both. `warnings` says
-so. The antenna candidates block of a repaired pass is likewise absent.
+so. The candidates block for the next repair measures the loaded checkpoint.
+If no new detailed route runs, its wirelength and iteration counters are
+unmeasured in this session.
 
 Refused: `--route-checkpoint` without `--resume`, with `--check`, `--from-def`
 or `--eco`, with a `target_stage` short of `route`, a negative pass, and with
@@ -2683,10 +2686,8 @@ and C++ source directly (`The-OpenROAD-Project/OpenROAD`@`9b2de5c`/
 `The-OpenROAD-Project/OpenROAD-flow-scripts`@`ef52564`, `master`, fetched
 2026-08-13) — real and citable, but not independently container-verified,
 and not cross-checked against the exact pinned build #783 used
-(`26Q3-1080-gab6fd26351`). Both new fields below default to reproducing
-today's exact behaviour for this reason, and neither was evaluated with a
-real A/B run against actual OpenROAD (also unavailable in this task's
-environment). The `detailed_route` flag audit and the `repair_antennas`
+(`26Q3-1080-gab6fd26351`). That audit established the original defaults of both
+fields. The `detailed_route` flag audit and the `repair_antennas`
 iteration finding below are the full record.
 
 - **`global_route`** does carry a real timing-aware congestion knob,
@@ -2703,10 +2704,13 @@ iteration finding below are the full record.
   already run — exactly this stage's own call pattern — so a bounded
   multi-pass option is built at the **flow level** instead (mirroring
   OpenROAD-flow-scripts' own `MAX_REPAIR_ANTENNAS_ITER_DRT` loop shape):
-  the optional `max_antenna_repair_iterations` request field repeats the
-  `"route"` stage's `repair_antennas`/`detailed_route` reroute pair that
-  many times, unconditionally (no Tcl-level early exit on a zero-violation
-  `check_antennas` result).
+  `max_antenna_repair_iterations` caps the number of
+  `repair_antennas`/`detailed_route` pairs. With zero ratio margin, a
+  successful `check_antennas -verbose` returning zero after a route (or
+  on the loaded checkpoint) skips all remaining pairs. A failed check or
+  an unknown result leaves the remaining repair budget available. With a
+  positive `antenna_repair_ratio_margin`, every remaining pair runs because
+  the candidate check measures only the ordinary LEF limits.
 - **Inside** one `detailed_route` call, `-droute_end_iter` caps the router's
   own optimization iterations, and `-disable_via_gen` turns off on-the-fly
   via generation: `route_detailed_iterations` and `route_disable_via_gen`
@@ -2718,7 +2722,14 @@ Each detailed-routing pass writes a separate DRC report and maze log (issue
 #2089). Intermediate passes use `<top>_route_pass_<n>_drc.rpt` and
 `<top>_route_pass_<n>_maze.log`, numbered from zero. The final pass keeps the
 stable `<top>_route_drc.rpt` / `<top>_route_maze.log` paths, whether repair is
-disabled (`max_antenna_repair_iterations: 0`), runs once (default), or repeats.
+disabled, stops early, or reaches its cap. On early exit the last pass's
+numbered artifacts supply the stable paths. A missing engine artifact
+stays missing. Skipped passes have no checkpoints or operation markers.
+The route entry in `stages[]` reports `antenna_repair_early_exit` only when
+it skips work. For example, with a cap of five and a clean initial route
+the field is `{"reason": "zero_antenna_violations", "last_pass": 0, "skipped_passes": 5}`.
+The ordinary final antenna check, routing completeness, fillers and design
+exports still run on the design from pass 0.
 Each pass removes its old outputs before routing, so an append-style engine
 cannot retain violations from an earlier run. Only the final report supplies
 `route_drc_violation_count`; identical complete records within that report
@@ -2736,7 +2747,7 @@ is the distinct final-site count, never an accumulated engine counter.
 
 ### Antenna repair: candidate nets and a failing pass (issue #10015)
 
-Each repair pass opens with `check_antennas -verbose` inside its own
+Before each potential repair, the flow runs `check_antennas -verbose` inside its own
 `===KLT_ANTENNA_CANDIDATES_BEGIN===` / `===KLT_ANTENNA_CANDIDATES_END===`
 stdout block, tagged `KLT_ANTENNA_REPAIR_PASS pass=<i> of <n>`. It is the
 only evidence that names nets: `repair_antennas` prints counts alone
@@ -6179,7 +6190,7 @@ live re-measurement above.
 | `route_congestion_iterations` | integer \| omitted | `>= 1`; omitted emits no flag. Passed as `global_route -congestion_iterations <n>` (issue #4716). Accepted but unused when `target_stage` stops before `route`. |
 | `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. A segment through a fully blocked GCell triggers a checked detour. An unresolved crossing fails with `route_blocked_gcell_overflow` (issue #10002, see "Fully blocked GCells"). |
 | `fail_on_skipped_lef_rule` | boolean \| omitted | Additive field (issue #10982). Default `false`: a technology-LEF rule OpenROAD discloses skipping (`[WARNING`/`[INFO ODB-NNNN] unsupported LEF58_* property for layer …` or `parse mismatch in layer property LEF58_* …`) is reported in `lef_rule_coverage.skipped_rules`, `warnings` and `status: "ok_partial"`, exit `0`. `true` makes it an error instead: the run stops after the first stage that discloses one with exit `1` and the standard error envelope, `error.code: "lef_rule_skipped"`, naming each rule. See "Technology-LEF rules OpenROAD skips" above. |
-| `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
+| `max_antenna_repair_iterations` | integer \| omitted | Maximum number of antenna repair/reroute pairs, 0–8, default `1`. Zero disables repair. A confirmed zero antenna count at zero margin skips the remaining pairs and adds `antenna_repair_early_exit` to the route stage entry. A positive ratio margin keeps every remaining pair. Initial routing and the final ordinary antenna check still run on a fresh route. |
 | `antenna_repair_ratio_margin` | integer \| omitted | Additive field (issue #11366). `0..99`, default `0` (no flag, Tcl unchanged). Passed to every `repair_antennas` pass as `-ratio_margin <m>`: the percentage by which the pass lowers each LEF antenna ratio limit before choosing nets to protect, so it acts on nets a signoff deck with a lower diffusion weight fails but the LEF's `ANTENNAGATEPLUSDIFF` credit spares (`100 * (1 - 2 / 15)` rounds up to `87` for gf180mcu's 15-vs-2 gap). One global value: nets without diffusion are tightened equally. `check_antennas` has no margin, so `antenna_violation_count` and `antenna_violations` stay judged at the unmargined LEF limit, and router-model clean is not deck clean. Refused with `max_antenna_repair_iterations: 0` or `library.antenna_diode: null`. Echoed in `applied.antenna_repair_ratio_margin`. See [Antenna repair's ratio margin](#antenna-repairs-ratio-margin-antenna_repair_ratio_margin-issue-11366). |
 | `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
 | `route_detailed_iterations` | integer \| omitted | Additive field (issue #11677). `0..64`; omitted emits no flag (the engine's own default, every pass). Passed as `detailed_route -droute_end_iter <n>` on every `detailed_route` call: the initial pass, each antenna-repair reroute and the `--eco` route. The last repair iteration the router runs -- iteration 0 is the initial route -- so `4` is the initial pass plus four optimization iterations and `0` is the initial pass alone. A bounded run that still has violations is `status: "ok"` with `route_drc_violation_count` nonzero and `congestion.detailed_route.converged: false`. A non-integer (a boolean included) or a value outside `0..64` is a request error naming the field. Echoed in `applied`. See [Bounding detailed-route iterations](#bounding-detailed-route-iterations-route_detailed_iterations-route_disable_via_gen-issue-11677). |
@@ -6203,6 +6214,10 @@ pass its name or a glob in `library.dont_use`. For example,
 `{"library": {"dont_use": ["sky130_fd_sc_hd__a21oi_*"]}}` excludes that family.
 The same list can be passed to `klt synthesize` as `constraints.dont_use`.
 Supply it in each request to apply it to both tools.
+`klt synthesize` also has a synthesis-only default that this command does not
+apply: it keeps gf180mcu's `__dly*` delay cells out of mapping (issue #12036),
+while hold repair here may still use them (see
+[`synthesize.md`](synthesize.md)).
 
 Patterns match case-sensitively and can contain letters, digits, underscores,
 periods, hyphens, and the glob characters `*`, `?`, `[`, `]`, and `!`.
@@ -9989,11 +10004,11 @@ KLT_ROUTE_OP_END detailed_route:1 t=1798415476
 ```
 
 `t=` is the engine's wall-clock second, so the difference between an
-operation's two markers is its duration. Each further
-`max_antenna_repair_iterations` pass adds a `repair_antennas:<i>` and a
-`detailed_route:<i>` pair. A run with no repair pass
-(`max_antenna_repair_iterations: 0`, or `library.antenna_diode: null`) writes
-only `global_route` and `detailed_route:0`. The `--eco` repair script, which
+operation's two markers is its duration. Each repair pass that runs adds a
+`repair_antennas:<i>` and a `detailed_route:<i>` pair. A fresh run with no repair pass
+(a confirmed clean initial route at zero margin, `max_antenna_repair_iterations: 0`,
+or `library.antenna_diode: null`) writes only `global_route` and
+`detailed_route:0`. The `--eco` repair script, which
 reuses the same `detailed_route` emitter, writes only the `detailed_route:0`
 pair. No other script writes markers.
 

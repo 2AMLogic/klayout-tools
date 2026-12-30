@@ -17,7 +17,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import _sta_power_report, post_route_sta
 from klayout_tools.cli import main
-from klayout_tools.cli.sta_cmd import _print_power_breakdown
+from klayout_tools.cli.sta_power_text import _print_power_breakdown
 from klayout_tools.post_route_sta import run_sta
 from test_post_route_sta import (
     _LIVE_ONLY,

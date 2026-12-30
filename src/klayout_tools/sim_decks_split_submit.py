@@ -20,6 +20,7 @@ from . import (
     sim_batch,
     sim_batch_async,
     sim_batch_launch_process,
+    sim_batch_owner,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_batch_submit_record,
@@ -87,6 +88,7 @@ def submit(
     digest = sim_batch_shards.request_sha256(request)
     hint = sim_outdir.deck_submit_hint(artifacts_dir, map_path, digest)
     _ownership.enter_context(hold_output_dir(outdir, hint=hint))
+    _ownership.enter_context(sim_batch_owner.session())
     sim_decks_split_outputs.refuse_report_out(report_out, map_path)
     document = None
     if os.path.lexists(map_path):
@@ -261,6 +263,11 @@ def _record(
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
         roots = _verify_inputs(prepared, manifest, staging)
         _verify_location(request, document, prepared[0].config, path)
+        manifest._location.update(
+            sim_decks_shard_map.admit(
+                path, request, document, prepared[0].config, "--submit-only"
+            )
+        )
         uploads = {}
         for item in prepared:
             entry = manifest.prior[str(item.index)]
@@ -312,6 +319,7 @@ def _new_plan(
         prior=prior,
         location={
             **location,
+            **sim_decks_shard_map.admit(path, request, {}, prepared[0].config, "run"),
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": sim_decks.DECK_MODE,
             sim_decks_split.SLICES_KEY: [item.ids for item in prepared],
