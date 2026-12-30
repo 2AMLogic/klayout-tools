@@ -1043,6 +1043,7 @@
         "klayout_tools.lvs_finfet_flatten",
         "klayout_tools.lvs_finfet_power",
         "klayout_tools.lvs_flatten",
+        "klayout_tools.lvs_flatten_black_boxes",
         "klayout_tools.lvs_fold_members",
         "klayout_tools.lvs_gate_level",
         "klayout_tools.lvs_gate_level_convert",

@@ -6767,8 +6767,8 @@ are unknown fields like any other.
 | `options.netgen_setup` | string | Only used with `"engine": "netgen"`. Path to a netgen LVS setup `.tcl` file — see "Engine" -> `"netgen"` above. Omit to run with netgen's own default setup. |
 | `options.netgen_timeout_s` | number | Only used with `"engine": "netgen"`. Wall-clock budget (seconds) for the `netgen` subprocess. Default `300`. |
 | `options.compare_timeout_s` | number | Issue #4165. Positive wall-clock budget in seconds for the `"klayout"` engine. When omitted, only the [anonymous-net retry](#topologyanonymous_net_names_ignored-anonymous-net-numbers-did-not-decide-the-match) has a default limit. Each compare pass gets a fresh budget, including each `parameter_tolerance` re-pass and each neutral-name retry. With `options.derive_net_anchors` (issue #9163), refinement uses the same budget as that pass's compare. A `parameter_tolerance` re-pass also charges to its budget the connectivity refinement that proposes the device pairs behind an unmatched cascade (issue #11339), when it runs, with or without `derive_net_anchors`; if that refinement uses up the budget, the compare is skipped. The engine checks the deadline after each graph build, at the start of each round, before and after pair collection, and when derivation returns. A phase can finish after the deadline. At the next check, refinement stops and the compare is skipped. Otherwise the native compare runs in a killable child for the remaining time. Expiry normally reports `status: "inconclusive"` (exit 4) with one `compare.timeout` error containing `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and layout/reference device, net and pin counts. Expiry in an optional neutral-name retry keeps the first pass's `mismatch` (exit 3) and adds a `compare.retry_inconclusive` warning. A compare that finishes within its budget runs again to populate the native event log in the process building the report (the supervised worker for the CLI), so it can take up to twice its compare time. The report echoes `options.compare_timeout_s` only when set. A non-positive or non-numeric value, or use with `engine: "netgen"`, is an application error (exit 1). |
-| `options.flatten_reference` | boolean \| array\<string\> | **Keep-list form (issue #5322):** an array of circuit-name globs (`fnmatch`, case-insensitive) flattens every non-top circuit *except* those matching a glob, e.g. `["SC_BUF"]` keeps the pin-only stub of an `abstract_cells` cell un-flattened so it still pairs with the layout side's black box. The `topology.flattened` warning names the kept circuits. A glob matching nothing flattens everything (as `true`); `[]` is `false`. Elements must be non-empty strings. Otherwise, when `true`, calls `klayout.db.Netlist.flatten()` on the **reference** netlist in-process, before comparison (issue #1085) -- with one exception (issue #9935): the pin-only library-cell stubs of a `reference.form: "gate-level-verilog"` reference that pair, by name, with a pin-only circuit on the layout side (the black box `klt extract --abstract-cells` writes for an abstracted cell, whether the layout came from `layout.file` + `abstract_cells` or a pre-extracted `layout.netlist`) are left un-flattened, exactly as if the keep-list form above had named them, so they still pair with the layout's black boxes after the design's own module hierarchy is collapsed. Flattening such a stub merges nothing -- it has no devices, so the instance is simply deleted -- which left the layout side with no counterpart for any of its black boxes: `status: "mismatch"`, 0 nets matched, and every anchored top-level pin `hints.rejected`. On a FinFET `layout.deck`, the fill/tap exception (issue #11937) requires a `.SUBCKT` definition in the converted reference that KLayout reads. If that circuit has no devices or subcircuits and has only rail pins (`VDD`, `VSS`, `VNW`, `VPW`, `GND` or `options.supply_nets` entries) or no pins, klt keeps it only when the layout *instantiates* it. A rail label alone can leave an uncalled circuit in the layout. For other pin-only circuits, a matching layout declaration is enough to keep the reference instance so the compare can detect a missing layout call. This includes placeholders KLayout creates for nested CDL calls whose definitions were omitted during conversion. It also includes planar stubs, which list only the pins connected in Verilog and can represent masters with devices such as decoupling capacitors. Only the pairing is spared: a gate-level reference against a transistor-level layout (no black boxes to pair with) is flattened whole as before, and so is every other reference form -- use the keep-list form for a stub those should keep. `klt extract` always extracts a *flat* layout-side netlist — a single top circuit, no subcircuit calls (see `klt extract`'s "flat, not hierarchical" limitation note) — so a hierarchical reference (one leaf `.subckt` plus N instance calls of it, the shape a macro built by tiling one verified leaf cell naturally takes) can never structurally match it: `NetlistComparer` compares circuit-by-circuit, and the flat layout side simply has no subcircuit-call circuit to pair against the reference's, producing an undiagnosable `topology` "circuit could not be matched to a counterpart" mismatch on both sides. Flattening the reference first collapses every subcircuit-call instance in place, so only its top-level circuit(s) remain — directly comparable against the already-flat layout side. Default `false` (today's unconditional per-circuit matching, unchanged) — a caller who genuinely wants a hierarchy-preserving compare (e.g. because both sides are hierarchical, see `tests/test_lvs.py`'s `test_net_correspondence_scopes_dedup_by_circuit`) is never silently flattened out from under them. When `reference.top` names a circuit instantiated by a wrapper, klt first selects that circuit as the root. It then flattens its descendants and honors any keep globs. Each side that is actually flattened (its circuit count changes) is disclosed as a `severity: "warning"`, `category: "topology.flattened"` entry — see "`topology.flattened`" below — so a `"match"` reached after flattening is never silently indistinguishable from one reached against the netlist's original hierarchy; a netlist that already had only its top circuit(s) (nothing to flatten) adds no such entry. |
-| `options.flatten_layout` | boolean | The symmetric counterpart of `options.flatten_reference`, for the **layout** side (issue #1085's item 2): flattens the resolved layout netlist. When `layout.top` selects a circuit inside a wrapper, LVS keeps the selected circuit and inlines its descendants. Meaningful for the pre-extracted `layout.netlist` shape, which can itself be hierarchical (a hand-written or externally-extracted SPICE netlist is under no obligation to be flat the way `klt extract`'s own output always is) — a no-op for the `layout.file` (inline extraction) shape when the extracted netlist is the single top circuit. A stream with device-less cells that carry a net or pin text (the fill and tap cells of a routed block) is not quite that: extraction keeps a circuit for each, with no instance call in its parent, so circuits nothing instantiates sit beside the top. A flatten that collapses the block's real hierarchy leaves them there, and its disclosure names them as pruned before the compare instead of counting them as further top-level circuits — see "`topology.flattened`" below (issue #10816). Default `false`; same `topology.flattened` disclosure and no-op-on-an-already-flat-netlist behaviour as `options.flatten_reference` above. |
+| `options.flatten_reference` | boolean \| array\<string\> | **Keep-list form (issue #5322):** an array of circuit-name globs (`fnmatch`, case-insensitive) flattens every non-top circuit *except* those matching a glob, e.g. `["SC_BUF"]` keeps the pin-only stub of an `abstract_cells` cell un-flattened so it still pairs with the layout side's black box. The `topology.flattened` warning names the kept circuits. A glob matching nothing flattens everything (as `true`); `[]` is `false`. Elements must be non-empty strings. Otherwise, when `true`, calls `klayout.db.Netlist.flatten()` on the **reference** netlist in-process, before comparison (issue #1085) -- with one exception (issue #9935): the pin-only library-cell stubs of a `reference.form: "gate-level-verilog"` reference that pair, by name, with a pin-only circuit on the layout side (the black box `klt extract --abstract-cells` writes for an abstracted cell, whether the layout came from `layout.file` + `abstract_cells` or a pre-extracted `layout.netlist`) are left un-flattened, exactly as if the keep-list form above had named them, so they still pair with the layout's black boxes after the design's own module hierarchy is collapsed. Flattening such a stub merges nothing -- it has no devices, so the instance is simply deleted -- which left the layout side with no counterpart for any of its black boxes: `status: "mismatch"`, 0 nets matched, and every anchored top-level pin `hints.rejected`. On a FinFET `layout.deck`, the fill/tap exception (issue #11937) requires a `.SUBCKT` definition in the converted reference that KLayout reads. If that circuit has no devices or subcircuits and has only rail pins (`VDD`, `VSS`, `VNW`, `VPW`, `GND` or `options.supply_nets` entries) or no pins, klt keeps it only when the layout *instantiates* it. A rail label alone can leave an uncalled circuit in the layout. For other pin-only circuits, a matching layout declaration is enough to keep the reference instance so the compare can detect a missing layout call. This includes placeholders KLayout creates for nested CDL calls whose definitions were omitted during conversion. It also includes planar stubs, which list only the pins connected in Verilog and can represent masters with devices such as decoupling capacitors. Only the pairing is spared: a gate-level reference against a transistor-level layout (no black boxes to pair with) is flattened whole as before, and so is every other reference form -- use the keep-list form for a stub those should keep. A SPICE reference flattened together with `options.flatten_layout` is different: the stubs that stand for a layout black box are kept, see [Black boxes under both flags](#black-boxes-under-both-flags-against-a-spice-reference-issue-12238). `klt extract` always extracts a *flat* layout-side netlist — a single top circuit, no subcircuit calls (see `klt extract`'s "flat, not hierarchical" limitation note) — so a hierarchical reference (one leaf `.subckt` plus N instance calls of it, the shape a macro built by tiling one verified leaf cell naturally takes) can never structurally match it: `NetlistComparer` compares circuit-by-circuit, and the flat layout side simply has no subcircuit-call circuit to pair against the reference's, producing an undiagnosable `topology` "circuit could not be matched to a counterpart" mismatch on both sides. Flattening the reference first collapses every subcircuit-call instance in place, so only its top-level circuit(s) remain — directly comparable against the already-flat layout side. Default `false` (today's unconditional per-circuit matching, unchanged) — a caller who genuinely wants a hierarchy-preserving compare (e.g. because both sides are hierarchical, see `tests/test_lvs.py`'s `test_net_correspondence_scopes_dedup_by_circuit`) is never silently flattened out from under them. When `reference.top` names a circuit instantiated by a wrapper, klt first selects that circuit as the root. It then flattens its descendants and honors any keep globs. Each side that is actually flattened (its circuit count changes) is disclosed as a `severity: "warning"`, `category: "topology.flattened"` entry — see "`topology.flattened`" below — so a `"match"` reached after flattening is never silently indistinguishable from one reached against the netlist's original hierarchy; a netlist that already had only its top circuit(s) (nothing to flatten) adds no such entry. |
+| `options.flatten_layout` | boolean | The symmetric counterpart of `options.flatten_reference`, for the **layout** side (issue #1085's item 2): flattens the resolved layout netlist. When `layout.top` selects a circuit inside a wrapper, LVS keeps the selected circuit and inlines its descendants. Meaningful for the pre-extracted `layout.netlist` shape, which can itself be hierarchical (a hand-written or externally-extracted SPICE netlist is under no obligation to be flat the way `klt extract`'s own output always is) — a no-op for the `layout.file` (inline extraction) shape when the extracted netlist is the single top circuit. A stream with device-less cells that carry a net or pin text (the fill and tap cells of a routed block) is not quite that: extraction keeps a circuit for each, with no instance call in its parent, so circuits nothing instantiates sit beside the top. A flatten that collapses the block's real hierarchy leaves them there, and its disclosure names them as pruned before the compare instead of counting them as further top-level circuits — see "`topology.flattened`" below (issue #10816). Default `false`; same `topology.flattened` disclosure and no-op-on-an-already-flat-netlist behaviour as `options.flatten_reference` above. Together with `options.flatten_reference` against a SPICE reference, black boxes are left in place, see [Black boxes under both flags](#black-boxes-under-both-flags-against-a-spice-reference-issue-12238). |
 
 
 ### Implicit connections by label
@@ -9623,7 +9623,9 @@ into 1 top-level circuit(s)"), so a caller can tell how much hierarchy was
 actually removed. Circuits left un-flattened -- by a keep-list
 `options.flatten_reference`, or by the abstracted-cell stubs a boolean `true`
 spares on a `gate-level-verilog` reference (issue #9935; see
-`options.flatten_reference` for which stubs qualify) -- are excluded from
+`options.flatten_reference` for which stubs qualify), or the
+[black boxes both flags keep](#black-boxes-under-both-flags-against-a-spice-reference-issue-12238)
+against a SPICE reference -- are excluded from
 both counts and named in a `kept un-flattened: A, B` suffix (issue #9935 made
 the counts exclude them; previously the kept circuits were counted, and read
 as "top-level circuit(s)" although they are still called). Present so a `"match"` reached after an opted-in flatten is
@@ -9691,6 +9693,49 @@ cell that needed no normalisation emits nothing, so
 `category_counts["topology.stack_normalised"]` counts exactly the rewrites
 the verdict rests on.
 
+#### Black boxes under both flags against a SPICE reference (issue #12238)
+
+This applies when `options.flatten_layout` is `true`,
+`options.flatten_reference` is `true` or a keep-list, and the reference is
+`plain-element` or `subckt-call` (with no `reference.gate_level_verilog`).
+
+A *black box* is a circuit that has pins, holds no device or subcircuit call,
+and is instantiated by another circuit. `klt extract --abstract-cells` writes
+one per abstracted cell. Flattening it adds nothing to its caller and only
+deletes the instance, so both flattens leave black boxes in place and collapse
+only the hierarchy around them:
+
+- The layout's black boxes stay. A circuit with no pins, or with two pins on
+  one net (a feed-through), is flattened.
+- The reference keeps the pin-only stubs of the same names, so a missing,
+  extra or miswired instance gives `status: "mismatch"` with `topology` (or
+  `pin.open`) errors, as without the two flags. A keep-list keeps these stubs
+  whether or not it names them.
+- When the layout holds at least one black box, the reference also keeps a
+  stub with a signal pin whose name the layout has nowhere: that cell is
+  missing from the layout.
+- A stub with only rail pins (`VDD`, `VSS`, `VNW`, `VPW`, `GND` or an
+  `options.supply_nets` entry), such as a fill or tap cell, is kept only when
+  the layout instantiates a black box of that name.
+- A layout black box the reference lacks (a fill or tap cell listed in
+  `layout.abstract_cells`, an antenna diode) is a mismatch. Declare and
+  instantiate it in the reference, or do not abstract it.
+
+The kept names appear in the `kept un-flattened: A, B` suffix of a
+[`topology.flattened`](#topologyflattened-optionsflatten_referenceoptionsflatten_layout-collapsed-a-sides-hierarchy-before-comparing)
+warning. A side with nothing else to flatten has no warning.
+
+**When stub instances are not compared.** A layout with no black box of its
+own (a transistor-level netlist, say) is compared as before: the reference
+stubs are flattened away, and their instances are not checked. The
+`side: "reference"` `topology.flattened` warning is the only sign of it, and
+`status` does not change. When the stubs stand for cells the layout should
+hold, keep them in the layout (`layout.abstract_cells`) or compare without
+`options.flatten_reference`.
+
+`options.flatten_layout` without `options.flatten_reference` still inlines
+the layout's black boxes.
+
 #### `topology.hierarchy_mismatch`: the two sides sit at different hierarchy levels (issues #4548, #5756)
 
 Emitted in exactly one of two directions, never both:
@@ -9719,8 +9764,9 @@ Emitted in exactly one of two directions, never both:
   both sides at the same hierarchy level.
 
 Not emitted when both sides are flat, when both sides are hierarchical, when
-`options.flatten_layout` is `true` (the layout side is then a single
-circuit), or when a keep-list `flatten_reference` spared stub circuits (the
+`options.flatten_layout` is `true` (the only circuits it leaves beside the
+top are black boxes it keeps, issue #12238, which asking for it again would
+not remove), or when a keep-list `flatten_reference` spared stub circuits (the
 reference stays hierarchical).
 
 `severity` is always `"warning"` — advisory, never changes `status`.
@@ -10229,6 +10275,11 @@ device terminal on its net holds the layout pin to that standard, so a
 layout flattened against a flat reference is reported as before. A cut
 wire's labelled stub touches no subcircuit pin before the flatten either,
 and is reported with or without `flatten_layout`.
+
+None of this applies when the layout flatten keeps black boxes (both flags
+against a SPICE reference, issue #12238). No names are recorded then, so a pin
+whose net is bare after the flatten is reported, including one that reached
+only the pin of a collapsed wrapper and was cut inside it.
 
 With `options.anchor_top_level_pins` on, the comparer refuses that pin's
 anchor on its own, and both entries are reported (issue #9928): this

@@ -228,7 +228,7 @@ def _open_errors(report: dict) -> list[dict]:
 @pytest.mark.parametrize(
     ("flatten_reference", "reference_text", "status", "errors"),
     [
-        (["LEAF"], _EXTRA_STUB, "mismatch", {"topology": 2}),
+        (["LEAF"], _EXTRA_STUB, "mismatch", {"pin.unmatched": 1}),
         (True, _MATCHING_STUB, "match", {}),
     ],
     ids=["keep-list", "flat"],
@@ -237,10 +237,10 @@ def test_an_abstracted_cell_flattened_out_of_the_layout_leaves_no_open_pin(
     tmp_path, flatten_reference, reference_text, status, errors
 ):
     """`LEAF` is abstracted, so its layout circuit is pin-only: flattening it
-    into `PROBE` leaves `BUS` with no subcircuit pin, which was read as a cut
-    wire. The run keeps the comparer's own verdict -- a hierarchy mismatch
-    against a kept stub, a match against a flattened one with matching pins
-    -- and carries no ``pin.open``."""
+    into `PROBE` would leave `BUS` with no subcircuit pin, which was read as a
+    cut wire. With the reference flattened too the black box is kept (issue
+    #12238): the run reports the stub pin the layout cell lacks, or a match
+    where the pins agree, and carries no ``pin.open``."""
     request = _array_request(
         tmp_path,
         {"flatten_layout": True, "flatten_reference": flatten_reference},
@@ -370,8 +370,9 @@ def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path):
     are read before the stage returns -- as its other pre-flatten snapshots
     are -- and the deferred flatten leaves `BUS` bare just the same. That
     option needs a FinFET deck, whose layout is always flat, so the stages
-    are driven here in the order ``run_lvs`` drives them."""
-    request = _array_request(tmp_path, _FLATTENED_LAYOUT)
+    are driven here in the order ``run_lvs`` drives them. Only the layout is
+    flattened: with the reference flattened too, `LEAF` is kept (#12238)."""
+    request = _array_request(tmp_path, {"flatten_layout": True})
     opts = _opts(tmp_path, request, normalize_stacks=True)
     flatten_warnings: list = []
     layout_stage = _resolve_layout_stage(

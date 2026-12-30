@@ -17,6 +17,7 @@ from .lvs_coverage import _implausible_dimensions
 from .lvs_crash_diagnostics import crash_stage
 from .lvs_finfet_power import ungraded_device_less_cells
 from .lvs_flatten import flatten_reference
+from .lvs_flatten_black_boxes import reference_flatten
 from .lvs_gate_level_preparation import (
     _apply_gate_level_steps,
     _GateLevelPreparation,
@@ -368,7 +369,13 @@ def _read_reference_stage(
         reference_flatten_warning = flatten_reference(
             reference_netlist,
             reference_spec.get("top"),
-            opts.flatten_reference,
+            reference_flatten(
+                reference_spec,
+                reference_netlist,
+                layout_netlist,
+                layout_circuit_names,
+                opts,
+            ),
             layout_netlist,
             gate_level=gate_level_form == "gate-level-verilog",
             supply_nets=opts.supply_nets,
