@@ -351,10 +351,10 @@ def test_a_failed_second_rename_restores_the_first_file(tmp_path, capsys, monkey
     other = write_params(tmp_path, "sky130", "nor2", "other.json")
     real = os.replace
 
-    def full_disk(source, destination):
+    def full_disk(source, destination, **kwargs):
         if str(destination).endswith(".row.json"):
             raise OSError(28, "No space left on device")
-        real(source, destination)
+        real(source, destination, **kwargs)
 
     monkeypatch.setattr(os, "replace", full_disk)
     exit_code, out = run_row(capsys, "--params", other, "--pdk", "sky130", "-o", gds)

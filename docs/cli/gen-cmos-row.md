@@ -30,7 +30,7 @@ in [the row contract](../design/cmos-row-contract.md).
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `netlist` | yes | UTF-8 SPICE file holding the subcircuit. A relative path resolves against the `--params` file's directory, or the working directory for inline JSON. |
+| `netlist` | yes | UTF-8 SPICE file holding the subcircuit. A relative path resolves in the directory from which the params file was opened. Inline JSON uses the working directory. |
 | `top` | yes | Name of the `.subckt` to lay out. The file may hold several. |
 | `rails` | yes | `{"vdd": net, "vss": net}`. |
 | `bodies` | yes | `{"n": net, "p": net}`. Every device's B terminal must be its polarity's body. |
@@ -57,7 +57,9 @@ A successful run writes two files and prints the report:
 * the report, byte-identical to the `--format json` stdout.
 
 The two are published together. A run that fails writes neither and leaves
-existing files at both paths as they were. Identical inputs give identical
+existing files at both paths as they were. If an output directory moves during
+generation or publication, the run fails and restores the pair in that directory.
+Identical inputs give identical
 bytes: the stream carries no timestamp and the report no path or time.
 `--format text` prints a summary naming both paths.
 

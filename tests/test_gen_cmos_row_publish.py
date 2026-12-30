@@ -40,8 +40,8 @@ def test_params_moved_after_loading_keep_their_directory(tmp_path, capsys, monke
     params = write_params(design, "sky130", "inv", netlist="sky130.spice")
     load = gen_cmd.load_params_source
 
-    def move_after_loading(value):
-        loaded = load(value)
+    def move_after_loading(*args):
+        loaded = load(*args)
         params.rename(tmp_path / "moved.json")
         return loaded
 
@@ -51,6 +51,127 @@ def test_params_moved_after_loading_keep_their_directory(tmp_path, capsys, monke
     assert json.loads(out.out)["provenance"]["input"]["content_hash"] == (
         f"sha256:{hashlib.sha256(source).hexdigest()}"
     )
+
+
+def test_relative_netlist_uses_the_revision_that_supplied_params(
+    tmp_path, capsys, monkeypatch
+):
+    old, new = tmp_path / "rev-a", tmp_path / "rev-b"
+    old.mkdir()
+    new.mkdir()
+    current = tmp_path / "current"
+    current.symlink_to(old, target_is_directory=True)
+    source = (CORPUS / "sky130.spice").read_bytes()
+    other = source.replace(b"w=0.65", b"w=0.85", 1)
+    assert source != other
+    (old / "sky130.spice").write_bytes(source)
+    (new / "sky130.spice").write_bytes(other)
+    params = write_params(old, "sky130", "inv", netlist="sky130.spice")
+    gds = tmp_path / "control.gds"
+    code, out = run_row(capsys, "--params", params, "--pdk", "sky130", "-o", gds)
+    assert code == 0, out.err
+    expected = out.out, gds.read_bytes()
+    load = gen_cmd.load_params_source
+
+    def switch_revision(*args):
+        loaded = load(*args)
+        relink(current, new)
+        return loaded
+
+    monkeypatch.setattr(gen_cmd, "load_params_source", switch_revision)
+    output = tmp_path / "result.gds"
+    code, out = run_row(
+        capsys, "--params", current / params.name, "--pdk", "sky130", "-o", output
+    )
+    assert code == 0, out.err
+    assert (out.out, output.read_bytes()) == expected
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows holds the directory against rename"
+)
+@pytest.mark.parametrize(
+    "when", ["routing", "first rename", "second fails", "last rename"]
+)
+@pytest.mark.parametrize("replace_directory", [False, True])
+def test_moved_output_directory_keeps_its_original_pair(
+    when, replace_directory, tmp_path, capsys, monkeypatch
+):
+    out_dir = tmp_path / "out"
+    archived = tmp_path / "archived"
+    out_dir.mkdir()
+    gds = out_dir / "row.gds"
+    args = ("--pdk", "sky130", "-o", gds)
+    first = write_params(tmp_path, "sky130", "nand2", "first.json")
+    code, out = run_row(capsys, "--params", first, *args)
+    assert code == 0, out.err
+    before = snapshot(out_dir)
+    other = write_params(tmp_path, "sky130", "inv")
+
+    def archive():
+        out_dir.rename(archived)
+        if replace_directory:
+            out_dir.mkdir()
+            (out_dir / "row.gds").write_bytes(b"new owner's file")
+
+    if when == "routing":
+        build = gen_cmos_row._build
+
+        def move_then_build(*args, **kwargs):
+            archive()
+            return build(*args, **kwargs)
+
+        monkeypatch.setattr(gen_cmos_row, "_build", move_then_build)
+    else:
+        replace = os.replace
+        last = gds.name if when == "first rename" else "row.row.json"
+
+        def replace_then_move(src, dst, **kwargs):
+            if when == "second fails" and os.path.basename(dst) == "row.row.json":
+                archive()
+                raise OSError(28, "No space left on device")
+            replace(src, dst, **kwargs)
+            if os.path.basename(dst) == last and not archived.exists():
+                archive()
+
+        monkeypatch.setattr(os, "replace", replace_then_move)
+
+    code, out = run_row(capsys, "--params", other, *args)
+    assert (code, out.out) == (1, "")
+    error = json.loads(out.err)["error"]
+    assert error["code"] == "write_failed"
+    if when == "second fails":
+        assert "No space left on device" in error["message"]
+    assert snapshot(archived) == before
+    if replace_directory:
+        assert snapshot(out_dir) == {"row.gds": b"new owner's file"}
+    else:
+        assert not out_dir.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory sharing mode")
+def test_windows_holds_the_output_directory_until_publication(
+    tmp_path, capsys, monkeypatch
+):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    archived = tmp_path / "archived"
+    params = write_params(tmp_path, "sky130", "inv")
+    build = gen_cmos_row._build
+
+    def try_move_while_routing(*args, **kwargs):
+        with pytest.raises(PermissionError):
+            out_dir.rename(archived)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(gen_cmos_row, "_build", try_move_while_routing)
+    code, out = run_row(
+        capsys, "--params", params, "--pdk", "sky130", "-o", out_dir / "row.gds"
+    )
+    assert code == 0, out.err
+    out_dir.rename(archived)
+    assert (archived / "row.row.json").read_text() == out.out
+    assert (archived / "row.gds").is_file()
 
 
 def relink(path, target):

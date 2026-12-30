@@ -15,7 +15,10 @@ import secrets
 import stat
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, ExitStack
+from dataclasses import dataclass
 from pathlib import Path
+
+from ._file_directory import FileDirectory
 
 try:  # pragma: no cover - exercised implicitly per platform
     import fcntl
@@ -23,79 +26,167 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
 
-def _previous_bytes(target: Path) -> bytes | None:
-    """The bytes to restore on failure; ``None`` when there is no file yet."""
-    if not target.exists():
-        return None
-    if not target.is_file():
-        raise OSError("not a regular file")
-    return target.read_bytes()
+@dataclass(frozen=True)
+class PublicationTarget:
+    path: str
+    resolved: Path
+    directory: FileDirectory
+
+    def check(self) -> None:
+        self.directory.check()
+        if os.path.realpath(self.path) != str(self.resolved):
+            raise OSError(None, "destination changed after it was checked", self.path)
+
+    def replace(self, staged: str) -> None:
+        fd = self.directory.fd
+        try:
+            os.replace(
+                staged,
+                self.directory.member(self.resolved.name),
+                src_dir_fd=fd,
+                dst_dir_fd=fd,
+            )
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), self.path) from exc
+
+    def restore(self, backup: str | None) -> None:
+        if backup is None:
+            _unlink(self.directory.member(self.resolved.name), self.directory)
+        else:
+            self.replace(backup)
 
 
-def _stage(files: ExitStack, target: Path, data: bytes) -> Path:
-    """``data`` in a scratch file beside ``target``, with ``target``'s mode
-    (or the umask's default for a new file), removed when ``files`` closes."""
-    # Not built from the target's name, which may already be at the limit.
-    staged = target.with_name(f".klt-{secrets.token_hex(8)}.tmp")
-    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    files.callback(staged.unlink, missing_ok=True)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(data)
-    if target.exists():
-        os.chmod(staged, stat.S_IMODE(target.stat().st_mode))
-    return staged
+def bind_publication_targets(
+    files: ExitStack, paths: Iterable[str], *, exact: bool = True
+) -> list[PublicationTarget]:
+    """Hold the parents of checked canonical paths before doing any work.
+    Ordinary signoff publication resolves links and creates missing parents."""
+    directories: dict[Path, FileDirectory] = {}
+    targets = []
+    for path in paths:
+        try:
+            resolved = Path(path if exact else os.path.realpath(path))
+            parent = resolved.parent
+            if parent not in directories:
+                if not exact:
+                    parent.mkdir(parents=True, exist_ok=True)
+                directories[parent] = FileDirectory.bind(files, parent, for_lock=True)
+            target = PublicationTarget(path, resolved, directories[parent])
+            target.check()
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
+        targets.append(target)
+    return targets
+
+
+def _lock_targets(targets: Iterable[PublicationTarget]) -> None:
+    if fcntl is None:  # pragma: no cover - Windows
+        return
+    directories: dict[tuple[int, int], PublicationTarget] = {}
+    for target in targets:
+        status = target.directory.status
+        directories.setdefault((status.st_dev, status.st_ino), target)
+    for key in sorted(directories):
+        target = directories[key]
+        try:
+            assert target.directory.fd is not None
+            fcntl.flock(target.directory.fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), target.path) from exc
 
 
 def lock_publication_directories(files: ExitStack, paths: Iterable[str]) -> None:
-    """Hold an exclusive lock on every destination's directory until ``files``
-    closes. Directories are taken in inode order, so two publishers cannot
-    deadlock, and once each, however they are spelled."""
-    directories: dict[tuple[int, int], tuple[int, str]] = {}
-    for path in paths:
-        try:
-            parent = Path(os.path.realpath(path)).parent
-            parent.mkdir(parents=True, exist_ok=True)
-            if fcntl is None:  # pragma: no cover - Windows
-                continue
-            descriptor = os.open(parent, os.O_RDONLY)
-            files.callback(os.close, descriptor)
-            status = os.fstat(descriptor)
-        except OSError as exc:
-            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
-        directories.setdefault((status.st_dev, status.st_ino), (descriptor, path))
-    for key in sorted(directories):
-        descriptor, path = directories[key]
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-        except OSError as exc:
-            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
+    """Hold each destination directory lock once, in inode order, until close."""
+    _lock_targets(bind_publication_targets(files, paths, exact=False))
+
+
+def _unlink(name: str, directory: FileDirectory) -> None:
+    try:
+        os.unlink(name, dir_fd=directory.fd)
+    except FileNotFoundError:
+        pass
+
+
+def _stage(
+    files: ExitStack, directory: FileDirectory, data: bytes, mode: int | None
+) -> str:
+    """Create a temporary sibling; its cleanup still works if the directory moves."""
+    name = directory.member(f".klt-{secrets.token_hex(8)}.tmp")
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=directory.fd)
+    files.callback(_unlink, name, directory)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    if mode is not None:
+        os.chmod(name, mode, dir_fd=directory.fd)
+    return name
+
+
+def _previous(target: PublicationTarget) -> tuple[bytes | None, int | None]:
+    directory = target.directory
+    name = target.resolved.name
+    try:
+        status = os.stat(
+            directory.member(name), dir_fd=directory.fd, follow_symlinks=False
+        )
+    except FileNotFoundError:
+        return None, None
+    if not stat.S_ISREG(status.st_mode):
+        raise OSError("not a regular file")
+    with open(name, "rb", opener=directory.opener) as handle:
+        return handle.read(), stat.S_IMODE(status.st_mode)
 
 
 def _stage_changes(
-    files: ExitStack, artifacts: Sequence[tuple[str, bytes]]
-) -> list[tuple[str, Path, Path, Path | None]]:
-    staged: list[tuple[str, Path, Path, Path | None]] = []
-    for path, data in artifacts:
+    files: ExitStack, artifacts: Sequence[tuple[PublicationTarget, bytes]]
+) -> list[tuple[PublicationTarget, str, str | None]]:
+    staged = []
+    for target, data in artifacts:
         try:
-            target = Path(os.path.realpath(path))
-            previous = _previous_bytes(target)
+            target.check()
+            previous, mode = _previous(target)
             if previous == data:
                 continue
-            fresh = _stage(files, target, data)
-            backup = None if previous is None else _stage(files, target, previous)
+            fresh = _stage(files, target.directory, data, mode)
+            backup = (
+                None
+                if previous is None
+                else _stage(files, target.directory, previous, mode)
+            )
         except OSError as exc:
-            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
-        staged.append((path, target, fresh, backup))
+            raise OSError(exc.errno, exc.strerror or str(exc), target.path) from exc
+        staged.append((target, fresh, backup))
     return staged
 
 
-def _require_checked_targets(
-    staged: Sequence[tuple[str, Path, Path, Path | None]], exact: bool
-) -> None:
-    """With ``exact``, refuse a rename target that is not the path as given."""
-    for path, target, _, _ in staged:
-        if exact and str(target) != path:
-            raise OSError(None, "destination changed after it was checked", path)
+def publish_bound(
+    artifacts: Sequence[tuple[PublicationTarget, bytes]],
+    refusal: Callable[[], str | None] | None = None,
+    *,
+    guard: Callable[[], AbstractContextManager[None]] | None = None,
+    check: Callable[[], None] | None = None,
+) -> str | None:
+    """Lock and commit a bound set; use the same directory handles to restore it."""
+    _lock_targets(target for target, _ in artifacts)
+    problem = None if refusal is None else refusal()
+    if problem is not None:
+        return problem
+    with ExitStack() as files:
+        staged = _stage_changes(files, artifacts)
+        if guard is not None:
+            files.enter_context(guard())
+        if check is not None:
+            check()
+        with ExitStack() as rollback:
+            for target, fresh, backup in staged:
+                target.check()
+                target.replace(fresh)
+                rollback.callback(target.restore, backup)
+            for target, _ in artifacts:
+                target.check()
+            if check is not None:
+                check()
+            rollback.pop_all()
+    return None
 
 
 def publish_together(
@@ -105,41 +196,18 @@ def publish_together(
     guard: Callable[[], AbstractContextManager[None]] | None = None,
     exact: bool = False,
 ) -> str | None:
-    """Write every ``(path, bytes)`` or none: stage each changed file and a
-    copy of what it replaces, then rename into place in the order given,
-    restoring the files already renamed if a later one fails. An unchanged
-    file is left alone, mtime included; a symlink is written through.
-    Waits for any other publisher into the same directories first, and holds
-    them until done. ``refusal`` is asked once the directories are held, so no
-    other publisher can change its answer; a reason it returns is returned
-    here with nothing written. After staging, ``guard`` can verify and hold a
-    prerequisite for the duration of the renames. With ``exact``, every path is
-    a target the caller has already resolved and checked: one that resolves
-    elsewhere by staging time is refused, not followed. Raises ``OSError``
-    naming the path as given."""
+    """Write all changed files under directory locks, restoring on a later failure.
+    Ordinary paths write through symlinks; exact paths must already be resolved.
+    Check refusal under the locks and enter guard after staging, before commit."""
     with ExitStack() as files:
-        lock_publication_directories(files, (path for path, _ in artifacts))
-        problem = None if refusal is None else refusal()
-        if problem is not None:
-            return problem
-        staged = _stage_changes(files, artifacts)
-        # These are the targets the renames below will use.
-        _require_checked_targets(staged, exact)
-        if guard is not None:
-            files.enter_context(guard())
-        published: list[tuple[Path, Path | None]] = []
-        try:
-            for path, target, fresh, backup in staged:
-                try:
-                    os.replace(fresh, target)
-                except OSError as exc:
-                    raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
-                published.append((target, backup))
-        except BaseException:
-            for target, backup in reversed(published):
-                if backup is None:
-                    target.unlink(missing_ok=True)
-                else:
-                    os.replace(backup, target)
-            raise
-    return None
+        targets = bind_publication_targets(
+            files, (path for path, _ in artifacts), exact=exact
+        )
+        return publish_bound(
+            [
+                (target, data)
+                for target, (_, data) in zip(targets, artifacts, strict=True)
+            ],
+            refusal,
+            guard=guard,
+        )

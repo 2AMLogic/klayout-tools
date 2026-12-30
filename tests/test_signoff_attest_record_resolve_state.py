@@ -89,19 +89,17 @@ def test_merge_identity_is_checked_again_at_publication(
     )
     assert git(repo, "checkout", "-q", "left").returncode == 0
     merge_conflicting(repo, "right")
-    original = signoff_publish.lock_publication_directories
+    original = signoff_publish._lock_targets
     restored = []
 
-    def abort_before_lock(files, artifacts):
+    def abort_before_lock(targets):
         assert git(repo, "merge", "--abort").returncode == 0
         if replacement:
             merge_conflicting(repo, replacement)
         restored.extend(_bytes(repo))
-        original(files, artifacts)
+        original(targets)
 
-    monkeypatch.setattr(
-        signoff_publish, "lock_publication_directories", abort_before_lock
-    )
+    monkeypatch.setattr(signoff_publish, "_lock_targets", abort_before_lock)
 
     code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")
 
@@ -186,10 +184,10 @@ def test_publication_holds_the_index_until_the_pair_is_replaced(
     replace = signoff_publish.os.replace
     attempts = []
 
-    def try_abort(source, destination):
-        if destination in (records, envelope):
+    def try_abort(source, destination, **kwargs):
+        if Path(destination).name in (records.name, envelope.name):
             attempts.append(git(repo, "merge", "--abort"))
-        return replace(source, destination)
+        return replace(source, destination, **kwargs)
 
     monkeypatch.setattr(signoff_publish.os, "replace", try_abort)
     code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")

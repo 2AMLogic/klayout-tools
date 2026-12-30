@@ -12,12 +12,13 @@ import json
 import os
 import stat
 import tempfile
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ._file_directory import FileDirectory
 from ._layout import load_layout, write_layout
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash_bytes
 from .cmos_row import RowError, RowInput, RowPlan, normalize_spice_row
@@ -26,7 +27,7 @@ from .cmos_row_plan import DEFAULT_MAX_NODES, plan_row
 from .cmos_row_router import route_row, routed_layout
 from .cmos_row_schedule import schedule_row
 from .pdk_families import pdk_variant_family
-from .signoff_publish import publish_together
+from .signoff_publish import bind_publication_targets, publish_bound
 
 GENERATOR = "cmos_row"
 REPORT_SCHEMA = "klt.cmos_row.report/1"
@@ -128,11 +129,18 @@ def _resolve_pdk(pdk: str | None) -> tuple[str, str | None]:
 
 
 def _normalize(
-    netlist: str, family: str, params: Mapping[str, Any]
+    netlist: str,
+    family: str,
+    params: Mapping[str, Any],
+    directory: FileDirectory | None,
 ) -> tuple[RowInput, bytes]:
     try:
         # Not through Path, which drops a trailing "/" or "/." from the spelling.
-        with open(netlist, "rb") as handle:
+        if directory is not None:
+            directory.check()
+        with open(
+            netlist, "rb", opener=directory.opener if directory else None
+        ) as handle:
             source = handle.read()
         row = normalize_spice_row(
             source,
@@ -209,18 +217,20 @@ def _destinations(output: str, report: str, inputs: tuple[str, ...]) -> tuple[st
     return stream_target, report_target
 
 
-@contextmanager
-def _unchanged_destinations(
-    paths: tuple[str, str], inputs: tuple[str, ...], targets: tuple[str, str]
-) -> Iterator[None]:
-    """Refuse to publish unless the requested paths still bind as checked."""
+def _check_destinations(
+    paths: tuple[str, str],
+    inputs: tuple[str, ...],
+    targets: tuple[str, str],
+    params_directory: FileDirectory | None,
+) -> None:
+    """Verify the caller's spellings while the publication directories are held."""
+    if params_directory is not None:
+        params_directory.check()
     if _destinations(*paths, inputs) != targets:
         raise RowError(
             "write_failed",
-            f"output {paths[0]} or report {paths[1]} changed during generation; "
-            "no output was changed",
+            f"output {paths[0]} or report {paths[1]} changed during generation",
         )
-    yield
 
 
 def row_report(
@@ -291,27 +301,6 @@ def _stream(geometry: Mapping, routing: Mapping, suffix: str) -> bytes:
         raise RowError("write_failed", f"could not render the layout: {exc}") from exc
 
 
-def _publish(
-    files: list[tuple[str, bytes]],
-    paths: tuple[str, str],
-    inputs: tuple[str, ...],
-) -> None:
-    """Publish to the checked targets, rechecked under the publication locks."""
-    targets = (files[0][0], files[1][0])
-    try:
-        publish_together(
-            files,
-            exact=True,
-            guard=lambda: _unchanged_destinations(paths, inputs, targets),
-        )
-    except OSError as exc:
-        raise RowError(
-            "write_failed",
-            f"could not write {exc.filename or 'the outputs'}: "
-            f"{exc.strerror or exc}; no output was changed",
-        ) from exc
-
-
 def generate_row(
     params: Mapping[str, Any],
     *,
@@ -319,12 +308,14 @@ def generate_row(
     cell_name: str | None = None,
     output: str | None = None,
     params_file: str | None = None,
+    params_directory: FileDirectory | None = None,
 ) -> RowOutputs:
     """Generate one row and publish its GDS and report.
 
     ``pdk`` is a family (``sky130``, ``gf180mcu``) or variant name;
     ``cell_name`` defaults to the subcircuit's name and ``output`` to
     ``<cell>.gds``. ``params_file`` anchors a relative ``params.netlist``.
+    The CLI supplies the directory handle used to open that params file.
     Raise :class:`~klayout_tools.cmos_row.RowError` with a row stage's code, or
     ``invalid_params``, ``unreadable_netlist`` or ``write_failed``; a raise
     leaves every destination as it was.
@@ -337,23 +328,40 @@ def generate_row(
     # Keep symlinks and ".." in the params directory for the filesystem to traverse.
     base = os.path.dirname(params_file) if params_file else ""
     netlist = os.path.join(base, params["netlist"])
-    row, source = _normalize(netlist, family, params)
+    name = params["netlist"] if params_directory else netlist
+    row, source = _normalize(name, family, params, params_directory)
     cell = cell_name or row["cell"]
-    inputs = (netlist, params_file) if params_file else (netlist,)
+    inputs: tuple[str, ...] = (netlist, params_file) if params_file else (netlist,)
+    if params_directory and params_file:
+        # Protect both the supplied names and the revision actually opened.
+        inputs += (
+            os.path.join(params_directory.path, params["netlist"]),
+            os.path.join(params_directory.path, os.path.basename(params_file)),
+        )
     gds_path, report_path, suffix = _output_paths(params, output, cell)
-    stream_target, report_target = _destinations(gds_path, report_path, inputs)
-    plan, geometry, routing = _build(row, variant, params, cell)
-    stream = _stream(geometry, routing, suffix)
-    provenance = build_provenance()
-    provenance["input"] = {
-        "content_hash": content_hash_bytes(source),
-        "role": INPUT_ROLE_NETLIST,
-    }
-    report = row_report(plan, geometry, routing, provenance=provenance)
-    document = json.dumps(report, indent=2) + "\n"
-    _publish(
-        [(stream_target, stream), (report_target, document.encode("utf-8"))],
-        (gds_path, report_path),
-        inputs,
-    )
+    paths = (gds_path, report_path)
+    targets = _destinations(*paths, inputs)
+    try:
+        with ExitStack() as files:
+            layout_target, report_target = bind_publication_targets(files, targets)
+            plan, geometry, routing = _build(row, variant, params, cell)
+            stream = _stream(geometry, routing, suffix)
+            provenance = build_provenance()
+            provenance["input"] = {
+                "content_hash": content_hash_bytes(source),
+                "role": INPUT_ROLE_NETLIST,
+            }
+            report = row_report(plan, geometry, routing, provenance=provenance)
+            document = json.dumps(report, indent=2) + "\n"
+            publish_bound(
+                [(layout_target, stream), (report_target, document.encode("utf-8"))],
+                check=lambda: _check_destinations(
+                    paths, inputs, targets, params_directory
+                ),
+            )
+    except OSError as exc:
+        raise RowError(
+            "write_failed",
+            f"could not write {exc.filename or 'the outputs'}: {exc.strerror or exc}",
+        ) from exc
     return RowOutputs(report, gds_path, report_path)

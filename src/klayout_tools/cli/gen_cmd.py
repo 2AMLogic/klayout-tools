@@ -33,6 +33,7 @@ own usage errors stay plain text, per ``docs/json-contract.md``'s carve-out.
 
 import argparse
 import os
+from contextlib import ExitStack
 
 from ..cmos_row import RowError
 from ..gen import (
@@ -41,10 +42,10 @@ from ..gen import (
     generate,
     list_generators,
     load_params_arg,
-    load_params_source,
 )
 from ..gen_cmos_row import GENERATOR as CMOS_ROW
 from ..gen_cmos_row import RowOutputs, generate_row, list_entry
+from ..gen_params import load_params_source
 from ..pdk_pcell import generate_pdk_pcell, list_pdk_pcells
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
@@ -126,18 +127,18 @@ def _run_cmos_row(args: argparse.Namespace) -> int:
             exit_code=EXIT_USAGE_ERROR,
         )
     try:
-        params, params_file = load_params_source(args.params)
+        with ExitStack() as files:
+            params, directory = load_params_source(args.params, files)
+            outputs = generate_row(
+                params,
+                pdk=args.pdk or os.environ.get("PDK"),
+                cell_name=args.cell_name,
+                output=args.output,
+                params_file=args.params if directory else None,
+                params_directory=directory,
+            )
     except GenError as exc:
         return emit_error("gen", str(exc), args.format, code="invalid_params")
-
-    try:
-        outputs = generate_row(
-            params,
-            pdk=args.pdk or os.environ.get("PDK"),
-            cell_name=args.cell_name,
-            output=args.output,
-            params_file=params_file,
-        )
     except RowError as exc:
         return emit_error("gen", str(exc), args.format, code=exc.code)
 

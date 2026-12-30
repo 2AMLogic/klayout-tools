@@ -3950,8 +3950,9 @@ Enumerates every registered generator and its `params` schema — the same data
 
 `params[].type` is one of `int`, `double`, `string`, `bool`, `list` (the
 KLayout PCell parameter types this harness supports) or `object` (a JSON
-object; only [`cmos_row`](gen-cmos-row.md) has such params, and its
-`default` is always `null`). A `list` param takes a
+object). Only [`cmos_row`](gen-cmos-row.md) has object parameters. Its required
+`rails` and `bodies` show `null` in discovery. Its optional `pinned_order` and
+`port_constraints` default to `{}`. A `list` param takes a
 JSON array — `well_island`'s `isolate_from` is the only one today; its
 element *shape* is that generator's own business, documented in its section
 above and validated by it. Implementation-only

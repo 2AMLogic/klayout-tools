@@ -247,6 +247,7 @@ from .gen_mos_array_well_tap import (
     _mos_array_well_tap_layout,
 )
 from .gen_mos_gate_contacts import check_gate_contacts, gate_comb
+from .gen_params import load_params_arg as load_params_arg
 from .gen_pcells import (
     _build_asap7_pcells,
     _build_bjt_array_pcell,
@@ -2802,44 +2803,6 @@ def list_generators() -> dict[str, Any]:
         )
 
     return {"schema_version": SCHEMA_VERSION, "generators": generators}
-
-
-def load_params_arg(value: str | None) -> dict[str, Any]:
-    """The ``params`` of :func:`load_params_source`."""
-    return load_params_source(value)[0]
-
-
-def load_params_source(value: str | None) -> tuple[dict[str, Any], str | None]:
-    """A CLI ``--params`` value as ``(params, params file or None)``.
-
-    A path to a JSON file (existing files win first), inline JSON, or ``None``
-    for ``{}``, per docs/cli/gen.md. Raises :class:`GenError` on anything else.
-    """
-    import json
-
-    if value is None:
-        return {}, None
-    source = value if os.path.isfile(value) else None
-    if source is not None:
-        try:
-            with open(value, encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, UnicodeDecodeError) as exc:
-            raise GenError(f"could not read params file '{value}': {exc}") from exc
-        except (ValueError, RecursionError) as exc:  # long int #10421, deep JSON #10428
-            raise GenError(f"params file '{value}' is not valid JSON: {exc}") from exc
-    else:
-        try:
-            data = json.loads(value)
-        except (ValueError, RecursionError) as exc:
-            raise GenError(
-                "--params must be a path to a JSON file or an inline JSON "
-                f"object: {exc}"
-            ) from exc
-
-    if not isinstance(data, dict):
-        raise GenError("--params must decode to a JSON object")
-    return data, source
 
 
 def generate(request: dict[str, Any]) -> dict[str, Any]:
