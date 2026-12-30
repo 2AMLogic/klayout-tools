@@ -12,6 +12,12 @@ find the child-circuit instances whose pins sit on a matched net.
 renames the circuit's nodes, applies those moves, and inserts the cards --
 the pieces split out of that module so it stays under the 500-line ratchet.
 
+A net no terminal of which mapped takes one of two forms (issue #12071):
+:func:`shielding_resistance`, one lumped R from the net's node to a hub
+holding its capacitors -- no signal crosses it at DC, but in AC and transient
+analysis it screens the net's own capacitance -- or, when the caller asks,
+no R at all with the capacitors on the net's own node.
+
 Like the rest of the merged leg this is a **private implementation module,
 not part of the public API**.
 """
@@ -31,6 +37,7 @@ from .pex_merged_terminals import (
     NO_RESISTANCE,
     SHIELDING,
     STAR,
+    UNWRITTEN,
     NetResistance,
     map_terminals,
 )
@@ -48,9 +55,13 @@ MERGED_MODEL_RESISTANCE = (
     "this netlist -- written as a star over the runset device terminals the "
     "terminal join mapped, one leg resistor per terminal carrying the curated "
     "star's own per-terminal value (an even share of the group's values for "
-    "parallel units paired as a group), or, for a net with no mappable terminal, "
-    "as one lumped R between the net's node and the hub holding its "
-    "capacitors, which no signal crosses (extraction.net_correspondence."
+    "parallel units paired as a group), or, for a net with no mappable "
+    "terminal, either as one lumped R between the net's node and the hub "
+    "holding its capacitors, which no signal crosses at DC but which screens "
+    "a capacitance to AC ground in AC and transient analysis above "
+    "1/(2 pi R C) (coupled loading also depends on the other end), "
+    "or -- --unmapped-net-resistance unwritten -- left out, with the "
+    "capacitors on the net's own node (extraction.net_correspondence."
     "series_resistance says which, per net); never a distributed ladder on "
     "this route"
 )
@@ -174,7 +185,10 @@ def shielding_resistance(
     node: str, resistance: float, cards: list[str], used: set[str], instances: set[str]
 ) -> str:
     """Write the net's whole R as one card from ``node`` to a fresh hub and
-    return the hub: the form that only shields the capacitance (issue #11528)."""
+    return the hub: the form that only shields the capacitance (issue
+    #11528). No signal crosses the R at DC, but the capacitors' current does
+    in AC and transient analysis, so it screens the net's own capacitance
+    (issue #12071); the writer reports every net it screens a capacitor of."""
     hub = fresh_name(f"{node}__kltph", used)
     instance = fresh_name(f"R{node}_plr", instances)
     cards.append(f"{instance} {node} {hub} {_format_number(resistance)}")
@@ -271,7 +285,7 @@ def plan_resistance(
     """Join the device terminals of every matched net and drop the legs whose
     device card cannot be rewritten. ``(plan by cluster_id, devices by
     name)``; both empty with no runset ``devices[]`` to join on, which leaves
-    every net the shielding form."""
+    every net the form :func:`write_legs` gives a net nothing mapped."""
     if runset_devices is None:
         return {}, {}
     devices = {device["name"]: device for device in runset_devices}
@@ -314,11 +328,16 @@ def write_legs(
     moves: dict[str, dict[int, str]],
     used: set[str],
     instances: set[str],
+    *,
+    unmapped: str = SHIELDING,
 ) -> str:
     """Write one matched net's series R and return its capacitor hub: the
     net's own node under either form with legs to write, a fresh hub when
-    the R only shields the capacitance. ``moves`` collects, per device,
-    ``{terminal index: leg node}`` for :func:`move_terminals`."""
+    the R only shields the capacitance. ``unmapped`` is the form for a net
+    nothing mapped (:data:`~klayout_tools.pex_merged_terminals.SHIELDING`
+    or :data:`~klayout_tools.pex_merged_terminals.UNWRITTEN`, issue #12071).
+    ``moves`` collects, per device, ``{terminal index: leg node}`` for
+    :func:`move_terminals`."""
     if net.resistance_ohm <= 0.0:
         net.topology = NO_RESISTANCE
     elif net.legs:
@@ -331,6 +350,8 @@ def write_legs(
             )
             index = list(devices[leg.device]["nets"]).index(leg.terminal)
             moves.setdefault(leg.device, {})[index] = leg.node
+    elif unmapped == UNWRITTEN:
+        net.topology = UNWRITTEN
     else:
         net.topology = SHIELDING
         return shielding_resistance(node, net.resistance_ohm, cards, used, instances)

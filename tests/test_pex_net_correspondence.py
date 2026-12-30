@@ -56,9 +56,7 @@ def fake_klayout(monkeypatch, tmp_path):
     return state
 
 
-def _merged(
-    tmp_path, fake_klayout, *, pins=None, rename=False, layout=None, label_layers=None
-):
+def _merged(tmp_path, fake_klayout, *, pins=None, rename=False, layout=None, **options):
     """The whole merged route over the inverter fixture, or over ``layout``
     (a builder returning a ``kdb.Layout``) when one is given."""
     gds = tmp_path / "inv.gds"
@@ -77,7 +75,7 @@ def _merged(
             top="TOP",
             declared_pins=pins,
             rename_declared_pins=rename,
-            label_layers=label_layers,
+            **options,
         ),
     )
 

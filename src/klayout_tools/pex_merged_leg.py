@@ -1,30 +1,31 @@
-"""Attach lumped parasitics to the KLayout runset netlist by geometric
-net correspondence (issue #6606).
+"""Attach lumped parasitics to the KLayout runset netlist by geometric net
+correspondence (issue #6606).
 
 :func:`merged_runset_extract` drives the whole route: the runset leg as the
-parasitic-free one runs it, a second curated extraction **with** parasitics,
-the join, the merge, and the report enrichment. ``klt pex`` runs it only for
-``--deck`` or ``--parasitics-file`` (a lone file also supplies the layers,
-issue #11236) under ``--engine klayout-runset``. The writer's
-``omitted_couplings`` and ``substrate_return`` correspondence records feed a
-declared run's ``digital_in_place.boundary_paths`` (issue #11089,
-:func:`klayout_tools.pex_boundary_paths.merged_boundary_paths`), so they
+parasitic-free one runs it, a second curated extraction **with** parasitics, the join,
+the merge, and the report enrichment. ``klt pex`` runs it only for ``--deck`` or
+``--parasitics-file`` (a lone file also supplies the layers, issue #11236) under
+``--engine klayout-runset``. The writer's ``omitted_couplings`` and ``substrate_return``
+correspondence records feed a declared run's ``digital_in_place.boundary_paths`` (issue
+#11089, :func:`klayout_tools.pex_boundary_paths.merged_boundary_paths`), so they
 describe the cards written here and nothing else.
+Under the runset engine, the merged route honours the critical-net selectors on the
+parasitic side (issue #11075). Selected lateral coupling pairs reach the matched hubs
+through the same correspondence as vertical pairs.
 
-Under the runset engine, the merged route honours the critical-net selectors
-on the parasitic side (issue #11075). Selected lateral coupling pairs reach
-the matched hubs through the same correspondence as vertical pairs.
-
-A matched net's series R is written as a star over its runset device
-terminals wherever the terminal join (:mod:`klayout_tools.pex_merged_terminals`)
-can map them -- each mapped terminal moves to its own leg node with the
-curated star's leg resistance back to the net, so extracted R sits in a
-signal path (issue #11528); interchangeable parallel units pair as a group and
-share its legs' R evenly (issue #11908). A net with no mappable terminal keeps the
-older form: one lumped R from the node holding every terminal to the hub
-holding the capacitors, which only shields the capacitance.
-``extraction.net_correspondence.series_resistance[]`` says, per matched
-net, which form was written and which terminals stayed on the hub and why.
+A matched net's series R is written as a star over its runset device terminals wherever
+the terminal join (:mod:`klayout_tools.pex_merged_terminals`) can map them -- each
+mapped terminal moves to its own leg node with the curated star's leg resistance back to
+the net, so extracted R sits in a signal path (issue #11528); interchangeable parallel
+units pair as a group and share its legs' R evenly (issue #11908). A net with no
+mappable terminal gets one of two forms (issue #12071): by default the older one, a
+lumped R from the node holding every terminal to the hub holding the capacitors -- no
+signal crosses it at DC, but in AC and transient analysis it screens the net's own
+capacitance -- or, under ``--unmapped-net-resistance unwritten``, no R at all, with the
+capacitors on the net's own node. ``extraction.net_correspondence.series_resistance[]``
+says, per matched net, which form was written and which terminals stayed on the hub and
+why; ``shielding_resistance_nets[]`` names every net given the screening form with a
+capacitor behind the R, and the report warns about them.
 """
 
 from __future__ import annotations
@@ -54,10 +55,11 @@ from .pex_merged_cards import (
     shielding_resistance,
     write_legs,
 )
-from .pex_merged_coupling import _coupling_cards, _substrate_references
+from .pex_merged_coupling import _coupling_cards, _substrate_references, carries_value
+from .pex_merged_flags import carry_shielding_resistance_warning, screening_nets
 from .pex_merged_names import fresh_name, instance_names
 from .pex_merged_pins import bind_declared_ports
-from .pex_merged_terminals import NetResistance
+from .pex_merged_terminals import SHIELDING, UNWRITTEN, NetResistance
 from .pex_net_correspondence import (
     build_probes,
     correspondence,
@@ -106,6 +108,7 @@ def merge_parasitics(
     runset_devices: Sequence[Mapping[str, Any]] | None = None,
     runset_nets: Sequence[Mapping[str, Any]] | None = None,
     curated_devices: Sequence[Mapping[str, Any]] | None = None,
+    unmapped_net_resistance: str = SHIELDING,
 ) -> int:
     """Attach the per-cluster lumped network to the selected runset circuit.
 
@@ -119,8 +122,17 @@ def merge_parasitics(
     (:mod:`klayout_tools.pex_merged_terminals`, issue #11528): the net is
     the hub, every mapped terminal moves to its own leg node with a series
     resistor to it, and the capacitors stay on the hub exactly once. Without
-    them -- or for a net nothing mapped -- the R runs from the node holding
-    every terminal to a fresh hub and the report says so."""
+    them -- or for a net nothing mapped -- ``unmapped_net_resistance`` picks
+    the form (issue #12071): ``shielding`` runs the R from the node holding
+    every terminal to a fresh hub and ``report_block["shielding_resistance_nets"]``
+    names the node if a capacitor was written behind it; ``unwritten`` writes
+    no R and leaves the capacitors on the node itself. The report says which,
+    per net."""
+    if unmapped_net_resistance not in (SHIELDING, UNWRITTEN):
+        raise ValueError(
+            f"unmapped_net_resistance must be '{SHIELDING}' or '{UNWRITTEN}', "
+            f"not {unmapped_net_resistance!r}"
+        )
     matched = report_block["matched"]
     if renames is None:
         renames = preferred_renames(matched, all_runset_nets)
@@ -163,7 +175,7 @@ def merge_parasitics(
         cluster = entry["net_id"]
         if cluster not in nodes:
             continue
-        hubs[cluster], wrote_cap = _attach_net(
+        hub, wrote_cap = _attach_net(
             entry,
             nodes[cluster],
             plan.get(cluster),
@@ -173,7 +185,9 @@ def merge_parasitics(
             moves,
             used,
             instances,
+            unmapped=unmapped_net_resistance,
         )
+        hubs[cluster] = hub
         wrote_ground_cap = wrote_ground_cap or wrote_cap
     for net in plan.values():
         net.hub = hubs[net.cluster_id]
@@ -186,6 +200,7 @@ def merge_parasitics(
     )
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
+    report_block["shielding_resistance_nets"] = screening_nets(nodes, hubs, cards)
     global_node = None
     if ground and wrote_ground_cap:
         node = ground["node"]
@@ -210,7 +225,7 @@ def merge_parasitics(
             moves=moves,
             devices=devices,
         )
-    return len(cards)
+    return sum(map(carries_value, cards))
 
 
 def _attach_net(
@@ -223,13 +238,19 @@ def _attach_net(
     moves: dict[str, dict[int, str]],
     used: set[str],
     instances: set[str],
+    *,
+    unmapped: str = SHIELDING,
 ) -> tuple[str, bool]:
     """Write one matched net's series R (over its mapped terminals, or as the
-    shielding form) and its one ground capacitor; ``(hub, wrote C)``."""
+    form ``unmapped`` picks for a net nothing mapped) and its one ground
+    capacitor; ``(hub, wrote C)``. A net the plan has no row for (no runset
+    ``devices[]``) is a net nothing mapped."""
     resistance = float(entry["resistance_ohm"])
     if net is not None:
-        hub = write_legs(net, node, devices, cards, moves, used, instances)
-    elif resistance > 0.0:
+        hub = write_legs(
+            net, node, devices, cards, moves, used, instances, unmapped=unmapped
+        )
+    elif resistance > 0.0 and unmapped != UNWRITTEN:
         hub = shielding_resistance(node, resistance, cards, used, instances)
     else:
         hub = node
@@ -294,7 +315,11 @@ def merged_runset_extract(
     Options requiring a richer parasitic model are refused by name here,
     from the same table as ``klt extract``, apart from the ``--critical-net*``
     selectors (issue #11075): those the curated leg honours, and the merged
-    report carries their echo and warnings. The curated leg selects port
+    report carries their echo and warnings. ``options.unmapped_net_resistance``
+    (issue #12071) picks the form a matched net with no mappable terminal
+    takes -- the screening ``shielding`` branch by default, or no R with the
+    capacitors on the net's own node -- and the report warns about every net
+    left in the former. The curated leg selects port
     names and the geometric correspondence binds their physical clusters to
     runset nodes.
 
@@ -448,9 +473,13 @@ def merged_runset_extract(
             runset_devices=report["devices"],
             runset_nets=report["nets"],
             curated_devices=curated["devices"],
+            unmapped_net_resistance=SHIELDING
+            if options.unmapped_net_resistance is None
+            else options.unmapped_net_resistance,
         )
         report["label_layers"] = curated["label_layers"]
         report["net_correspondence"] = corr
+        carry_shielding_resistance_warning(report)
         # The curated integrity rows describe its own star over curated
         # devices; this writer emits the matched clusters' network over the
         # runset devices, and its model text says what it wrote (issue #11528).

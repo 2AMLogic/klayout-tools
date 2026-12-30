@@ -106,9 +106,72 @@ _MERGED_COUPLING_SCOPE = (
 #: The merged writer's R (issue #11528): a star over the runset device
 #: terminals the terminal join mapped -- each on its own leg node with the
 #: curated star's own per-terminal value back to the net, which is the hub
-#: -- or, for a net nothing mapped, the older node -> hub form with every
-#: terminal on the node.
+#: -- or, for a net nothing mapped, either the older node -> hub form with
+#: every terminal on the node (the default; the R screens the capacitance in
+#: AC and transient analysis, issue #12071) or, under
+#: ``--unmapped-net-resistance unwritten``, no R with the capacitors on the
+#: net's own node.
 _MERGED_RESISTANCE_SCOPE = (
+    "per matched net, a star over the runset device terminals the terminal "
+    "join mapped by connectivity (same terminal name, same device terminal "
+    "set, and agreement on every matched net): each mapped terminal sits on "
+    "its own leg node with one series resistor carrying the curated star's "
+    "own per-terminal value back to the net, which is the hub (parallel "
+    "units nothing can tell apart pair as a group, each leg taking an even "
+    "share of the group's curated values) -- so the R "
+    "lies between the net's terminals, and between a terminal and the port "
+    "or testbench drive on the hub. A terminal that could not be mapped "
+    "unambiguously is never guessed: it stays on the hub with no leg and "
+    "its share of R is left out. A net with no mappable terminal takes one "
+    "of two forms: by default one lumped series resistance between the net's "
+    "node, where every terminal stays, and the hub holding its capacitors "
+    "-- no signal crosses it at DC, but in AC and transient analysis the "
+    "capacitors' current does, so above 1/(2 pi R C) it screens a "
+    "capacitance to AC ground and the net loads its driver as R rather than "
+    "C (coupled loading also depends on the other end), which can be "
+    "optimistic for stability and delay; or, with --unmapped-net-"
+    "resistance unwritten, no R at all and the capacitors on the net's own "
+    "node. extraction.net_correspondence.series_resistance says, per matched "
+    "net, which form was written, which terminals stayed on the hub and why, "
+    "and how much R was left out, and the report warns about every net left "
+    "in the screening form with a capacitor behind its R. Counted from the "
+    "sheet resistance of the net's conductor fragments (poly and the metal "
+    "stack) only, contact and via "
+    "(cut) resistance not included; an unmatched net carries no R"
+)
+
+_MERGED_NO_SHARED_IMPEDANCE = (
+    " -- so no shared supply or ground path is claimed: where the join "
+    "mapped a supply or ground net's terminals, each tap's leg R ends at the "
+    "net's own hub, which for a supply or ground pin is held by the "
+    "testbench's ideal source, so the taps share no impedance; a net whose "
+    "terminals could not be mapped keeps every tap on one node, with the "
+    "single R between that node and its capacitor hub -- not between the "
+    "taps -- or, unwritten, with no R at all, so supply noise the digital "
+    "block makes does not reach the analog block through this model; not a "
+    "power-grid solve"
+)
+
+#: The merged leg's return node: the runset's substrate net where the
+#: correspondence matched it, otherwise a separate global node with the
+#: deck's DC tie. ``dc_tie`` is the writer's own ``substrate_return`` record.
+_MERGED_SUBSTRATE_SCOPE = (
+    "one substrate return node carrying every matched net's ground "
+    "capacitance -- the runset's own substrate net where the correspondence "
+    "matched it, otherwise a separate global node with the deck's DC tie to "
+    "SPICE ground (dc_tie names the node and the tie written) -- with no "
+    "substrate network between the blocks' taps. That one node couples nets "
+    "across the block boundary in transient unless the tie holds it (at the "
+    "default shunt it is capacitively floating) -- a common-node artifact of "
+    "the model, not a substrate prediction"
+)
+
+#: The merged leg's ``shared_supply_ground`` scope as written before issue
+#: #12071, byte for byte. ``klt signoff`` compares a quoted scope for exact
+#: equality, so a saved report keeps grading only while this text is frozen:
+#: never edit it and never write it. Rewording the current statement above
+#: needs the text it replaces kept the same way.
+_PRE_12071_SUPPLY_SCOPE = (
     "per matched net, a star over the runset device terminals the terminal "
     "join mapped by connectivity (same terminal name, same device terminal "
     "set, and agreement on every matched net): each mapped terminal sits on "
@@ -127,9 +190,6 @@ _MERGED_RESISTANCE_SCOPE = (
     "how much R was left out. Counted from the sheet resistance of the net's "
     "conductor fragments (poly and the metal stack) only, contact and via "
     "(cut) resistance not included; an unmatched net carries no R"
-)
-
-_MERGED_NO_SHARED_IMPEDANCE = (
     " -- so no shared supply or ground path is claimed: where the join "
     "mapped a supply or ground net's terminals, each tap's leg R ends at the "
     "net's own hub, which for a supply or ground pin is held by the "
@@ -140,19 +200,19 @@ _MERGED_NO_SHARED_IMPEDANCE = (
     "analog block through this model; not a power-grid solve"
 )
 
-#: The merged leg's return node: the runset's substrate net where the
-#: correspondence matched it, otherwise a separate global node with the
-#: deck's DC tie. ``dc_tie`` is the writer's own ``substrate_return`` record.
-_MERGED_SUBSTRATE_SCOPE = (
-    "one substrate return node carrying every matched net's ground "
-    "capacitance -- the runset's own substrate net where the correspondence "
-    "matched it, otherwise a separate global node with the deck's DC tie to "
-    "SPICE ground (dc_tie names the node and the tie written) -- with no "
-    "substrate network between the blocks' taps. That one node couples nets "
-    "across the block boundary in transient unless the tie holds it (at the "
-    "default shunt it is capacitively floating) -- a common-node artifact of "
-    "the model, not a substrate prediction"
-)
+
+def legacy_merged_boundary_paths(
+    correspondence: Mapping[str, Any],
+) -> dict[str, dict[str, Any]] | None:
+    """:func:`merged_boundary_paths` as a release before issue #12071 wrote
+    it, or ``None`` when ``correspondence`` is not from one: every merge
+    since publishes ``shielding_resistance_nets``, empty or not. Only the
+    supply scope differs; every flag, count and tie is still recomputed."""
+    if "shielding_resistance_nets" in correspondence:
+        return None
+    paths = merged_boundary_paths(correspondence)
+    paths["shared_supply_ground"]["scope"] = _PRE_12071_SUPPLY_SCOPE
+    return paths
 
 
 def merged_boundary_paths(
@@ -173,7 +233,9 @@ def merged_boundary_paths(
     - ``shared_supply_ground`` -- **not modelled**: a mapped terminal's leg
       R ends at the net's hub, which a supply or ground pin's ideal source
       holds, and an unmapped net's single R sits between its node and its
-      capacitor hub -- never between the blocks' taps (issue #11528).
+      capacitor hub (or is left out under ``--unmapped-net-resistance
+      unwritten``, issue #12071) -- never between the blocks' taps
+      (issue #11528).
       ``distributed_rc`` is always ``false`` (``--distributed-rc`` is
       refused on this route).
     - ``substrate`` -- **not modelled**: one return node. ``dc_tie`` is the

@@ -638,7 +638,8 @@
       "description": "`klt formal` implementation: core module plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.formal_cmd",
-        "klayout_tools.formal"
+        "klayout_tools.formal",
+        "klayout_tools.formal_liberty"
       ]
     },
     "functional_verification": {
@@ -1380,6 +1381,7 @@
         "klayout_tools.pex_layer_roles",
         "klayout_tools.pex_merged_cards",
         "klayout_tools.pex_merged_coupling",
+        "klayout_tools.pex_merged_flags",
         "klayout_tools.pex_merged_groups",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_names",
@@ -1398,6 +1400,7 @@
         "klayout_tools.spice_flatten",
         "klayout_tools.cli.parsers.pex",
         "klayout_tools.cli.parsers.pex_extract",
+        "klayout_tools.cli.parsers.pex_runset_engine",
         "klayout_tools.cli.parsers.pex_digital_in_place",
         "klayout_tools.cli.pex_text",
         "klayout_tools.pex_dry_run",
@@ -1690,6 +1693,7 @@
         "klayout_tools._openroad_mount_hint",
         "klayout_tools._openroad_process",
         "klayout_tools._paths",
+        "klayout_tools._liberty_faithful",
         "klayout_tools._liberty_warnings",
         "klayout_tools._power_activity",
         "klayout_tools._process_output",

@@ -1673,6 +1673,7 @@ def run_pex(
     mom_rlc_inductance_nh: float | None = None,
     parasitics_file: str | None = None,
     resistance_temperature: ResistanceTemperature | None = None,
+    unmapped_net_resistance: str | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -1734,44 +1735,43 @@ def run_pex(
     ``parasitics=True``, unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select multi-top mode
     (:mod:`klayout_tools.pex_multi_top`). In every other mode an omitted ``output``
-    keeps `klt extract`'s own ``<layout>.spice`` default. ``device_equivalence`` is
-    compiled up front, so a malformed expression raises :class:`PexError` before any
-    I/O; ``tie_nets`` is applied to the extracted netlists after extraction, before any
-    leg runs. ``backend``, ``timeout_s`` and the batch sharding flags reach every
-    :func:`~klayout_tools.sim.run_sim` call; ``submit_only``/``attach`` run every leg
-    asynchronously (:mod:`klayout_tools.pex_async`, whose refusals and ``"submitted"``
-    payload the guide details). ``artifacts_dir`` (default ``.klt/pex/`` beside
-    ``layout_path``) receives the generated testbench copies and the simulations'
-    artifacts.
+    keeps `klt extract`'s own ``<layout>.spice`` default; ``unmapped_net_resistance``
+    (issue #12071) is the merged runset route's alone, refused off that route.
+    ``device_equivalence`` is compiled up front, so a malformed expression raises
+    :class:`PexError` before any I/O; ``tie_nets`` is applied to the extracted netlists
+    after extraction, before any leg runs. ``backend``, ``timeout_s`` and the batch
+    sharding flags reach every :func:`~klayout_tools.sim.run_sim` call;
+    ``submit_only``/``attach`` run every leg asynchronously
+    (:mod:`klayout_tools.pex_async`, whose refusals and ``"submitted"`` payload the
+    guide details). ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``)
+    receives the generated testbench copies and the simulations' artifacts.
 
     **The report.** ``status`` (``"pass"``, ``"fail"``, ``"error"`` or
-    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one
-    row per ``(corner_id, measurement name)``; ``coverage`` says how much of
-    the requested comparison ran (``docs/coverage-contract.md``).
-    ``extraction``, ``body_bias`` and ``provenance`` describe the extraction;
-    ``device_only_leg`` adds a parasitic-free third leg and
-    ``flatten_schematic`` runs the schematic leg on a flattened DUT, the guide
-    documenting the fields each adds; ``digital_in_place`` (issue #10244) is
-    ``null`` unless ``digital_in_place_cell``/``digital_switch_sources``
-    declare a placed, switching digital block under the single ``top``: its
-    placement and switching cards are checked before anything simulates, and
-    on the merged runset route its leg must have attached parasitics
-    (:mod:`klayout_tools.pex_digital_in_place`). The remaining fields are
-    diagnostics, reported rather than raised: ``pin_count_mismatch``,
-    ``flat_dut_mismatch`` and ``pin_order_mismatch`` skip the extracted leg
-    and are ``null`` in measurement-command and extraction-only mode (neither
-    reuses the testbench ``X...`` line); ``instance_params_not_carried`` and
-    ``device_delta`` never change ``status``, and a ``model_set`` ``model_mismatch``
-    turns a passing one into ``"not_checked"``; ``backend_failure`` and
-    ``unfinished`` record an extracted or device-only leg that failed or lost shards.
+    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one row per
+    ``(corner_id, measurement name)``; ``coverage`` says how much of the requested
+    comparison ran (``docs/coverage-contract.md``). ``extraction``, ``body_bias`` and
+    ``provenance`` describe the extraction; ``device_only_leg`` adds a parasitic-free
+    third leg and ``flatten_schematic`` runs the schematic leg on a flattened DUT, the
+    guide documenting the fields each adds; ``digital_in_place`` (issue #10244) is
+    ``null`` unless ``digital_in_place_cell``/``digital_switch_sources`` declare a
+    placed, switching digital block under the single ``top``: its placement and
+    switching cards are checked before anything simulates, and on the merged runset
+    route its leg must have attached parasitics
+    (:mod:`klayout_tools.pex_digital_in_place`). The remaining fields are diagnostics,
+    reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch`` and
+    ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
+    measurement-command and extraction-only mode (neither reuses the testbench ``X...``
+    line); ``instance_params_not_carried`` and ``device_delta`` never change ``status``,
+    and a ``model_set`` ``model_mismatch`` turns a passing one into ``"not_checked"``;
+    ``backend_failure`` and ``unfinished`` record an extracted or device-only leg that
+    failed or lost shards.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its whole
     lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a competing run
     raises :class:`~klayout_tools.output_lock.OutputDirLockedError`. The nested
     ``run_sim`` calls inherit that ownership; ``_ownership`` is internal.
     """
-    # Issue #9409: refuse a malformed `--device-equivalence` before any I/O.
-    equivalence = require_device_equivalence(device_equivalence)
+    equivalence = require_device_equivalence(device_equivalence)  # #9409, before I/O
     # Issue #4619: refuse unrepresentable async combinations before any I/O.
     pex_async.validate_async_flags(
         submit_only=submit_only,
@@ -1834,6 +1834,7 @@ def run_pex(
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
         merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
+        unmapped=unmapped_net_resistance,
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1869,9 +1870,7 @@ def run_pex(
             requests,  # issue #10301: each card against its request's stop time
         )
 
-    # Issue #7818: the 27 extraction options every helper downstream of this
-    # entry point reads, bundled once -- the flat keyword signature above is
-    # the public contract and stays unchanged.
+    # Issue #7818: the extraction options, bundled once; the flat signature is public.
     options = pex_runset.PexExtractOptions(
         top=tops[0] if tops else None,
         pdk_variant=pdk_variant,
@@ -1902,6 +1901,7 @@ def run_pex(
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         parasitics_file=parasitics_file,
         resistance_temperature=resistance_temperature,
+        unmapped_net_resistance=unmapped_net_resistance,
     )
     work_dir = _pex_work_dir(artifacts_dir, layout_path)
     # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
