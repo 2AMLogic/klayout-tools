@@ -3992,8 +3992,9 @@ For a single-job corner or deck-list `--submit-only`, the final JSON error
 and its eligible `--report-out` copy also identify the uploaded job, even with
 `--wait-for-capacity 0`. Read `error.job_id` for the ID, `error.jobs_prefix`
 for the resolved jobs prefix, and `error.region` for the configured region
-(`null` if unresolved). A refusal before the descriptor upload omits these
-fields. The bucket name stays redacted.
+(`null` if unresolved). The error replaces the configured bucket name with
+`<bucket>` wherever it appears in the prefix. A refusal before the
+descriptor upload omits these fields.
 
 If the request is gone, use `klt sim --job-status JOB_ID` or
 `klt sim --cancel JOB_ID` with the ID from the error. The `KLT_BATCH_*`

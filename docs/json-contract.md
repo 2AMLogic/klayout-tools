@@ -5025,10 +5025,11 @@ attest`'s stream checks.
 - When a single-job corner or deck-list `--submit-only` launch ends with
   `batch_no_capacity` or `batch_concurrency_cap`, `error.job_id` is the
   string ID of the uploaded job. `error.jobs_prefix` is its resolved jobs
-  prefix and `error.region` is the configured region (string or `null`).
+  prefix with each occurrence of the configured bucket name replaced by
+  `<bucket>`. `error.region` is the configured region (string or `null`).
   These fields also appear with a zero wait budget and in an eligible
-  `--report-out` copy. A refusal before upload omits them. The bucket name
-  is redacted. To use the ID with `--job-status` or `--cancel`, resolve
+  `--report-out` copy. A refusal before upload omits them.
+  To use the ID with `--job-status` or `--cancel`, resolve
   the same fleet settings through the original request or the environment
   and fleet configuration. Cancellation requires the bucket and jobs prefix
   to match the provisioner's `batch-fleet.env`.

@@ -129,6 +129,14 @@ def test_batch_set_member_keeps_refusal_fields(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize(
+    ("prefix", "reported_prefix"),
+    [
+        ("nightly/jobs", "nightly/jobs"),
+        (f"{FAKE_BUCKET}/archive-{FAKE_BUCKET}/jobs", "<bucket>/archive-<bucket>/jobs"),
+    ],
+    ids=["plain-prefix", "bucket-in-prefix"],
+)
+@pytest.mark.parametrize(
     ("refusal", "code", "limit"),
     [
         (_CAPACITY_REFUSAL, "batch_no_capacity", "spot_pools"),
@@ -142,12 +150,22 @@ def test_batch_set_member_keeps_refusal_fields(tmp_path, monkeypatch, capsys):
     ids=["retry", "no-wait"],
 )
 def test_submit_only_refusal_identifies_the_staged_job(
-    tmp_path, monkeypatch, capsys, case, refusal, code, limit, wait, region, attempts
+    tmp_path,
+    monkeypatch,
+    capsys,
+    case,
+    prefix,
+    reported_prefix,
+    refusal,
+    code,
+    limit,
+    wait,
+    region,
+    attempts,
 ):
     bucket = FakeBucket()
     monkeypatch.setattr(sb, "_run_subprocess", bucket)
     _on_clock(monkeypatch, _FakeClock())
-    prefix = "nightly/jobs"
     script = _provision_script(
         tmp_path,
         fleet_env=(
@@ -179,7 +197,7 @@ def test_submit_only_refusal_identifies_the_staged_job(
     error = json.loads(document)["error"]
     job_id = error["job_id"]
     assert isinstance(job_id, str)
-    assert error["jobs_prefix"] == prefix and error["region"] == region
+    assert error["jobs_prefix"] == reported_prefix and error["region"] == region
     assert error["code"] == code and error["limit"] == limit
     assert error["image_profile"] == "sim"
     assert error["pool_error_counts"] == (

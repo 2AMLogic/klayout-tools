@@ -336,7 +336,7 @@ def launch_prepared_job(
             launch.pop("on_phase", None),
         )
     before_upload()  # the staged inputs and submit record are ready
-    staged_location = None
+    staged_identity = None
     try:
         submit_job(
             config,
@@ -347,20 +347,17 @@ def launch_prepared_job(
             submit_token=submit_token,
             **(submit_extra or {}),
         )
-        staged_location = {
-            "job_id": job_id,
-            "jobs_prefix": config.jobs_prefix,
-            "region": config.region,
-        }
+        staged_identity = {"job_id": job_id, "region": config.region}
         if recorded is None:
             launch_single_job(config, job_id, runner=runner, **launch)
         else:
             recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
-        details = staged_location if exc.code in RETRYABLE_LAUNCH_CODES else None
-        raise SimError(
-            f"batch backend failed: {exc}", code=exc.code, details=details
-        ) from exc
+        error = SimError(f"batch backend failed: {exc}", code=exc.code)
+        if staged_identity is not None and exc.code in RETRYABLE_LAUNCH_CODES:
+            prefix = config.jobs_prefix.replace(config.bucket, "<bucket>")
+            error.details = {**staged_identity, "jobs_prefix": prefix}
+        raise error from exc
     launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if recorded is not None:
         recorded.launched()  # never raises: the job is paid for, its id returned
@@ -368,8 +365,9 @@ def launch_prepared_job(
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",
-        **staged_location,
+        **staged_identity,
         "bucket": config.bucket,
+        "jobs_prefix": config.jobs_prefix,
         "job_uri": job_uri(config, job_id),
         "launched_at": launched_at,
         "request_sha256": digest,
