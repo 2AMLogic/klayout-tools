@@ -20,7 +20,7 @@ from . import extract_graph_budget as budget
 from ._time_budget import checked
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_admission import build_admitted_graph
-from .extract_graph_mesh import boundary_sides
+from .extract_graph_mesh import boundary_lookup
 from .extract_graph_mos import (
     MOS_SD_ROLES,
     capacitor_plate_ports,
@@ -90,11 +90,11 @@ def _graph_landings_and_ports(
     """The ``LandingInput`` / terminal ``PortInput`` lists for one net.
 
     A contact/via polygon whose two sides are both modelled roles becomes a
-    landing; one with a single modelled side is where current leaves the
-    modelled conductor (into a device diffusion, or a level past the deck's
-    coefficient table), so it becomes a terminal on that side. Device-body cut
-    edges (drawn-layer interfaces) are terminals too. Every ordering is by
-    integer geometry, so repeated equivalent requests are byte-identical.
+    landing; one with a single modelled side is where current leaves the modelled
+    conductor (into a device diffusion, or a level past the deck's coefficient
+    table), so it becomes a terminal on that side. Device-body cut edges
+    (drawn-layer interfaces) are terminals too. Every ordering is by integer
+    geometry, so repeated equivalent requests are byte-identical.
     ``r_cut_for`` resolves each landing's per-cut resistance from the deck
     (or a uniform override) by its ``(lower_role, upper_role)``; a cut with
     no side on the conductor outline (a landing in the interior of a strap)
@@ -105,6 +105,7 @@ def _graph_landings_and_ports(
     from .extract_resistance_graph import LandingInput, PortInput
 
     region_of = {name: region for name, _rs, region, _drawn in roles}
+    sides_of = boundary_lookup(region_of)  # one outline index per role
     joins: list[tuple[kdb.Region, Sequence[str], str, bool]] = []
     if contacts is not None:
         joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0", False))
@@ -138,7 +139,7 @@ def _graph_landings_and_ports(
             attached = [r for r in (lower, upper) if r is not None]
             if len(attached) < (2 if internal else 1):
                 continue
-            sides = [boundary_sides(box, region_of[r]) for r in attached]
+            sides = [sides_of(box, r) for r in attached]
             shared = [side for side in sides[0] if all(side in s for s in sides)]
             patch = shared[0] if shared else box
             cuts.append(GraphCut(polygon, lower, upper, patch))
@@ -173,9 +174,8 @@ def _graph_landings_and_ports(
 
 
 class ResistanceGraphCollector:
-    """Per-net geometry kept for ``--resistance-graph`` (issue #2982). Every
-    method is a no-op when ``enabled`` is false, so the caller stays
-    branch-free and the default path does no graph work and adds no key."""
+    """Per-net geometry for ``--resistance-graph`` (#2982). Every method is a no-op
+    unless ``enabled``, so the default path does no graph work and adds no key."""
 
     def __init__(
         self,

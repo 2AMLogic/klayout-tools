@@ -17,6 +17,13 @@ from test_synthesize import (
     _stub_yosys_success,
 )
 from test_synthesize_abc_stages import intercept_stage
+from test_synthesize_preserve_state import (
+    _BANK,
+    _DESIGN,
+    _TARGETS,
+    _state_bits,
+    _synthesize,
+)
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -346,3 +353,18 @@ endmodule
     # including in the memory-evidence frontend's first snapshot.
     evidence = json.loads((netlist.parent / "top_memory_elaborated.json").read_text())
     assert evidence["modules"][r"\top"]["num_cells_by_type"] == {r"\$scopeinfo": 1}
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_flatten_keeps_every_register_with_preserve_state(tmp_path, target):
+    """Flattening puts `top` and `bank` registers that share a `D` side by side,
+    where `preserve_state` (#12093) still has to keep each one."""
+    options = {"flatten": True, "preserve_state": True}
+    report = _synthesize(tmp_path, _DESIGN, target, options)
+
+    assert report["synthesis"]["flatten"] is True
+    assert report["synthesis"]["preserve_state"] is True
+    assert {row["module"] for row in report["modules"]} == {"top"}
+    assert _state_bits(tmp_path, report, target) == {
+        "top": sorted(_BANK | {"st[0]", "st[1]"} | {f"u_bank.{n}" for n in _BANK})
+    }

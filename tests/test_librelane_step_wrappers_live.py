@@ -291,6 +291,9 @@ def test_live_openroad_globalrouting_001_success(
     assert report["stage_reached"] == "route"
     assert report["applied"] == {
         "placement_density": 0.6,
+        # No clock in the request, so neither pass has anything to work from.
+        "timing_driven_placement": False,
+        "resizer_repair": False,
         "route_congestion_iterations": 50,
         "route_allow_congestion": True,
         "antenna_repair_ratio_margin": 0,

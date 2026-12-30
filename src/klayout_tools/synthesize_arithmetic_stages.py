@@ -21,6 +21,7 @@ from .arith_gen import ArithGenError, emit_techmap_verilog, generate_adder
 from .synthesize_abc import FastMode
 from .synthesize_abc_stages import run_mapping
 from .synthesize_abc_timing import plan_abc_stats_capture
+from .synthesize_state import DEFAULT_STATE, StateOptions
 
 
 @dataclass(slots=True, kw_only=True)
@@ -36,7 +37,7 @@ class _EngineOptions:
     abc_fast: FastMode = None
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
-    memory_nordff: bool = False
+    state: StateOptions = DEFAULT_STATE
     #: Issue #11667: the staged genlib every trial maps through, or `None`.
     genlib_path: str | None = None
     #: Issue #11986: flatten the elaborated design before mapping.
@@ -49,7 +50,7 @@ class _EngineOptions:
             "abc_timeout_s": self.abc_timeout_s,
             "abc_fast": self.abc_fast,
             "abc_script_path": self.abc_script_path,
-            "memory_nordff": self.memory_nordff,
+            "state": self.state,
             "flatten_command": self.flatten_command,
             "genlib_path": self.genlib_path,
         }

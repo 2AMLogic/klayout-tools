@@ -13,6 +13,7 @@ from typing import Any, Literal
 from . import env_provenance
 from ._paths import reject_unknown_keys
 from .synthesize_abc_timing import _probe_yosys
+from .synthesize_state import StateOptions
 from .synthesize_timeout import validate_budget
 
 FastMode = Literal["native", "inline"] | None
@@ -65,6 +66,12 @@ class AbcMapping:
     generic: bool = False
     #: Issue #11986: flatten the elaborated design before mapping.
     flatten: bool = False
+    #: Issue #12093: keep every flip-flop, latch and state encoding.
+    preserve_state: bool = False
+
+    @property
+    def state(self) -> StateOptions:
+        return StateOptions(self.memory_nordff, self.preserve_state)
 
     def report(self) -> dict[str, Any]:
         script = None
@@ -88,6 +95,8 @@ class AbcMapping:
         # Issue #11986: the same rule.
         if self.flatten:
             disclosure["flatten"] = True
+        if self.preserve_state:
+            disclosure["preserve_state"] = True
         # Issue #11667: likewise -- a report that mapped through `-liberty`
         # is byte-identical to before the option existed.
         if self.genlib:
@@ -167,6 +176,7 @@ def resolve_mapping(
             "memory_nordff",
             "abc_genlib",
             "flatten",
+            "preserve_state",
         ),
         request_path,
         "synthesis",
@@ -183,9 +193,17 @@ def resolve_mapping(
     memory_nordff = _flag(spec, "memory_nordff", error_cls)
     genlib = _flag(spec, "abc_genlib", error_cls)
     flatten = _flag(spec, "flatten", error_cls)
+    preserve_state = _flag(spec, "preserve_state", error_cls)
     if "abc_script" not in spec:
         return AbcMapping(
-            fast, None, None, timeout_s, memory_nordff, genlib, flatten=flatten
+            fast,
+            None,
+            None,
+            timeout_s,
+            memory_nordff,
+            genlib,
+            flatten=flatten,
+            preserve_state=preserve_state,
         )
     if "abc_fast" in spec:
         raise error_cls(
@@ -213,7 +231,15 @@ def resolve_mapping(
             f"could not read request.synthesis.abc_script {raw!r}: {exc}"
         ) from exc
     name = os.path.relpath(path, directory)
-    return AbcMapping(False, name, data, timeout_s, memory_nordff, flatten=flatten)
+    return AbcMapping(
+        False,
+        name,
+        data,
+        timeout_s,
+        memory_nordff,
+        flatten=flatten,
+        preserve_state=preserve_state,
+    )
 
 
 def _stime_flags(stats_dump: bool) -> str:
@@ -303,16 +329,6 @@ def record_fsm_encoding(
     response.update(items[:at] + [("fsm_encoding_path", field)] + items[at:])
 
 
-def synth_flags(memory_nordff: bool) -> str:
-    """Optional flags every ``synth`` invocation of one run carries.
-
-    ``-nordff`` (issue #11130) stops Yosys's ``memory`` pass merging
-    flip-flops into memory read ports, ROMs inferred from ``case`` tables
-    included, so those registers stay in the netlist as the RTL wrote them.
-    """
-    return " -nordff" if memory_nordff else ""
-
-
 def hierarchy_stats_path(directory: str, top: str) -> str:
     """Where a flattening script writes ``stat -json`` of the design as it
     stands *before* flattening -- the only record of which modules
@@ -326,8 +342,12 @@ def synth_lines(
     encfile: str | None = None,
     *,
     memory_nordff: bool = False,
+    preserve_state: bool = False,
 ) -> list[str]:
-    flags = synth_flags(memory_nordff)
+    """The ``synth`` pass and, on the fast path, the two passes after it.
+    :class:`~klayout_tools.synthesize_state.StateOptions` says what the two
+    flags do; ``preserve_state`` also needs its hide and restore lines."""
+    flags = StateOptions(memory_nordff, preserve_state).synth_flags
     if encfile:
         flags += f" -encfile {encfile}"
     if fast is None:
@@ -394,16 +414,18 @@ def _identity(report: Any) -> dict[str, Any] | None:
             fast = False
         case _:
             return None
-    flags = {key: report.get(key, False) for key in ("memory_nordff", "flatten")}
-    if not all(isinstance(value, bool) for value in flags.values()):
-        return None
     identity = {
         "abc_fast": fast,
         "abc_script_sha256": digest,
         "reduced_passes": passes,
     }
     # Added only when set: a run without an option compares as it always has.
-    identity.update({key: True for key, value in flags.items() if value})
+    for key in ("memory_nordff", "preserve_state", "flatten"):
+        value = report.get(key, False)
+        if not isinstance(value, bool):
+            return None
+        if value:
+            identity[key] = True
     # Issue #11667: the genlib path is part of the mapping's identity (its
     # text is re-derived from the Liberty the deck hash already covers).
     if isinstance(report.get("abc_genlib"), dict):

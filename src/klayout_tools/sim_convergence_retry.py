@@ -65,6 +65,12 @@ DEFAULT_CONVERGENCE_RETRY: dict[str, Any] = {
 _CONVERGENCE_RETRY_METHODS = ("trap", "gear")
 
 
+def environment(retry: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The ``environment`` fragment recording a resolved retry policy (empty
+    when the request did not opt in)."""
+    return {} if retry is None else {"retry_on_convergence_error": retry}
+
+
 def _validate_convergence_retry(value: Any) -> dict[str, Any] | None:
     """Validate and normalise ``options.retry_on_convergence_error`` (issue
     #2973).

@@ -9,6 +9,8 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
+from .verilog_netlist import RAIL_PIN_NAMES
+
 
 def root_selected_circuit(netlist: Any, top: str | None) -> None:
     """Keep the selected interior circuit and its descendants before flattening."""
@@ -28,11 +30,36 @@ def _is_pin_only(circuit: Any) -> bool:
     )
 
 
+def flatten_reference(
+    netlist: Any,
+    top: str | None,
+    flatten: bool | list[str],
+    layout_netlist: Any,
+    gate_level: bool,
+    supply_nets: list[str],
+    expanded_subckts: frozenset[str],
+) -> dict[str, Any] | None:
+    """Apply the same keep rule before comparison or after stack normalization."""
+    from .lvs import _flatten_netlist_safely
+
+    root_selected_circuit(netlist, top)
+    return _flatten_netlist_safely(
+        netlist,
+        "reference",
+        keep=resolved_keep(
+            flatten, netlist, layout_netlist, gate_level, supply_nets, expanded_subckts
+        ),
+        top=top,
+    )
+
+
 def resolved_keep(
     flatten: bool | list[str],
     reference_netlist: Any,
     layout_netlist: Any,
     gate_level: bool,
+    supply_nets: list[str],
+    expanded_subckts: frozenset[str],
 ) -> list[str] | None:
     """The keep-list ``options.flatten_reference`` resolves to on the reference
     side (issue #9935).
@@ -43,27 +70,44 @@ def resolved_keep(
     -- so they still pair after the design's own module hierarchy is
     flattened. Flattening such a stub merges nothing: it only deletes the
     instance, after which nothing on the layout side has a counterpart.
-    Scoped to a ``gate-level-verilog`` reference, whose conversion writes
-    every library cell as exactly that stub (a pre-extracted
-    ``layout.netlist`` carries no abstraction metadata, so the pairing is
-    read off the two netlists). ``None`` -- a bare ``Netlist.flatten()`` --
-    when nothing qualifies, so every other request is unchanged.
+
+    ``expanded_subckts`` contains the declarations in the FinFET reference
+    read by KLayout. For a declared, empty circuit with only rail or supply
+    pins (including no pins), require a layout *instance* (issue #11937).
+    Extraction can retain an uncalled circuit for a fill or tap's rail text.
+    A nested CDL call can also produce a pinless reader placeholder when its
+    definition was omitted during conversion. Keep those placeholders and
+    planar stubs whenever the layout declares their namesake, so a missing
+    instance still produces a mismatch.
+
+    The automatic keep rule applies to ``gate-level-verilog`` references.
+    Return ``None`` for a bare ``Netlist.flatten()`` when nothing qualifies.
     """
 
     if isinstance(flatten, list):
         return flatten
     if not flatten or not gate_level:
         return None
-    black_boxes = {
-        circuit.name.upper()
-        for circuit in layout_netlist.each_circuit()
-        if _is_pin_only(circuit)
-    }
-    keep = [
-        circuit.name
-        for circuit in reference_netlist.each_circuit()
-        if _is_pin_only(circuit) and circuit.name.upper() in black_boxes
-    ]
+    declared: set[str] = set()
+    instantiated: set[str] = set()
+    for circuit in layout_netlist.each_circuit():
+        if _is_pin_only(circuit):
+            name = circuit.name.upper()
+            declared.add(name)
+            if any(True for _ in circuit.each_ref()):
+                instantiated.add(name)
+    rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
+    keep: list[str] = []
+    for circuit in reference_netlist.each_circuit():
+        if not _is_pin_only(circuit):
+            continue
+        name = circuit.name.upper()
+        needs_instance = name in expanded_subckts and all(
+            pin.name().upper() in rails for pin in circuit.each_pin()
+        )
+        eligible = instantiated if needs_instance else declared
+        if name in eligible:
+            keep.append(circuit.name)
     return keep or None
 
 
