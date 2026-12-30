@@ -62,6 +62,7 @@ from .lvs_batch_job import (
     rewrite_paths,
     runner_request_of,
 )
+from .lvs_batch_reference import refuse_included_netlist
 from .lvs_batch_report import pinned_members, staged_digests
 from .sim_batch_async import BATCH_JOB_ID_INVALID_CODE
 from .sim_errors import SimError
@@ -377,6 +378,9 @@ def _recover(
         ) from exc
     pinned = pinned_inputs(uploaded, includes, echo)
     staged = staged_digests(tarball, pinned_members(pinned), err_cls=LvsBatchError)
+    refuse_included_netlist(
+        tarball, pinned["reference"], uploaded["reference"], LvsBatchError
+    )
     ceiling = {
         **sim_batch.assess_job_ceiling(
             unit_count=1, per_unit_timeout_s=timeout_s, config=config

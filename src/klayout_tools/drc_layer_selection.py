@@ -52,6 +52,16 @@ _OTHER_DERIVED_MODES = frozenset(
     {"sized_intersection", "overlapping", "not_interacting"}
 )
 
+# `DerivedLayer.context` / `.context2` mode -> the `kdb.Region` method that
+# selects by it. The one list of known modes: the validator accepts its keys
+# and `drc._apply_context` dispatches on it, so a mode cannot be accepted and
+# then measured as a different one.
+CONTEXT_SELECTORS = {
+    "near": "interacting",
+    "far": "not_interacting",
+    "overlapping": "overlapping",
+}
+
 # Check kinds for which an *empty primary region* -- the rule's own `layer`
 # region after `rule.layer_selection` is applied (`select_primary_region`)
 # -- provably reports no violation, so a rule whose selection selects away
@@ -200,6 +210,26 @@ def carve(
     return region
 
 
+def carve_derived(region: Any, cell: Any, layout: Any, derived: DerivedLayer) -> Any:
+    """``derived.subtract`` carved from ``region``, then whole polygons of
+    the *remainder* not ``outside`` ``derived.outside_layers`` dropped.
+
+    The order is gf180mcu's ``poly_pl_mv.outside(sramcore)`` (#12046):
+    selecting before the carve would drop a fragment lying clear of the
+    marker along with the polygon it was cut from."""
+    import klayout.db as kdb
+
+    region = carve(region, cell, layout, derived.subtract)
+    if not derived.outside_layers:
+        return region
+    marker = kdb.Region()
+    for layer in derived.outside_layers:
+        index = layout.find_layer(*layer)
+        if index is not None:
+            marker += kdb.Region(cell.begin_shapes_rec(index))
+    return region.outside(marker)
+
+
 def required_derived_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
     """Drawn layers whose absence empties a :data:`_OTHER_DERIVED_MODES`
     derivation: ``base`` always, ``intersect_with`` unless the mode selects
@@ -218,6 +248,7 @@ def derived_layer_dependencies(derived: DerivedLayer) -> set[tuple[int, int]]:
         layers.add(derived.intersect_with)
     layers.update(derived.subtract)
     layers.update(derived.implicit_exclude)
+    layers.update(derived.outside_layers)
     return layers
 
 
@@ -269,7 +300,7 @@ def derived_other_region(rule: DrcRule, cell: Any, layout: Any) -> Any:
         _context_region(cell, layout, scoped),
         _context_region(cell, layout, scoped, stage=2),
     )
-    return carve(region, cell, layout, derived.subtract)
+    return carve_derived(region, cell, layout, derived)
 
 
 def select_primary_region(rule: DrcRule, region: Any) -> Any:
@@ -389,10 +420,10 @@ def validate_derived_filters(rule_id: str, derived: DerivedLayer, field: str) ->
         ("context", derived.context, derived.context_layers),
         ("context2", derived.context2, derived.context2_layers),
     ):
-        if context not in (None, "near", "far"):
+        if context is not None and context not in CONTEXT_SELECTORS:
             raise DrcError(
                 f"rule '{rule_id}': unknown {field} {name} "
-                f"'{context}' (known: near, far, or unset)"
+                f"'{context}' (known: {', '.join(CONTEXT_SELECTORS)}, or unset)"
             )
         if (context is None) == bool(layers):
             raise DrcError(

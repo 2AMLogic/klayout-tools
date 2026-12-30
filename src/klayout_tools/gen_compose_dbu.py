@@ -272,7 +272,7 @@ def _stored_shape_values(layout: Any, cells: list[Any]) -> Iterator[tuple[str, A
 
 
 def _shape_extents(
-    layout: Any, cells: list[Any], span_limit: int
+    layout: Any, cells: list[Any], span_limit: float
 ) -> Iterator[tuple[str, Any]]:
     """The bounding box of each shape, and of each path's centerline, that
     could be wider or taller than ``span_limit``, with a description of it. A
@@ -296,7 +296,7 @@ def _shape_extents(
                     yield f"a path centerline {where}", centerline
 
 
-def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
+def assert_scale_fits(layout: Any, top_cell: Any, factor: float) -> None:
     """Raise :class:`DbuReconcileError` if multiplying the stored values under
     ``top_cell`` by ``factor`` would leave the signed 32-bit coordinate range,
     where KLayout wraps them without an error, or make one shape wider or

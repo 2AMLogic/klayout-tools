@@ -97,11 +97,13 @@ def _reference_conversion_echo(
 
     Subcircuit calls need the deck and device map. Gate-level Verilog needs
     the library, PDK settings and resolved pin-order files. Plain-element
-    SPICE carries this echo when replay needs a source-card policy, a device
-    bulk map or SG13G2 ideal-passive bindings.
+    SPICE carries this echo when replay needs a deck (it selects how the
+    reader classes devices), a source-card policy, a device bulk map or
+    SG13G2 ideal-passive bindings.
     """
     echo: dict[str, Any]
     device_bulk = reference_spec.get("device_bulk")
+    deck = reference_spec.get("deck")
     if reference_form == "subckt-call":
         echo = {
             "form": reference_form,
@@ -116,8 +118,8 @@ def _reference_conversion_echo(
             "pdk_root": reference_spec.get("pdk_root"),
             "pin_order_files": list(pin_order_files) if pin_order_files else None,
         }
-    elif source_cards or device_bulk or reference_spec.get("ideal_passives"):
-        echo = {"form": reference_form}
+    elif deck or source_cards or device_bulk or reference_spec.get("ideal_passives"):
+        echo = {"form": reference_form, **({"deck": deck} if deck else {})}
     else:
         return {}
     if source_cards:

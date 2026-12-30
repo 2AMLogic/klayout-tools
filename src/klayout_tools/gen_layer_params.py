@@ -57,6 +57,7 @@ from .gen_layer_tables import (  # noqa: F401
     _PDK_CAP_GEOMETRY_MIN_UM,
     _PDK_CAP_PARALLEL_UNIT_RANGE_UM,
     _PDK_CAP_STACK_GEOMETRY_UM,
+    _PDK_RING_GAP_CONTACT_ENCLOSURE_UM,
     CAP_BOTTOM_PLATE_MARGIN_UM,
     CAP_PARALLEL_VIA_EDGE_INSET_UM,
     CAP_TOP_ESCAPE_CLEARANCE_UM,
@@ -95,6 +96,7 @@ from .gen_res_sab import (
     _res_sab_end_extension_um,
     _res_sab_geometry_um,
 )
+from .gen_tap_pads import _esd_clearance_params, _ring_clearance_params
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -108,9 +110,9 @@ from .pdk_families import pdk_variant_family
 #: abuts the diffusion at ``y == w_um``, which puts the overhang's own
 #: underside edge (an edge with no active area beneath it, unlike the channel
 #: portion of the gate) facing unrelated ``active`` at *zero* lateral
-#: distance. sky130's and gf180mcu's curated decks transcribe no
-#: poly-to-unrelated-active spacing rule at all, so that has always been --
-#: and remains -- legal there; sg13g2's does, and flags it.
+#: distance. sky130's curated deck transcribes no poly-to-unrelated-active
+#: spacing rule at all, so that remains legal there; sg13g2's (and, since
+#: #12046, gf180mcu's) does, and flags it.
 #:
 #: A family absent from this table gets ``0.0`` (see
 #: :func:`_gate_pad_clearance_um`), i.e. the pre-#1450 geometry byte-for-byte:
@@ -142,9 +144,9 @@ from .pdk_families import pdk_variant_family
 #: - ``gf180mcu`` (issue #1577): 0.35um, above gf180mcu's own real signoff
 #:   deck's ``PL.5a_LV``/``PL.5b_LV`` ("Space from field Poly2 to
 #:   unrelated/related COMP", 0.1um each) *and* their ``_MV`` (``Dualgate``
-#:   -enclosed, medium-voltage) counterparts (0.3um each) -- none of the four
-#:   transcribed by this repo's curated ``gf180mcu`` deck, see
-#:   ``klayout_tools.decks.gf180mcu``. The clearance is structural geometry
+#:   -enclosed, medium-voltage) counterparts (0.3um each) -- checked by this
+#:   repo's curated ``gf180mcu`` deck since issue #12046
+#:   (``poly2.separation.comp.1``/``.mv.1``). The clearance is structural geometry
 #:   (the gate landing pad's own stand-off from the diffusion edge, see
 #:   :func:`_mos_unit_layout`), not conditioned on ``params.voltage_flavor``,
 #:   so it must clear the larger of the two thresholds unconditionally: a
@@ -158,15 +160,10 @@ from .pdk_families import pdk_variant_family
 #:   its own side edges face *unrelated* ``Comp`` (the same diffusion, just
 #:   outside the pad's own narrower footprint) at zero lateral distance:
 #:   exactly the failure mode this table's own docstring already describes
-#:   for sg13g2, just never verified against gf180mcu's real deck until
-#:   #1577 (this repo's curated deck transcribes no poly-to-unrelated-active
-#:   spacing rule for gf180mcu at all, so the gap was invisible to ``klt drc
-#:   --deck gf180mcu``). Moving gf180mcu off its pre-#1577 ``0.0`` is a
-#:   deliberate, real geometry change (the landing pad -- and therefore the
-#:   reported ``U<i>_G`` port -- moves further off the diffusion edge),
-#:   unlike every other value in this module that stays byte-for-byte
-#:   pinned; see ``docs/cli/gen.md``'s ``mos_array`` gf180mcu note for the
-#:   full before/after.
+#:   for sg13g2, unverified against gf180mcu's real deck until #1577. Moving
+#:   gf180mcu off its pre-#1577 ``0.0`` is a real geometry change (the pad,
+#:   and so the ``U<i>_G`` port, moves further off the diffusion); see
+#:   ``docs/cli/gen.md``'s ``mos_array`` gf180mcu note for the before/after.
 _PDK_GATE_PAD_ACTIVE_CLEARANCE_UM: dict[str, float] = {
     "sky130": 0.15,  # poly.4 (poly to unrelated diff) is 0.075um; poly.8 endcap 0.13um
     "sg13g2": 0.1,  # Gat.d (GatPoly space to Activ) is 0.07um
@@ -1795,6 +1792,7 @@ def _device_layer_params(
         **flavor_params,
         "voltage_flavor_mark_margin_um": _voltage_flavor_mark_margin_um(family),
         "gate_pad_clearance_um": _gate_pad_clearance_um(family),
+        **_ring_clearance_params(family),
         "contact_gate_offset_um": _contact_gate_extra_offset_um(family),
         "bottom_endcap_um": _gate_bottom_endcap_um(family),
         "top_endcap_um": _gate_top_endcap_um(family),
@@ -2185,8 +2183,7 @@ def _ring_layer_params(
     else:
         well_tie = well is not None and params.get("flavor") == "pfet"
     ring_implant = _ring_tap_implant_layer(family, well_tie)
-    # Issue #6025: `guard_ring`'s own optional `voltage_flavor` marker over
-    # its well tie (`diff_pair`/`mos_array` already resolve theirs).
+    # The standalone ring resolves its own voltage marker (#6025).
     flavor_params = (
         _voltage_flavor_layer_params(family, params.get("voltage_flavor", ""))
         if generator_name == "guard_ring"
@@ -2196,6 +2193,7 @@ def _ring_layer_params(
         **flavor_params,
         "tap_layer": _role_layer_info(family, "tap"),
         "contact_layer": _role_layer_info(family, "contact"),
+        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
         "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
         "contact_fixed_size_um": cut_fixed_size_um(
             family, PDK_ROLE_LAYERS[family].get("contact")
@@ -2457,6 +2455,7 @@ def _esd_device_layer_params(
         ),
         "metal_layer": _role_layer_info(family, "metal"),
         "tap_layer": _role_layer_info(family, "tap"),
+        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
         "esd_mark_layer": esd_mark if esd_mark is not None else kdb.LayerInfo(0, 0),
         "esd_mark_present": esd_mark is not None,
         "salicide_block_layer": (
@@ -2464,6 +2463,7 @@ def _esd_device_layer_params(
         ),
         "salicide_block_present": salicide_block is not None,
         "contact_gate_offset_um": _contact_gate_extra_offset_um(family),
+        **_esd_clearance_params(family),
         "bottom_endcap_um": _gate_bottom_endcap_um(family),
         "top_endcap_um": _gate_top_endcap_um(family),
         "sd_implant_layer": (

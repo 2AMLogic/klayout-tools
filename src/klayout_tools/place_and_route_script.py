@@ -13,7 +13,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._dont_use import effective_patterns
+from ._dont_use import dont_use_lines as _dont_use_lines
+from ._dont_use import hold_repair_exclusions
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
@@ -89,6 +90,7 @@ from .place_and_route_unconstrained import (
     resizer_pass_lines,
     run_is_unconstrained,
 )
+from .place_and_route_wire_rc import _layer_rc_lines, _wire_rc_lines
 
 # --------------------------------------------------------------------------- #
 # Tcl script generation
@@ -344,22 +346,6 @@ def _power_physical_only_masters(
     return masters + list(_filler_masters(cell_library, library))
 
 
-def _wire_rc_lines(
-    io_spec: dict[str, Any], library: dict[str, Any] | None
-) -> list[str]:
-    """``set_wire_rc`` line(s): the caller's ``request.library.wire_rc``
-    (issue #4086) as explicit signal/clock RC, else the tech-LEF layer RC
-    of ``io.layer_v`` exactly as before."""
-    if library is not None and "wire_rc" in library:
-        resistance, capacitance = library["wire_rc"]
-        return [
-            f"set_wire_rc -{kind} -resistance {resistance:g} "
-            f"-capacitance {capacitance:g}"
-            for kind in ("signal", "clock")
-        ]
-    return [f"set_wire_rc -layer {io_spec['layer_v']}"]
-
-
 def _power_delivery_lines(
     power: dict[str, Any],
     cell_library: str,
@@ -609,15 +595,6 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     ]
 
 
-def _dont_use_lines(
-    cell_library: str, library: dict[str, Any] | None = None
-) -> list[str]:
-    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
-    return [
-        f"set_dont_use {{{glob}}}" for glob in effective_patterns(cell_library, library)
-    ]
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -731,6 +708,7 @@ def _stage_script_lines(
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
     # the first resizer-driven step, and is re-emitted in each OpenROAD process.
     lines += _dont_use_lines(cell_library, library)
+    hold = hold_repair_exclusions(cell_library, library)  # lifted for hold repair
     lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
@@ -755,7 +733,7 @@ def _stage_script_lines(
                 timing_margins,
             ),
             "estimate_parasitics -placement",
-            *resizer_pass_lines(unconstrained, timing_margins),
+            *resizer_pass_lines(unconstrained, timing_margins, hold),
             *audit.before_legalization,
             "detailed_placement",
         ]
@@ -775,6 +753,7 @@ def _stage_script_lines(
             hdl_toplevel,
             timing_margins,
             fence=audit,
+            hold=hold,
         )
     else:  # stage == "route"
         routing_range = _required_signal_layer_range(cell_library, library)
@@ -801,6 +780,7 @@ def _stage_script_lines(
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
         if row_rail_active and route_from_pass is None:
             lines += _row_rail_lines(cell_library)
+        lines += _layer_rc_lines(library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
         lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
         if route_from_pass is None:

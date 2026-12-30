@@ -57,6 +57,7 @@ from .extract_runset_spice import DeviceParams
 from .extract_spef import ExtractError
 from .parasitics_file import layer_source_file
 from .pex_errors import PexError
+from .pex_merged_flags import refuse_unmapped_net_resistance
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ class PexExtractOptions:
     mom_rlc_inductance_nh: float | None = None
     # Issue #11236: the `--parasitics-file` coefficient file, or `None`.
     parasitics_file: str | None = None
+    unmapped_net_resistance: str | None = None  # issue #12071, merged route only
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
@@ -323,6 +325,7 @@ def refuse_unsupported(
     resistance_network: bool = False,
     digital_in_place: bool = False,
     merged: bool = False,
+    unmapped: str | None = None,
 ) -> None:
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
@@ -345,6 +348,8 @@ def refuse_unsupported(
     declaration is then checked against the cards it actually wrote. The
     other three options are refused on both shapes.
     """
+    # Issue #12071: ``--unmapped-net-resistance`` is the merged route's alone.
+    refuse_unmapped_net_resistance(unmapped, merged=merged and runset is not None)
     if runset is None:
         return
     refused = [

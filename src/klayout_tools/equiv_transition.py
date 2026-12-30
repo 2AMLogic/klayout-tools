@@ -13,7 +13,8 @@ a pair that is equivalent. This stage proves such a pair from the
    ``simplemap`` to a one-bit cell and ``check -assert`` both modules, then
    export them as Yosys JSON (:mod:`klayout_tools.equiv_transition_miter`
    explains why an alias is a shared bit id there).
-2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
+2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Registers are
+   paired as ``request.register_map`` states (issue #12115), and otherwise two
    correspond when a *stable* public name (no auto-generated ``_<n>_``
    hierarchy component) aliases both Q nets -- or, failing that, with every
    ``/`` of a name read as ``.`` (``u_c/q`` is ``u_c.q``, issue #11218), used
@@ -84,8 +85,8 @@ from .equiv_transition_duplicate import prove_duplicates
 from .equiv_transition_groups import progress, proof_summary, prove
 from .equiv_transition_inversion import SimulatedPairing
 from .equiv_transition_latch import input_kind, model_latches
-from .equiv_transition_map import duplicate_groups, plan
-from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
+from .equiv_transition_map import Plan, duplicate_groups, plan
+from .equiv_transition_miter import MODULE, Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
     _details,
@@ -273,6 +274,7 @@ def _map(
     run_yosys: Callable[..., Any],
     budget: Budget,
     read_stored: Callable[[], _Outcome],
+    register_map: dict[str, str] | None = None,
 ) -> _Outcome:
     """Map the registers, proving duplicates where one stable name covers
     several flip-flops on a side (issue #11227): ``("planned", plan,
@@ -289,12 +291,15 @@ def _map(
     no duplicate to prove is last tried with registers paired by simulation."""
 
     sharing = Sharing()
+    stated: dict[str, Any] = {"register_map": register_map} if register_map else {}
     attempts: Counter[str] = Counter()
     stored = False
     while True:
-        mapped = plan(document, sharing)
+        mapped = plan(document, sharing, **stated)
         readings = (
-            duplicate_groups(document, sharing) if isinstance(mapped, str) else []
+            duplicate_groups(document, sharing, **stated)
+            if isinstance(mapped, str)
+            else []
         )
         if isinstance(mapped, str) and not readings:  # no duplicate proof left
             pairer = SimulatedPairing(
@@ -304,7 +309,7 @@ def _map(
                 run_yosys=run_yosys,
                 budget=budget,
             )
-            mapped = plan(document, sharing, pairer)
+            mapped = plan(document, sharing, pairer, **stated)
         problem = mapped if isinstance(mapped, str) else startup_problem(mapped)
         if problem is None and not isinstance(mapped, str):
             return "planned", mapped._replace(as_stored=stored), budget.elapsed
@@ -359,7 +364,7 @@ def _prove(
     failure is an outcome to fall back from. The proven message names the
     separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs, normalised, as_stored = mapped
+    gold, gate, pairs, normalised, as_stored, stated = mapped
     expired = budget.spent("mapping the registers")
     if expired:
         details = _details(pairs, None)
@@ -410,7 +415,7 @@ def _prove(
     status, violations, reason = verdict.status, verdict.violations, verdict.reason
     details |= progress(comparisons, verdict.proven)
     if status == "equivalent":
-        message = proven_message(pairs, details, normalised=normalised)
+        message = proven_message(pairs, details, normalised=normalised, stated=stated)
         return _outcome(
             "proven",
             elapsed,
@@ -436,6 +441,7 @@ def run_transition_check(
     elaborated_path: str | None = None,
     stored_path: str | None = None,
     reset: dict[str, Any] | None = None,
+    register_map: dict[str, str] | None = None,
 ) -> TransitionOutcome:
     """Try the register-transition proof within its own wall-clock budget.
     When this check runs first, validate the requested reset against the
@@ -470,6 +476,7 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         read_stored=partial(analyze, stored=True),
+        register_map=register_map,
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)

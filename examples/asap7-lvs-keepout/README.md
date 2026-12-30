@@ -89,9 +89,11 @@ Recorded against the 17-entry `KNOWN_UNSUPPORTED_ASAP7_CELLS` of
 klayout-tools 0.9.3.dev5974+g571830333aa6, before issue #8084 added the
 eleven `"series-order-port-swap"` masters. The `17`s below and in
 `results.json` are that run's numbers, kept as recorded. A run at the
-current table reports `requested` and `effective` equal to
-`len(KNOWN_UNSUPPORTED_ASAP7_CELLS)` (28 as of 2026-11-29), inferred from
-`keep_out.py` deriving the list from the table, not re-run.
+current table reports `requested` equal to
+`len(KNOWN_UNSUPPORTED_ASAP7_CELLS)` (28 as of 2026-11-29). `effective` equals
+it for `klt synthesize`; `klt place-and-route` reports one more, its built-in
+ASAP7 hold-buffer pattern (#11927). Inferred from `keep_out.py` deriving the
+list from the table and from `effective_patterns`, not re-run.
 
 | | baseline | keep-out |
 |---|---|---|

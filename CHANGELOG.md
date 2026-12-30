@@ -15,6 +15,42 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt lvs` discloses that a diode's area and perimeter were not compared**
+  (#12000, additive — `schema_version` unchanged). `kdb.DeviceClassDiode`
+  declares `A`/`P` and marks *neither* primary, and `kdb.NetlistComparer`
+  compares primary parameters only, so with default options nothing about a
+  diode is compared on any `reference.form`: a reference card
+  `D1 vsubs c dantenna A=1P P=6U` against a layout whose extracted junction
+  is `A=2P P=6U` reported `status: "match"`, `error_count: 0`, an empty
+  `device_parameter_coverage` and no finding about the class — the one
+  geometry-disclosure gap `device.geometry_not_compared` (issue #2461) did
+  not cover, because the diode was in neither of `lvs_coverage.py`'s
+  class-kind tables. A diode class is now a geometry-disclosure kind beside
+  resistor and capacitor: the run reports `status: "match"` with one
+  `severity: "warning"` `device.geometry_not_compared` entry naming `A` and
+  `P` as NOT verified, and a `device_parameter_coverage` entry with
+  `device_kind: "diode"` (a new value for that field), `compared: []` and
+  both parameters `reason: "secondary"`. The warning's "nothing was
+  compared" sentence now says which of its two causes is true: for a class
+  whose every parameter is secondary (a diode) it says so, instead of
+  pointing at a `device.placeholder_value`/`device.parameter_excluded`
+  entry that does not exist; the wording for a `subckt-call` resistor is
+  unchanged. `options.compare_parameters: {"dantenna": ["A", "P"]}` still
+  compares them and raises no warning for them. Declared diode pairs report
+  the grouped layout classes' scopes under every name of the group. When
+  those scopes differ, KLayout does not guarantee which one applies, so the
+  parameter is not listed as `compared`; `varies_by_layout_class` records
+  each class's configured scope, including `not_declared` when only some
+  members declare the parameter. When two `compare_parameters` keys reach
+  one class and a later one re-enables a parameter, that parameter is no
+  longer reported as excluded, for any device class, and a difference in it
+  is classified as `device.property`. When the two netlists spell unrelated
+  classes alike (a layout `DB` paired away while reference `DB` pairs with
+  another layout class), each keeps its own exclusions, so a scope on one no
+  longer hides or re-reports a parameter of the other. Otherwise resistor,
+  capacitor and MOS coverage and warnings are unchanged. The comparer's
+  verdict never changes.
+
 - **`klt place-and-route` writes asap7 streams at the packaged FinFET deck's
   `0.00025 µm` dbu by default** (#12081, additive — `schema_version`
   unchanged). The pinned `asap7_tech.lef` declares `DATABASE MICRONS 1000`,

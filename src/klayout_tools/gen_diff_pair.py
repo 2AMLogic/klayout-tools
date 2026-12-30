@@ -12,6 +12,7 @@ docstring for the track/lane plan and its DRC-safety argument.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .gen_diff_pair_strap import (
@@ -26,6 +27,34 @@ from .gen_layer_tables import GUARD_RING_DEFAULT_WIDTH_UM
 # Strapped pairs are supported on SKY130, whose poly.space.1 rule applies
 # between the lower row's gate landing pad and the upper row's gate endcap.
 _SKY130_POLY_SPACE_UM = 0.210
+
+
+def _diff_pair_row_poly_space_um(family: str) -> float:
+    """Poly2 spacing on GF180MCU (PL.3a)."""
+    return 0.24 if family == "gf180mcu" else 0.0
+
+
+def _min_row_pitch_um(
+    unit: dict[str, Any],
+    poly_space_um: float,
+    poly_comp_space_um: float,
+    grid_um: float,
+) -> float:
+    """Pitch that clears the facing Poly2 and COMP edges of adjacent rows."""
+    poly = unit["boxes_um"]["poly"]
+    active = unit["boxes_um"]["active"]
+    poly_bottom = min(box[1] for box in poly)
+    poly_top = max(box[3] for box in poly)
+    active_bottom = min(box[1] for box in active)
+    active_top = max(box[3] for box in active)
+    pitch = max(
+        poly_top - poly_bottom + poly_space_um,
+        poly_top - active_bottom + poly_comp_space_um,
+        active_top - poly_bottom + poly_comp_space_um,
+    )
+    if grid_um > 0.0:
+        pitch = math.ceil(pitch / grid_um - 1e-9) * grid_um
+    return pitch
 
 
 def _diff_pair_layout(
@@ -50,6 +79,8 @@ def _diff_pair_layout(
     strap_grid_um: float = 0.0,
     dummy: int = 0,
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
+    tap_poly_space_um: float = 0.0,
+    row_poly_space_um: float = 0.0,
 ) -> dict[str, Any]:
     """Two matched devices (``"A"``/``"B"``), each split into ``splits``
     unit sub-instances, interleaved in a true common-centroid cross-quad
@@ -70,9 +101,10 @@ def _diff_pair_layout(
 
     ``ring_padding_um``/``row_spacing_um`` (issue #484) are the ring-to-core
     padding and the device-row-to-device-row gap, both fixed at their
-    present-day values by default so omitting them reproduces prior geometry
-    byte-for-byte; a caller that needs more room to route both matched
-    devices' gate nets out of the block can grow either and pay the area.
+    present-day values by default. On GF180MCU, the pitch reserves the
+    required Poly2-to-Poly2 and Poly2-to-COMP spacing between rows even when
+    a smaller gap is requested. A caller that needs more room to route both
+    matched devices' gate nets out of the block can grow either parameter.
     ``pitch_x_um`` (issue #5764) overrides the within-row column pitch
     (the room a ``gen-compose`` route needs between adjacent units); like
     ``mos_array``'s #3299 knob it is clamped up to the legal minimum and
@@ -101,9 +133,8 @@ def _diff_pair_layout(
     the checkerboard is lifted by the channel height and the row pitch
     grows by it, so the guard ring, tap pads and well box follow the grown
     core through the same arithmetic. ``strap_grid_um`` is the family's
-    manufacturing grid for the strap's track/lane centres (0.0 -- no
-    snapping -- only when the caller cannot resolve one; the harness and
-    the report path always pass the deck-resolved grid).
+    manufacturing grid for the strap tracks and the GF180MCU row pitch
+    floor. The harness and report path supply the deck-resolved grid.
 
     ``dummy`` (issue #8609) flanks each of the two rows with ``dummy``
     extra unit devices on each side at the resolved column pitch -- the
@@ -132,6 +163,7 @@ def _diff_pair_layout(
         _optional_tap_pads,
         _ring_layout,
         _snap_offset_um,
+        _tap_side_paddings,
     )
 
     if ring_padding_um is None:
@@ -163,6 +195,14 @@ def _diff_pair_layout(
         poly = unit["boxes_um"]["poly"]
         poly_height_um = max(box[3] for box in poly) - min(box[1] for box in poly)
         row_pitch = max(row_pitch, poly_height_um + _SKY130_POLY_SPACE_UM)
+
+    if row_poly_space_um > 0.0:
+        row_pitch = max(
+            row_pitch,
+            _min_row_pitch_um(
+                unit, row_poly_space_um, tap_poly_space_um, strap_grid_um
+            ),
+        )
 
     dummy_ext_um = dummy * col_pitch
     left_ext_um = max(dummy_ext_um, _STRAP_MARGIN_LEFT_UM if strap_splits else 0.0)
@@ -221,21 +261,26 @@ def _diff_pair_layout(
             pad_half_um,
         )
 
+    sides = _tap_side_paddings(
+        unit, 0.0, core_h, ring_padding_um, tap_poly_space_um, cells + dummy_cells
+    )
+
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
         padding = ring_padding_um
         ring_w = GUARD_RING_DEFAULT_WIDTH_UM
+        below, above = sides
         ring = _ring_layout(
             core_w + 2 * padding,
-            core_h + 2 * padding,
+            core_h + above + below,
             ring_w,
             GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
             ring_gap_side,
             ring_gap_um,
             ring_gap_offset_um,
         )
-        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + padding))
+        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + below))
 
     tap_pads = _optional_tap_pads(
         add_guard_ring,
@@ -243,6 +288,7 @@ def _diff_pair_layout(
         (0.0, 0.0, core_w, core_h),
         ring_padding_um,
         tap_pad_um,
+        sides,
     )
 
     return {
