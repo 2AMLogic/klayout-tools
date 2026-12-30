@@ -15,6 +15,7 @@ from typing import Any
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_pins import (
     netlist_top_ports,
+    pin_abutment,
     pin_constraint_lines,
     read_def_pins,
 )
@@ -81,7 +82,34 @@ def place_pins_lines(
     """
     if def_pins_preplaced(floorplan, netlist_path, hdl_toplevel):
         return []
-    return [
+    lines = [
         *pin_constraint_lines(io_spec.get("pin_constraints", [])),
         f"place_pins -hor_layers {io_spec['layer_h']} -ver_layers {io_spec['layer_v']}",
     ]
+    if io_spec.get("macro_pins"):
+        # PPL skips fixed BPins. Avoid invoking it when every port is fixed.
+        return [
+            "foreach term [[ord::get_db_block] getBTerms] {",
+            "  if {[$term getFirstPinPlacementStatus] in {FIRM LOCKED COVER}} continue",
+            *["  " + line for line in lines],
+            "  break",
+            "}",
+        ]
+    return lines
+
+
+def def_pin_fields(
+    def_path: str | None, io_spec: dict[str, Any] | None, netlist: str, top: str
+) -> dict[str, Any]:
+    """Pin locations come from the DEF, assignments from the request."""
+    if def_path is None:
+        return {"pins": None, "pin_abutment": None}
+    io = io_spec or {}
+    macro_ports = frozenset(entry["port"] for entry in io.get("macro_pins", []))
+    pins = read_def_pins(def_path, macro_ports=macro_ports)
+    return {
+        "pins": pins,
+        "pin_abutment": pin_abutment(
+            io.get("pin_constraints"), netlist_top_ports(netlist, top), pins
+        ),
+    }

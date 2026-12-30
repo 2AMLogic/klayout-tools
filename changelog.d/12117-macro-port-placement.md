@@ -1,0 +1,1 @@
+- `klt place-and-route` accepts `io.macro_pins` to place a top-level port directly on its connected hard macro pin. The DEF, GDS label and `pins[]` report share the placed contact (#12117).

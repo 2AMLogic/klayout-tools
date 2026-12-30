@@ -188,6 +188,24 @@ def test_read_def_pins(tmp_path):
     assert read_def_pins(str(tmp_path / "missing.def")) is None
 
 
+def test_read_def_pins_keeps_macro_assignment_on_the_exact_def_name(tmp_path):
+    path = tmp_path / "d.def"
+    path.write_text(
+        "UNITS DISTANCE MICRONS 1000 ;\n"
+        "DIEAREA ( 0 0 ) ( 100000 50000 ) ;\n"
+        "PINS 2 ;\n"
+        "  - a[0] + NET a[0] + PLACED ( 0 20000 ) N ;\n"
+        "  - a\\[0\\] + NET a\\[0\\] + FIXED ( 40000 20000 ) N ;\n"
+        "END PINS\n"
+    )
+    pins = read_def_pins(str(path), macro_ports=frozenset({r"a\[0\]"}))
+    assert pins is not None
+    assert [(pin["name"], pin["edge"]) for pin in pins] == [
+        ("a[0]", "west"),
+        ("a[0]", None),
+    ]
+
+
 _COMPONENTS_DEF = (
     "UNITS DISTANCE MICRONS 1000 ;\n"
     "DIEAREA ( 0 0 ) ( 100000 50000 ) ;\n"
