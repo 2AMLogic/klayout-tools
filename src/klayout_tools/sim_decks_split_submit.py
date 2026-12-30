@@ -23,6 +23,7 @@ from . import (
     sim_batch_owner,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_dispatch,
     sim_batch_submit_record,
     sim_batch_transport,
     sim_decks,
@@ -36,11 +37,6 @@ from . import (
 )
 from .output_lock import hold_output_dir, owns_run
 from .sim_batch_prelaunch import reconcile_engine_minimum
-from .sim_batch_refusal import (
-    BatchLaunchUnknown,
-    SplitSubmitUnconfirmed,
-    unfinished_shard_cause,
-)
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
@@ -351,41 +347,7 @@ def _launch(
         )
         errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
-    failures = []
-    causes = []
-    unconfirmed = []
-    for entry in manifest._merged_entries():
-        error = errors.get(entry["index"])
-        state = entry["state"]
-        if state in ("launched", "collected") and error is None:
-            continue
-        error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
-        if state == "launching":
-            unconfirmed.append(entry["job_id"])
-        reason = "launch outcome unknown" if state == "launching" else state
-        failures.append(
-            f"shard {entry['index']} (job {entry['job_id']}): {reason}"
-            + (f" ({error})" if error else "")
-        )
-        if error is not None:
-            causes.append(error)
-    if failures:
-        # An unknown launch may still start, so it outranks a settled failure:
-        # callers branch on the code and need that job's id.
-        cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
-        code = cause.code or "batch_error"
-        listed = "\n".join(failures)
-        failure = f"--submit-only: {listed}\nShard map '{manifest.path}' retained."
-        if unconfirmed:
-            raise SplitSubmitUnconfirmed(
-                failure, unconfirmed, manifest.path, code=code
-            ) from cause
-        raise SimError(
-            f"{failure} Re-run the same --submit-only to retry eligible shards, "
-            "or use --attach with --collect-partial.",
-            code=code,
-            carried=(manifest.path,),
-        ) from cause
+    sim_batch_submit_dispatch.refuse_unfinished(manifest, errors, units="decks")
 
 
 def _launch_shard(

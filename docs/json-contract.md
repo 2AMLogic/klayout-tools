@@ -5153,6 +5153,11 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   pin refusal still applies to its results. `error.message` includes the path,
   and the field is omitted if the copy could not be written. A `--batch-set`
   member's `error` can carry the same field.
+- `error.last_progress` — **optional** string (issue #12297). When a `klt drc
+  --engine klayout` run exceeds its time limit after the deck printed a
+  progress line, this is the name of the last rule or section it reached.
+  Absent (not `null`) otherwise. See
+  [`klt drc`](cli/drc.md#engine).
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure

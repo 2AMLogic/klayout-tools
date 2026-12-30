@@ -151,17 +151,20 @@ def _not_listable(deck_file: str, exc: DrcError) -> DrcError:
     Fail-closed path: the caller asked what a deck declares, and the honest
     answer when the deck did not complete is "unknown", never the partial
     report's shorter list. KLayout's own diagnostic output is carried
-    through unchanged, and the original ``code`` is preserved so
-    ``error.code`` still classifies the failure.
+    through unchanged, as are the original error's envelope fields: ``code``,
+    so ``error.code`` still classifies the failure, and ``details``
+    (``error.last_progress``, a deck abort's ``error.abort``).
     """
-    return DrcError(
+    wrapped = DrcError(
         f"could not list rule categories for deck '{deck_file}': the deck "
         f"did not complete against a tool-generated empty layout. A deck "
         f"that cannot run on an empty layout cannot be listed this way -- "
         f"check the --deck-var set, or derive the list another way. "
-        f"Underlying failure: {exc}",
-        code=exc.code,
+        f"Underlying failure: {exc}"
     )
+    # `klt drc` builds the JSON error from ``vars(exc)``.
+    vars(wrapped).update(vars(exc))
+    return wrapped
 
 
 def list_klayout_deck_rule_categories(

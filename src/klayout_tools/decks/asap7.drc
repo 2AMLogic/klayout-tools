@@ -79,6 +79,16 @@
 
 $execution_mode ||= "flat"
 
+# PROGRESS (#12297). A run killed at its time limit leaves no report, so the
+# deck prints one line as it reaches each table, and each rule that has been
+# costly or follows a costly one. `klt drc` names the last line in its timeout
+# error and leaves the lines out of `deck_output`. Put a klt_progress call
+# ahead of anything expensive you add. Flushed because KLayout buffers `puts`.
+def klt_progress(name)
+  puts("klt-drc-progress: #{name}")
+  $stdout.flush
+end
+
 source($input)
 
 # Distances are compared in whole database units, and the predicates below
@@ -310,6 +320,7 @@ end
 # GEOMETRY.NONORTHOGONAL: non-orthogonal shapes are not allowed. Applied to
 # every drawing layer this deck reads, FEOL through V9 (SRAMDRC is a marker,
 # not a mask; PAD is read only by the V9 rules below).
+klt_progress("Table 3.1.1 geometry")
 [well, fin, gate, gcut, active, nselect, pselect, slvt, lvt, sramvt, thickox,
  sdt, lisd, lig, v0, m1, v1, m2, v2, m3, v3, m4, v4, m5, v5, m6, v6,
  m7, v7, m8, v8, m9, v9].map { |l| l.non_rectilinear }.inject(:+)
@@ -318,6 +329,7 @@ end
 # --------------------------------------------------------------------------
 # Table 3.2.1 -- WELL
 # --------------------------------------------------------------------------
+klt_progress("Table 3.2.1 WELL")
 hwidth(well, 108.nm).output("WELL.W.1", "Table 3.2.1: min horizontal WELL width 108 nm")
 vwidth(well, 54.nm).output("WELL.W.2", "Table 3.2.1: min vertical WELL width 54 nm")
 vspace(well, 108.nm).output("WELL.S.1", "Table 3.2.1: min vertical WELL spacing 108 nm")
@@ -332,6 +344,7 @@ horz(well).enclosing(horz(gate_nc.not_interacting(sramdrc)), 7.nm, projection)
 # --------------------------------------------------------------------------
 # Table 3.3.1 -- FIN
 # --------------------------------------------------------------------------
+klt_progress("Table 3.3.1 FIN")
 # FIN.W.1 is an exact width (DRM 1.2.2 note 3): any other value violates.
 fin.without_bbox_height(7.nm).output("FIN.W.1", "Table 3.3.1: exact vertical FIN width 7 nm")
 hwidth(fin, 108.nm).output("FIN.W.2", "Table 3.3.1: min horizontal FIN width 108 nm")
@@ -346,6 +359,7 @@ fin.non_rectangles.output("FIN.AUX.1", "Table 3.3.1: FIN may not bend")
 # --------------------------------------------------------------------------
 # Table 3.4.1 -- GATE
 # --------------------------------------------------------------------------
+klt_progress("Table 3.4.1 GATE")
 gate.without_bbox_width(20.nm).output("GATE.W.1", "Table 3.4.1: exact horizontal GATE width 20 nm")
 vwidth(gate, 40.nm).output("GATE.W.2", "Table 3.4.1: min vertical GATE width 40 nm")
 # GATE.S.1 (exact horizontal pitch 54 nm) is APPROXIMATED like FIN.S.1:
@@ -372,6 +386,7 @@ vert(gate_nc.not_interacting(active)).separation(vert(active), 9.nm, projection)
 # --------------------------------------------------------------------------
 # Tables 3.5.1 / 3.5.2 -- ACTIVE
 # --------------------------------------------------------------------------
+klt_progress("Tables 3.5.1-3.5.2 ACTIVE")
 horz(active).enclosing(horz(fin), 10.nm, projection)
   .output("ACTIVE.FIN.EX.1", "Table 3.5.1: min vertical extension of ACTIVE past FIN 10 nm")
 vwidth(active, 27.nm).output("ACTIVE.W.1", "Table 3.5.1: min vertical ACTIVE width 27 nm")
@@ -406,6 +421,7 @@ active.not_inside(nselect.sized(-0.25.nm)).not_inside(pselect.sized(-0.25.nm))
 # --------------------------------------------------------------------------
 # Table 3.6.1 -- GCUT
 # --------------------------------------------------------------------------
+klt_progress("Table 3.6.1 GCUT")
 vwidth(gcut, 17.nm).output("GCUT.W.1", "Table 3.6.1: min vertical GCUT width 17 nm")
 horz(gcut).separation(horz(channel), 4.nm, projection)
   .output("GCUT.ACTIVE.S.1", "Table 3.6.1: min vertical spacing GCUT to channel 4 nm")
@@ -424,6 +440,7 @@ gcut.interacting(channel).output("GCUT.AUX.3", "Table 3.6.1: GCUT may not intera
 # --------------------------------------------------------------------------
 # Section 3.7: rules stated for NSELECT apply to PSELECT, SLVT, LVT and
 # SRAMVT as well, unless otherwise stated.
+klt_progress("Table 3.7.1 selects")
 { "NSELECT" => nselect, "PSELECT" => pselect,
   "SLVT" => slvt, "LVT" => lvt, "SRAMVT" => sramvt }.each do |name, sel|
   hwidth(sel, 108.nm).output("#{name}.W.1", "Table 3.7.1: min horizontal #{name} width 108 nm")
@@ -455,6 +472,7 @@ end
 # the select-layer table these rules are modelled on; every threshold below
 # is an assumption (basis stated per rule), never a foundry value.
 # --------------------------------------------------------------------------
+klt_progress("THICKOX")
 # A marked device is ACTIVE crossed by a GATE and interacting with THICKOX.
 thickox_active = active.interacting(thickox)
 thickox_channel = channel & thickox
@@ -478,6 +496,7 @@ vwidth(thickox_device_active, 54.nm)
 # --------------------------------------------------------------------------
 # Table 3.8.1 -- SDT
 # --------------------------------------------------------------------------
+klt_progress("Table 3.8.1 SDT")
 sdt_ns = sdt.not_interacting(sramdrc)
 hwidth(sdt, 24.nm).output("SDT.W.1", "Table 3.8.1: min horizontal SDT width 24 nm")
 vwidth(sdt_ns, 27.nm).output("SDT.W.2", "Table 3.8.1: min vertical SDT width (not interacting with SRAMDRC) 27 nm")
@@ -515,6 +534,7 @@ sdt.not_inside(lisd).output("SDT.LISD.AUX.4", "Table 3.8.1: SDT must always be i
 # --------------------------------------------------------------------------
 # Table 3.9.1 -- LISD
 # --------------------------------------------------------------------------
+klt_progress("Table 3.9.1 LISD")
 # The spacing rules are conditioned on the lengths of the two facing edges:
 # "> 36 nm" is a long (side) edge, "<= 36 nm" a short (tip) edge.
 lisd_long = lisd.edges.with_length(36.25.nm, nil)
@@ -542,6 +562,7 @@ lisd.with_area(nil, nm2(648)).output("LISD.A.1", "Table 3.9.1: min LISD area 648
 # --------------------------------------------------------------------------
 # Tables 3.10.1 / 3.10.2 / 3.10.3 -- LIG
 # --------------------------------------------------------------------------
+klt_progress("Tables 3.10.1-3.10.3 LIG")
 lig_ns = lig.not_interacting(sramdrc)
 lig_long = lig.edges.with_length(36.25.nm, nil)
 lig_short = lig.edges.with_length(nil, 36.25.nm)
@@ -609,6 +630,7 @@ vert(lig_ns).enclosing(vert(gate_nc), 1.nm, projection)
 # no connection. The substrate and WELL are not modelled, and a shape that
 # reaches no other conductor is a net of its own, so it counts as "different".
 flat if hierarchical
+klt_progress("net connectivity")
 xtor_active = f_active.interacting(f_active & f_gate_nc)
 sd_active = xtor_active - f_gate_nc
 connect(sd_active, f_sdt)
@@ -649,6 +671,7 @@ lig_nets = f_lig.nets
 # pairs either side of a GATE would touch a real gap's and hide it.
 # Note 2 says the foundry deck also checks vertical spacing in error; only
 # horizontal spacing is checked here.
+klt_progress("ACTIVE.S.2A")
 s2a_pairs = sd_active_nets.space(92.nm, projection, props_ne).with_angle(90)
 s2a_pairs.polygons.raw.not_overlapping(f_active)
   .output("ACTIVE.S.2A", "Table 3.5.1: min horizontal spacing between ACTIVE forming source/drain regions (of different transistors) on different nets 92 nm")
@@ -677,13 +700,16 @@ lig_net_separation = lambda do |other, other_nets, *args|
     plain.is_empty? ? plain : lig_nets.separation(other_nets, *args, props_ne)
   end
 end
+klt_progress("LIG.LISD.S.6")
 lig_net_separation.call(f_lisd, lisd_nets, 14.nm, euclidian)
   .output("LIG.LISD.S.6", "Table 3.10.1: min spacing between LIG and LISD not on the same net 14 nm")
+klt_progress("LIG.SDT.S.8")
 lig_net_separation.call(f_sdt, sdt_nets, 14.nm, euclidian)
   .output("LIG.SDT.S.8", "Table 3.10.1: min spacing between LIG and SDT not on the same net 14 nm")
 # LIG.LISD.S.7: the corner-to-corner case, with the longer 15 nm distance.
 # As for M1.S.6, "corner-to-corner" is Euclidean spacing between edges whose
 # projections onto each other overlap by less than one database unit.
+klt_progress("LIG.LISD.S.7")
 lig_net_separation.call(f_lisd, lisd_nets, 15.nm, euclidian, projection_limits(nil, 0.25.nm))
   .output("LIG.LISD.S.7", "Table 3.10.1: min corner-to-corner spacing between LISD and LIG not on the same net 15 nm")
 deep if hierarchical
@@ -695,6 +721,7 @@ deep if hierarchical
 # directions. V0.M1.AUX.3 makes V0 as wide as M1 across the track, and the
 # shipped cells draw 18 x 18 nm V0, so the stricter form does not over-flag
 # conforming layouts.
+klt_progress("Table 3.11.1 V0")
 v0.width(18.nm).output("V0.W.1", "Table 3.11.1: min V0 width 18 nm (approximated: checked in both directions)")
 (v0.not_interacting(m1) + v0.not_interacting(lisd + lig))
   .output("V0.AUX.1", "Table 3.11.2: V0 must always interact with M1 and LISD or LIG")
@@ -706,6 +733,7 @@ v0_lig = v0.interacting(lig).not_inside(lisd)
 # V0.M1.EN.1 ("(5 & 5) | (5 & 0)"): M1 end-caps V0 with 5 nm at one of two
 # opposite ends and with 5 nm or 0 nm at the other; either axis and either
 # order qualifies. A V0 with no M1 at all is V0.AUX.1's.
+klt_progress("V0.M1.EN.1")
 missing_end_cap_violation(f_v0, f_m1)
   .output("V0.M1.EN.1", "Table 3.11.1: M1 enclosure of V0 on opposite sides at least 5 nm, and 5 nm or 0 nm")
 
@@ -717,6 +745,7 @@ missing_end_cap_violation(f_v0, f_m1)
 # and LIG: "> 36 nm" long, "<= 36 nm" short, "24..36 nm" tip, "< 24 nm"
 # narrow tip.
 { "M1" => m1, "M2" => m2, "M3" => m3 }.each do |name, m|
+  klt_progress("Table 3.12.1 #{name}")
   m_long = m.edges.with_length(36.25.nm, nil)
   m_short = m.edges.with_length(nil, 36.25.nm)
   m_tip = m.edges.with_length(24.nm, 36.25.nm)
@@ -748,6 +777,7 @@ end
 # metal; like V0.W.1 it is APPROXIMATED in both directions (V(x).M(x+1).AUX.2
 # makes the via as wide as the upper metal across the track, and the shipped
 # cells draw 18 x 18 nm V1).
+klt_progress("Table 3.13.1 V1-V3")
 { "V1" => [v1, m1, m2], "V2" => [v2, m2, m3], "V3" => [v3, m3, m4] }.each do |name, (via, lower, upper)|
   via.width(18.nm)
     .output("#{name}.W.1", "Table 3.13.1: min #{name} width 18 nm (approximated: checked in both directions)")
@@ -757,24 +787,31 @@ end
 # Enclosure "on at least two opposite sides" (5 nm by the lower metal for V2
 # and V3 -- note 2 states V3.M3.EN.1 by reference to V2.M2.EN.1 -- and 11 nm
 # by M4 for V3). V1 by M1 has different minimums on the two sides.
+klt_progress("V1.M1.EN.1")
 v1_short_2 = f_m1.enclosing(f_v1, 2.nm, projection).second_edges
 v1_short_5 = f_m1.enclosing(f_v1, 5.nm, projection).second_edges
 (insufficient_enclosure_axis(f_v1, v1_short_2, v1_short_5, 0) &
  insufficient_enclosure_axis(f_v1, v1_short_2, v1_short_5, 90))
   .output("V1.M1.EN.1", "Table 3.13.1: M1 enclosure of V1 on opposite sides at least 5 nm and 2 nm")
+klt_progress("V2.M2.EN.1")
 two_side_enclosure_violation(v2, m2, 5.nm)
   .output("V2.M2.EN.1", "Table 3.13.1: min enclosure of V2 by M2 on at least two opposite sides 5 nm")
+klt_progress("V3.M3.EN.1")
 two_side_enclosure_violation(v3, m3, 5.nm)
   .output("V3.M3.EN.1", "Table 3.13.1: min enclosure of V3 by M3 on at least two opposite sides 5 nm (note 2)")
+klt_progress("V3.M4.EN.2")
 two_side_enclosure_violation(v3, m4, 11.nm)
   .output("V3.M4.EN.2", "Table 3.13.1: min enclosure of V3 by M4 on at least two opposite sides 11 nm")
 # Section 3.14 fixes M4's routing direction as horizontal. Both horizontal
 # edges of an overlapping V3 must coincide with the local M4 boundary.
+klt_progress("V3.M4.AUX.2")
 (horz(v3.overlapping(m4)) - horz(m4))
   .output("V3.M4.AUX.2", "Table 3.13.1: V3 must be exactly as wide as M4 across the M4 length")
 # The upper metal's end-cap "(5 & 5) | (5 & 0)" (V2.M3.EN.2 by section 3.13).
+klt_progress("V1.M2.EN.2")
 missing_end_cap_violation(f_v1, f_m2)
   .output("V1.M2.EN.2", "Table 3.13.1: M2 enclosure of V1 on opposite sides at least 5 nm, and 5 nm or 0 nm")
+klt_progress("V2.M3.EN.2")
 missing_end_cap_violation(f_v2, f_m3)
   .output("V2.M3.EN.2", "Table 3.13.1: M3 enclosure of V2 on opposite sides at least 5 nm, and 5 nm or 0 nm")
 
@@ -813,6 +850,7 @@ end
 
 { "M4" => [m4, :h, 24, 480], "M5" => [m5, :v, 24, 480],
   "M6" => [m6, :h, 32, 640], "M7" => [m7, :v, 32, 640] }.each do |name, (m, dir, g, wmax)|
+  klt_progress("Tables 3.14.1-3.16.2 #{name}")
   t = (name == "M4" || name == "M5") ? "3.14" : "3.16"
   across = dir == :h ? "vertical" : "horizontal"
   along = dir == :h ? "horizontal" : "vertical"
@@ -859,6 +897,7 @@ end
 # different-net (S.2) spacings share one threshold, so S.1 is checked
 # between any two vias, whatever their nets; S.3 is corner-to-corner, like
 # M1.S.6.
+klt_progress("Tables 3.15.1 / 3.17.1 V4-V7")
 { "V4" => [v4, m4, m5, 33], "V5" => [v5, m5, m6, 33],
   "V6" => [v6, m6, m7, 45], "V7" => [v7, m7, m8, 45] }.each do |name, (via, lower, upper, s)|
   t = (name == "V4" || name == "V5") ? "3.15.1" : "3.17.1"
@@ -910,6 +949,7 @@ two_side_enclosure_violation(v7, m8, 11.nm)
 # is the longer side of its bounding box. The spacing rules are conditioned
 # on the facing edges' lengths: ">= 80 nm" long, "< 80 nm" short. S.4-S.8
 # are not checked (asap7_rules.py).
+klt_progress("Tables 3.18.1-3.18.2 M8-M9")
 { "M8" => m8, "M9" => m9 }.each do |name, m|
   m_long = m.edges.with_length(80.nm, nil)
   m_short = m.edges.with_length(nil, 80.nm)
@@ -942,6 +982,7 @@ end
 # shapes on PAD are unchecked beyond the V9 rules below and `klt drc` reports
 # that in coverage.unchecked_rules (asap7_rules.PAD_DISPOSITION, #3807); the V8.M9.EN.2 / V8.AUX.1 rules
 # for "V8 in conjunction with M9" carry over to "V9 in conjunction with PAD".
+klt_progress("Table 3.19.1 V8-V9")
 { "V8" => [v8, m8], "V9" => [v9, m9] }.each do |name, (via, lower)|
   r = via.rectangles
   sizes = r.with_bbox_width(40.nm).with_bbox_height(40.nm) +
@@ -981,12 +1022,16 @@ $gate_x_origin_nm = nil unless defined? $gate_x_origin_nm
 # Edges of `m` that bound it from below / the left: the horizontal (vertical)
 # edges that are not inside the layer shifted up (right) by one dbu.
 if $fin_y_origin_nm
+  klt_progress("FIN.GRID.1")
   fy = $fin_y_origin_nm.to_f
   horz(fin).outside(fin.moved(0, 0.25.nm)).extended(:in => 27.nm).moved(0, -fy.nm).ongrid(0.25.nm, 27.nm)
     .output("FIN.GRID.1", "DRM Table 3.3.1 (opt-in fin_y_origin_nm): FIN lower edge must be on the 27 nm vertical pitch from the declared origin")
 end
 if $gate_x_origin_nm
+  klt_progress("GATE.GRID.1")
   gx = $gate_x_origin_nm.to_f
   vert(gate).outside(gate.moved(0.25.nm, 0)).extended(:in => 54.nm).moved(-gx.nm, 0).ongrid(54.nm, 0.25.nm)
     .output("GATE.GRID.1", "DRM Table 3.4.1 (opt-in gate_x_origin_nm): GATE left edge must be on the 54 nm horizontal pitch from the declared origin")
 end
+
+klt_progress("writing the report")
