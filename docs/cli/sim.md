@@ -4513,8 +4513,9 @@ What the receipt says after a launch that did not succeed:
 
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
-| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
-| Failed any other way or the client caught an interrupt | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the job before attempting another launch |
+| Refused for capacity or for an unconfirmed reservation, or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
+| Interrupted during the report-only launch check, while the job was being recorded for launch, or between attempts of `batch.capacity_wait_s` after a refusal | For a corner request, the earlier receipt or none | A corner request resumes as if this run had not been made |
+| The paid command failed any other way or the client caught an interrupt during it | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the recorded job ID before attempting another launch under that ID |
 | Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
 <a id="submit-record"></a>
@@ -4841,8 +4842,12 @@ it started share a process group that lives no longer than the client:
   the same Python process is unaffected). It names the job ids on
   stderr and exits nonzero: a single job (also `--submit-only` or a re-attach)
   with `error.code: "batch_client_interrupted"`, a sharded run with its partial
-  report, `--batch-set` with its envelope of `set_interrupted` entries. The
-  same applies during the backoff of `--wait-for-capacity`.
+  report, `--batch-set` with its envelope of `set_interrupted` entries.
+  For a single job interrupted during the report-only check for
+  `batch.max_launch_attempts` or the `--wait-for-capacity` backoff after a
+  refusal, stderr and JSON `error.message` say that no launch is outstanding.
+  A corner request leaves the earlier `batch-receipt.json` in the output
+  directory, or no receipt if the directory began without one.
 - **A split deck list** stops the same way, queued slices included. The
   blocking run ends its status waits too and prints its partial report: the
   decks of an unfinished slice carry `batch_client_interrupted`, and
@@ -4862,8 +4867,8 @@ it started share a process group that lives no longer than the client:
 - **Other verbs** that launch a fleet job get the same cleanup of the
   launcher; how they report an interrupt is unchanged.
 
-A job whose launcher was stopped part-way may or may not have launched: read
-`klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
+A paid `launch --apply` can reach the fleet before the client stops it.
+Check `klt sim --job-status <job-id>` and use `--cancel` to withdraw the job. In
 `batch-shards.json` such a shard stays `launching`; a shard whose launcher
 never started stays `submitted`, so `--resume`, or the same `--submit-only`
 again, launches it. A `launching` shard is launched again by `--resume` under
