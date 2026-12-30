@@ -44,8 +44,9 @@ exit 0
 #: Holds the supervisor, before it can admit anything, until the lifeline cuts.
 _PAUSED_SUPERVISOR = """
 import os, runpy, select, sys
-open(os.path.join(os.environ["FAKE_DIR"], "paused"), "w").close()
-select.select([int(sys.argv[1])], [], [], 60)
+if sys.argv[5:7] == ["launch", "--job"]:  # not an input upload
+    open(os.path.join(os.environ["FAKE_DIR"], "paused"), "w").close()
+    select.select([int(sys.argv[1])], [], [], 60)
 runpy.run_path({real!r}, run_name="__main__")
 """
 
