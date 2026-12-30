@@ -56,6 +56,8 @@ from . import (
     sim_batch,
     sim_batch_job_timeout,
 )
+from ._batch_tree import BATCH_REQUEST_FILENAME
+from ._batch_tree import write_request_tarball as build_tarball
 from ._broken_pipe import print_diagnostic
 from .extract_base import REQUEST_SCHEMA
 from .extract_batch_files import (
@@ -80,7 +82,6 @@ SUPPORTED_BACKENDS = ("local", "batch")
 DEFAULT_TIMEOUT_S = 3000.0
 
 BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
 BATCH_JOB_TOOL = "klayout"
 
 #: Request fields that name an input file: must be git-tracked under the root.
@@ -221,15 +222,6 @@ def package(
         root, selected, err_cls=ExtractError, max_bytes=max_bytes
     )
     return tree, runner_request
-
-
-def build_tarball(
-    tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
-) -> None:
-    """The tracked files plus the generated ``request.json`` member."""
-    _batch_tree.write_request_tarball(
-        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
-    )
 
 
 # --------------------------------------------------------------------------- #

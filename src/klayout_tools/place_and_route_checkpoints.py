@@ -95,6 +95,7 @@ def binding_hash(
     previous_hash: str | None,
     request: dict[str, Any],
     input_files: list[str | None],
+    identities: dict[str, str | None] | None = None,
 ) -> str:
     """What a checkpoint depends on: the previous stage's hash, the request
     without :data:`~klayout_tools.place_and_route_resume._REQUEST_HASH_EXCLUDE`
@@ -110,6 +111,7 @@ def binding_hash(
         request=trimmed,
         script_lines=[],
         input_files=input_files,
+        identities=identities,
     )
 
 

@@ -18,6 +18,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from . import _batch_common, _batch_tree, sim_batch
+from ._batch_tree import BATCH_REQUEST_FILENAME
+from ._batch_tree import write_request_tarball as build_tarball
 from ._paths import resolve_relative
 from .lvs import _requested_pin_order_libraries, _resolve_reference_pin_order_files
 from .lvs_abstract_cells import layout_str_list
@@ -46,7 +48,6 @@ BACKEND_ENV = "KLT_LVS_BACKEND"
 DEFAULT_TIMEOUT_S = 3000.0
 
 BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
 BATCH_JOB_TOOL = "klayout"
 
 #: The request shape the route carries (issue #10076): the inline-extraction
@@ -421,15 +422,6 @@ def pinned_inputs(
             library: tuple(members) for library, members in (includes or {}).items()
         },
     }
-
-
-def build_tarball(
-    tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
-) -> None:
-    """The tracked files plus the generated ``request.json`` member."""
-    _batch_tree.write_request_tarball(
-        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
-    )
 
 
 def build_job_spec(

@@ -137,7 +137,7 @@ from .drc_via_side_overlap import (
     run_via_side_overlap,
     validate_via_side_overlap,
 )
-from .drc_violation_cap import cap_report_violations, source_cell_rollup
+from .drc_violation_cap import cap_report_violations, check_caps, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 
@@ -2051,6 +2051,7 @@ def run_drc(
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
     max_violations: int | None = None,
+    max_violations_per_rule: int | None = None,
 ) -> dict[str, Any]:
     """Run ``deck_name``'s rules against the layout at ``path``.
 
@@ -2067,8 +2068,9 @@ def run_drc(
             "violation_count": <int>,
             "rule_counts": {<rule id>: <int>, ...},
             "metrics": {"drc__error__count": <int>},
-            "violations_truncated": True,  # only when `max_violations` bit (#8215)
+            "violations_truncated": True,  # only when a cap omitted entries (#8215)
             "violations_serialized": <int>,  # only with `violations_truncated`
+            "max_violations_per_rule": <int>,  # only when that cap did (#12294)
             "violations": [
                 {
                     "rule": str, "description": str, "check": str,
@@ -2339,18 +2341,14 @@ def run_drc(
     success the report gains the native engine's ``negative_control`` block;
     it is absent without the flag, so a default report is unchanged.
 
-    ``max_violations`` (issue #8215, ``--max-violations``) caps what is
-    *serialized*, never what is *counted*: the klayout engine's #4464
-    contract, now shared by both engines. Applied last, after every count
-    above was taken over the full post-waiver list, it trims ``violations``
-    to its first ``N`` entries (``0`` = summary-only) while
-    ``violation_count``, ``rule_counts``, ``metrics``, ``status``,
-    ``coverage``, ``source_cell_rollup`` and ``waived``/``waived_*`` keep the
-    true totals; the control run is never capped and ``waived`` is not
-    capped. A capped report gains ``violations_truncated: True`` and
-    ``violations_serialized``; both are absent otherwise, and a run without
-    the flag is byte-identical to before. See
-    :mod:`klayout_tools.drc_violation_cap`.
+    ``max_violations`` (issue #8215, ``--max-violations``) and
+    ``max_violations_per_rule`` (issue #12294,
+    ``--max-violations-per-rule``) cap what is *serialized*, never what is
+    *counted*: applied last, after waivers and every count, they keep the
+    first ``N`` entries of ``violations`` overall or of each rule (``0`` =
+    summary-only). The control run and ``waived`` are never capped, and
+    passing both raises :class:`DrcError`. The report fields a cap adds are
+    documented on :func:`~klayout_tools.drc_violation_cap.cap_violations`.
 
     Raises :class:`DrcError` if the file is missing/unreadable, the deck
     name is unknown, ``top`` names a cell absent from the stream, a rule is
@@ -2364,6 +2362,7 @@ def run_drc(
     # and only markers overlapping the middle instance are reported, so a
     # cell cut at its boundary is judged as placed among identical
     # neighbours. The report gains ``tile``; absent otherwise.
+    check_caps(max_violations, max_violations_per_rule, DrcError)
     tile_pair = parse_tile(tile) if isinstance(tile, str) else tile
     control_result = None
     if negative_control is not None:
@@ -2391,7 +2390,7 @@ def run_drc(
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
         report["negative_control"] = control_result
-    return cap_report_violations(report, max_violations)
+    return cap_report_violations(report, max_violations, max_violations_per_rule)
 
 
 def drc_exit_code(report: dict[str, Any]) -> int:

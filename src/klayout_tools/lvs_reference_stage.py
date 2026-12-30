@@ -380,6 +380,7 @@ def _read_reference_stage(
             layout_reachable=layout_circuit_names.reachable,
             master_pin_orders=binding.master_pin_orders if binding else None,
             composite=composite is not None,
+            layout_flattened=opts.flatten_layout,
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)

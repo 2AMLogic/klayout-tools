@@ -11,8 +11,9 @@ import re
 import subprocess
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from subprocess import Popen
 from typing import Any
@@ -38,6 +39,23 @@ from ._tcl import tcl_literal as _tcl_literal
 
 _OPENROAD_VERSION_RE = re.compile(r"OpenROAD\s+(\S+)")
 _OPENROAD_VERSION_TIMEOUT_S = 5.0
+
+#: The caller's test of what a successful run printed; see :func:`checked_output`.
+_OUTPUT_CHECK: ContextVar[Callable[[str, str], None] | None] = ContextVar(
+    "openroad_output_check", default=None
+)
+
+
+@contextmanager
+def checked_output(check: Callable[[str, str], None]) -> Iterator[None]:
+    """Call ``check(stdout, stderr)`` on each run inside this block that exits
+    0; an ``error_cls`` it raises carries that run's invocation record."""
+    token = _OUTPUT_CHECK.set(check)
+    try:
+        yield
+    finally:
+        _OUTPUT_CHECK.reset(token)
+
 
 #: Slack magnitude (ns) at or above which a reported value is OpenSTA's own
 #: *unconstrained-design sentinel* rather than a measurement (issue #1865).
@@ -362,12 +380,17 @@ def run_openroad(
                 )
             raise
     data, record = retain("exited", proc.returncode, stdout, stderr)
-    return OpenRoadResult(
+    result = OpenRoadResult(
         proc.returncode,
         _captured_text(data["stdout"]),
         _captured_text(data["stderr"]),
         record,
     )
+    check = _OUTPUT_CHECK.get()
+    if check is not None and result.returncode == 0:
+        with result.diagnostics(error_cls):
+            check(result.stdout, result.stderr)
+    return result
 
 
 def openroad_version() -> str | None:

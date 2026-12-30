@@ -152,6 +152,8 @@ class _Module:
     observed: set[NetRef] = field(default_factory=set)
     uncertain: set[str] = field(default_factory=set)
     behavioural: bool = False
+    #: Source offset of the closing keyword. Truncated modules have none.
+    endmodule_offset: int | None = None
 
     def drive(self, refs: Iterable[NetRef]) -> None:
         self.driven.update(refs)
@@ -397,6 +399,8 @@ def _split_modules(
             tokens[end].kind == "ident" and tokens[end].value == "endmodule"
         ):
             end += 1
+        if end < n:
+            module.endmodule_offset = tokens[end].offset
         module.header_ports(header)
         yield module, constants, tokens[j:end]
         i = end + 1

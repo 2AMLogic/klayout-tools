@@ -195,6 +195,10 @@ def test_the_matrix_deadlines_allow_for_the_full_suite_and_cold_setup():
     assert cold_setup_seconds + sharded < sharded_job * 60
     assert cold_setup_seconds + unsharded < unsharded_job * 60
 
+    # The slowest sharded leg's median pytest step on 2026-12-30 (#12288): PR
+    # runs, 3.11 shard 1/2, 90 runs. A runner 1.5x slower still finishes.
+    assert 1.5 * 2128 < sharded
+
     # No merge group runs an unsharded leg, so these rows never get rolling
     # history: the committed ceiling is what judges the daily run. Cold
     # rebuilds are not counted against it, so only warm setup is.
@@ -208,3 +212,14 @@ def test_the_matrix_deadlines_allow_for_the_full_suite_and_cold_setup():
     assert rows
     for name, seconds in rows.items():
         assert unsharded + warm_setup_seconds <= seconds < unsharded_job * 60, name
+
+    # Only pull requests run 3.12 in halves, so these rows have no rolling
+    # history either.
+    pr_only = {
+        name: seconds
+        for name, seconds in budget["jobs"].items()
+        if re.fullmatch(r"Tests \(Python 3\.12, shard \d/2\)", name)
+    }
+    assert len(pr_only) == 2
+    for name, seconds in pr_only.items():
+        assert sharded + warm_setup_seconds <= seconds < sharded_job * 60, name

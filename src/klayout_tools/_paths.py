@@ -23,6 +23,8 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from ._json_file import load_request_json as load_request_json
+from ._json_file import load_spec_json as load_spec_json
 from ._layer_spec import parse_layer_datatype_strict
 from ._text import inline_excerpt
 
@@ -115,61 +117,6 @@ def resolve_tool_binary(
         f"PATH (tried {tried}). {install_hint} Name the binary explicitly "
         f"with {option_label} or ${env_var}."
     )
-
-
-def _read_json_file(
-    path: str, *, noun: str, missing: str, error_cls: type[Exception]
-) -> Any:
-    """The checks, UTF-8 ``json.load`` and error wrapping shared by
-    :func:`load_request_json` and :func:`load_spec_json`. ``noun`` names the
-    file in the read/parse messages; ``missing`` prefixes the missing-file one."""
-    if not os.path.exists(path):
-        raise error_cls(f"{missing}: {path}")
-    if os.path.isdir(path):
-        raise error_cls(f"not a file: {path}")
-
-    try:
-        with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise error_cls(f"could not read {noun} '{path}': {exc}") from exc
-    except (ValueError, RecursionError) as exc:
-        # json's over-long-int parse error is a plain ValueError (issue #6233).
-        raise error_cls(f"{noun} '{path}' is not valid JSON: {exc}") from exc
-
-
-def load_request_json(request_path: str, error_cls: type[Exception]) -> Any:
-    """Read ``request_path`` and decode it as JSON, raising ``error_cls`` for
-    every failure mode a ``load_request`` needs to report: missing file, a
-    directory instead of a file, an unreadable/undecodable file, or invalid
-    JSON.
-
-    Returns whatever :func:`json.load` produced, unvalidated -- callers
-    still own the "is this a JSON object" and "are the required fields
-    present" checks (their exact wording is module-specific, and some
-    callers reuse them across stdin/inline sources that never reach here).
-    """
-    return _read_json_file(
-        request_path, noun="request", missing="file not found", error_cls=error_cls
-    )
-
-
-def load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any]:
-    """Read ``spec_path`` and decode it as a JSON object, raising
-    ``error_cls`` for every failure mode ``erc.py``/``power.py``/``mom.py``'s
-    ``run_*`` entry points report: missing file, a directory instead of a
-    file, an unreadable/undecodable file, invalid JSON, or a non-object.
-
-    Unlike :func:`load_request_json`, this also enforces "is this a JSON
-    object" itself -- all three callers need that exact check, folded in
-    here rather than left to each caller.
-    """
-    spec = _read_json_file(
-        spec_path, noun="spec", missing="spec file not found", error_cls=error_cls
-    )
-    if not isinstance(spec, dict):
-        raise error_cls(f"spec '{spec_path}' must be a JSON object")
-    return spec
 
 
 ANNOTATION_KEY = "_comment"

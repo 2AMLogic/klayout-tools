@@ -296,6 +296,7 @@ from .lvs_gate_level_prune import (
     _prune_power_only_circuits,  # noqa: F401
     _reference_power_only_masters,  # noqa: F401
 )
+from .lvs_gzip_input import read_netlist_text
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
 from .lvs_ignore_devices import ignore_devices_replay
 from .lvs_include_closure import (
@@ -2714,7 +2715,7 @@ def read_reference_netlist(
     from .netlist_normalize import NormalizeError, detect_subckt_call_devices
     from .netlist_normalize_includes import convert_subckt_call_closure, discard_scratch
 
-    text = _read_reference_text(path, prepared=gate_level_converted)
+    text = _read_reference_text(path, form, prepared=gate_level_converted)
     text, read_path, tmp_path = prepare_reference_text(
         text, path, form, source_cards, source_card_records
     )
@@ -3074,13 +3075,7 @@ def _merge_pin_order_sources(
     origin: dict[str, str] = {}
     records: list[dict[str, Any]] = []
     for library, path in plan:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError as exc:
-            raise LvsError(
-                f"could not read library pin-order source '{path}': {exc}"
-            ) from exc
+        text = read_netlist_text(path, "library pin-order source")
         parsed = parse_subckt_pin_orders(text)
         for cell, pins in parsed.items():
             previous = merged.get(cell)

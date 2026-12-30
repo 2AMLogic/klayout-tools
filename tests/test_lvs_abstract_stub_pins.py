@@ -257,11 +257,10 @@ def _pin_errors(report):
 
 
 def test_both_flat_still_reports_the_stub_pin_the_layout_cell_lacks(tmp_path):
-    """Issue #9160: `flatten_layout` and `flatten_reference` both on remove
-    the stub from the two netlists the compare sees, so that compare is
-    clean. The check reads what each side declared before the flatten and
-    yields the entry the retained-stub request yields, and `status` is
-    `mismatch` however the compare went."""
+    """Issue #9160: `flatten_layout` and `flatten_reference` both on yield the
+    entry the retained-stub request yields, and `status` is `mismatch` however
+    the compare went. Since issue #12238 neither flatten removes the black
+    box, so nothing is left to flatten in this array."""
     retained = _array_lvs(tmp_path, *_EXTRA, {"flatten_reference": ["LEAF"]})
     (entry,) = _pin_errors(retained)
 
@@ -274,7 +273,7 @@ def test_both_flat_still_reports_the_stub_pin_the_layout_cell_lacks(tmp_path):
     assert entry["circuit"] == {"layout": "LEAF", "reference": "LEAF"}
     assert report["category_error_counts"] == {"pin.unmatched": 1}
     assert report["error_count"] == 1
-    assert report["category_counts"]["topology.flattened"] == 2
+    assert "topology.flattened" not in report["category_counts"]
 
 
 @pytest.mark.parametrize(
@@ -298,10 +297,9 @@ def test_both_flat_with_no_missing_stub_pin_still_matches(tmp_path, leaf_pins, n
     ("options", "errors"),
     [
         ({"flatten_reference": ["LEAF"]}, {"pin.unmatched": 1}),
-        # Flattening the layout inlines the pin-only `LEAF`. Issue #9246
-        # spares `BUS` from `pin.open` because it was wired to `LEAF` before
-        # the flatten. The retained reference stub still mismatches on topology.
-        ({"flatten_layout": True, "flatten_reference": ["LEAF"]}, {"topology": 2}),
+        # Issue #12238: with the reference flattened too, the layout flatten
+        # keeps its `LEAF` black box, so the kept stub still pairs with it.
+        ({"flatten_layout": True, "flatten_reference": ["LEAF"]}, {"pin.unmatched": 1}),
         ({"flatten_reference": True}, {"topology": 5}),
     ],
     ids=["keep-list", "layout-flat-keep-list", "reference-flat"],
@@ -309,10 +307,9 @@ def test_both_flat_with_no_missing_stub_pin_still_matches(tmp_path, leaf_pins, n
 def test_a_stub_the_compare_still_sees_is_left_to_the_comparer(
     tmp_path, options, errors
 ):
-    """Flattening one side alone already mismatches on hierarchy. Those
-    requests keep the findings `main` gives them: only a cell both flattens
-    removed is read from the snapshots, so a stub a keep list spares, or a
-    cell one side flattened alone, is reported by the comparer and not
+    """A cell the compare still holds is left to the comparer: only a cell
+    both flattens removed is read from the snapshots, so a stub a keep list
+    spares, or a cell one side flattened alone, is reported once and not
     twice."""
     report = _array_lvs(tmp_path, *_EXTRA, options)
 
@@ -330,36 +327,38 @@ def test_a_request_that_abstracts_nothing_is_untouched(tmp_path):
     assert "abstracted_cells" not in report
 
 
-@pytest.mark.parametrize(
-    ("options", "status"),
-    [({}, "mismatch"), (_BOTH_FLAT, "match")],
-    ids=["unflattened", "both-flat"],
-)
+@pytest.mark.parametrize("options", [{}, _BOTH_FLAT], ids=["unflattened", "both-flat"])
 def test_a_stub_the_compared_reference_never_instantiates_stays_unreported(
-    tmp_path, options, status
+    tmp_path, options
 ):
     """The check reads only what the compare saw: a circuit outside the
     selected top's subtree is dropped before the compare, flattened or not.
     The snapshots are scoped the same way. Here the reference's `PROBE`
     holds no `LEAF` instance and the `LEAF` stub is an unrelated top-level
-    circuit, as a library file carries: the unflattened request mismatches
-    on the hierarchy and reports no pin error, and so does the both-flat
-    one, whose flat compare is clean, instead of reading the stub's `EXTRA`
-    pin from a snapshot the compare never saw."""
+    circuit, as a library file carries. Both requests mismatch on the four
+    layout instances (issue #12238) and report no pin error, rather than
+    reading the stub's `EXTRA` pin from a snapshot the compare never saw."""
     report = _array_lvs(tmp_path, "WL EXTRA", None, options)
 
-    assert report["status"] == status
+    assert report["status"] == "mismatch"
     assert _pin_errors(report) == []
 
 
 @pytest.mark.parametrize("normalize_stacks", [True, False], ids=["on", "off"])
-def test_the_snapshots_precede_the_flatten_in_every_mode(tmp_path, normalize_stacks):
+def test_the_snapshots_precede_the_flatten_in_every_mode(
+    tmp_path, normalize_stacks, monkeypatch
+):
     """With `options.normalize_stacks` both stages leave their flatten to
     `_stack_normalise`, which runs once both have returned; without it each
     stage flattens itself. The snapshot precedes either call, so the finding
     is the same. That option is refused on a planar deck and `abstract_cells`
     on a FinFET one, so the combination cannot reach `run_lvs`: the stages
-    are driven in the order `run_lvs` drives them."""
+    are driven in the order `run_lvs` drives them. A SPICE request's flatten
+    keeps the abstracted cell (issue #12238), so the keep is switched off
+    here to have both flattens remove it."""
+    monkeypatch.setattr(
+        "klayout_tools.lvs_layout_stage.layout_keep", lambda *args: None
+    )
     request = _array_request(tmp_path, *_EXTRA, _BOTH_FLAT)
     request_dir = str(tmp_path)
     opts = replace(

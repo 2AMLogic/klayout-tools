@@ -68,6 +68,9 @@ class AbcMapping:
     flatten: bool = False
     #: Issue #12093: keep every flip-flop, latch and state encoding.
     preserve_state: bool = False
+    #: Issue #12094: ``"zero"`` ties the written netlist's undriven bits
+    #: (``synthesize_tie_undriven``).
+    tie_undriven: str | None = None
 
     @property
     def state(self) -> StateOptions:
@@ -84,7 +87,7 @@ class AbcMapping:
         reduced_passes = ["synth_internal", mapping_pass] if self.fast else []
         if script is not None:
             reduced_passes = ["liberty"]
-        disclosure = {
+        disclosure: dict[str, Any] = {
             "abc_fast": self.fast,
             "abc_script": script,
             "reduced_passes": reduced_passes,
@@ -101,6 +104,8 @@ class AbcMapping:
         # is byte-identical to before the option existed.
         if self.genlib:
             disclosure["abc_genlib"] = self.genlib_report or {}
+        if self.tie_undriven:
+            disclosure["tie_undriven"] = self.tie_undriven
         return disclosure
 
     def fast_mode(self, supports_option: Callable[[str], bool]) -> FastMode:
@@ -177,6 +182,7 @@ def resolve_mapping(
             "abc_genlib",
             "flatten",
             "preserve_state",
+            "tie_undriven",
         ),
         request_path,
         "synthesis",
@@ -194,6 +200,9 @@ def resolve_mapping(
     genlib = _flag(spec, "abc_genlib", error_cls)
     flatten = _flag(spec, "flatten", error_cls)
     preserve_state = _flag(spec, "preserve_state", error_cls)
+    tie = spec.get("tie_undriven")
+    if "tie_undriven" in spec and tie != "zero":
+        raise error_cls('request.synthesis.tie_undriven must be "zero"')
     if "abc_script" not in spec:
         return AbcMapping(
             fast,
@@ -204,6 +213,7 @@ def resolve_mapping(
             genlib,
             flatten=flatten,
             preserve_state=preserve_state,
+            tie_undriven=tie,
         )
     if "abc_fast" in spec:
         raise error_cls(
@@ -239,6 +249,7 @@ def resolve_mapping(
         memory_nordff,
         flatten=flatten,
         preserve_state=preserve_state,
+        tie_undriven=tie,
     )
 
 
@@ -430,6 +441,11 @@ def _identity(report: Any) -> dict[str, Any] | None:
     # text is re-derived from the Liberty the deck hash already covers).
     if isinstance(report.get("abc_genlib"), dict):
         identity["abc_genlib"] = True
+    # Issue #12094: tie cells change the netlist, so they are identity too.
+    if "tie_undriven" in report:
+        if report["tie_undriven"] != "zero":
+            return None
+        identity["tie_undriven"] = report["tie_undriven"]
     return identity
 
 

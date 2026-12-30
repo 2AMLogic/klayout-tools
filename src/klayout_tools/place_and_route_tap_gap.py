@@ -374,34 +374,6 @@ def tap_gap_warning(risk: TapGapRisk) -> str:
     )
 
 
-def tap_gap_warnings(
-    cell_library: str,
-    library: dict[str, Any] | None,
-    power: dict[str, Any] | None,
-    cell_lef: str | None,
-    tech_lef: str | None,
-    *,
-    netlist_path: str | None = None,
-    hdl_toplevel: str | None = None,
-    target_stage: str = "route",
-    timing_margins: TimingRepairMargins = _DEFAULT_TIMING,
-) -> list[str]:
-    """The zero-or-one-element ``warnings[]`` slice of the tap-gap
-    pre-flight, ``[]`` for an unaffected request."""
-    risk = tap_gap_risk(
-        cell_library,
-        library,
-        power,
-        cell_lef,
-        tech_lef,
-        netlist_path=netlist_path,
-        hdl_toplevel=hdl_toplevel,
-        target_stage=target_stage,
-        timing_margins=timing_margins,
-    )
-    return [tap_gap_warning(risk)] if risk is not None else []
-
-
 def announce_tap_gap(warnings: list[str], corner: str | None = None) -> None:
     """Write each pre-flight tap-gap ``warnings`` entry to stderr now, before
     any OpenROAD stage runs.

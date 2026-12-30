@@ -49,6 +49,8 @@ MAX_BATCH_TREE_BYTES = 64 * 1024 * 1024
 #: caller raises it with its own error class and hint.
 BATCH_INPUT_TOO_LARGE_CODE = "batch_input_too_large"
 
+BATCH_REQUEST_FILENAME = "request.json"
+
 _GLOB_CHARS = frozenset("*?[")
 
 
@@ -283,11 +285,11 @@ def write_request_tarball(
     runner_request: Mapping[str, Any],
     path: str,
     *,
-    filename: str = "request.json",
+    filename: str = BATCH_REQUEST_FILENAME,
 ) -> None:
-    """:func:`write_tarball` for a ``request.json``-backed job (``klt drc``
-    and ``klt extract``): the tree's files plus ``runner_request`` as one
-    generated member, ``filename``, serialized by
-    :func:`request_member_bytes`."""
+    """Write a request tarball for ``klt drc``, ``klt extract`` or ``klt lvs``.
+
+    Append ``runner_request`` to the tree's files as ``filename``, serialized
+    by :func:`request_member_bytes`."""
     body = request_member_bytes(runner_request)
     write_tarball(tree.root, tree.files, path, extra_members={filename: body})

@@ -54,7 +54,7 @@ from typing import Any
 
 from ._layout import ActiveIndex
 from ._layout import region as _region
-from ._paths import reject_unknown_keys
+from ._paths import ANNOTATION_KEY, reject_unknown_keys
 from .coverage import work_id
 from .decks import ExtractionDeck, get_extraction_deck, get_layer_names
 from .erc_spec import ErcError
@@ -141,6 +141,8 @@ def parse_rail_bindings(spec: dict[str, Any], spec_path: str) -> dict[str, str]:
     reject_unknown_keys(raw, RAIL_BINDING_KEYS, spec_path, "rail_bindings", ErcError)
     bindings: dict[str, str] = {}
     for key, name in raw.items():
+        if key == ANNOTATION_KEY:  # inert (#2822): never a binding
+            continue
         if not isinstance(name, str) or not name.strip():
             raise ErcError(
                 f"spec '{spec_path}': rail_bindings.{key} must be a non-empty net name"

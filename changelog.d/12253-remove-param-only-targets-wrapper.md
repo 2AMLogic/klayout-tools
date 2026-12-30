@@ -1,0 +1,1 @@
+- **`klt sim` internals: the private `_param_only_targets` wrapper is gone; call `AlterNetlistScan(netlist_path).param_only_targets(targets)` from `klayout_tools.sim_alter_scan` instead** (#12253).

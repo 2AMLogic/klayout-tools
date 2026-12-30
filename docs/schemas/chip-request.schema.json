@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klayout-tools.org/docs/schemas/chip-request.schema.json",
+  "title": "klt chip request",
+  "description": "A `klt.chip.request/1` document: which die, which I/O library, which blocks with which slot, pin-to-pad connections, power domains and per-pad current. It carries no geometry. Read by `klt chip ring` (docs/cli/chip.md). The contract is docs/design/chip-assembly.md section 3.3.",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "name", "die", "io_library", "power_domains", "blocks", "pads"],
+  "properties": {
+    "schema": {"const": "klt.chip.request/1"},
+    "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Top cell, DEF design and netlist circuit name."},
+    "pdk": {"type": "object", "additionalProperties": false, "properties": {"variant": {"type": "string"}, "root": {"type": ["string", "null"]}}},
+    "die": {"$ref": "#/$defs/pinned"},
+    "io_library": {"$ref": "#/$defs/pinned"},
+    "minimum_block_gap_um": {"type": "number", "minimum": 0, "default": 10},
+    "power_domains": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "additionalProperties": false, "required": ["name", "supplies", "pads"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "supplies": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["rail", "net"],
+          "properties": {"rail": {"type": "string", "description": "Rail name from the library's rail_roles."},
+            "net": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Chip-level net name for this rail in this domain."},
+            "fed_by": {"type": "string", "description": "Rail whose pad feeds this supply when the library has no pad cell for this rail (gf180mcu_fd_io has none for VDD or VSS). It must have the same rail_roles value as rail, and the domain must have a physical pad that feeds it (section 6.1). The two rails are then one net, named net. A supply left unfed is chip.supply_unfed."}}}},
+        "pads": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["slot", "cell", "rail"],
+          "properties": {"slot": {"type": "string"}, "cell": {"type": "string", "description": "The library's power or ground cell for this pad."}, "rail": {"type": "string", "description": "The rail it feeds: the cell's feeds value."}}}}
+      }}},
+    "blocks": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "additionalProperties": false, "required": ["id", "slot", "domain", "supplies"],
+      "dependentRequired": {"layout": ["socket"]},
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "slot": {"type": "string", "description": "A block_slots[].name in the die file. The block's position is the slot's outline; the request carries no origin or size."},
+        "domain": {"type": "string"},
+        "layout": {"$ref": "#/$defs/pinned_hashed", "description": "The block's committed stream. Absent before the block is laid out. A hash that no longer matches is the review gate: the request is updated, or the build stops."},
+        "top": {"type": "string", "description": "Top cell; required when the stream has more than one."},
+        "socket": {"$ref": "#/$defs/pinned_hashed", "description": "The finished block's klt.socket/1 descriptor. Its outline is the footprint; its pins (with direction) are the names supplies and pads refer to."},
+        "reference": {"type": "object", "additionalProperties": false, "required": ["path", "content_hash"],
+          "properties": {"path": {"type": "string"}, "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "top": {"type": "string"}, "form": {"enum": ["plain-element", "subckt-call"], "default": "plain-element"}},
+          "description": "The block's own netlist, included verbatim in the chip reference. Optional: a block without one is compared as a pin-only black box."},
+        "supplies": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}, "description": "Block supply pin name -> domain net. Pin names are the block's own (vdd or VDD); nothing is inferred from case."},
+        "no_connect": {"type": "array", "items": {"type": "string"}, "description": "Block pins deliberately left unconnected. A pin neither connected nor listed here is chip.pin_unconnected."}
+      }}},
+    "pads": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["slot", "io_type"],
+      "properties": {
+        "slot": {"type": "string", "description": "A pad_slots[].name. Every entry is one physical pad."},
+        "io_type": {"enum": ["signal_in", "signal_out", "signal_bidir", "analog", "unused"], "description": "The role of the cell at this slot. Power and ground pads are declared in power_domains[].pads, not here."},
+        "cell": {"type": "string", "description": "Required when the library has more than one cell for io_type (in_c or in_s; bi_t or bi_24t): otherwise chip.io_type_ambiguous names the candidates."},
+        "net": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Chip-level port net. Defaults to the slot name."},
+        "connects": {"type": "object", "additionalProperties": false, "required": ["block", "pin"],
+          "properties": {"block": {"type": "string"}, "pin": {"type": "string"}},
+          "description": "The block pin wired to the data_terminal of the cell's mode for io_type. Exactly one per signal pad; a signal pad without one is chip.pad_unconnected unless io_type is unused."},
+        "cell_overrides": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Core-terminal overrides: terminal -> constant 0 or 1, a net, or <block>.<pin> (a bidirectional pad's Y and OE), e.g. PU: \"1\". Wins over the mode's ties; nothing is synthesised for the block."},
+        "current": {"type": "object", "additionalProperties": false, "required": ["value_ma", "citation"],
+          "properties": {"value_ma": {"type": "number", "minimum": 0}, "citation": {"type": "string"}},
+          "description": "Peak current this pad carries, with where the number comes from. Checked against the cell's pad_current (section 8)."}
+      }}}
+  },
+  "$defs": {
+    "pinned": {"type": "object", "additionalProperties": false, "required": ["path"], "properties": {
+      "path": {"type": "string", "minLength": 1, "description": "Relative to the request file's directory, like every klt request document."},
+      "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}},
+    "pinned_hashed": {"type": "object", "additionalProperties": false, "required": ["path", "content_hash"], "properties": {
+      "path": {"type": "string", "minLength": 1},
+      "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}
+  }
+}

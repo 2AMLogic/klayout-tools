@@ -48,7 +48,9 @@ def reference_module_names(path: str, form: str) -> dict[str, dict[str, str]]:
     every other form or when none was mapped, so it splats into the report."""
     if form != "gate-level-verilog":
         return {}
-    with open(path, encoding="utf-8") as handle:
+    from ._jsongz import open_text
+
+    with open_text(path) as handle:
         return reference_module_names_from_text(handle.read())
 
 

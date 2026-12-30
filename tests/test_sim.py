@@ -53,6 +53,7 @@ from klayout_tools import sim_measurement_results as smr
 from klayout_tools import sim_memory_cap as pool_policy
 from klayout_tools import sim_xyce_log as xyce_log
 from klayout_tools.cli import main
+from klayout_tools.sim_alter_scan import AlterNetlistScan
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -13136,7 +13137,7 @@ def test_integration_swept_pwl_supply_reaches_each_supply_value(tmp_path):
 
 def _param_targets(tmp_path, body, keys, name="n.spice"):
     (tmp_path / name).write_text(body)
-    return sim._param_only_targets(str(tmp_path / name), list(keys))
+    return AlterNetlistScan(str(tmp_path / name)).param_only_targets(list(keys))
 
 
 def _validate_supply(tmp_path, body, supply, name="n.spice"):
@@ -13174,8 +13175,7 @@ def test_supply_override_on_param_hints_the_reading_source(tmp_path):
 
 
 def test_supply_override_on_source_or_element_named_like_param_passes(tmp_path):
-    # A DC source key is unchanged; a name declared as both `.param` and an
-    # element is the element.
+    # A DC source key is unchanged; a `.param` + element name is the element.
     _validate_supply(
         tmp_path,
         ".param vdd=1.8 vdd_val=1.8\nVdd vdd 0 DC {vdd}\nR1 vdd 0 1k\n",

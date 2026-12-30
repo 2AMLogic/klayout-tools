@@ -1,9 +1,9 @@
 """Self-diagnosing disclosure for a ``cell_library`` key that misses the
 verified tie-cell table by a near miss (issue #5074).
 
-Kept out of :mod:`synthesize` so the table itself
-(:data:`synthesize._TIE_CELLS`) stays where every doc reference points,
-while the hint is a pure function of ``(key, verified keys)`` -- no import
+Kept out of :mod:`synthesize`, which re-exports the table itself as
+:data:`synthesize._TIE_CELLS` (from :mod:`synthesize_tie_undriven`), so
+the hint is a pure function of ``(key, verified keys)`` -- no import
 back into :mod:`synthesize`, and testable without a synthesis run.
 """
 

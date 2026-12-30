@@ -35,7 +35,7 @@ import re
 import shutil
 from collections.abc import Mapping
 from contextlib import suppress
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
@@ -52,6 +52,9 @@ from .place_and_route_macro_files import (
     view_paths,
 )
 from .place_and_route_macro_lib import delay_only_output_arc_findings
+
+if TYPE_CHECKING:
+    from .place_and_route_clock import ClockConstraints
 
 #: ``macro_views.parasitics_source`` values.
 PARASITICS_SPEF = "post_route_spef"
@@ -256,15 +259,15 @@ class MacroViews(NamedTuple):
     #: The sweep, each entry ``{"name", "path"}`` (:func:`list_sweep_corners`):
     #: the corners a timing model is written for, in this order.
     corners: list[dict[str, str]]
-    #: The request's boundary data constraints (issue #11785), ``None`` without.
-    boundary: Mapping[str, Any] | None = None
+    #: The run's clock constraints, for what a model must not carry.
+    clocks: ClockConstraints | None = None
 
     @property
     def clean_run_corner(self) -> bool:
         """Whether the ``pdk.corner`` model needs a session of its own: the
-        stage and ``read_spef`` sessions apply the boundary data constraints,
-        which ``write_timing_model`` would bake into the arcs."""
-        return bool(self.boundary)
+        stage and ``read_spef`` sessions apply constraints a model must not
+        carry (:attr:`ClockConstraints.taints_timing_models`)."""
+        return self.clocks is not None and self.clocks.taints_timing_models
 
     def _write_timing_model(self, library_name: str, path: str) -> str:
         cell = tcl_literal(self.hdl_toplevel)

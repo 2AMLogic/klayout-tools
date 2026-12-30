@@ -1,26 +1,9 @@
-"""``INTERCONNECT`` entries across bit-selected *internal* nets, which Icarus
-cannot annotate: the pre-build refusal of the non-zero ones (issue #11977,
-:func:`_reject_sdf_internal_bus_delays`) and issue #6075's
-drop of the zero-delay ones: the shared gate-level module lookup
-(:func:`_find_gate_level_module`, from ``functional_verification_sdf_instance``),
-the netlist-side pin map
-(:func:`_collect_sdf_internal_bus_net_pins`), the per-entry predicate
-(:func:`_sdf_interconnect_is_zero_delay_internal_bus_net`), the SDF-text
-drop pass (:func:`_drop_sdf_zero_delay_internal_bus_net_interconnects`),
-the pipeline step (:func:`_apply_sdf_internal_bus_net_drop`), and the
-``environment.sdf.dropped`` class they count under
-(:data:`SDF_INTERNAL_BUS_NET_DROPPED_CLASS`, whose reason is carried in
-:data:`SDF_INTERNAL_BUS_NET_REASONS` and merged into
-``functional_verification.SDF_BENIGN_DIAGNOSTIC_REASONS`` the same way
-``functional_verification_sdf_steps`` merges its own).
+"""Check root-cell SDF ``INTERCONNECT`` delays against gate-level wiring.
 
-Its own module because the per-file size ratchet
-(``scripts/check_file_size_baseline.py``) lets
-``functional_verification.py`` and ``functional_verification_sdf.py``
-only shrink -- the same constraint ``functional_verification_sdf_steps``
-(issue #5296) was split out under. The shared SDF-text helpers are
-imported from ``functional_verification_sdf``; nothing here is imported
-back by it, so the dependency stays one-directional.
+Icarus cannot annotate arcs across a bit-selected internal net. The pipeline
+counts and drops all-zero arcs (#6075) and refuses non-zero ones before the
+build (#11977). It also refuses non-zero arcs into concatenated input bits
+where Icarus can silently misplace the delay (#12254).
 """
 
 from __future__ import annotations
@@ -28,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from ._verilog_netlist_parse import raw_module_wiring
+from ._verilog_netlist_parse import GateLevelModule, raw_module_wiring
 from ._verilog_text import VERILOG_OPAQUE_PATTERN, split_verilog_modules
 from .functional_verification_base import FunctionalVerificationError
 from .functional_verification_sdf import (
@@ -38,7 +21,16 @@ from .functional_verification_sdf import (
     _resolve_sdf_scope_module,
     _split_sdf_scope,
 )
-from .functional_verification_sdf_instance import _find_gate_level_module
+from .functional_verification_sdf_input_concat import (
+    concat_delay_error,
+    describe_concat_delay_arcs,
+    is_unsafe_concat_sink,
+    unsafe_concat_input_bits,
+)
+from .functional_verification_sdf_instance import (
+    _find_gate_level_module,
+    _non_ansi_gate_level_chunk,
+)
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
 from .functional_verification_sdf_steps import _write_sdf_drop_step
 from .sdf_syntax import (
@@ -210,35 +202,29 @@ def _conditional_depth_change(text: str) -> int:
     return len(re.findall(r"`ifn?def\b", text)) - len(re.findall(r"`endif\b", text))
 
 
-def _unambiguous_module_definition(source_texts: list[str], name: str) -> str | None:
-    """The only definition of module ``name`` (the exact identifier) in
-    ``source_texts``, from its ``module`` keyword, comments stripped and
-    without ``endmodule``. ``None`` when there is none or more than one, or
-    when a preprocessor conditional surrounds or sits inside it: which text
-    is compiled is then not known here."""
-    found: list[str | None] = []
+def _unambiguous_module_definitions(source_texts: list[str]) -> dict[str, str]:
+    """Index single, unconditional definitions for scope and cell-port lookup."""
+    found: dict[str, str | None] = {}
     for text in source_texts:
         depth = 0
         for chunk in split_verilog_modules(text)[:-1]:
-            start = next(
-                (
-                    header.start()
-                    for header in _VERILOG_HEADER_RE.finditer(chunk)
-                    if header["name"] and header["name"].removeprefix("\\") == name
-                ),
-                None,
-            )
-            if start is not None:
-                depth_here = depth + _conditional_depth_change(chunk[:start])
+            for header in _VERILOG_HEADER_RE.finditer(chunk):
+                if header["name"] is None:
+                    continue
+                name = header["name"].removeprefix("\\")
+                start = header.start()
                 body = chunk[start:]
-                conditional = depth_here or _VERILOG_CONDITIONAL_RE.search(body)
-                found.append(None if conditional else body)
+                depth_here = depth + _conditional_depth_change(chunk[:start])
+                ambiguous = (
+                    name in found or depth_here or _VERILOG_CONDITIONAL_RE.search(body)
+                )
+                found[name] = None if ambiguous else body
             depth += _conditional_depth_change(chunk)
-    return found[0] if len(found) == 1 else None
+    return {name: body for name, body in found.items() if body is not None}
 
 
 def _sdf_refusal_module(
-    source_texts: list[str], hdl_toplevel: str, scope: str | None
+    definitions: dict[str, str], hdl_toplevel: str, scope: str | None
 ) -> tuple[str, str] | None:
     """``(name, definition)`` of the module at ``scope`` under
     ``hdl_toplevel``, or ``None`` when it, or any module on the way to it,
@@ -246,19 +232,19 @@ def _sdf_refusal_module(
     module's wiring."""
     name = hdl_toplevel
     for part in _split_sdf_scope(scope) if scope else []:
-        parent = _unambiguous_module_definition(source_texts, name)
+        parent = definitions.get(name)
         if parent is None:
             return None
         child = _resolve_sdf_scope_module([f"{parent}\nendmodule"], name, part)
         if child is None:
             return None
         name = child
-    definition = _unambiguous_module_definition(source_texts, name)
+    definition = definitions.get(name)
     return None if definition is None else (name, definition)
 
 
-def _collect_sdf_internal_vector_bit_pins(definition: str) -> dict[str, str]:
-    """``<instance>.<port>`` -> net, for the pins of the module ``definition``
+def _collect_sdf_internal_vector_bit_pins(module: GateLevelModule) -> dict[str, str]:
+    """``<instance>.<port>`` -> net, for the pins of ``module``
     whose net (``assign`` aliases resolved) is one bit of an internal vector
     wider than one bit -- the nets across which Icarus 13.0 applies no
     ``INTERCONNECT`` delay (issue #11977).
@@ -267,13 +253,8 @@ def _collect_sdf_internal_vector_bit_pins(definition: str) -> dict[str, str]:
     wiring, never the flattened SPICE-style names: nets keep the escaping of
     literal brackets, so a scalar named ``\\nb[2]`` is neither taken for a
     bit of ``nb`` nor a name clash with one. A pin written as a port bit is
-    left out. Returns an empty map, never raises, when the module is outside
-    the gate-level grammar: the post-run diagnostic gate still applies.
+    left out.
     """
-    try:
-        module = raw_module_wiring(definition)
-    except Exception:
-        return {}
     ports = set(module.ports)
     bits = {
         bit
@@ -291,54 +272,34 @@ def _collect_sdf_internal_vector_bit_pins(definition: str) -> dict[str, str]:
     }
 
 
-def _sdf_internal_bus_net_arc(
-    entry_text: str, internal_bus_net_pins: dict[str, str], divider: str
-) -> tuple[str, str, str, bool] | None:
-    """``(source, destination, net, delayed)`` when ``entry_text`` is an
-    ``INTERCONNECT`` entry whose endpoints are both single-level
-    ``<instance><divider><pin>`` pairs that ``internal_bus_net_pins``
-    resolves to the *same* net; ``None`` otherwise. The endpoints are the
-    SDF's own spelling; ``delayed`` is ``True`` when any delay member is
-    non-zero. Comments and keyword case do not matter.
-
-    Split endpoints on unescaped occurrences of the SDF file's declared
-    ``divider``, decode backslash escapes in each component (for example
-    OpenSTA's ``blk\\/driver.Y`` under ``(DIVIDER .)``), require exactly
-    two nonempty components, and look up the netlist pin map's
-    ``instance.pin`` keys (issue #9888). A bare top-level-port endpoint
-    (no unescaped divider), a deeper hierarchical path, or endpoints
-    outside the map (or mapping to different nets) is not such an entry,
-    whatever its delays.
-    """
-    entry = mask_comments(entry_text)
-    head = _SDF_ARC_HEAD_RE.match(entry)
-    if head is None:
-        return None
+def _shared_internal_bus_net(
+    head: re.Match[str], pins: dict[str, str], divider: str
+) -> str | None:
+    """The common net of two direct instance pins, honoring the SDF divider
+    and identifier escapes (e.g. OpenSTA's escaped slash, issue #9888)."""
     nets = []
-    for token in (head.group(1), head.group(2)):
+    for token in (head[1], head[2]):
         parts = _split_sdf_path(token, divider, unescape=True)
         if len(parts) != 2 or not all(parts):
             return None
-        net = internal_bus_net_pins.get(".".join(parts))
+        net = pins.get(".".join(parts))
         if net is None:
             return None
         nets.append(net)
-    if nets[0] != nets[1]:
-        return None
-    return head.group(1), head.group(2), nets[0], not delay_is_zero(entry[head.end() :])
+    return nets[0] if nets[0] == nets[1] else None
 
 
 def _sdf_interconnect_is_zero_delay_internal_bus_net(
     entry_text: str, internal_bus_net_pins: dict[str, str], divider: str
 ) -> bool:
-    """``True`` when ``entry_text`` crosses one internal bus net
-    (:func:`_sdf_internal_bus_net_arc`) and every delay member is zero --
-    the condition
-    :func:`_drop_sdf_zero_delay_internal_bus_net_interconnects` removes an
-    entry on (issue #6075).
-    """
-    arc = _sdf_internal_bus_net_arc(entry_text, internal_bus_net_pins, divider)
-    return arc is not None and not arc[3]
+    """True for a shared internal bus bit with zero delay at every corner."""
+    entry = mask_comments(entry_text)
+    head = _SDF_ARC_HEAD_RE.match(entry)
+    return (
+        head is not None
+        and _shared_internal_bus_net(head, internal_bus_net_pins, divider) is not None
+        and delay_is_zero(entry[head.end() :])
+    )
 
 
 def _sdf_root_interconnect_entries(text: str) -> Iterator[str]:
@@ -360,40 +321,35 @@ def _sdf_root_interconnect_entries(text: str) -> Iterator[str]:
                     yield text[start:end]
 
 
-def _reject_sdf_internal_bus_delays(
-    sdf_path: str, source_paths: list[str], hdl_toplevel: str, scope: str | None
-) -> None:
-    """Refuse, before the build, a root-cell ``INTERCONNECT`` entry that
-    carries a non-zero delay (in any member, whatever the corner) between
-    two instance pins on one bit of an internal bus (issue #11977).
-
-    Icarus would compile and run the whole test, then report every such
-    entry as ``Could not find intermodpath!``, which the diagnostic gate
-    refuses. The delay is real, so there is nothing to drop. The raised
-    error's ``details`` count the zero-delay entries #6075 would have
-    dropped from the same SDF, so that accounting is not lost.
-    """
-    found = _sdf_refusal_module(
-        _read_verilog_source_texts(source_paths), hdl_toplevel, scope
-    )
-    if found is None:
-        return
-    module, definition = found
-    pins = _collect_sdf_internal_vector_bit_pins(definition)
-    text = _read_sdf_text(sdf_path) if pins else None
-    if text is None:
-        return
-    divider = _sdf_divider(text)
-    rejected: list[str] = []
+def _classify_root_arcs(
+    text: str, pins: dict[str, str], unsafe: set[tuple[str, str, int]], divider: str
+) -> tuple[list[str], list[str]]:
+    """Collect non-zero arcs on shared internal bits or unsafe concat inputs."""
+    internal_arcs = []
+    concat_arcs = []
     for entry in _sdf_root_interconnect_entries(text):
-        arc = _sdf_internal_bus_net_arc(entry, pins, divider)
-        if arc is not None and arc[3]:
-            bit = re.sub(r"\\(.)", r"\1", arc[2])
-            rejected.append(f"{arc[0]} → {arc[1]} (shared bit '{bit}')")
-    if not rejected:
-        return
+        masked = mask_comments(entry)
+        head = _SDF_ARC_HEAD_RE.match(masked)
+        if head is None or delay_is_zero(masked[head.end() :]):
+            continue
+        if pins and (net := _shared_internal_bus_net(head, pins, divider)) is not None:
+            bit = re.sub(r"\\(.)", r"\1", net)
+            internal_arcs.append(f"{head[1]} → {head[2]} (shared bit '{bit}')")
+        elif unsafe and is_unsafe_concat_sink(head[2], divider, unsafe):
+            concat_arcs.append(f"{head[1]} → {head[2]}")
+    return internal_arcs, concat_arcs
+
+
+def _internal_bit_delay_error(
+    rejected: list[str], concat_arcs: list[str]
+) -> FunctionalVerificationError:
     more = f" (+{len(rejected) - 5} more)" if len(rejected) > 5 else ""
-    error = FunctionalVerificationError(
+    concat_note = (
+        f". Also found {describe_concat_delay_arcs(concat_arcs)}."
+        if concat_arcs
+        else ""
+    )
+    return FunctionalVerificationError(
         f"options.sdf: {len(rejected)} INTERCONNECT arc(s) with a non-zero "
         "delay run between instance pins on one bit of an internal bus: "
         f"{', '.join(rejected[:5])}{more}. Icarus Verilog cannot annotate "
@@ -407,9 +363,50 @@ def _reject_sdf_internal_bus_delays(
         "the delay with no diagnostic. Drive a still-needed old bus through a "
         "buffer cell ('assign <bus>[<bit>] = <wire>;' is safe for scalar pins "
         "only). The SDF names pins, so it needs no change (issues #11977, "
-        "#12252)",
-        carried=tuple(rejected[:5]),
+        f"#12252){concat_note}",
+        carried=tuple(rejected[:5] + concat_arcs[:5]),
     )
+
+
+def _reject_sdf_internal_bus_delays(
+    sdf_path: str, source_paths: list[str], hdl_toplevel: str, scope: str | None
+) -> None:
+    """Refuse, before the build, a root-cell ``INTERCONNECT`` entry that
+    carries a non-zero delay (in any member, whatever the corner) between
+    two instance pins on one bit of an internal bus (#11977), or onto an
+    affected bit of a concatenated vector input (#12254).
+
+    Icarus diagnoses the shared bus bit after the run, but can silently
+    mistime the concatenated input. Preserve #6075's count of unrelated
+    zero-delay internal-bus entries in either refusal.
+    """
+    definitions = _unambiguous_module_definitions(
+        _read_verilog_source_texts(source_paths)
+    )
+    found = _sdf_refusal_module(definitions, hdl_toplevel, scope)
+    if found is None:
+        return
+    module, definition = found
+    normalized = _non_ansi_gate_level_chunk(definition, module)
+    chunk, ansi = normalized or (definition, False)
+    try:
+        wiring = raw_module_wiring(chunk)
+    except Exception:
+        return
+    # The existing #11977 refusal covers only non-ANSI netlists.
+    pins = {} if ansi else _collect_sdf_internal_vector_bit_pins(wiring)
+    unsafe = unsafe_concat_input_bits(wiring, definitions)
+    text = _read_sdf_text(sdf_path) if pins or unsafe else None
+    if text is None:
+        return
+    divider = _sdf_divider(text)
+    internal_arcs, concat_arcs = _classify_root_arcs(text, pins, unsafe, divider)
+    if internal_arcs:
+        error = _internal_bit_delay_error(internal_arcs, concat_arcs)
+    elif concat_arcs:
+        error = concat_delay_error(concat_arcs)
+    else:
+        return
     zero_pins = _collect_sdf_internal_bus_net_pins(source_paths, module)
     zero_count = sum(
         _sdf_interconnect_is_zero_delay_internal_bus_net(entry, zero_pins, divider)

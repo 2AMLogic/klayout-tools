@@ -35,7 +35,7 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 
 ### chip
 
-The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); `check` is the first stage shipped, and today it validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567; contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3.2, 5 and 6.1).
+The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); two stages have shipped. `check` validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567), and `ring` builds the pad ring from a die file and a chip request (issue #11568). Contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3, 4, 5, 6.1 and 6.2.
 
 - **chip_cmd** (`cli/chip_cmd.py`): CLI adapter — exit codes, the shared envelope, `-o`, the shipped-name shortcut
 - **chip_check** (`chip_check.py`): the stage — resolves the document (a path or a shipped library name), runs the loader, wraps the result in the design note's stage envelope with the shared `provenance` block
@@ -46,6 +46,17 @@ The `chip` verb assembles a chip in stages from three JSON documents (a die file
 - **io_library_stream** (`io_library_stream.py`): the metal-and-vias-only `LayoutToNetlist` extraction behind `feeds`/`joins`, on the PDK's curated stackup and layer map
 - **io_library_cells** (`io_library_cells.py`): the LEF-side checks per cell — macro, rail pin `USE`, bond landing, core terminals and their core-edge access, modes, feed rail, breaker rails
 - **io_library_cell_facts** (`io_library_cell_facts.py`): the stream-, Liberty- and GDS-side checks per cell (`feeds`/`joins`, `pad_current`, ESD sub-cells), `load_cell`, and the library-level policy
+- **io_library_shapes** (`io_library_shapes.py`): LEF pin geometry without losing polygon outlines
+- **chip_ring** (`chip_ring.py`): the `ring` stage — loads and pins the documents, runs the steps below in order, writes the artifacts and builds the envelope
+- **chip_model** (`chip_model.py`): exact micron-to-nanometre arithmetic, DEF orientations and the document field checks both loaders share
+- **chip_die** (`chip_die.py`): the `klt.chip.die/1` loader and its consistency findings
+- **chip_request** (`chip_request.py`): the `klt.chip.request/1` validation and the refusal of geometry
+- **chip_assign** (`chip_assign.py`): block-slot selection and the cell of every pad slot
+- **chip_place** (`chip_place.py`): corner and pad placement, and the exact filler and breaker fill of every gap
+- **chip_rails** (`chip_rails.py`): supply domains, where breakers go, and the net of every rail segment
+- **chip_netlist** (`chip_netlist.py`): the ring's Verilog and SPICE
+- **chip_def** (`chip_def.py`): the DEF writer
+- **chip_ring_gds** (`chip_ring_gds.py`): writes the ring stream and checks its rails with `klt seam-check` and `klt ring-check`
 
 ### deck
 

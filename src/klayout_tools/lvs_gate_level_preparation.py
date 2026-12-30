@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 
 from . import lvs as _lvs
 from .extract_progress import stage
+from .lvs_gzip_input import decode_netlist
 from .lvs_progress import REFERENCE_CONVERSION
 from .lvs_substrate import layout_substrate_bulk
 from .verilog_module_names import reference_module_names_from_text
@@ -95,7 +96,7 @@ def _prepare_gate_level_reference(
         pin_order_files=pin_order_files,
     )
     source = _read_reference_bytes(reference_netlist_path)
-    text = _decode_reference_text(source)
+    text = decode_netlist(source, reference_netlist_path)
     port_aliases: dict[str, dict[str, str]] = {}
     case_folds: list[dict[str, str]] = []
     master_pin_orders: dict[str, list[str]] = {}
@@ -148,20 +149,15 @@ def _read_reference_bytes(path: str) -> bytes:
         ) from exc
 
 
-def _decode_reference_text(source: bytes) -> str:
-    """Use the reference reader's UTF-8 and universal newline conventions."""
-    return (
-        source.decode("utf-8", errors="replace")
-        .replace("\r\n", "\n")
-        .replace("\r", "\n")
-    )
-
-
-def _read_reference_text(path: str, *, prepared: str | None = None) -> str:
+def _read_reference_text(path: str, form: str, *, prepared: str | None = None) -> str:
     """Reuse the prepared input when the source may have changed."""
     if prepared is not None:
         return prepared
-    return _decode_reference_text(_read_reference_bytes(path))
+    # KLayout opens gzipped SPICE in place. Exposing its includes to the
+    # SPICE text pre-pass would re-anchor them relative to a symlink's name.
+    return decode_netlist(
+        _read_reference_bytes(path), path, allow_gzip=form == "gate-level-verilog"
+    )
 
 
 def _apply_gate_level_steps(

@@ -13,8 +13,8 @@ rendering the item's final report entry (:func:`_build_power_delivery_item`,
 via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
 :mod:`.signoff_power_delivery_supply_pairing` (issue #9563), the LEF-port
 location test in :mod:`.signoff_power_delivery_port_location` (issue
-#10897), as the substrate, tie-coverage and routed-DEF readers live in theirs
-(issues #5346, #6987, #11569).
+#10897), as the substrate, tie-coverage, routed-DEF and spec-hash readers live
+in theirs (issues #5346, #6987, #11569, #12244).
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -46,9 +46,8 @@ from typing import Any, cast
 
 from . import signoff_power_delivery_routed_def as _routed_def
 from ._jsonnum import is_finite_number, is_int
-from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
-from .signoff_base import SignoffError, _read_json_source
+from .signoff_base import SignoffError
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_erc import _erc_envelope_refusal
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
@@ -56,6 +55,10 @@ from .signoff_power_delivery_route import (
     _pdn_branch_reason,
     _require_route_for_drc,
     _strap_layers,
+)
+from .signoff_power_delivery_spec_hash import (
+    _erc_supply_spec_hash_reason,
+    _read_erc_supply_spec,
 )
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
@@ -288,59 +291,6 @@ _POWER_DELIVERY_PART_ORDER: tuple[str, ...] = (
 )
 
 
-def _erc_supply_spec_hash_reason(
-    envelope: dict[str, Any], resolved_path: str
-) -> str | None:
-    """Verify the spec document :func:`_erc_supply_spec` just read against
-    the envelope's own ``provenance.spec.content_hash`` (issue #2049) --
-    ``None`` when they agree (or there is nothing to check against), else
-    the ``_REASON_*`` :func:`_erc_supply_spec` should fail with (issue
-    #2496).
-
-    `klt erc`'s envelope pins the spec document's content at the time it
-    ran, the same ``sha256:``-prefixed way ``provenance.input.content_hash``
-    pins the layout (``erc.py``, issue #2036). :func:`_erc_supply_spec`
-    re-reads that document off disk to recover the declarations the
-    envelope itself does not echo -- so, without this check, editing the
-    spec *after* the run (adding a supply net, flipping a ``kind``, editing
-    a ``ties[]`` entry) silently changes what item 11 is graded on while
-    the cited ``erc_findings``/``erc_coverage`` still describe the old
-    declarations. This re-hashes the document at ``resolved_path`` --
-    exactly the file `klt erc` hashed to produce
-    ``provenance.spec.content_hash`` in the first place -- and compares.
-
-    Returns :data:`~klayout_tools.signoff._REASON_STALE_EVIDENCE` when the
-    document *can* be
-    hashed but disagrees with the recorded pin -- the same reason a
-    manifest-pinned ``content_hash`` mismatch on any other item renders,
-    since both describe "this evidence no longer matches the revision it
-    was recorded against". Returns
-    :data:`~klayout_tools.signoff._REASON_UNVERIFIABLE_PROVENANCE`
-    when there is nothing to compare against: no ``provenance.spec`` block
-    at all (every `klt erc` envelope produced before #2049), or the
-    document could no longer be hashed at all (it existed a moment ago, for
-    :func:`_erc_supply_spec`'s own read, but this second read failed --
-    treated the same "nothing to compare against" way rather than as a
-    confirmed mismatch, since no comparison was actually made). Returns
-    ``None`` -- proceed -- only when a recorded hash is present and matches.
-    """
-    provenance = envelope.get("provenance")
-    spec_provenance = provenance.get("spec") if isinstance(provenance, dict) else None
-    recorded_hash = (
-        spec_provenance.get("content_hash")
-        if isinstance(spec_provenance, dict)
-        else None
-    )
-    if not isinstance(recorded_hash, str) or not recorded_hash:
-        return _REASON_UNVERIFIABLE_PROVENANCE
-    actual_hash = content_hash(resolved_path)
-    if actual_hash is None:
-        return _REASON_UNVERIFIABLE_PROVENANCE
-    if actual_hash != recorded_hash:
-        return _REASON_STALE_EVIDENCE
-    return None
-
-
 def _erc_supply_spec_candidates(spec_path: str, spec: dict[str, Any]) -> list[str]:
     """Every filesystem path the cited `klt erc` envelope's own ``spec``
     field could mean **from this grading context**, in the order
@@ -389,7 +339,7 @@ def _erc_supply_spec_document(
     """Read the ERC spec document ``spec_path`` names, trying each path it
     could mean here (:func:`_erc_supply_spec_candidates`) -- ``(document,
     None)`` for the first candidate that both parses as a JSON object *and*
-    still matches the envelope's own ``provenance.spec.content_hash``
+    still matches the envelope's own ``provenance.spec`` hashes
     (:func:`_erc_supply_spec_hash_reason`).
 
     A **hash match decides** which candidate is the cited document, for the
@@ -405,13 +355,11 @@ def _erc_supply_spec_document(
     """
     read_reason: str | None = None
     for candidate in _erc_supply_spec_candidates(spec_path, spec):
-        try:
-            document = _read_json_source(candidate, "erc spec")
-        except SignoffError:
+        read = _read_erc_supply_spec(candidate)
+        if read is None:
             continue
-        if not isinstance(document, dict):
-            continue
-        hash_reason = _erc_supply_spec_hash_reason(envelope, candidate)
+        document, actual_hash = read
+        hash_reason = _erc_supply_spec_hash_reason(envelope, actual_hash, document)
         if hash_reason is None:
             return document, None
         if read_reason is None:
@@ -426,7 +374,7 @@ def _erc_supply_spec(
     (``envelope["spec"]``), and reduce it to the facts T1 item 11 grades
     against -- or ``(None, <reason>)`` when it cannot be read or parsed
     (``reason`` is ``None``), or when it can be read but no longer matches
-    the envelope's own recorded ``provenance.spec.content_hash`` (``reason``
+    the envelope's own recorded ``provenance.spec`` hashes (``reason``
     is :data:`~klayout_tools.signoff._REASON_STALE_EVIDENCE` or
     :data:`~klayout_tools.signoff._REASON_UNVERIFIABLE_PROVENANCE`
     -- see :func:`_erc_supply_spec_hash_reason`, issue #2496).
@@ -489,7 +437,8 @@ def _erc_supply_spec(
     what item 11 grades while the cited findings still describe the old
     declarations. :func:`_erc_supply_spec_hash_reason` re-hashes the
     candidate and compares against ``provenance.spec.content_hash`` (issue
-    #2049) before any declaration below is trusted.
+    #2049), or for a ``_comment``-only edit its ``canonical_content_hash``
+    (issue #12244), before any declaration below is trusted.
 
     Follow-up reconciliation, exactly as for `klt yield`: if `klt erc` later
     echoes its resolved ``nets``/``ties``/``stackup`` declarations in its own
