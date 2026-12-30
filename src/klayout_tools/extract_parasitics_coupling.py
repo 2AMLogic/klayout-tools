@@ -10,7 +10,8 @@ from the ground pass but each net's raw per-level ``Region`` and identity
 check). :func:`compute_coupling` is the entry point; each pass's docstring
 carries its model.
 
-It imports only ``klayout.db``, the deck types, ``spice_safe_net_name`` and
+It imports only ``klayout.db``, the deck types, ``spice_safe_net_name``, the
+candidate search of :mod:`klayout_tools.extract_parasitics_neighbours` and
 the capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`,
 never ``extract_parasitics`` or ``extract`` (pinned by
 ``tests/test_extract_base_imports.py``) -- and, like the rest of the
@@ -28,6 +29,7 @@ from .extract_cap_top_plate import (
     add_shielded_landing_deductions,
     capacitor_plate_masks,
 )
+from .extract_parasitics_neighbours import neighbour_index
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -38,16 +40,10 @@ if TYPE_CHECKING:
 
 
 def _bbox_overlap(a: kdb.Box, b: kdb.Box) -> bool:
-    """Cheap bounding-box prefilter for the vertical-overlap coupling pass
-    (issue #760): wraps ``kdb.Box.overlaps`` so the (expensive, C++-side)
-    actual ``Region & Region`` boolean below only runs for net-pairs whose
-    per-level bounding boxes genuinely intersect. On a routed block the vast
-    majority of net-pairs on two adjacent levels do not share any XY
-    footprint at all, so this alone turns an ``O(n*m)`` candidate space into
-    a small fraction actually reaching the boolean AND -- no halo/neighbour
-    search structure needed, matching the roadmap's own cost estimate
-    (`docs/design/extract-fidelity-roadmap.md` Stage 2a: "no halo search, no
-    neighbour-search structure")."""
+    """Whether a candidate pair's per-level net bounding boxes intersect, the
+    last cheap test before the (expensive, C++-side) ``Region & Region``
+    boolean. It runs once per candidate the box-tree query returns, not once
+    per net pair (issue #12187)."""
     return a.overlaps(b)
 
 
@@ -85,10 +81,16 @@ def _accumulate_level_pair(
     upper_items = [
         (net_b, net_ids[net_b], region_b) for net_b, region_b in upper_nets.items()
     ]
+    # Only an upper net with a polygon near one of the lower net's can overlap
+    # it, so ask a box tree instead of walking every upper net (issue #12187).
+    # Positions come back ascending: the accumulators are filled in the order
+    # the full walk filled them, so every float sum is unchanged.
+    near = neighbour_index([region_b for _net, _id, region_b in upper_items])
     for net_a, region_a in lower_nets.items():
         bbox_a = region_a.bbox()
         id_a = net_ids[net_a]
-        for net_b, id_b, region_b in upper_items:
+        for position in near(region_a, 0):
+            net_b, id_b, region_b = upper_items[position]
             if net_a is net_b:
                 # Same-net overlap (a via stack) is excluded by
                 # construction: coupling is only ever between two
@@ -139,16 +141,17 @@ def compute_vertical_coupling(
     metal levels ``(i, i+1)`` with a curated ``parasitics_deck.metal_overlaps``
     coefficient, and each pair of *distinct* nets with geometry on that pair
     of levels, the area of ``net_a``'s shapes on level ``i`` intersected with
-    ``net_b``'s shapes on level ``i+1`` (a plain ``Region & Region`` boolean,
-    KLayout's own already-registered per-net regions -- no halo/neighbour
-    search) becomes a coupling capacitance ``overlap_area_um2 *
-    metal_overlaps[i]`` between ``net_a`` and ``net_b``, subtracted from
-    *both* nets' ground area term on their own respective level (``net_a``'s
-    on level ``i``, ``net_b``'s on level ``i+1``) -- charge is *moved*, never
-    duplicated. Same-net overlap (a via stack tying one net's own two levels
-    together) is excluded by construction: coupling is only ever computed
-    between two *distinct* nets, so a net's own via stack contributes nothing
-    here (it is ordinary connectivity, already merged into one net upstream).
+    ``net_b``'s shapes on level ``i+1`` (a plain ``Region & Region`` boolean
+    on KLayout's own already-registered per-net regions, run only for the
+    pairs a box-tree query returns -- no halo) becomes a coupling capacitance
+    ``overlap_area_um2 * metal_overlaps[i]`` between ``net_a`` and ``net_b``,
+    subtracted from *both* nets' ground area term on their own respective level
+    (``net_a``'s on level ``i``, ``net_b``'s on level ``i+1``) -- charge is
+    *moved*, never duplicated. Same-net overlap (a via stack tying one net's
+    own two levels together) is excluded by construction: coupling is only ever
+    computed between two *distinct* nets, so a net's own via stack contributes
+    nothing here (it is ordinary connectivity, already merged into one net
+    upstream).
 
     The per-level deduction is the **geometric union** of every partner's
     overlap region with that net on that level, not the sum of their areas:
@@ -312,9 +315,9 @@ def compute_lateral_coupling(
     byte-identical to the pre-#976 behaviour. This restriction is
     deliberate, not a shortcut of convenience: a full-layout lateral pass is
     the roadmap's own "medium cost" Stage 2b (a real neighbour-search cost
-    across every same-layer pair on a routed block, not the cheap
-    bounding-box-prefiltered ``Region & Region`` boolean vertical overlap
-    uses -- see the roadmap's Stage 2b cost estimate). Scoping the search to
+    across every same-layer pair on a routed block, not the zero-halo
+    ``Region & Region`` boolean vertical overlap uses -- see the roadmap's
+    Stage 2b cost estimate). Scoping the search to
     a caller-declared "nets that matter" set (Epic #709 Phase 2's own
     framing: high-impedance nodes, a SAR ADC's CDAC top plate, a PLL loop
     filter) keeps this increment's cost bounded to exactly the nets a caller

@@ -520,6 +520,7 @@
         "klayout_tools.extract_parasitics_delay",
         "klayout_tools.extract_parasitics_ground_c",
         "klayout_tools.extract_parasitics_mom_cap",
+        "klayout_tools.extract_parasitics_neighbours",
         "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_parasitics_unmodelled_overlap",
