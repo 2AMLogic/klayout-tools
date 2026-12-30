@@ -425,6 +425,7 @@ from . import (
     sim_include_reader,
     sim_population_limits,
     sim_regrade,
+    sim_step_tline,
     sim_xspice_bridge,
 )
 from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
@@ -2399,14 +2400,13 @@ def _prepare_sim_request(
     sim_supply_relative.validate_limits(
         measurements_spec, supply_maps, monte_carlo_spec
     )
-    # Issue #2482: the same pre-dispatch check for a step's own `alter`
-    # overrides (plus a clash with the corner's own supply axis).
+    # Issue #2482: step `alter`s; #12201: a repeated `tran` over a lossless line.
     sim_steps.validate_alter_targets(analysis, *checked)
     sim_passes.validate_alter_targets(analysis, *checked)
+    sim_step_tline.validate_netlist(analysis, dispatch_netlist_path, *checked[2:])
     _validate_search_targets(measurements_spec, netlist_path, corner_points)
-    # Issue #2977: the declarative timed stimulus, validated and expanded
-    # before any corner is dispatched (an off-host worker re-expands it
-    # from the forwarded request).
+    # Issue #2977: the declarative timed stimulus, expanded before dispatch (an
+    # off-host worker re-expands it from the forwarded request).
     stimulus_signals, stimulus_by_corner = _resolve_stimulus(
         request, analysis, engine, *checked
     )

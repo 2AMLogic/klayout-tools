@@ -14823,6 +14823,43 @@ error, exit 1).
   - Decks without any `reset` are unchanged. Like any new request field it
     needs a runner with a matching `klt` version on the `remote`/`batch`
     backends.
+- **Repeated `tran` steps over a lossless line are refused**
+  ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201),
+  `error.code: "tline_repeated_tran"`). On **ngspice-47** a second `tran` on
+  one parsed circuit that holds a lossless transmission line (a `T` element)
+  can die with `SIGSEGV`, which a corner reports only as `engine_killed`.
+  - Refused: a `tran` step that follows another `tran` step with no
+    `reset: true` in between, when the netlist has a `T` element. Other
+    analyses between the two do not help. Short runs sometimes survive, but
+    that depends on run length and memory layout, so every repeat is refused.
+    The check is not tied to an ngspice version. It runs before any engine
+    launch or off-host submission, `--dry-run` included, and the message names
+    the steps and the `T` cards.
+  - Accepted: one `tran` step (alongside any number of other analyses), and
+    any sequence on a netlist without a `T` element.
+  - **To run independent transients**, declare `reset: true` on every later
+    `tran` step, or use one request per transient. A reset step starts from
+    the netlist's values, so restate each `alter` it needs:
+
+    ```json
+    "analysis_steps": [
+      {"name": "s1", "analysis": {"kind": "tran", "args": "1p 20n"},
+       "alter": {"V1": 2}},
+      {"name": "s2", "analysis": {"kind": "tran", "args": "1p 20n"},
+       "alter": {"V1": 2}, "reset": true}
+    ]
+    ```
+
+    `klt` does not insert `reset` itself, because that would silently drop the
+    cumulative `alter`s and shared solver state described above.
+  - Detection scope: the netlist and `models.param_file`, plus the files their
+    `.include`/`.lib` cards reach. A `T` card (first letter `t`, with `Z0` or
+    `ZO`) counts anywhere in them, including in a `.subckt` that is never
+    instantiated. The scan is lexical and skips `.control` blocks and files
+    this host cannot read (a missing file, an unresolved `$VAR` path). It does
+    not scan the `models.lib` / corner process libraries. A line that only
+    those reach is not detected. Other line models (`O`, `U`, `Y`, `P`) are
+    not refused.
 - **Step measurements** use the same two forms as the top level, and each
   is evaluated against **that step's own solve**:
   - `expr`: any ngspice expression reducing to one real scalar. It may also
