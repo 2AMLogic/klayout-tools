@@ -1,14 +1,13 @@
 """Capacity retries retain completed units and only withdraw the current attempt."""
 
 import json
-from functools import partial
 from pathlib import Path
 
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_reattach, sim_set, sim_set_runtime
+from klayout_tools import sim, sim_batch_reattach, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_observer import FleetAllocations, observe_batch_jobs
@@ -460,17 +459,13 @@ def test_resumed_deck_retry_keeps_the_single_job_report_shape(tmp_path, monkeypa
         tmp_path, {**request, "decks": request["decks"][:1]}, name="seed.json"
     )
     sim.run_sim(str(seed), backend="local", artifacts_dir=str(dest))
-    held = _fast_scan(monkeypatch)
     clock = _FakeClock()
-    monkeypatch.setattr(
-        sim_set_runtime, "_ShardTracker", partial(_ShardTracker, clock=clock.monotonic)
-    )
+    held = _fast_scan(monkeypatch, clock=clock.monotonic)
     real_poll = sb.poll_status
 
     def poll(config, job_id, **kwargs):
         if len(launches) == 1:
-            # Expire the queued attempt at its first poll. Keep the replacement's
-            # budget independent of how long CI takes to schedule the worker.
+            # Expire only the queued attempt, however slowly its retry is scheduled.
             clock.now = 2 * BUDGET_S
             assert held.wait(5)
             raise sb.BatchPollTimeout("job remains queued", last_state="pending")
