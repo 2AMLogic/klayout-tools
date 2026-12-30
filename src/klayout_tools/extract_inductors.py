@@ -442,10 +442,9 @@ def connect_inductors(
     Each port pin is conductor: it joins the external routing on the entry's
     ``port_metal`` and any net label drawn on that metal's label layer, so a
     terminal is named and routed like any other net -- and, for a port the
-    rule ties to one ``windings`` layer, on that layer too (the PCell
-    declares ``inductor3``'s tap pin on TopMetal2, the PDK's LVS deck connects
-    its pins on TopMetal1: a lead on either reaches the terminal). The winding
-    itself is deliberately never connected. Every region handed to the
+    rule ties to one ``windings`` layer, on that layer too. An entry with
+    ``pins_join_every_winding`` does so on every ``windings`` layer. The
+    winding itself is deliberately never connected. Every region handed to the
     extractor is registered first: ``extract_devices`` accepts a flat region
     only through the alias its registration creates. Also logs the
     diagnostics of every inductor-labelled marker that was not recognised.
@@ -456,7 +455,7 @@ def connect_inductors(
         if recognition.markers.is_empty():
             continue
         entry = recognition.entry
-        port_metal = deck.metals.index(entry.port_metal)
+        shared = entry.windings if entry.pins_join_every_winding else ()
         regions: dict[str, kdb.ShapeCollection] = {"marker": recognition.markers}
         l2n.register(recognition.markers, f"{entry.name}_marker")
         ports = zip(
@@ -473,9 +472,8 @@ def connect_inductors(
             # The whole pin can carry a net beyond the marker boundary.
             regions[layer] = terminal
             l2n.connect(terminal, port)
-            levels = [port_metal]
-            if metal is not None and metal != entry.port_metal:
-                levels.append(deck.metals.index(metal))
+            joined = {entry.port_metal, metal, *shared} - {None}
+            levels = sorted(deck.metals.index(layer) for layer in joined)
             _wire_port(l2n, port, levels, metals, metal_labels)
         substrates = _substrate_layers(recognition, deck, nwell, isolation_islands)
         for index, (region, net) in enumerate(substrates):
