@@ -115,7 +115,7 @@ def _caveat() -> str:
     """The caveat, from its lead-in up to the next topic in the doc."""
     text = DOC.read_text(encoding="utf-8")
     start = text.index("**Closure-only deck caveat")
-    return text[start : text.index("\nFour sibling fields sit on", start)]
+    return text[start : text.index('\n<a id="batch-model-evidence"></a>', start)]
 
 
 def _fence(block: str, language: str) -> str:

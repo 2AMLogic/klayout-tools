@@ -7619,9 +7619,13 @@ directives say which staged files it names: a matching digest shows which
 bytes were staged beside the deck, not that the simulator opened them -- klt
 does not trace simulator file access.
 
-Each batch job reports model evidence on `environment.remote` or its
-`fleet[]` member. These fields also work with images that lack a readable
-`SOURCES` stamp.
+<a id="batch-model-evidence"></a>Each batch job reports model evidence on
+`environment.remote` or its `fleet[]` member. These fields also work with
+images that lack a readable `SOURCES` stamp. `runner_models_lib_sha256` and
+`models_lib_comparison` (issue #5321) attest the `models.lib`.
+`runner_corner_section_libs` and `corner_section_libs_comparison` (issue #5457)
+attest the per-section corner libraries, which carry the identity when there is
+no `models.lib` to attest.
 
 - `runner_model_library_closure` records the job's pre-dispatch hashes of
   nested model files, including those in an installed PDK. See
