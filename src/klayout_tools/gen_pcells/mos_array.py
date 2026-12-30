@@ -18,6 +18,7 @@ from ._common_params import (
     declare_mos_array_extra_params,
     declare_mos_stack_params,
     declare_mos_well_tie_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
     declare_ring_well_margin,
     declare_tap_clearance_param,
@@ -323,7 +324,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "byte-for-byte unchanged",
                 default=False,
             )
-            declare_tap_clearance_param(self)  # must stay last
+            declare_tap_clearance_param(self)
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return f"mos_array({self.rows}x{self.cols},w={self.w_um},l={self.l_um})"

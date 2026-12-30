@@ -21,6 +21,7 @@ from ._common_params import (
     DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_mos_stack_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
     declare_tap_clearance_param,
 )
@@ -212,6 +213,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         sd_implant_present: bool
         tap_layer: kdb.LayerInfo
         tap_poly_space_um: float
+        gap_contact_enclosure_um: float
         top_endcap_um: float
 
         def __init__(self) -> None:
@@ -333,6 +335,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_tap_clearance_param(self)
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return (
@@ -411,6 +414,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     li_contact,
                     dbu,
                     info,
+                    gap_contact_enclosure_um=self.gap_contact_enclosure_um,
                 )
 
             # Issue #2585: clamp every cut on a fixed-size cut/via layer down

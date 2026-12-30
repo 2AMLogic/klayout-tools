@@ -170,6 +170,7 @@ from .gen_layer_params import (
     _esd_device_layer_params,
     _mos_array_layer_params,
     _resistor_strip_layer_params,
+    _ring_layer_params,
 )
 from .gen_layer_params import (
     CONTACT_GAP_SAFE_UM as CONTACT_GAP_SAFE_UM,
@@ -264,7 +265,6 @@ from .gen_pitch import _clamp_pitch_override
 from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
-    _guard_ring_layer_params,
     _ring_layout,
     _validate_device_ring_implant_gap,
     _validate_standalone_ring_implant_gap,
@@ -3354,7 +3354,7 @@ GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
         dbu=0.001,
         validate=_guard_ring_validate,
         describe=_guard_ring_describe,
-        layer_params=_guard_ring_layer_params,
+        layer_params=_ring_layer_params,
     ),
     "well_island": _GeneratorSpec(
         name="well_island",

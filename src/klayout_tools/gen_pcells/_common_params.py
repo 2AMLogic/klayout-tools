@@ -117,7 +117,7 @@ def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
 
 
 def declare_ring_gap_contact_enclosure(pcell: Any) -> None:
-    """Declare the standalone ring's required Comp enclosure at a cut face."""
+    """Declare the ring's required Comp enclosure at a cut face."""
     pcell.param(
         "gap_contact_enclosure_um",
         pcell.TypeDouble,
@@ -273,8 +273,10 @@ def declare_mos_stack_params(pcell: Any, kdb: Any) -> None:
 
 
 def declare_tap_clearance_param(pcell: Any) -> None:
-    """Declare ``tap_poly_space_um`` (issue #12046). Call it after every other
-    declaration: KLayout replays a saved PCell's values by position."""
+    """Declare ``tap_poly_space_um`` (issue #12046).
+
+    Append newer params after it because KLayout replays values by position.
+    """
     pcell.param(
         "tap_poly_space_um",
         pcell.TypeDouble,

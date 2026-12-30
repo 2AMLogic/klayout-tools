@@ -204,7 +204,7 @@ def _diff_pair_describe(
         _tap_reach_um,
         _voltage_flavor_hints,
     )
-    from .gen_diff_pair import _diff_pair_layout
+    from .gen_diff_pair import _diff_pair_layout, _diff_pair_row_poly_space_um
     from .gen_diff_pair_strap import _STRAP_RAIL_H_UM
     from .gen_layer_params import (
         PDK_ROLE_LAYERS,
@@ -248,6 +248,7 @@ def _diff_pair_describe(
         strap_grid_um=strap_grid_um,
         pitch_x_um=params["pitch_x_um"],
         dummy=params["dummy"],
+        row_poly_space_um=_diff_pair_row_poly_space_um(family),
         **_ring_clearance_params(family),
     )
     unit = info["unit"]
@@ -402,6 +403,7 @@ def _diff_pair_layer_params(
     import klayout.db as kdb
 
     from .gen import GenError
+    from .gen_diff_pair import _diff_pair_row_poly_space_um
     from .gen_diff_pair_strap import DIFF_PAIR_STRAP_FAMILIES
     from .gen_layer_mv_ring import apply_hv_mark_margins
     from .gen_layer_params import (
@@ -443,4 +445,5 @@ def _diff_pair_layer_params(
         strap_via if strap_via is not None else kdb.LayerInfo(0, 0)
     )
     layer_params["tap_pad_um"] = _tap_pad_um(family)
+    layer_params["row_poly_space_um"] = _diff_pair_row_poly_space_um(family)
     return apply_hv_mark_margins(layer_params, pdk_family(pdk_info["variant"]), params)
