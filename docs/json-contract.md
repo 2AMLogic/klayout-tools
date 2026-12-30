@@ -2210,22 +2210,27 @@ the same choice `klt lvs` made for its own second input
 `provenance.spec.content_hash` is the SHA-256 of the spec file's raw bytes.
 `provenance.spec.canonical_content_hash` (issue #12244, additive) is the
 SHA-256 of the **parsed** spec without its documentation, serialised as
-canonical JSON (sorted object keys, `,`/`:` separators, ASCII escapes):
+compact JSON with `,`/`:` separators and ASCII escapes.
 
 - Removed: the `_comment` key of every spec object in which
   [`klt erc` accepts it](cli/erc.md#spec-file), with its whole value.
 - Kept: every other key and value. That includes a `_comment` key inside
   `nets[].expected_conductor_boxes`, which is keyed by `stackup` role name,
   so there it names a role.
-- So `_comment` edits, whitespace and object key order do not move it. Array
-  order and every other change (including `1` rewritten as `1.0`) do.
+- Spec fields and the role keys in `expected_conductor_boxes` are sorted.
+  Array order is significant. Objects supplied where ERC expects a scalar
+  retain their key order. For example, ERC stringifies an object-valued tie
+  name, so sorting that object's keys can change the tie's work identity.
+- Whitespace and annotation edits do not move the hash. Changing another
+  value, including rewriting `1` as `1.0`, does.
 
 `klt erc` takes both hashes from the one read of the file whose declarations it
 grades, and `klt signoff` does the same for the revision it verifies, so a save
 during either cannot pair one revision's verdict with another's hash.
 `_comment` values are opaque to `klt signoff` too: a number there that
-overflows (`1e400`) or is nonstandard (`NaN`) is ignored, while one anywhere
-else still makes the spec unreadable.
+overflows (`1e400`) or is nonstandard (`NaN`) is ignored. Such a number
+anywhere else makes the spec unreadable, even when a later occurrence of the
+same key replaces the value containing it.
 
 It is `null` only for a document nested too deeply to walk, and absent from
 reports written before issue #12244. `klt signoff` item 11 accepts the spec

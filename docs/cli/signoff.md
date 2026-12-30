@@ -10052,9 +10052,10 @@ checked.
 **A comment-only edit is not stale** (issue #12244). When the bytes differ,
 `klt signoff` compares the parsed spec with the envelope's
 [`provenance.spec.canonical_content_hash`](../json-contract.md#shared-provenance-block),
-which ignores `_comment` annotations (and therefore whitespace and object key
-order too; array order stays significant), so fixing a typo or a moved path in
-a comment does not require re-running ERC. A mismatch on **both** hashes
+which ignores `_comment` annotations, whitespace and the order of spec fields.
+Array order stays significant, as does key order inside a value that ERC
+converts to a name. Fixing a typo or a moved path in a comment does not
+require re-running ERC. A mismatch on **both** hashes
 renders `"stale_evidence"`, as does any edit to a spec cited by an envelope
 that records no `canonical_content_hash`; an envelope with no
 `provenance.spec.content_hash` at all (produced before #2049) renders

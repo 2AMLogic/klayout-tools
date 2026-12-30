@@ -6,12 +6,11 @@
 from __future__ import annotations
 
 import gzip
-import json
 from typing import Any
 
 from ._jsongz import GZIP_MAGIC, READ_ERRORS
 from ._provenance import content_hash_bytes
-from .erc_spec_digest import canonical_spec_hash, strip_annotations
+from .erc_spec_digest import canonical_spec_hash, parse_signoff_spec
 from .signoff_unmet_reasons import (
     _REASON_STALE_EVIDENCE,
     _REASON_UNVERIFIABLE_PROVENANCE,
@@ -34,8 +33,7 @@ def _read_erc_supply_spec(path: str) -> tuple[dict[str, Any], str] | None:
         with open(path, "rb") as handle:
             raw = handle.read()
         text = gzip.decompress(raw) if raw[:2] == GZIP_MAGIC else raw
-        document = strip_annotations(json.loads(text.decode("utf-8")))
-        json.dumps(document, allow_nan=False)
+        document = parse_signoff_spec(text.decode("utf-8"))
     except READ_ERRORS + (ValueError, RecursionError):
         return None
     if not isinstance(document, dict):

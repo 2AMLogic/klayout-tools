@@ -18,6 +18,7 @@ import os
 import pytest
 
 import klayout_tools.erc
+from klayout_tools.coverage import work_id
 from klayout_tools.erc import (
     ErcError,
     rerun_erc_report,
@@ -136,10 +137,33 @@ def test_item_11_is_unchanged_by_reformatting_and_key_order(tmp_path):
     parts, _ = _run(tmp_path, spec)
     graded = _grade(parts)
 
-    reordered = dict(reversed(list(spec.items())))
-    (tmp_path / "supply.json").write_text(json.dumps(reordered, indent=4))
+    (tmp_path / "supply.json").write_text(json.dumps(spec, sort_keys=True, indent=4))
 
     assert _grade(parts) == graded
+
+
+def test_reformatting_that_changes_the_erc_tie_identity_is_stale(tmp_path):
+    spec = _supply_spec()
+    name = {"terminal": "bulk", "group": "analog"}
+    spec["ties"][0]["name"] = name
+    parts, original = _run(tmp_path, spec)
+    original_id = work_id("erc.missing_tie", str(name))
+    assert original_id in original["erc_coverage"]["checked"]
+    assert _grade(parts)["status"] == "met"
+    path = tmp_path / "supply.json"
+    path.write_text(json.dumps(_annotated(spec, "still the same tie")))
+    assert _grade(parts)["status"] == "met"
+
+    path.write_text(json.dumps(spec, sort_keys=True))
+    assert _grade(parts)["reason"] == "stale_evidence"
+    fresh = run_erc(str(tmp_path / "block.gds"), str(path))
+    assert original_id not in fresh["erc_coverage"]["checked"]
+    assert (
+        work_id("erc.missing_tie", str(dict(sorted(name.items()))))
+        in fresh["erc_coverage"]["checked"]
+    )
+    (tmp_path / "erc.json").write_text(json.dumps(fresh))
+    assert _grade(parts)["status"] == "met"
 
 
 @pytest.mark.parametrize(
@@ -416,8 +440,12 @@ def test_a_stackup_role_named_like_the_annotation_stays_data():
     there is a declaration, not documentation."""
     spec = _every_object_spec()
     spec["stackup"][1]["name"] = NOTE
-    boxes = spec["nets"][0]["expected_conductor_boxes"] = {NOTE: [[0, 0, 1, 1]]}
+    boxes = spec["nets"][0]["expected_conductor_boxes"] = {
+        "poly": [[0, 0, 1, 1]],
+        NOTE: [[0, 0, 1, 1]],
+    }
     before = canonical_spec_hash(spec)
+    assert canonical_spec_hash(json.loads(json.dumps(spec, sort_keys=True))) == before
 
     boxes[NOTE] = [[0, 0, 2, 2]]
 

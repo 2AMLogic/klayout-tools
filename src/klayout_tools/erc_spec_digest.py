@@ -10,11 +10,12 @@ and cannot disagree about what is documentation.
 
 from __future__ import annotations
 
+import json
+import math
 from typing import Any
 
-from ._digest import canonical_json_sha256
+from ._digest import content_hash_bytes
 from ._paths import ANNOTATION_KEY
-from ._report_verify import LIST_ITEM, strip_path_patterns
 
 #: Where each *spec object* sits -- every place ``klt erc`` accepts
 #: ``_comment`` as an inert annotation (issue #2822). An allowlist on
@@ -22,36 +23,69 @@ from ._report_verify import LIST_ITEM, strip_path_patterns
 #: is keyed by ``stackup`` role name, and a role may be called ``_comment``,
 #: where the key is data. A spec object missing from this list keeps its
 #: annotation in the digest, which only costs a re-run of ERC.
-_SPEC_OBJECTS: tuple[tuple[str, ...], ...] = (
-    (),
-    ("stackup", LIST_ITEM),
-    ("vias", LIST_ITEM),
-    ("nets", LIST_ITEM),
-    ("ties", LIST_ITEM),
-    ("ties", LIST_ITEM, "anchor"),
-    ("ties_disclosure",),
-    ("devices", LIST_ITEM),
-    ("antenna_limits", LIST_ITEM),
-    ("gate_antenna",),
-    ("floating_gate_allowed", LIST_ITEM),
-    ("keepouts", LIST_ITEM),
-    ("rail_bindings",),
+#: None marks an array index and cannot collide with a JSON object key.
+_SpecPath = tuple[str | None, ...]
+_SPEC_OBJECTS: frozenset[_SpecPath] = frozenset(
+    {
+        (),
+        ("stackup", None),
+        ("vias", None),
+        ("nets", None),
+        ("ties", None),
+        ("ties", None, "anchor"),
+        ("ties_disclosure",),
+        ("devices", None),
+        ("antenna_limits", None),
+        ("gate_antenna",),
+        ("floating_gate_allowed", None),
+        ("keepouts", None),
+        ("rail_bindings",),
+    }
 )
+_UNORDERED_OBJECTS = _SPEC_OBJECTS | {("nets", None, "expected_conductor_boxes")}
 
-_ANNOTATIONS = frozenset((*path, ANNOTATION_KEY) for path in _SPEC_OBJECTS)
+
+class _ObjectPairs(list[tuple[str, Any]]):
+    """JSON object members, including repeats, distinguishable from an array."""
 
 
-def strip_annotations(document: Any) -> Any:
-    """``document`` without its ``_comment`` annotations."""
-    return strip_path_patterns(document, _ANNOTATIONS)
+def _normalize(value: Any, path: _SpecPath, *, require_finite: bool) -> Any:
+    """Remove annotations and order fields only where the spec defines an object."""
+    if isinstance(value, (dict, _ObjectPairs)):
+        pairs = value.items() if isinstance(value, dict) else value
+        # Visit every retained member before assigning it, even one that a
+        # duplicate will overwrite. Only an annotation's whole subtree is opaque.
+        fields = {
+            key: _normalize(child, (*path, key), require_finite=require_finite)
+            for key, child in pairs
+            if key != ANNOTATION_KEY or path not in _SPEC_OBJECTS
+        }
+        # ERC can stringify an object supplied as a name. Its insertion order
+        # is part of the work identity, unlike the order of spec fields.
+        return dict(sorted(fields.items())) if path in _UNORDERED_OBJECTS else fields
+    if isinstance(value, list):
+        return [
+            _normalize(item, (*path, None), require_finite=require_finite)
+            for item in value
+        ]
+    if require_finite and isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite number in ERC spec")
+    return value
+
+
+def parse_signoff_spec(text: str) -> Any:
+    """Read a candidate, checking even shadowed values outside annotations."""
+    return _normalize(
+        json.loads(text, object_pairs_hook=_ObjectPairs), (), require_finite=True
+    )
 
 
 def canonical_spec_hash(document: Any) -> str | None:
-    """``sha256:`` digest of the parsed spec ``document`` without its
-    ``_comment`` annotations, as canonical JSON: whitespace and object key
-    order do not move it, array order and every other key or value do.
-    ``None`` for a document nested too deeply to walk."""
+    """Digest of the comment-free spec, or None if it is too deeply nested."""
     try:
-        return f"sha256:{canonical_json_sha256(strip_annotations(document))}"
+        spec = _normalize(document, (), require_finite=False)
+        return content_hash_bytes(
+            json.dumps(spec, separators=(",", ":")).encode("ascii")
+        )
     except RecursionError:
         return None
