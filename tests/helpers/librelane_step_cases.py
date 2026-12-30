@@ -115,12 +115,16 @@ def klt(capsys, *argv: str) -> KltRun:
 
 def error_envelope(run: KltRun, command: str) -> dict:
     """Assert ``run`` is the contract error envelope (``docs/json-contract.md``
-    → "Error shape"): exit ``1``, one JSON ``error`` object on stderr and
-    nothing on stdout -- never a traceback. Returns the ``error`` object."""
+    → "Error shape"): exit ``1``, nothing on stdout and one JSON ``error``
+    object at the end of stderr -- never a traceback. Progress lines may come
+    ahead of it, so it is read as the trailing object that starts at column 0.
+    Returns the ``error`` object."""
     assert run.code == 1, run
     assert run.payload is None, run.payload
     assert "Traceback" not in run.stderr
-    envelope = json.loads(run.stderr)
+    # With no such object the slice is the whole stream, which fails to parse.
+    start = 0 if run.stderr.startswith("{") else run.stderr.rfind("\n{") + 1
+    envelope = json.loads(run.stderr[start:])
     assert envelope["schema_version"] == 1
     assert envelope["error"]["command"] == command
     assert envelope["error"]["message"]
