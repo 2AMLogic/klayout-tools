@@ -1062,6 +1062,7 @@
         "klayout_tools.lvs_gate_level_convert",
         "klayout_tools.lvs_gate_level_preparation",
         "klayout_tools.lvs_gate_level_prune",
+        "klayout_tools.lvs_gzip_input",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_include_closure",
         "klayout_tools.lvs_klayout_compare",

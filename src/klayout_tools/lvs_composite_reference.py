@@ -131,10 +131,8 @@ def _read_verilog_files(files: list[str]) -> tuple[list[str], list[dict[str, Any
     """Each file's text and ``{"path", "sha256", "names"}``, checking that
     each parses on its own and that no module name repeats. ``names`` are the
     declared (unmapped) module names."""
-    from .lvs_gate_level_preparation import (
-        _decode_reference_text,
-        _read_reference_bytes,
-    )
+    from .lvs_gate_level_preparation import _read_reference_bytes
+    from .lvs_gzip_input import decode_netlist
     from .verilog_module_names import reference_module_names_from_text
     from .verilog_netlist import VerilogNetlistError, parse_gate_level_verilog
 
@@ -143,7 +141,7 @@ def _read_verilog_files(files: list[str]) -> tuple[list[str], list[dict[str, Any
     declared: dict[str, str] = {}
     for path in files:
         data = _read_reference_bytes(path)
-        text = _decode_reference_text(data)
+        text = decode_netlist(data, path)
         try:
             modules = parse_gate_level_verilog(text)
             mapped = reference_module_names_from_text(text)

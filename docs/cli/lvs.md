@@ -3110,8 +3110,9 @@ its original bytes gives `match` (exit 0).
 Each include is recorded on its own, so one that cannot be pinned is never
 silent and never hides a readable sibling: it is recorded
 `{"target", "sha256": null, "unhashed_reason"}` with reason `env_var` (a `$VAR`
-target), `not_found` or `unreadable`, and `--check` lists it under `skipped`,
-leaving `status` to the checks that did run. `.inc` is pinned although Netgen
+target with no file at its literal path), `not_found` or `unreadable`.
+`--check` lists it under `skipped`, leaving `status` to the checks that did
+run. `.inc` is pinned although Netgen
 1.5.133 ignores it, so a build that follows it never reads an unpinned file;
 `.lib <file> <section>` is not followed by Netgen and not recorded. A library
 that includes nothing keeps its entry shape.
@@ -4482,6 +4483,31 @@ choose between), which is what lets a library shipping byte-identical
 
 Every source actually read is recorded in
 `provenance.pin_order_sources` — see the response table below.
+
+**The Verilog reference and the pin-order sources may be gzipped** (issue
+#12282), on all three engines, so a netlist archived as `.v.gz` needs no
+unpacking. This covers `reference.netlist`, a composite reference's
+`reference.gate_level_verilog` files, and every pin-order source.
+
+- Gzip is detected by content, not by the `.gz` suffix.
+- Named-library discovery (`reference.library`) looks only for the `.spice` and
+  `.cdl` names. Supply a file that carries an added `.gz` suffix through
+  `reference.pin_order_files`.
+- Every digest (`environment.reference_sha256`,
+  `provenance.pin_order_sources[].sha256` and its `includes[]`) is over the
+  bytes **as stored**, so `klt lvs --check` and `klt signoff` verify the
+  committed `.gz` itself. Recompressing a file can therefore change its
+  digest although its text did not (`gzip -n` leaves the name and timestamp
+  out of the header).
+- A truncated or corrupt stream is an application error (exit 1):
+  `could not decompress '<path>': truncated or corrupt gzip stream`.
+- Netgen cannot read gzip. Where it is handed the files by path
+  (`layout.form: "subckt-call"`), it gets temporary decompressed copies, with
+  relative `.include` targets made absolute. Three cases on that route are
+  errors: an `.include` target that is itself gzipped (whether or not the
+  including source is), a gzipped source whose resolved include path holds
+  whitespace or a quote, and a gzipped source with a quoted include target
+  that holds whitespace or is never closed.
 
 **Each standard-cell instance becomes a black-box subcircuit call on both
 sides.** The conversion writes `X<inst> <nets...> <cell_type>` for every
