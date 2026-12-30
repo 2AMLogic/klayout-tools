@@ -4963,6 +4963,11 @@ violations report with exit code `3`. Under `--format text`, and for
 library callers that never arm the deferral, the warnings print as they
 happen, byte-identical to before, ahead of the plain-text error line.
 
+One warning is not lost with the rest: `klt sim`'s unknown `remote` key
+warning (issue #12019), because the run it fails may already have submitted a
+job. Its error envelope, on stderr and in a saved report, lists each message in
+`error.warnings[]` (additive; absent otherwise).
+
 Not deferred, by design: streaming batch progress/heartbeat lines, the
 curated `klt drc` engine's slow-rule progress lines (issue #8307, see
 [`klt drc`](cli/drc.md) → "Large layouts"), the per-pass lines of
@@ -5994,6 +5999,26 @@ the three `unapplied` counts (issue #9371); a positive count adds none. The
 flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
+
+### `klt extract --load-solve` (issue #12099)
+
+`klt extract` adds one top-level `load_solve` object, present **only** when
+`--load-solve` (request field `load_solve`) was given, so every other report is
+byte-identical to before the flag existed (additive under the opt-in-flag rule;
+**no `schema_version` bump**). Its keys are `status` (`ok` | `incomplete` |
+`not_converged` | `unsupported`), `net` (string), `ports[]` (`{name, voltage_v,
+current_into_net_a, status}`), `terminals[]` (`{name, current_into_net_a,
+voltage_v, status}`, one per load), `conservation`
+(`{terminal_current_into_net_a, port_current_into_net_a, residual_a,
+unsolved_current_into_net_a}` or `null`), `solver` (`{method, iterations,
+residual}` or `null`; `method` is `direct` or `iterative`), `nodes` and `edges`
+(integers) and `diagnostics[]` (`{code, message, detail}`). Every current is
+into the net. `voltage_v` of a load and `current_into_net_a` of a port are
+`number | null`; a load with no voltage is reported with a `status`, never as
+`0` and never dropped. A per-entry `status` is `ok`, `unattached`,
+`no_path_to_port`, `not_converged`, `conflicting_port_voltage` or
+`not_solved`. The exit code stays `0` for every `load_solve.status`. See
+[`cli/extract.md`](cli/extract.md), "Load-vector DC solve".
 
 ### `klt lvs` `net.merged` / `net.split` `layout_locations` and `--markers` (issue #9502)
 

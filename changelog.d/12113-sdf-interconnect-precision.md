@@ -1,0 +1,1 @@
+- `klt functional-verification` uses the cocotb request's timescale for SDF wire delays in either source order and diagnoses retained `INTERCONNECT` delays that round to zero at the selected corner (#12113).

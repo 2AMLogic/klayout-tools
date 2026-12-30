@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract import (
+    _BATCH_JOB_OVERHEAD_S,
     _BATCH_LAUNCH_TIMEOUT_S,
     _BATCH_PROVISION_SLACK_S,
     BATCH_MAX_UNITS_CODE,
@@ -296,6 +297,38 @@ def check_single_unit_job_ceiling(
         )
     _warn.warn(f"klt {verb}: warning: {message}")
     return assessment
+
+
+def unit_cap_remedy(per_job: int, job_ceiling_check: str) -> str:
+    """The split-cap alternative to ``remote.hosts`` that a ceiling message
+    offers (issue #12019). ``"enforce"`` refuses the cap
+    (:func:`_resolve_max_units_per_job`), so there it names the mode change."""
+    remedy = (
+        "set request.batch.max_units_per_job (--max-units-per-job) "
+        f"to at most {per_job}"
+    )
+    if job_ceiling_check == "enforce":
+        remedy += ' under job_ceiling_check "warn" or "split"'
+    return remedy
+
+
+def serial_ceiling_remedy(
+    recommended_hosts: int | None, per_job: int, max_job_seconds: float, check: str
+) -> str:
+    """What to change about a serial bound over the ceiling: shard or cap the
+    units, or -- when not even one unit fits, so no split helps -- lower the
+    per-unit timeout."""
+    if recommended_hosts is None:
+        return (
+            "No remote.hosts value fits: a single unit's bound exceeds the "
+            "ceiling -- lower options.timeout_s to at most "
+            f"{max_job_seconds - _BATCH_JOB_OVERHEAD_S:g}s"
+        )
+    return (
+        f"Set request.remote.hosts to at least {recommended_hosts} to run one "
+        f"job per shard of at most {per_job} units, each within the ceiling, or "
+        f"{unit_cap_remedy(per_job, check)}"
+    )
 
 
 def _resolve_job_ceiling_check(batch_spec: dict[str, Any]) -> str:

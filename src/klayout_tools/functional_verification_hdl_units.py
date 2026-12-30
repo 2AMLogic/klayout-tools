@@ -33,15 +33,15 @@ _UNIT = r"(?:100|10|1)\s*(?:ms|us|ns|ps|fs|s)"
 _NAME = r"(?:[A-Za-z_][\w$]*|\\\S+)"
 _KEYWORD_MODE = rf'`begin_keywords\s+"{_LANGUAGE}"|`end_keywords\b'
 _TOKEN = re.compile(
-    rf"\\\S+|`timescale\s+(?P<directive>{_UNIT})\s*/\s*{_UNIT}|`resetall\b"
+    rf"\\\S+|`timescale\s+(?P<directive>{_UNIT})\s*/\s*(?P<precision>{_UNIT})|`resetall\b"
     rf'|`begin_keywords\s+"(?P<language>{_LANGUAGE})"|`end_keywords\b'
     rf"|(?<![\w$])(?:module|macromodule)\s+(?:(?:static|automatic)\s+)?(?P<module>{_NAME})"
     rf"|(?<![\w$])(?P<scope>package|interface|program)\b\s*(?:(?:static|automatic)\s+)?"
     rf"(?P<scope_name>{_NAME})?\s*(?=[;(#]|import\b)"
     r"|(?<![\w$])(?P<scope_end>endpackage|endinterface|endprogram)(?![\w$])"
-    r"|(?<![\w$])(?P<end>endmodule)(?![\w$])|(?<![\w$])(?P<local>timeunit)(?![\w$])"
+    r"|(?<![\w$])(?P<end>endmodule)(?![\w$])|(?<![\w$])(?P<local>timeunit|timeprecision)(?![\w$])"
 )
-_LOCAL_DECLARATION = re.compile(rf"\s*(?P<unit>{_UNIT})\s*(?:/\s*{_UNIT}\s*)?;")
+_LOCAL_DECLARATION = re.compile(rf"\s*({_UNIT})\s*(?:/\s*({_UNIT})\s*)?;")
 # A module-local timeunit declaration precedes other module items. In a
 # different scope (e.g. a nested interface), do not attribute it to the module.
 # Header package imports each have their own semicolon before the optional
@@ -210,21 +210,33 @@ def _active_sources(
     return [_hdl_code(output.stdout, _PREPROCESSED_LITERAL)]
 
 
-def _declared_unit(text: str, start: int) -> str | None:
-    value = _LOCAL_DECLARATION.match(text, start)
-    return "".join(value["unit"].split()) if value else None
+def _timescale_directive(timescale: tuple[str, str] | None) -> str:
+    """The cocotb annotator's explicit timing, in Verilog and SystemVerilog."""
+    if timescale is None:
+        return ""
+    if not all(re.fullmatch(_UNIT, part.strip()) for part in timescale):
+        raise FunctionalVerificationError(
+            "options.timescale must contain Verilog time literals such as 1ns and 1ps"
+        )
+    return "`timescale " + "/".join("".join(part.split()) for part in timescale) + "\n"
 
 
-def _compilation_default(
-    text: str, compiler_default: str | None, system_verilog: bool
-) -> str | None:
-    """A compilation-unit timeunit precedes design elements and spans source files."""
+def _compilation_timescale(
+    text: str, unit: str | None, precision: str, system_verilog: bool
+) -> tuple[str | None, str]:
+    """Compilation-unit declarations precede design elements and span source files."""
     for token in _hdl_tokens(text, system_verilog):
         if token["module"] or token["scope"]:
-            return compiler_default
-        if token["local"]:
-            return _declared_unit(text, token.end())
-    return compiler_default
+            break
+        if token["local"] and (decl := _LOCAL_DECLARATION.match(text, token.end())):
+            value = "".join(decl[1].split())
+            if token["local"] == "timeprecision":
+                precision = value
+            else:
+                unit = value
+                if decl[2]:
+                    precision = "".join(decl[2].split())
+    return unit, precision
 
 
 @dataclass
@@ -232,6 +244,9 @@ class _Module:
     name: str
     unit: str | None
     body_start: int
+    # Precision in force at the declaration, before any module-local override.
+    # This is the effective precision of the generated annotation root.
+    compilation_precision: str
     children: dict[str, _Module] = field(default_factory=dict)
     # Direct module items only. Nested declarations have their own bodies.
     body: list[tuple[int, int]] = field(default_factory=list)
@@ -293,12 +308,21 @@ class _ModuleTimeUnits:
     nested: dict[str, list[_Module]] = field(default_factory=dict)
 
     def open_scope(
-        self, token: re.Match[str], parent: _Module | None, default_unit: str | None
+        self,
+        token: re.Match[str],
+        parent: _Module | None,
+        default_unit: str | None,
+        compilation_precision: str,
     ) -> _Module:
         name = (token["module"] or token["scope_name"] or "").removeprefix("\\")
         header = _MODULE_HEADER.match(self.text, token.end())
         body_start = header.end() if header else token.end()
-        module = _Module(name, parent.unit if parent else default_unit, body_start)
+        module = _Module(
+            name,
+            parent.unit if parent else default_unit,
+            body_start,
+            compilation_precision,
+        )
         if token["module"]:
             if parent is None:
                 self.top[name] = module
@@ -328,15 +352,20 @@ class _ModuleTimeUnits:
 
 
 def _verilog_time_units(
-    source_texts: list[str], default_unit: str | None, system_verilog: bool = True
+    source_texts: list[str],
+    default_unit: str | None,
+    system_verilog: bool = True,
+    default_precision: str = "1s",
 ) -> _ModuleTimeUnits:
     """Index declarations by lexical scope, retaining each module's own unit."""
-    directive = None
     stack: list[_Module] = []
     # Comments and strings are not code (issue #12086). One source at a time,
     # so an unclosed one cannot run into the next file.
     text = "\n".join(map(_hdl_code, source_texts))
-    default_unit = _compilation_default(text, default_unit, system_verilog)
+    default = _compilation_timescale(
+        text, default_unit, default_precision, system_verilog
+    )
+    unit, precision = default
     units = _ModuleTimeUnits(text)
     start = 0
     for token in _hdl_tokens(text, system_verilog):
@@ -346,19 +375,21 @@ def _verilog_time_units(
             parent = stack[-1] if stack else None
             if stack:
                 stack[-1].body.append((start, token.start()))
-            module = units.open_scope(token, parent, directive or default_unit)
+            module = units.open_scope(token, parent, unit, precision)
             stack.append(module)
             start = module.body_start
         elif token["directive"] is not None:
-            directive = "".join(token["directive"].split())
+            unit = "".join(token["directive"].split())
+            precision = "".join(token["precision"].split())
         elif token[0] == "`resetall":
-            directive = None
+            unit, precision = default
         elif (token["end"] or token["scope_end"]) and stack:
             stack.pop().body.append((start, token.start()))
             start = token.end()
-        elif token["local"] and stack:
+        elif token["local"] == "timeunit" and stack:
             module = stack[-1]
-            declared = _declared_unit(text, token.end())
+            decl = _LOCAL_DECLARATION.match(text, token.end())
+            declared = "".join(decl[1].split()) if decl else None
             if module.body_start == token.start() or declared == module.unit:
                 module.unit = declared
             else:

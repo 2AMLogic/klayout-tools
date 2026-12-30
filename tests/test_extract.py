@@ -5626,27 +5626,37 @@ def test_pdk_resolved_binds_three_terminal_resistor_sky130_suffix_free(tmp_path)
         (True, "sky130_fd_pr__cap_mim_m3_2"),
     ],
 )
-def test_pdk_resolved_binds_capacitor_sky130(tmp_path, met4, expected_subckt):
-    """--pdk binds each sky130 MiM stack to its real simulation subcircuit
-    (`sky130_fd_pr__cap_mim_m3_1`/`_m3_2`), with plate `l`/`w` recovered from
-    the extracted plate area+perimeter via the equivalent-rectangle solver:
-    the 10x5um plate (A=50, P=30) resolves to `l=10 w=5` -- bare micrometres,
-    per sky130's own `.option scale=1.0u` convention (#339, #1396)."""
-    path = _write_gds(_make_sky130_mim_layout(met4=met4), tmp_path / "mim.gds")
+@pytest.mark.parametrize("parasitics", [False, True])
+def test_pdk_resolved_binds_capacitor_sky130(
+    tmp_path, met4, expected_subckt, parasitics
+):
+    """Magic writes the top plate first on both sky130 MiM subcircuits."""
+    layout = _make_sky130_mim_layout_with_drm_legal_top_via(met4=met4)
+    top = layout.top_cell()
+    bottom_metal = 71 if met4 else 70
+    top.shapes(layout.layer(bottom_metal, 5)).insert(kdb.DText("BOTTOM", -1, -1))
+    top.shapes(layout.layer(bottom_metal + 1, 5)).insert(kdb.DText("TOP_PLATE", 5, 2))
+    path = _write_gds(layout, tmp_path / "mim.gds")
     out = str(tmp_path / "mim.spice")
-    run_extract(
+    report = run_extract(
         path,
         "sky130",
         pdk_variant="sky130A",
         pdk_root=_make_pdk_install(tmp_path, "sky130A"),
+        declared_pins=frozenset({"BOTTOM", "TOP_PLATE"}),
+        parasitics=parasitics,
         output=out,
     )
-    (card,) = _device_cards(out)
-    assert card.startswith("X")
-    assert f" {expected_subckt} " in card
-    assert "l=10 " in card and card.endswith("w=5")
-    # No bare `C`-card value-only primitive leaks in.
-    assert not card.startswith("C")
+    if parasitics:
+        card = _capacitor_device_card(out)
+        pins = ["TOP_PLATE__t0", "BOTTOM__t0"]
+    else:
+        (card,) = _device_cards(out)
+        pins = ["TOP_PLATE", "BOTTOM"]
+    instance, *fields = card.split()
+    assert instance.startswith("X")
+    assert fields == [*pins, expected_subckt, "l=10", "w=5"]
+    assert not any("fixed-value" in w for w in report["warnings"])
 
 
 def test_pdk_resolved_binds_capacitor_gf180mcu(tmp_path):
@@ -7147,26 +7157,6 @@ def test_pdk_binds_every_gf180mcu_mim_density_to_subckt(tmp_path, flavour, paras
     assert card.startswith("X"), card
     assert f" {flavour} " in card
     assert "c_length=" in card and "c_width=" in card
-    assert not any("fixed-value" in w for w in report["warnings"])
-
-
-def test_pdk_parasitics_sky130_mim_writes_subckt_card(tmp_path):
-    """Issue #3090: `--pdk` + `--parasitics` + a sky130 MiM reaches the
-    binding writer (an `X` subcircuit call, not a bare `C` card)."""
-    path = _write_gds(_make_sky130_mim_layout(), tmp_path / "sky130_mim.gds")
-    out = str(tmp_path / "sky130_mim.spice")
-    report = run_extract(
-        path,
-        "sky130",
-        pdk_variant="sky130A",
-        pdk_root=_make_pdk_install(tmp_path, "sky130A"),
-        output=out,
-        parasitics=True,
-    )
-
-    card = _capacitor_device_card(out)
-    assert card.startswith("X"), card
-    assert "sky130_fd_pr__cap_mim_m3_1" in card
     assert not any("fixed-value" in w for w in report["warnings"])
 
 

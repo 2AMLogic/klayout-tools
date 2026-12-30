@@ -1318,8 +1318,10 @@ An internal bus in the bench cannot cause a scalar DUT connection to be dropped.
 delay (issue #7983).** Icarus ignores an SDF file's `(TIMESCALE ...)` header.
 An `IOPATH` uses the annotated cell's time unit. An `INTERCONNECT` uses the
 time unit of the generated module that calls `$sdf_annotate`, including for
-connections within child cells. This module follows the design sources in
-compile order and can inherit a directive from the last source. A
+connections within child cells. An explicit cocotb `options.timescale`
+sets both the unit and precision for this module. Without an explicit
+timescale, including on the Verilog-bench path, the module inherits the
+active HDL timing in compile order. A
 Liberty `time_unit` of `1ps` makes OpenSTA's `write_sdf` emit
 `(TIMESCALE 1ps)`, and over cell models that declare `` `timescale 1ns/10ps
 `` that annotates every delay 1000x too large -- a two-buffer clock tree
@@ -1340,6 +1342,12 @@ rewrite of the export (issue #8332, see
 A `CELL` carrying only `TIMINGCHECK` entries, or whose entries a
 normalization pass removed, receives no delay and is not compared, and
 neither is a module no retained delay lands in.
+
+The preflight also checks each retained `INTERCONNECT` at the selected
+corner. If a nonzero propagation delay rounds to zero at the annotation
+module's precision, the command exits 1 and names the wire and precision.
+For example, at `1fs` precision a `0.4fs` delay is refused and a `0.5fs`
+delay rounds to one tick. Cell paths use their own modules' timing.
 
 A module-local SystemVerilog `timeunit` overrides the active
 `` `timescale `` for that module. Directives take effect in source order

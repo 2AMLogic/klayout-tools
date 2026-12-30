@@ -6,7 +6,9 @@ Yosys JSON module: every flip-flop is removed, each register pair's Q net
 becomes one shared module *input*, each primary input is shared, and every
 primary output bit and every flip-flop input bit of each pair becomes one
 ``$eqx`` (case equality) feeding an ``$assert``. The result is the exact
-circuit ``sat`` is asked about, kept on disk for audit.
+circuit ``sat`` is asked about, kept on disk for audit. A pair of two types
+is one bit stored inverted (issue #12065): gate's Q is the complement of the
+shared input, and gate's D is compared with the complement of gold's.
 
 :func:`build_duplicate_proof` is what lets a pair be N-to-1 (issue #11227):
 one side alone, every flip-flop removed and every state bit a free input of
@@ -28,6 +30,8 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
+
+from .equiv_transition_inversion import not_cell
 
 #: The comparison module's name.
 MODULE = "equiv_transition"
@@ -333,13 +337,17 @@ class _Miter:
         """One shared input per pair: the flip-flops are gone, so the Q net
         is free and the proof quantifies over every value of it. Every
         flip-flop of a state bit is that net, so members a duplicate proof
-        joined (issue #11227) read the same value on both sides."""
+        joined (issue #11227) read the same value on both sides -- or its
+        complement, for a gate side stored inverted (issue #12065)."""
 
         for index, (left, right, _) in enumerate(self._pairs):
             for state_bit, side in ((left, "gold"), (right, "gate")):
                 for member in state_bit.members:
                     bit = member.q + self._offset if side == "gate" else member.q
-                    if self._canon(bit) != self._canon(left.q):
+                    if side == "gate" and left.type != right.type:
+                        inverter = not_cell(self._canon(left.q), bit)
+                        self.cells[f"klt_not.{bit}"] = inverter
+                    elif self._canon(bit) != self._canon(left.q):
                         self._alias[self._canon(bit)] = self._canon(left.q)
             self.ports[f"state_{index}"] = {
                 "direction": "input",
@@ -351,8 +359,13 @@ class _Miter:
             _combinational(module, lambda bits: self._conv(bits, side), f"{side}.")
         )
 
-    def _compare(self, label: str, gold_bit: Any, gate_bit: Any) -> None:
+    def _compare(
+        self, label: str, gold_bit: Any, gate_bit: Any, inverted: bool = False
+    ) -> None:
         left, right = self._conv([gold_bit], "gold"), self._conv([gate_bit], "gate")
+        if inverted:
+            self.cells[f"klt_not.{self._next}"] = not_cell(left[0], self._next)
+            left, self._next = [self._next], self._next + 1
         comparison = _assert_equal(
             self.cells, self.netnames, label, left, right, self._next
         )
@@ -377,7 +390,10 @@ class _Miter:
         for left, right, label in self._pairs:
             for port in sorted(left.inputs):
                 self._compare(
-                    f"reg.{label}.{port}", left.inputs[port], right.inputs[port]
+                    f"reg.{label}.{port}",
+                    left.inputs[port],
+                    right.inputs[port],
+                    inverted=port == "D" and left.type != right.type,
                 )
         _name_unused(self.cells, self.netnames)
         module = {

@@ -52,6 +52,7 @@ from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
+from .sim_corner_keys import remote_key_warnings
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
@@ -226,6 +227,7 @@ def preflight_deck_member(
     )
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
+        plan_out["warnings"][:0] = remote_key_warnings(request)  # issue #12019
     return largest
 
 

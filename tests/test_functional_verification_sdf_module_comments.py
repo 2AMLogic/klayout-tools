@@ -326,6 +326,15 @@ def test_an_unclosed_block_comment_does_not_run_into_the_next_source() -> None:
     assert list(_verilog_time_units(texts, None).top) == ["foo"]
 
 
+@pytest.mark.parametrize(
+    "banner", ["// module name : foo\n", '/* package p; */ `pragma x "module a"\n']
+)
+def test_a_commented_module_does_not_end_the_compilation_unit(banner: str) -> None:
+    text = f"{banner}timeunit 1ns;\ntimeprecision 1ps;\nmodule top; endmodule\n"
+    top = _verilog_time_units([text], None).top["top"]
+    assert (top.unit, top.compilation_precision) == ("1ns", "1ps")
+
+
 def _race_plan(directory: Path, models: str, dut: str, bench: str):
     paths = [
         _write(directory / "tb.v", bench),
