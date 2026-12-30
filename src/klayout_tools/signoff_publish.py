@@ -10,6 +10,7 @@ for its volume and file ID."""
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 import stat
@@ -105,20 +106,91 @@ def _temporary_name(directory: FileDirectory) -> str:
     return directory.member(f".klt-{secrets.token_hex(8)}.tmp")
 
 
+_POSIX_ACL = "system.posix_acl_access"
+
+
+def _posix_acl(fd: int) -> bytes | None:
+    if sys.platform != "linux":
+        return None
+    try:
+        return os.getxattr(fd, _POSIX_ACL)
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, errno.ENOTSUP):
+            return None
+        raise
+
+
+@dataclass(frozen=True)
+class _FileAccess:
+    status: os.stat_result
+    acl: bytes | None
+
+    @classmethod
+    def for_replacement(
+        cls, target: PublicationTarget, expected: os.stat_result
+    ) -> _FileAccess:
+        # The non-truncating open also tests effective write access. Read the
+        # permissions from the descriptor for the very file we are replacing.
+        flags = (
+            os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = target.directory.opener(target.resolved.name, flags)
+        try:
+            status = os.fstat(fd)
+            if (
+                not os.path.samestat(status, expected)
+                or status.st_ctime_ns != expected.st_ctime_ns
+            ):
+                raise OSError("destination changed while staging")
+            # Retain the timestamps from before reading the previous contents.
+            return cls(expected, _posix_acl(fd))
+        finally:
+            os.close(fd)
+
+    def apply(self, fd: int, name: str) -> None:
+        mode = stat.S_IMODE(self.status.st_mode)
+        if sys.platform == "win32":  # Windows FileDirectory members are absolute
+            os.chmod(name, mode)
+            return
+        owner = self.status.st_uid, self.status.st_gid
+        staged = os.fstat(fd)
+        if (staged.st_uid, staged.st_gid) != owner:
+            os.fchown(fd, *owner)
+        if sys.platform == "linux" and _posix_acl(fd) != self.acl:
+            if self.acl is None:
+                # Discard any named entries inherited from the directory before
+                # chmod opens up the group class (the mask of an extended ACL).
+                os.removexattr(fd, _POSIX_ACL)
+            else:
+                os.setxattr(fd, _POSIX_ACL, self.acl)
+        os.fchmod(fd, mode)
+        # Some filesystems can clear mode bits on a successful chmod.
+        final = os.fstat(fd)
+        if (
+            (final.st_uid, final.st_gid) != owner
+            or final.st_mode != self.status.st_mode
+            or _posix_acl(fd) != self.acl
+        ):
+            raise OSError("filesystem could not preserve the file permissions")
+
+
 def _stage(
-    files: ExitStack, directory: FileDirectory, data: bytes, mode: int | None
+    files: ExitStack, directory: FileDirectory, data: bytes, access: _FileAccess | None
 ) -> str:
     """Create a temporary sibling; its cleanup still works if the directory moves."""
     name = _temporary_name(directory)
-    permissions = 0o666 if mode is None else mode & 0o777
+    # The directory's default ACL can name different readers from the file's.
+    # Keep their effective mask empty until the replacement's access is in place.
+    permissions = 0o666 if access is None else 0o600
     fd = os.open(
         name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, permissions, dir_fd=directory.fd
     )
     files.callback(_unlink, name, directory)
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
-    if mode is not None:
-        os.chmod(name, mode, dir_fd=directory.fd)
+        if access is not None:
+            handle.flush()
+            access.apply(fd, name)
     return name
 
 
@@ -148,12 +220,13 @@ def _keep(
     files: ExitStack,
     target: PublicationTarget,
     previous: bytes,
-    status: os.stat_result,
+    access: _FileAccess,
 ) -> str:
     """Give the live file a temporary second name, so that a rollback puts back
     that very file, with its hard links, owner and modification time. Where it
     cannot be linked, copy a file that has no other link and refuse one that has."""
     directory = target.directory
+    status = access.status
     if _may_unlink(directory, status):
         name = _temporary_name(directory)
         try:
@@ -170,7 +243,7 @@ def _keep(
         else:
             files.callback(_unlink, name, directory)
             return name
-    name = _stage(files, directory, previous, stat.S_IMODE(status.st_mode))
+    name = _stage(files, directory, previous, access)
     times = (status.st_atime_ns, status.st_mtime_ns)
     os.utime(name, ns=times, dir_fd=directory.fd)
     return name
@@ -184,21 +257,14 @@ def _stage_changes(
         try:
             target.check()
             existing = _previous(target)
-            backup = mode = None
+            backup = access = None
             if existing is not None:
                 previous, status = existing
                 if previous == data:
                     continue
-                mode = stat.S_IMODE(status.st_mode)
-                # Test effective write access without truncating the live file.
-                flags = (
-                    os.O_WRONLY
-                    | getattr(os, "O_NONBLOCK", 0)
-                    | getattr(os, "O_NOFOLLOW", 0)
-                )
-                os.close(target.directory.opener(target.resolved.name, flags))
-                backup = _keep(files, target, previous, status)
-            fresh = _stage(files, target.directory, data, mode)
+                access = _FileAccess.for_replacement(target, status)
+                backup = _keep(files, target, previous, access)
+            fresh = _stage(files, target.directory, data, access)
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror or str(exc), target.path) from exc
         staged.append((target, fresh, backup))

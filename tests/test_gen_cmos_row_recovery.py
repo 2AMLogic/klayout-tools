@@ -4,6 +4,7 @@ import errno
 import io
 import json
 import os
+import struct
 import subprocess
 import sys
 
@@ -142,6 +143,112 @@ def fail_report_rename(monkeypatch):
         replace(source, destination, **kwargs)
 
     monkeypatch.setattr(os, "replace", full_disk)
+
+
+def set_named_group_acl(path, gid, attribute="system.posix_acl_access"):
+    """Install a Linux POSIX ACL with a read grant for a single named group."""
+    if sys.platform != "linux":
+        pytest.skip("requires Linux POSIX ACL xattrs")
+    # Linux's POSIX ACL xattr format, version 2. The owning group has no grant
+    # even though the ACL mask makes the group mode bits read as r--.
+    undefined = 0xFFFFFFFF
+    entries = [
+        (0x01, 6, undefined),  # user::rw-
+        (0x04, 0, undefined),  # group::---
+        (0x08, 4, gid),  # group:<gid>:r--
+        (0x10, 4, undefined),  # mask::r--
+        (0x20, 0, undefined),  # other::---
+    ]
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+    try:
+        os.setxattr(path, attribute, acl)
+    except OSError as exc:
+        if exc.errno == errno.ENOTSUP:
+            pytest.skip("the test filesystem does not support POSIX ACLs")
+        raise
+
+
+def access_acls(out_dir):
+    return {
+        name: os.getxattr(out_dir / name, "system.posix_acl_access") for name in OUTPUTS
+    }
+
+
+@pytest.fixture
+def shared_pair(tmp_path, capsys):
+    out_dir, args = publish_nand2(tmp_path, capsys)
+    for gid, name in enumerate(OUTPUTS, 42000):
+        set_named_group_acl(out_dir / name, gid)
+    return out_dir, ("--params", write_params(tmp_path, "sky130", "inv"), *args)
+
+
+def test_changed_pair_retains_its_named_access_acls(shared_pair, capsys):
+    out_dir, args = shared_pair
+    before = snapshot(out_dir)
+    acls = access_acls(out_dir)
+    code, out = run_row(capsys, *args)
+    assert code == 0, out.err
+    assert json.loads(out.out)["cell"] == "inv"
+    after = snapshot(out_dir)
+    assert set(after) == set(OUTPUTS)
+    assert all(after[name] != before[name] for name in OUTPUTS)
+    assert access_acls(out_dir) == acls
+
+
+def test_copy_rollback_restores_the_layout_access_acl(shared_pair, capsys, monkeypatch):
+    out_dir, args = shared_pair
+    acls = access_acls(out_dir)
+    before = snapshot(out_dir)
+    layout = out_dir / "row.gds"
+    previous = layout.stat()
+    monkeypatch.setattr(os, "link", refuse_links)
+    fail_report_rename(monkeypatch)
+    code, out = run_row(capsys, *args)
+    assert (code, out.out) == (1, "")
+    assert json.loads(out.err)["error"]["code"] == "write_failed"
+    assert "No space left on device" in out.err
+    assert layout.stat().st_ino != previous.st_ino
+    assert layout.stat().st_mtime_ns == previous.st_mtime_ns
+    assert snapshot(out_dir) == before
+    assert access_acls(out_dir) == acls
+
+
+def test_an_unwritable_report_acl_keeps_both_originals(
+    shared_pair, capsys, monkeypatch
+):
+    out_dir, args = shared_pair
+    before = state(out_dir)
+    acls = access_acls(out_dir)
+    setxattr = os.setxattr
+
+    def deny_report_acl(fd, attribute, value):
+        if value == acls["row.row.json"]:
+            raise PermissionError(errno.EACCES, "cannot set report ACL")
+        setxattr(fd, attribute, value)
+
+    monkeypatch.setattr(os, "setxattr", deny_report_acl)
+    code, out = run_row(capsys, *args)
+    assert (code, out.out) == (1, "")
+    assert json.loads(out.err)["error"]["code"] == "write_failed"
+    assert "cannot set report ACL" in out.err
+    assert state(out_dir) == before
+    assert access_acls(out_dir) == acls
+
+
+def test_replacement_excludes_a_new_directory_default_acl(tmp_path, capsys):
+    out_dir, args = publish_nand2(tmp_path, capsys)
+    set_named_group_acl(out_dir, 42002, "system.posix_acl_default")
+    for name in OUTPUTS:
+        path = out_dir / name
+        if "system.posix_acl_access" in os.listxattr(path):
+            os.removexattr(path, "system.posix_acl_access")
+        path.chmod(0o640)
+    other = write_params(tmp_path, "sky130", "inv")
+    code, out = run_row(capsys, "--params", other, *args)
+    assert code == 0, out.err
+    for name in OUTPUTS:
+        assert "system.posix_acl_access" not in os.listxattr(out_dir / name)
+        assert (out_dir / name).stat().st_mode & 0o777 == 0o640
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX sticky directories")

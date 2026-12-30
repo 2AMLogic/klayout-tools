@@ -73,7 +73,10 @@ Concurrent runs on one host take turns publishing to a shared destination
 directory. Each output must name a distinct file, including through links and
 case aliases, and both must be distinct from the inputs, including an input that
 was moved during the run. Replacing an existing
-file requires write access to that file. A byte-identical file is left in place.
+file requires write access to that file. On Linux filesystems with POSIX ACLs,
+replacements and rollback copies keep each file's owner, group, mode and access
+ACL. If those permissions cannot be copied, the command returns `write_failed`
+before replacing either file. A byte-identical file is left in place.
 
 ### Report
 

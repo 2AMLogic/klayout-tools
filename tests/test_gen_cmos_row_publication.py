@@ -63,9 +63,9 @@ def test_staging_modes_from_creation_through_publication(tmp_path, monkeypatch, 
         )
     finally:
         os.umask(previous_mask)
-    # Each replacement has the proper mode before writing. The rollback name is
-    # a link to the previous file, so no second copy of its bytes is created.
-    assert created == [0o600, 0o640 & ~mask]
+    # Both replacements start private, even when the source permits other readers.
+    # The rollback names are hard links and do not require another staged copy.
+    assert created == [0o600, 0o600]
     assert [stat.S_IMODE(path.stat().st_mode) for path in (layout, report)] == [
         0o600,
         0o640,
