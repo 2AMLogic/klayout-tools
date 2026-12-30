@@ -41,6 +41,7 @@ from klayout_tools import (
     sim_batch_image,
     sim_batch_launch,
     sim_batch_runner_version,
+    sim_batch_submit_dispatch,
     yield_campaign,
 )
 from klayout_tools import _paths as paths_module
@@ -245,6 +246,11 @@ def _no_host_sim_backend_default(monkeypatch):
         sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate(limit=64)
     )
     monkeypatch.delenv(sim_batch_launch.MAX_LAUNCHES_ENV, raising=False)
+    # A corner `--submit-only` walks its shards on as many threads as the host's
+    # launch limit (issue #12300). One here, so which shard a test's fake fleet
+    # fails, and the order it launches in, do not depend on the CPU count; the
+    # concurrent-submit tests restore it.
+    monkeypatch.setattr(sim_batch_submit_dispatch, "dispatch_width", lambda: 1)
     # The headroom readings are process-wide too (issue #11399): a reading one
     # test took must not serve the next, so every test starts with none.
     monkeypatch.setattr(

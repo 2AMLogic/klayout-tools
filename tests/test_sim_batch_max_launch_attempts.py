@@ -1,5 +1,6 @@
 """Per-job paid launch limits at the client/fleet boundary, with an offline runner."""
 
+import contextlib
 import json
 import subprocess
 from dataclasses import replace
@@ -416,15 +417,14 @@ def test_sharded_resubmit_after_launch_interruption(tmp_path, monkeypatch, inter
 
     # The pending sibling never uploaded a job.
     runner.queue("head-object", fake_completed(returncode=254, stderr="Not Found"))
-    report = sim.run_sim(path, submit_only=True, artifacts_dir=str(out))
-    assert [s["job_id"] for s in report["shards"]] == [job, sibling]
+    probe = interrupted == "probe"
+    unconfirmed = pytest.raises(sim.SimError, match=job)  # not submitted (#12300)
+    with contextlib.nullcontext() if probe else unconfirmed:
+        report = sim.run_sim(path, submit_only=True, artifacts_dir=str(out))
+        assert [s["job_id"] for s in report["shards"]] == [job, sibling]
     first, second = json.loads(manifest.read_text())["shards"]
-    if interrupted == "probe":
-        assert [phase for j, phase in events if j == job] == ["probe", "probe", "apply"]
-        assert first["state"] == "launched"
-    else:
-        assert [phase for j, phase in events if j == job] == ["probe", "apply"]
-        assert first["state"] == "launching"
+    assert [p for j, p in events if j == job] == ["probe"] * (1 + probe) + ["apply"]
+    assert first["state"] == ("launched" if probe else "launching")
     assert [phase for j, phase in events if j == sibling] == ["probe", "apply"]
     assert second["state"] == "launched"
 

@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_launch_record as record
 from klayout_tools.cli import main
@@ -450,7 +451,8 @@ def test_submitting_again_does_not_launch_a_shard_a_resume_could_not_read(
     """A resume that could not read a ``launching`` shard's status launches
     nothing and leaves it ``launching`` (issue #11574). ``--submit-only`` runs
     no harvest and launches nothing for it either: it keeps its job id, as for
-    any ``launching`` shard (issue #4686)."""
+    any ``launching`` shard (issue #4686), and reports that launch unconfirmed
+    instead of a submitted grid (issue #12300)."""
     fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
     _abandoned(fleet)
     late = fleet.job(_unit(2))
@@ -460,8 +462,9 @@ def test_submitting_again_does_not_launch_a_shard_a_resume_could_not_read(
     assert fleet.entry(late)["state"] == "launching"
     launches = len(_launches(fleet.runner))
 
-    payload = fleet.run(submit_only=True)
+    with pytest.raises(sim.SimError, match=late):
+        fleet.run(submit_only=True)
 
-    assert payload["shards"][1]["job_id"] == late
+    assert fleet.entry(late)["state"] == "launching"
     assert len(_launches(fleet.runner)) == launches
     assert len(fleet.submitted) == 2

@@ -370,7 +370,9 @@ def test_corner_shard_recovery_command_collects_from_the_map(
     assert error["job_id"] == "klt-sim-second"
     assert "--job-status klt-sim-second" in error["message"]
     assert "--cancel klt-sim-second" in error["message"]
-    command = shlex.split(re.search(r"collect with `([^`]+)`", error["message"])[1])
+    command = shlex.split(
+        re.search(r"available work with `([^`]+)`", error["message"])[1]
+    )
     assert command[:2] == ["klt", "sim"]
     manifest = outdir / "batch-shards.json"
     assert command[command.index("--attach") + 1] == str(manifest)
