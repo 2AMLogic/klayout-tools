@@ -230,6 +230,7 @@ def convert_gate_level_verilog(
     *,
     pin_order_lookup,
     port_case_folds: list[dict[str, str]] | None = None,
+    master_pin_orders: dict[str, list[str]] | None = None,
 ) -> str:
     """Convert gate-level Verilog ``text`` to plain-element-shaped SPICE
     ``klt lvs`` can read directly via ``NetlistSpiceReader`` (issue #1336).
@@ -265,7 +266,8 @@ def convert_gate_level_verilog(
     ``port_case_folds`` (issue #4815), when given, is extended with one
     ``{"cell", "instance", "from", "to"}`` record per library-cell scalar
     port bound to a pin that differs from it only by letter case (see
-    :func:`_bind_connections`).
+    :func:`_bind_connections`). When requested, ``master_pin_orders`` records
+    the full pin order behind each emitted library stub, including open pins.
     """
     modules, _ = _parse_with_names(text, for_spice=True)
     real_orders = _library_pin_orders(modules, pin_order_lookup)
@@ -298,6 +300,8 @@ def convert_gate_level_verilog(
         out.append(f".SUBCKT {cell} {' '.join(pins)}".rstrip())
         out.append(f".ENDS {cell}")
 
+    if master_pin_orders is not None:
+        master_pin_orders.update(real_orders)
     return "\n".join(out) + "\n"
 
 
