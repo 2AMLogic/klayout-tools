@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, sim_osdi_manifest
 from ._provenance import sha256_file
 
 
@@ -33,6 +33,8 @@ class ModelInputDigests:
 
     models_lib_sha256: str | None
     osdi_preload: tuple[tuple[str, str | None], ...]
+    #: One ``build`` block per ``osdi_preload`` entry (issue #12279).
+    osdi_builds: tuple[dict[str, Any], ...]
     corner_section_libs: tuple[tuple[str, str | None], ...]
 
     @classmethod
@@ -42,15 +44,18 @@ class ModelInputDigests:
         osdi_preload: tuple[str, ...],
         corner_section_libs: tuple[str, ...],
     ) -> ModelInputDigests:
+        osdi = _capture_model_files(osdi_preload)
         return cls(
             sha256_file(models_lib),
-            _capture_model_files(osdi_preload),
+            osdi,
+            tuple(sim_osdi_manifest.capture_build(*entry) for entry in osdi),
             _capture_model_files(corner_section_libs),
         )
 
     def environment(self, *, repo_root: str | None) -> dict[str, list[dict[str, Any]]]:
-        """Report OSDI files in load order and section libraries in first-use order."""
-        return {
+        """Report OSDI files in load order, each with its ``build`` block, and
+        section libraries in first-use order."""
+        report = {
             key: _model_file_entries(files, repo_root=repo_root)
             for key, files in (
                 ("osdi_preload", self.osdi_preload),
@@ -58,3 +63,7 @@ class ModelInputDigests:
             )
             if files
         }
+        entries = report.get("osdi_preload", [])
+        for entry, build in zip(entries, self.osdi_builds, strict=True):
+            entry["build"] = build
+        return report

@@ -16,6 +16,7 @@ from typing import Any
 from ._provenance import sha256_file_required
 from .sim_include_search import IncludeSearchPath
 from .sim_netlist_includes import _split_include_target
+from .sim_osdi_manifest import split_by_sidecar, stage_manifests
 from .sim_param_file import model_selections, refuse_shadowed_targets
 from .sim_staging import (
     _LIB_RE,
@@ -53,24 +54,28 @@ def stage_model_closure(
     their provenance and the worker request rewritten to the staged names."""
     roots = _collect_model_roots(request, request_dir)
     lib_names: dict[str, str] = {}
-    staged_osdi: list[str] = []
+    osdi: list[tuple[_ModelRoot, str]] = []  # with the required copy of its file
     root_by_name: dict[str, _ModelRoot] = {}
     for root in roots:
         mode = _MODE_BINARY if root.kind == "osdi" else _MODE_MODEL
         name = stager.stage(
             root.path, mode=mode, field=root.field, where=f"declared by {root.field}"
         )
-        root_by_name.setdefault(name, root)
         if root.kind == "osdi":
-            staged_osdi.append(name)
+            osdi.append((root, name))
         else:
             lib_names[root.ref] = name
+        root_by_name.setdefault(name, root)
     frames: list[_ModelFile] = []
     selections = model_selections(request)
     param_file = (request.get("models") or {}).get("param_file")
     if param_file and not selections:  # the deck includes it with no `.lib` card
         selections = [[(param_file, None)]]
     _ModelClosure(stager, frames, netlist).read(lib_names, selections)
+    # Every required input is staged by now; only spare room is left to use.
+    staged_osdi, manifests = split_by_sidecar(stager, osdi)
+    for (root, _), name in zip(osdi, staged_osdi, strict=True):
+        root_by_name.setdefault(name, root)
     for frame in frames:
         staged = frame.staged(stager.capture_bytes)
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
@@ -96,6 +101,7 @@ def stage_model_closure(
                 source_sha256=sha256_file_required(item.local_path),
             )
         )
+    stage_manifests(stager, model_files, assets, manifests)
     osdi_names = _osdi_forward_order(request, request_dir, staged_osdi)
     worker = _rewrite_worker_request(request, lib_names, osdi_names)
     return StagedSimJob(

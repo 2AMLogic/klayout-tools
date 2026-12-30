@@ -224,11 +224,10 @@ class StagedModelAsset:
     ``field`` is the request field the file was reached from (the file's
     own field for a declared input, the declaring field for a dependency);
     ``kind`` is ``"library"`` (a declared ``.lib`` source), ``"osdi"`` (an
-    ``options.osdi_preload`` binary) or ``"dependency"`` (reached through a
-    library's ``.include``/``.lib``). ``sha256`` hashes the bytes the worker
-    actually receives -- the rewritten text when ``rewritten`` is true, the
-    source file's own bytes otherwise; ``source_sha256`` always hashes the
-    original source bytes (equal to ``sha256`` when ``rewritten`` is false).
+    ``options.osdi_preload`` binary), ``"osdi_manifest"`` (its projected sidecar)
+    or ``"dependency"`` (reached through a library's ``.include``/``.lib``).
+    ``sha256`` hashes the bytes the worker receives, ``source_sha256`` the
+    original ones: unknown for an unreadable or oversized OSDI manifest.
     """
 
     name: str
@@ -237,7 +236,7 @@ class StagedModelAsset:
     source_path: str
     sha256: str
     rewritten: bool
-    source_sha256: str = ""
+    source_sha256: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return staged_asset_json(self)
@@ -656,6 +655,7 @@ def _resolve_declared_lib(
 def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     """``options.osdi_preload`` entries, resolved like ``sim`` resolves them
     (request-relative), in preload order."""
+    from .sim_osdi_manifest import loaded_path
     from .sim_osdi_pin import resolve_request_osdi
 
     options = request.get("options") or {}
@@ -667,7 +667,7 @@ def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     roots = []
     for index in range(len(options.get("osdi_preload") or [])):
         if index not in skip:
-            path = os.path.abspath(next(resolved))
+            path = loaded_path(next(resolved))
             roots.append(
                 _ModelRoot(f"options.osdi_preload[{index}]", "osdi", path, path)
             )

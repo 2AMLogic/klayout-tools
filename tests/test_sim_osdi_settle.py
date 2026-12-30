@@ -313,6 +313,7 @@ def test_osdi_runner_environment_fields_report_an_explicit_null_digest():
                 "index": 0,
                 "reason": "env_var",
                 "sha256": None,
+                "build": {"status": "unavailable", "reason": "not_established"},
             }
         ]
     }

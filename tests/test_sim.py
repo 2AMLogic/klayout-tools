@@ -11788,7 +11788,7 @@ def test_run_sim_osdi_preload_reaches_the_deck_and_the_environment(
     (entry,) = report["environment"]["osdi_preload"]
     assert entry["name"] == "psp103.osdi"
     assert entry["sha256"] == sim.sha256_file(str(osdi))
-    assert set(entry) == {"name", "path", "scope", "sha256"}
+    assert set(entry) == {"name", "path", "scope", "sha256", "build"}
 
 
 def test_run_sim_without_osdi_preload_omits_the_environment_field(
@@ -11905,12 +11905,12 @@ def test_run_sim_runner_resolved_osdi_preload_goes_offhost_unchecked(
     )
 
     report = sim.run_sim(str(request), backend=backend)
-
     assert seen["request_dir"] == str(tmp_path)
     environment = report["environment"]
     assert "osdi_preload" not in environment  # nothing hashed on this host
-    expected = {"entry": entry, "index": 0, "reason": "env_var", "sha256": None}
-    assert environment["osdi_preload_runner_resolved"] == [expected]
+    (row,) = environment["osdi_preload_runner_resolved"]
+    assert row.pop("build")["status"] == "unavailable"
+    assert row == {"entry": entry, "index": 0, "reason": "env_var", "sha256": None}
 
 
 def test_run_sim_osdi_preload_under_models_pdk_root_goes_offhost(tmp_path, monkeypatch):
@@ -11930,9 +11930,9 @@ def test_run_sim_osdi_preload_under_models_pdk_root_goes_offhost(tmp_path, monke
     )
 
     report = sim.run_sim(str(request), backend="batch")
-
-    expected = {"entry": entry, "index": 0, "reason": "pdk_root", "sha256": None}
-    assert report["environment"]["osdi_preload_runner_resolved"] == [expected]
+    (row,) = report["environment"]["osdi_preload_runner_resolved"]
+    assert row.pop("build")["status"] == "unavailable"
+    assert row == {"entry": entry, "index": 0, "reason": "pdk_root", "sha256": None}
 
 
 def test_run_sim_runner_resolved_osdi_keeps_a_host_default_batch_backend(

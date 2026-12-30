@@ -41,8 +41,9 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+from . import sim_osdi_manifest
 from ._jsonnum import is_int
 from ._provenance import sha256_file
 from .sim_batch_contract import BatchClientInterrupted, BatchError
@@ -51,6 +52,8 @@ from .sim_batch_request_identity import corner_request_sha256
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
     from .sim_batch import BatchConfig
+
+_T = TypeVar("_T")
 
 #: S3 stores metadata keys in lower case.
 REQUEST_KEY = "request-sha256"
@@ -100,7 +103,8 @@ def submission_scope() -> Iterator[None]:
     token = _SUBMITTING.set(None)
     content = _INPUT.set(None)
     try:
-        yield
+        with sim_osdi_manifest.reading_from({}):
+            yield
     finally:
         _INPUT.reset(content)
         _SUBMITTING.reset(token)
@@ -161,6 +165,23 @@ class JobIdentityFields:
     run_input_identity: InputIdentity | None = field(
         default_factory=input_identity, compare=False, kw_only=True
     )
+    #: The build manifests the run has read (#12279), so each job's upload
+    #: stages what the identity hashed.
+    run_manifests: sim_osdi_manifest.Snapshot | None = field(
+        default_factory=sim_osdi_manifest.current_snapshot,
+        compare=False,
+        kw_only=True,
+        repr=False,
+    )
+
+    def reading_run_manifests(self, build: Callable[..., _T]) -> Callable[..., _T]:
+        """``build``, seeing the run's manifests on whichever thread calls it."""
+
+        def call(*args: Any, **kwargs: Any) -> _T:
+            with sim_osdi_manifest.reading_from(self.run_manifests):
+                return build(*args, **kwargs)
+
+        return call
 
     def identity_of_upload(self, inputs_root: str) -> str | None:
         """The run's content identity, if the files about to be uploaded from

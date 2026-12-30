@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_osdi_manifest
 from ._digest import normalize_sha256
 from ._jsonnum import is_int
 from .sim_batch_contract import (
@@ -222,20 +222,23 @@ def runner_models_lib_sha256(report: dict[str, Any] | None) -> str | None:
 
 
 def _lifted_osdi_entry(entry: Any) -> dict[str, Any]:
-    """One ``{name, sha256}`` from a runner ``environment.osdi_preload``
-    entry, each field ``None`` when it is absent or malformed."""
-    name = entry.get("name") if isinstance(entry, dict) else None
-    sha256 = entry.get("sha256") if isinstance(entry, dict) else None
+    """One ``{name, sha256, build}`` from a runner ``environment.osdi_preload``
+    entry: ``name``/``sha256`` are ``None`` when absent or malformed, and
+    ``build`` says why when the metadata is unavailable (issue #12279)."""
+    found = entry if isinstance(entry, dict) else {}
+    name = found.get("name")
+    sha256 = normalize_sha256(found.get("sha256"))
     return {
         "name": name if isinstance(name, str) and name else None,
-        "sha256": normalize_sha256(sha256),
+        "sha256": sha256,
+        "build": sim_osdi_manifest.reported_build(found.get("build"), sha256),
     }
 
 
 def runner_osdi_preload(report: dict[str, Any] | None) -> list[dict[str, Any]] | None:
     """The OSDI objects the runner's own ``klt sim`` loaded (issue #5562):
     ``environment.osdi_preload`` of the collected inner report, lifted to
-    ``[{name, sha256}]`` in declared order.
+    ``[{name, sha256, build}]`` in declared order.
 
     The runner is not a reduced klt -- it runs a full
     ``--backend local-parallel`` sweep, whose on-host settling expands and
@@ -370,7 +373,8 @@ def attach_models_lib_comparison(environment: dict[str, Any], backend: str) -> N
 
 def _collected_runner_osdi_preload(remote: dict[str, Any]) -> list[Any] | None:
     """The one :func:`runner_osdi_preload` array a whole batch run agrees on,
-    or ``None``.
+    or ``None``. Agreement is on the objects: ``build`` blocks that differ
+    mark only their own slot (:func:`sim_osdi_manifest.agreed_preload`).
 
     A single job answers for itself. A sharded run (``fleet[]``) ran the *same*
     request on every shard, so every shard must report the same objects: a
@@ -387,9 +391,10 @@ def _collected_runner_osdi_preload(remote: dict[str, Any]) -> list[Any] | None:
         member.get("runner_osdi_preload") if isinstance(member, dict) else None
         for member in fleet
     ]
-    if not shards or any(not isinstance(shard, list) for shard in shards):
+    reported = [shard for shard in shards if isinstance(shard, list)]
+    if not reported or len(reported) != len(shards):
         return None
-    return shards[0] if all(shard == shards[0] for shard in shards) else None
+    return sim_osdi_manifest.agreed_preload(reported)
 
 
 def _joined_osdi_sha256(entry: dict[str, Any], lifted: list[Any] | None) -> str | None:
@@ -441,6 +446,9 @@ def attach_runner_osdi_digests(environment: dict[str, Any], backend: str) -> Non
     disagreeing digest is ``null``, with no diagnostic and no effect on the
     run's status. The SSH ``remote`` backend is skipped (#5321's batch-only
     precedent for this field family); its entries keep their ``null``.
+
+    The runner's ``build`` block follows the digest (issue #12279); with no
+    digest it stays unavailable.
     """
     entries = environment.get("osdi_preload_runner_resolved")
     remote = environment.get("remote")
@@ -452,6 +460,9 @@ def attach_runner_osdi_digests(environment: dict[str, Any], backend: str) -> Non
     for entry in entries:
         if isinstance(entry, dict):
             entry["sha256"] = _joined_osdi_sha256(entry, lifted)
+            entry["build"] = sim_osdi_manifest.joined_build(
+                entry["sha256"], entry.get("index"), lifted
+            )
 
 
 def finalize_batch_remote(environment: dict[str, Any], backend: str) -> None:
