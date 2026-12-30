@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from .pex_errors import PexError
 from .pex_layer_roles import coincidence_cause
-from .pex_net_correspondence import preferred_renames
+from .pex_net_correspondence import _is_anonymous, preferred_renames
 from .pex_netlist_text import _logical_lines
 
 if TYPE_CHECKING:
@@ -148,6 +148,10 @@ def _resolve_ports(
             drawn[name].append(net["net_id"])
 
     matched = {m["cluster_id"]: m for m in corr["matched"]}
+    original_names = {
+        row["runset_cluster_id"]: row["original"]
+        for row in corr.get("runset_node_renames", ())
+    }
     reached = _reaching_runset_clusters(probes)
     ports: dict[int, dict[str, Any]] = {}
     for name in sorted(declared):
@@ -166,8 +170,30 @@ def _resolve_ports(
                 if gap["reason"] == "coordinate_mismatch"
             ]
             raise _unresolved(name, _FRAME_MISMATCH if mismatches else _NO_PROBE)
-        ports[ids[0]] = {"declared": name, **matched[ids[0]]}
+        match = matched[ids[0]]
+        if "retained_tap" in match:
+            _check_tap_port(name, match, original_names)
+        ports[ids[0]] = {"declared": name, **match}
     return sorted(ports.values(), key=lambda p: p["curated"])
+
+
+def _check_tap_port(
+    name: str, match: Mapping[str, Any], original_names: Mapping[int, str]
+) -> None:
+    """A drawn label on the combined cluster must identify the TIE end."""
+
+    def drawn(cluster: int, node: str) -> str:
+        # Merged node renames preserve the pre-sanitization name. Otherwise
+        # KLayout spells comma-joined labels with pipes and escapes a leading $.
+        return original_names.get(cluster, node.replace("|", ",").removeprefix("\\"))
+
+    rail = drawn(match["runset_cluster_id"], match["runset"])
+    tap = match["retained_tap"]
+    body = drawn(tap["body_cluster_id"], tap["body"])
+    if name != rail or _is_anonymous(rail) or name in body.split(","):
+        raise _unresolved(
+            name, f"cannot identify this label uniquely on tap rail {rail!r}"
+        )
 
 
 def _port_renames(
