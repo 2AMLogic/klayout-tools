@@ -1,5 +1,4 @@
-"""The two ``klt sim`` flags that only read the batch fleet, ``--list-jobs``
-and ``--find-completed`` (issue #12097), and the dispatch of the second.
+"""Batch store lookup, including the opt-in lookup before a blocking run.
 Registered here because :mod:`.parsers.sim` is at its size ceiling."""
 
 from __future__ import annotations
@@ -8,11 +7,11 @@ import argparse
 
 from ..sim import SimError
 from ..sim_batch_find_completed import find_completed
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
-#: ``(flag, argparse dest)`` of what cannot combine with ``--find-completed``:
-#: every other mode, and the flags that write, submit or collect.
-_CONFLICTS = (
+#: Modes incompatible with either content lookup.
+_OTHER_MODES = (
     ("--dry-run", "dry_run"),
     ("--submit-only", "submit_only"),
     ("--attach", "attach_job_id"),
@@ -25,6 +24,9 @@ _CONFLICTS = (
     ("--op-lint", "op_lint"),
     ("--resume", "resume"),
     ("--retry-errored", "retry_errored"),
+)
+_LOOKUP_CONFLICTS = (
+    *_OTHER_MODES,
     ("--plot", "plot"),
     ("--report-out", "report_out"),
     ("--command-approvals", "command_approvals"),
@@ -32,6 +34,16 @@ _CONFLICTS = (
 
 
 def add_store_read_args(sim_parser: argparse.ArgumentParser) -> None:
+    sim_parser.add_argument(
+        "--reuse-matching",
+        action="store_true",
+        help=(
+            "with a blocking batch corner sweep, collect existing jobs if they "
+            "cover every requested unit, otherwise submit the full sweep. A match "
+            "does not verify the worker PDK, unstaged models, simulator build or "
+            "runner release. See docs/cli/sim.md."
+        ),
+    )
     sim_parser.add_argument(
         "--list-jobs",
         action="store_true",
@@ -51,8 +63,40 @@ def add_store_read_args(sim_parser: argparse.ArgumentParser) -> None:
     )
 
 
+def reuse_matching_misuse(args: argparse.Namespace) -> str | None:
+    if getattr(args, "reuse_matching", False):
+        for flag, dest in (
+            *_OTHER_MODES,
+            ("--check", "check"),
+            ("--regrade", "regrade"),
+            ("--batch-set", "batch_set"),
+            ("--find-completed", "find_completed"),
+            ("--check-models", "check_models"),
+            ("--command-approvals", "command_approvals"),
+        ):
+            value = getattr(args, dest, None)
+            if value is not None and value is not False:
+                return f"--reuse-matching cannot be combined with {flag}"
+    return None
+
+
+def print_batch_reuse(report: dict) -> None:
+    reuse = report["environment"].get("batch_reuse")
+    if reuse is None:
+        return
+    if reuse["reused"]:
+        jobs = dict.fromkeys(row["job_id"] for row in report["corners"])
+        print(f"batch reuse: collected {', '.join(jobs)}")
+        print(
+            f"content identity leaves unverified: {', '.join(reuse['not_established'])}"
+        )
+    else:
+        reason = reuse.get("detail") or reuse["reason"]
+        print(f"batch reuse: submitted the full request ({escaped(reason)})")
+
+
 def run_find_completed(args: argparse.Namespace) -> int:
-    for flag, dest in _CONFLICTS:
+    for flag, dest in _LOOKUP_CONFLICTS:
         value = getattr(args, dest, None)
         if value is not None and value is not False:
             return emit_error(

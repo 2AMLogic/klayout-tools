@@ -158,13 +158,14 @@ def note_submission(
     submits_nothing: bool,
     fingerprint: Callable[[], str],
     netlist: Any,
-) -> None:
-    """Give the jobs this run is about to stage their content identity."""
+) -> tuple[str | None, str | None]:
+    """Record and return the identity used for upload or the reason it is absent."""
     if backend != "batch" or submits_nothing:
-        return
+        return None, None
     staged: dict[str, str] = {}
-    identity, _ = content_identity(resolved, fingerprint, netlist, staged)
+    identity, reason = content_identity(resolved, fingerprint, netlist, staged)
     sim_batch_job_identity.note_input_identity(identity, staged)
+    return identity, reason
 
 
 def unit_slice(

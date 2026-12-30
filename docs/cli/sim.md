@@ -183,6 +183,9 @@ this document (and the code) win.
   submitting anything
   ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). See
   "Finding completed jobs by their inputs" below.
+- `--reuse-matching` — on a blocking batch corner sweep, collect existing jobs
+  when they cover every requested unit. Otherwise submit the whole request.
+  See “Reusing matching jobs in a blocking sweep” below.
 - `--attach-deck ID` — select a deck when attaching by job ID to a batch job
   that ran a subset of the request. Repeat for every submitted deck. The job
   must contain exactly the selected decks in request order.
@@ -4223,6 +4226,66 @@ The command conflicts (exit `2`) with `--dry-run`, `--submit-only`,
 `--command-approvals`,
 `--batch-set`, `--check`, `--regrade`, `--check-models` and non-batch backends.
 `--wait-for-capacity` is ignored with a note, since nothing is submitted.
+
+### Reusing matching jobs in a blocking sweep
+
+```bash
+klt sim request.json --backend batch --reuse-matching -o out --format json
+```
+
+Use `--reuse-matching` when the client-comparable identity described above is
+sufficient for your run. It leaves the worker PDK revision, unstaged model
+files, simulator build and runner release unverified. Collection still enforces
+explicit compatibility requirements, including `--require-pdk-match` and
+engine version pins. Supply the same identity-affecting overrides as the submitter.
+
+The client first looks for jobs covering the entire expanded grid. It prefers
+finished jobs with reports, then running or interrupted jobs. A pending job
+qualifies if the fleet inventory lists an instance for that job ID. One the
+inventory does not list is read once more, since it may have finished meanwhile,
+before its units are submitted again. A status document without a recognised
+`state` stops the run. In each
+group it prefers wider slices, then more recently staged jobs. A descriptor
+left after a capacity refusal supplies no units on its own. A terminal job
+without results and a legacy job without a content identity are ineligible.
+
+On full coverage, the command collects each selected job once with no uploads
+or launches. It works from a fresh output directory and across different shard
+sizes. The usual sweep report and exit code cover each unit once in request
+order. Each `corners[].job_id` names its source. A worker failure or a wait
+that expires under `batch.poll_timeout_s` remains visible for that job and its
+units; status reads and their retries count against that wait. Store or
+collection errors stop the run, including a report row that cannot be graded
+(`batch_report_invalid`, with `job_id` and `units[]`). Selecting a job never
+schedules a replacement.
+
+In `environment.remote`, `image_profile`, `capacity`, `max_launch_attempts` and
+`requested_max_workers` describe the source job, not this command.
+`image_profile` or `requested_max_workers` is `null` when the job's descriptor
+or stored request cannot be read. The repeated-`tran` T-line check applies only
+when the command goes on to submit.
+
+A collection replaces the completion record in the output directory, so a later
+`--resume` there reports the collected result. If the directory holds another
+request's shard map or submit receipt, those are left as they are and no record
+is written. `--resume` of the reused request then has nothing to replay there:
+it is refused or runs the request again. Use a separate output directory to
+avoid that.
+
+`environment.batch_reuse` records `input_sha256` and `reused`. A reused report
+includes `not_established[]` with the worker facts outside the identity.
+When the command submits fresh work, `reason` is one of the following.
+
+| Reason | Meaning |
+| --- | --- |
+| `no_matches` | The store has no job with matching identity and units. |
+| `incomplete_coverage` | Eligible jobs leave gaps listed in `missing_units[]`. The client submits the full grid. |
+| `identity_unavailable` | The client cannot establish an identity. It skips lookup and reports the cause in `detail`. |
+
+The flag applies to fresh blocking corner/sweep requests. Other modes,
+including deck and command lists, batch sets, resume, explicit attach and
+submit-only, give a usage error. Without the flag a blocking submit skips the
+lookup. Concurrent clients can both observe a miss and submit.
 
 ### Capacity refusal and `batch_no_capacity`
 
