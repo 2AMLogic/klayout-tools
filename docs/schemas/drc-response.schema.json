@@ -602,6 +602,7 @@
             "mode": {"type": "string"},
             "base": {"type": ["string", "null"]},
             "intersect_with": {"type": ["string", "null"]},
+            "implicit_exclude": {"$ref": "#/$defs/strings", "description": "Masks subtracted from the implicit branch before union with the explicit implant in implicit_implant mode."},
             "sized_by_um": {"type": ["number", "null"]}
           },
           "additionalProperties": true

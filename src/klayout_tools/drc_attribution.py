@@ -214,8 +214,8 @@ def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
 
 def _derived_geometry_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
     """Drawn layers that supply geometry to a derived region."""
-    layers = {derived.base}
-    if derived.mode in ("sized_intersection", "union") and (
+    layers = {derived.base, *derived.implicit_exclude}
+    if derived.mode in ("sized_intersection", "union", "implicit_implant") and (
         derived.intersect_with is not None
     ):
         layers.add(derived.intersect_with)

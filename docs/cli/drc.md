@@ -480,7 +480,7 @@ also the order a `--rules` subset executes in.
 | `nominal_dbu_um` | The deck's nominal database unit in um; `threshold_dbu = threshold_um / nominal_dbu_um`. |
 | `rule_count` | Total registered rules in the deck. |
 | `groups.check` / `groups.scope` | Rule counts per check kind and per non-empty `scope` (the existing `DrcRule.scope` metadata `coverage.deck_scope` is built from), sorted by key. |
-| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`; plus `subtract` and the context stages only when set), `other_derived_layer` (the same shape for a derived second operand, `null` otherwise), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, plus `marker_enlarge_um` when the spec sets one; present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight via `*.via_side_overlap.*` rules and the contact's `metal1.via_side_overlap.contact.1`, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `eol_overlap` (`{narrow_width_um, side_length_um, eol_length_um}`, present only on a rule that declares `DrcRule.eol_overlap_spec` — gf180mcu's `metal1.eol_overlap.contact.1`; see `"eol_overlap"` below), `butted_diffusion` (`{diffusion, implant, other_implant}`, present only on a rule whose `DrcRule.region_spec` is a `ButtedDiffusionSpec` — gf180mcu's two `contact.butted_enclosed.*.1` rules; see `"butted_enclosed"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's six clipped-operand resistor rules of issues #11358 and #11397, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance`, `no_overlap` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
+| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`; plus `implicit_exclude`, `subtract` and the context stages only when set), `other_derived_layer` (the same shape for a derived second operand, `null` otherwise), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, plus `marker_enlarge_um` when the spec sets one; present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight via `*.via_side_overlap.*` rules and the contact's `metal1.via_side_overlap.contact.1`, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `eol_overlap` (`{narrow_width_um, side_length_um, eol_length_um}`, present only on a rule that declares `DrcRule.eol_overlap_spec` — gf180mcu's `metal1.eol_overlap.contact.1`; see `"eol_overlap"` below), `butted_diffusion` (`{diffusion, implant, other_implant}`, present only on a rule whose `DrcRule.region_spec` is a `ButtedDiffusionSpec` — gf180mcu's two `contact.butted_enclosed.*.1` rules; see `"butted_enclosed"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's six clipped-operand resistor rules of issues #11358 and #11397, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance`, `no_overlap` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
 | `provenance` | The shared block, pinning the deck's content hash; no `input`, since no layout was read. |
 
 A listing **is not a DRC verdict**: it carries no `status`, `violations` or
@@ -2803,10 +2803,10 @@ oversized by a fixed margin, restricted to wherever the bottom-plate
 conductor (`Metal4`) already comes near it. `DrcRule`'s optional
 `derived_layer` field (a `DerivedLayer(base, sized_by_um, intersect_with,
 mode)`, issue #345) expresses exactly this: the checked region becomes a
-computed combination of two drawn layers instead of `layer`'s own raw drawn
+computed combination of drawn layers instead of `layer`'s own raw drawn
 shapes. `layer` stays required and continues to name the rule's reporting
 identity (`violations[].layer`, `coverage`), independent of
-`derived_layer`'s two input layers — except in `"scope_other"` mode, where
+`derived_layer`'s inputs — except in `"scope_other"` mode, where
 the raw `layer` is what the selected `other_layer` shapes are measured
 against.
 
@@ -2819,6 +2819,7 @@ against.
 | `"overlapping"` | `base.overlapping(intersect_with.sized(sized_by_um))` — whole `base` polygons that share **area** with the (optionally guard-banded) second layer | gf180mcu `comp.width.mv.1`, `comp.space.mv.1` |
 | `"not_interacting"` | `base.not_interacting(intersect_with.sized(sized_by_um))` — whole `base` polygons that do not touch it at all | gf180mcu `comp.width.1`, `comp.space.1` |
 | `"union"` | `base + intersect_with` — the boolean join of both layers (`sized_by_um` unused); the rule is skipped only when **both** inputs are absent, so geometry on either layer alone is still checked | sg13g2 `activ.enclosing.cont.1` |
+| `"implicit_implant"` | The union of `base & intersect_with` and the portion of `base` outside all `implicit_exclude` layers. Absent masks contribute empty regions. | sg13g2 N+ Activ NWell enclosure and external spacing |
 
 An unknown `mode` is a `DrcError` naming the rule id, not a silent fallback
 to the default.
@@ -4932,6 +4933,14 @@ family's resolution details rather than here — see
 the SG13CMOS5L curated deck goes" sections for their own per-surface
 coverage tables and gaps.
 
+**SG13G2 N+ Activ at NWell boundaries.** The `nwell.enclosing.nactiv.*` and
+`nwell.space.nactiv.*` rules use the pinned maximal runset's NAct region.
+Activ (1/0) is N+ wherever drawn nSD (7/0) overlaps it, or wherever both
+pSD (14/0) and nSD.block (7/21) are absent. Partial mask coverage clips the
+implicit region. The deck applies its ThickGateOx and DigiBnd partitions
+to the combined region. A rule with no N+ Activ in its voltage domain is
+inapplicable. At legal enclosure or spacing it appears in `coverage.rules_checked`.
+
 **sg13g2's `nwell.enclosing.pactiv.1` exempts text-recognised `SVaricap`
 varactors (issue #5442).** The PDK's `NW.c` does not measure NWell enclosure
 of *every* P+ Activ: it first drops whole P+ Activ polygons interacting with
@@ -6899,7 +6908,7 @@ for which skipped rules make a run partial and which do not.
 | `rules_checked`                    | array\<string\> | The complement of `rules_skipped` (issue #1996): rule ids that actually ran against real geometry. `--engine curated`: `rules_checked` and `rules_skipped` partition the deck — every rule is in exactly one. `--engine klayout`: only rule IDs with actual findings; declarations are retained separately as `rule_categories` and join `rules_checked` only under a satisfied `coverage_assertion` (together with any names a passed negative control proved, issue #8979). Sorted alphabetically. |
 | `layers_in_stream_without_rules`   | array\<string\> | `"<layer>/<datatype>"` pairs present in the input stream that no active rule in the selected deck references at all — the load-bearing field: turns `"clean"` into "clean, and here is exactly what was not looked at." Sorted ascending by `(layer, datatype)`. |
 | `drm_rule_ids`                     | object          | Curated engine only (issue #11142). `{"<deck rule id>": "<official rule id>"}` for every id in `rules_checked`, `rules_skipped` and `inapplicable`, taken from the rule's `provenance.rule_id` (`"esd.width.1": "ESD.1"`), so it can be read against `unmodeled_rules`, which uses the official names. Ids without provenance are omitted; several deck ids may share one official id (`GR.2` is one rule per layer). Keys are sorted. Informational: does not change `status`, violations or the exit code. Additive. |
-| `rules_skipped`                    | array\<string\> | Rule ids silently skipped because a layer they read was absent from this stream — `layer`/`other_layer`, or a `derived_layer` input (with one documented exception: a `"not_interacting"` derived rule still runs when its marker layer is absent, see "Voltage-domain rule pairs" above). Sorted alphabetically. |
+| `rules_skipped`                    | array\<string\> | Rule ids silently skipped because a layer they read was absent from this stream — `layer`/`other_layer`, or a required `derived_layer` input (see "Sized/derived-layer rules" above for the modes with optional inputs). Sorted alphabetically. |
 | `voltage_domain_warnings`          | array\<object\> | `{"marker": "<layer>/<datatype>", "description": string}` — see below. Sorted by marker `(layer, datatype)`. |
 | `implant_warnings` | array of objects, optional | On SG13G2 and SG13CMOS5L, names each selected cell with gate-crossed source/drain Activ inside NWell that lacks both drawn implants. Inspect pSD (14/0) and nSD (7/0) before relying on the well checks. Each entry gives `cell` and `description`. This advisory leaves the DRC violation count unchanged. |
 | `unchecked_rules`                  | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "description": string}` — foundry rules the deck knows about but cannot evaluate (issue #3012; `sg13cmos5l`'s net-aware `NW.b1` was the first, now checked by `net_space`, #3572, so that deck's map is currently empty; sg13g2 still lists its own net-aware `NW.b1` whenever NWell is drawn, an id that is also in the deck-static `unmodeled_rules`, #9998), listed only when the rule's layer is in the stream, so a `clean` is not read as covering them. Purely informational: does not change `status`. Sorted by rule id. Additive; `[]` for decks that declare none. |
@@ -6968,6 +6977,8 @@ cells.
   every top cell (issue #5435 — see "`layer_selection` decides coverage"
   above), or whose `scope_other` zone selects no secondary polygon in any
   evaluated top cell (#11285).
+- an SG13G2 N+ NWell rule whose implant masks or voltage domain leave no
+  applicable N+ Activ alongside NWell in any evaluated top cell (#12205).
 - a clipped-operand rule whose input layers are present but whose intersection
   is empty in every selected top cell (issue #11358).
 

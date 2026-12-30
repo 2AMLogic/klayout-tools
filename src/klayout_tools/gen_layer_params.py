@@ -416,13 +416,8 @@ def _voltage_flavor_mark_margin_um(family: str) -> float:
     return _PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM.get(family, WELL_ENCLOSURE_MARGIN_UM)
 
 
-#: Per-family nwell enclosure margin (um) of the n-tap guard ring
-#: (:data:`WELL_ENCLOSURE_MARGIN_UM` for a family absent here, byte-for-byte).
-#:
-#: ``sky130`` only (issue #3115): the PDK's ``difftap.10`` (nwell overlap of
-#: n-tap) is 0.18um -- the curated deck's ``tap.enclosed.nwell.1`` (#9037);
-#: 0.2um clears it with headroom.
-#:
+#: Per-family LV nwell enclosure margin (um) of the n-tap guard ring.
+#: Sky130 difftap.10 (``tap.enclosed.nwell.1``) requires 0.18 um (#3115).
 #: ``sg13g2`` and ``sg13cmos5l`` (issue #4426): IHP ``NW.e`` (NWell enclosure
 #: of N+ Activ well tie, deck rule ``nwell.enclosing.nactiv.1``) is 0.24um in
 #: both decks; 0.25um matches ``WELL_TAP_ENCLOSURE_MARGIN_UM`` (issue #3573).
@@ -433,9 +428,10 @@ _PDK_RING_WELL_MARGIN_UM: dict[str, float] = {
 }
 
 
-def _ring_well_margin_um(family: str) -> float:
-    """Return ``family``'s n-tap ring nwell enclosure margin (see
-    :data:`_PDK_RING_WELL_MARGIN_UM`), or :data:`WELL_ENCLOSURE_MARGIN_UM`."""
+def _ring_well_margin_um(family: str, voltage_flavor: str = "") -> float:
+    """NWell enclosure of the n-tap ring, including the SG13G2 ThickGateOx column."""
+    if family == "sg13g2" and voltage_flavor == "hv":
+        return 0.63  # NW.e1: 0.62 um plus the same grid headroom as NW.e
     return _PDK_RING_WELL_MARGIN_UM.get(family, WELL_ENCLOSURE_MARGIN_UM)
 
 
@@ -2207,7 +2203,9 @@ def _ring_layer_params(
         "metal_layer": _role_layer_info(family, "metal"),
         "well_layer": well if well is not None else kdb.LayerInfo(0, 0),
         "well_present": well is not None,
-        "ring_well_margin_um": _ring_well_margin_um(family),
+        "ring_well_margin_um": _ring_well_margin_um(
+            family, params.get("voltage_flavor", "")
+        ),
         "ring_implant_layer": (
             ring_implant if ring_implant is not None else kdb.LayerInfo(0, 0)
         ),

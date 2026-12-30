@@ -99,15 +99,14 @@ class DerivedLayer:
     marker. ``0.0`` (the value both gf180mcu ``_LV``/``_MV`` pairs use, matching
     the PDK deck's own unsized marker) makes it a plain, unsized selection.
 
-    In ``"not_interacting"`` mode -- and only that mode --
-    :func:`~klayout_tools.drc.run_drc` treats an ``intersect_with`` layer
-    that is **absent** from the stream as an empty region rather than
-    skipping the rule: "``base`` polygons not touching a marker nobody
-    drew" is every ``base`` polygon, so a layout with no marker geometry at
-    all must still be fully checked against the unmarked column (this is the
-    overwhelmingly common case -- a thin-oxide-only design draws no
-    ``Dualgate`` at all). The other two modes derive an empty region from an
-    absent input layer, so they skip as any other missing-layer rule does.
+    An absent marker in ``"not_interacting"`` mode leaves every base polygon
+    selected. In ``"overlapping"`` and ``"sized_intersection"`` it selects none.
+
+    **``"implicit_implant"`` mode.** The unsized region is
+    ``(base & intersect_with) | (base - union(implicit_exclude))``. Only
+    ``base`` must be drawn. Explicit implant wins where it overlaps an
+    exclusion, and partial exclusions clip only the implicit branch. Both
+    branches are combined before the optional context stages below.
 
     **``"holes"`` mode (issue #1976).** A third, unrelated need: a DRM rule scoped not
     to a boolean/sized combination of two drawn layers, but to the *interior voids* of
@@ -218,6 +217,7 @@ class DerivedLayer:
     context2_sized_by_um: float = 0.0
     context2: str | None = None
     subtract: tuple[tuple[int, int], ...] = ()
+    implicit_exclude: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)

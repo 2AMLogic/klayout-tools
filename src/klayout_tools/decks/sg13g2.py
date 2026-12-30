@@ -469,6 +469,7 @@ diffed sky130's compiled deck against ``sky130.lvs``.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 
 from . import (
     CapacitorDevice,
@@ -667,6 +668,25 @@ def _sg13g2_routing_beol_rules() -> Iterator[DrcRule]:
 # rescales this against a layout's own actual dbu at run time.
 NOMINAL_DBU_UM = 0.001
 
+# sg13g2_maximal.drc: NAct = Activ & (nSD | (Activ - (nSD_block | pSD))).
+_NACT_LV = DerivedLayer(
+    base=(1, 0),
+    sized_by_um=0.0,
+    intersect_with=(7, 0),
+    mode="implicit_implant",
+    implicit_exclude=((7, 21), (14, 0)),
+    context_layers=((44, 0),),
+    context="far",  # outside ThickGateOx
+)
+_NACT_HV = replace(
+    _NACT_LV,
+    context="near",
+    context2_layers=((16, 0),),
+    context2="far",  # outside DigiBnd
+)
+_NACT_DIG = replace(_NACT_HV, context2="near")
+
+
 DECK: list[DrcRule] = [
     # --- NWell (issue #3571), rule_decks/feol/5_1_nwell.drc + the maximal
     # deck. Before this the deck had no NWell rule at all, so `31/0` was
@@ -712,13 +732,12 @@ DECK: list[DrcRule] = [
     # sg13cmos5l transcription (#3573/#3645/#3646/#3682); values are this
     # deck's own (sg13g2_tech_default.json NW_c..NW_f1_digibnd), read from its
     # own pinned PDK. Each rule checks a *derived* implanted-Activ region
-    # (`Activ & pSD` / `Activ & nSD`) against NWell, split LV/HV by the
+    # (P+: `Activ & pSD`; N+: the runset's NAct above) against NWell, split LV/HV by the
     # ThickGateOx marker (44/0) and HV/digital by DigiBnd (16/0) through the
     # near/far well-context partition (whole-polygon selection).
     # Approximations versus the upstream operand derivations (none dropped):
-    #   * P+/N+ Activ is the drawn implant overlap; the upstream operand is
-    #     `Activ - nSD_drv` for P+. Activ with neither implant drawn is not
-    #     checked here.
+    #   * P+ Activ uses the drawn pSD overlap; the upstream P+ operand is
+    #     `Activ - nSD_drv`.
     #   * ThickGateOx/DigiBnd scoping selects whole Activ polygons; upstream
     #     clips with a boolean NOT. Only a polygon straddling a marker edge
     #     can differ.
@@ -774,7 +793,8 @@ DECK: list[DrcRule] = [
     DrcRule(
         id="nwell.enclosing.nactiv.1",
         description=(
-            "minimum NWell enclosure of N+ Activ (well tie) outside ThickGateOx"
+            "minimum NWell enclosure of explicit or implicit N+ Activ "
+            "(well tie) outside ThickGateOx"
         ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
@@ -787,19 +807,16 @@ DECK: list[DrcRule] = [
         # empty for this LV operand. N+ Activ wholly outside NWell (an NMOS
         # source/drain) is not an NWell tie and is not flagged; one straddling a well
         # edge is
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="far",
-        ),
+        derived_layer=_NACT_LV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.e"),
     ),
     DrcRule(
         id="nwell.enclosing.nactiv.hv.1",
-        description="minimum NWell enclosure of N+ Activ (well tie) inside ThickGateOx",
+        description=(
+            "minimum NWell enclosure of explicit or implicit N+ Activ "
+            "(well tie) inside ThickGateOx"
+        ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
         check="enclosed",
@@ -808,55 +825,39 @@ DECK: list[DrcRule] = [
         # NAct_NWellHV_ana.ext_outside(SVaricap.ext_or(schottky_nbl1, schottky_nw1,
         # scr1)).ext_enclosed(NWell, 0.62.um, ...) -> "Min. NWell enclosure of NWell tie
         # surrounded entirely by NWell in N+Activ inside ThickGateOx = 0.62"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="far",
-        ),
+        derived_layer=_NACT_HV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.e1"),
     ),
     DrcRule(
         id="nwell.space.nactiv.1",
-        description="minimum NWell space to external N+ Activ outside ThickGateOx",
+        description=(
+            "minimum NWell space to external N+ Activ "
+            "(explicit or implicit) outside ThickGateOx"
+        ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
         check="separation",
         threshold_dbu=310,  # 0.31 um
         # sg13g2_maximal.drc rule "NW.d": NWell_Nsram.ext_separation(NActLV, 0.31.um,
         # ...) -> "Min. NWell space to external N+Activ not inside ThickGateOx = 0.31"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="far",
-        ),
+        derived_layer=_NACT_LV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.d"),
     ),
     DrcRule(
         id="nwell.space.nactiv.hv.1",
-        description="minimum NWell space to external N+ Activ inside ThickGateOx",
+        description=(
+            "minimum NWell space to external N+ Activ "
+            "(explicit or implicit) inside ThickGateOx"
+        ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
         check="separation",
         threshold_dbu=620,  # 0.62 um
         # sg13g2_maximal.drc rule "NW.d1": NWell.ext_separation(NActHV_ana, 0.62.um) ->
         # "Min. NWell space to external N+Activ inside ThickGateOx = 0.62"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="far",
-        ),
+        derived_layer=_NACT_HV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.d1"),
     ),
@@ -931,7 +932,7 @@ DECK: list[DrcRule] = [
     DrcRule(
         id="nwell.enclosing.nactiv.dig.1",
         description=(
-            "minimum NWell enclosure of N+ Activ "
+            "minimum NWell enclosure of explicit or implicit N+ Activ "
             "(well tie) inside ThickGateOx and DigiBnd"
         ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
@@ -940,22 +941,15 @@ DECK: list[DrcRule] = [
         threshold_dbu=240,  # 0.24 um
         # sg13g2_maximal.drc rule "NW.e1.dig": NAct_NWellHV_digi.ext_enclosed(NWell,
         # 0.24.um, ...) -> "... inside ThickGateOx inside DigiBnd = 0.24"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="near",
-        ),
+        derived_layer=_NACT_DIG,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.e1.dig"),
     ),
     DrcRule(
         id="nwell.space.nactiv.dig.1",
         description=(
-            "minimum NWell space to external N+ Activ inside ThickGateOx and DigiBnd"
+            "minimum NWell space to external N+ Activ "
+            "(explicit or implicit) inside ThickGateOx and DigiBnd"
         ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
@@ -963,15 +957,7 @@ DECK: list[DrcRule] = [
         threshold_dbu=310,  # 0.31 um
         # sg13g2_maximal.drc rule "NW.d1.dig": NWell.ext_separation(NActHV_digi,
         # 0.31.um) -> "... inside ThickGateOx inside DigiBnd = 0.31"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="near",
-        ),
+        derived_layer=_NACT_DIG,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.d1.dig"),
     ),
