@@ -255,10 +255,12 @@ engine already made for `miter`/`sat`. Two stages:
    correspondence via induction is a *proof* technique, not a
    counterexample-*finding* one — an "unproven" cell honestly means "could
    not decide," not "these differ." Stage 2 rebuilds the same pairing with
-   `equiv_make -make_assert` and runs a genuinely bounded (not inductive)
-   `sat -seq <induction_depth> -set-init-zero -prove-asserts` search for an
-   actual violating trace. `-set-init-zero` anchors both sides to an
-   identical, defined starting register state — without it, an
+   `equiv_make -make_assert` and runs a bounded
+   `sat -seq <induction_depth> -set-init-zero` search for a violating trace.
+   After stage 1 blacklists an internal wire, stage 2 compares the gold and
+   gate output ports directly. Otherwise it uses `-prove-asserts` on the
+   original pairing. `-set-init-zero` sets registers without explicit
+   initial values to zero on both sides. Without it, an
    *unconstrained* free initial state diverges trivially regardless of
    whether the designs actually differ once reachable from reset (a known
    formal-verification pitfall, `docs/design/sequential-equivalence-survey.md`
