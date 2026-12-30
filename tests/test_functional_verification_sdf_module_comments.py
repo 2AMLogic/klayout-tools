@@ -201,7 +201,7 @@ def test_the_mask_blanks_comments_and_strings_and_keeps_every_offset() -> None:
 
 def test_a_continued_string_does_not_make_a_definition_ambiguous() -> None:
     source = f"module msg; {_CONTINUED} endmodule\nmodule dfxr(input D);\nendmodule\n"
-    definition = internal_bus._unambiguous_module_definition([source], "dfxr")
+    definition = internal_bus._unambiguous_module_definitions([source]).get("dfxr")
     assert definition is not None
     assert definition.startswith("module dfxr(input D);")
 
