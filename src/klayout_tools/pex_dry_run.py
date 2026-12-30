@@ -31,6 +31,7 @@ from .extract_preflight import (
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_validate import validate_run_extract_args
 from .parasitics_file import one_snapshot, resolve_parasitics_file
+from .parasitics_temperature import ResistanceTemperature, preflight_temperature
 from .pex import (
     SCHEMA_VERSION,
     PexError,
@@ -44,7 +45,7 @@ from .pex import (
 from .pex_device_delta import require_device_equivalence
 from .pex_dry_run_gaps import ALWAYS_NOT_CHECKED as ALWAYS_NOT_CHECKED
 from .pex_dry_run_gaps import _not_checked
-from .pex_dry_run_report import legs, resolved_deck_options
+from .pex_dry_run_report import coefficient_fields, legs, resolved_deck_options
 from .pex_multi_top import _require_subckt_per_top
 from .pex_multi_top_flags import resolve_tops
 from .pex_port_binding import schematic_ports
@@ -99,10 +100,13 @@ def _extraction_preflight(
                 deck_options=options.deck_options,
                 label_layers=options.label_layers,
             )
+            assert coefficient_file is not None  # a path was given
+            table = coefficient_file.parasitics
             if file_out is not None:
                 file_out["coefficient_file"] = coefficient_file
         else:
-            resolve_parasitics_deck(deck_name, options.deck_options)
+            table = resolve_parasitics_deck(deck_name, options.deck_options)
+        preflight_temperature(table, options, file_out)
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
             validate_run_extract_args(
@@ -260,6 +264,7 @@ def run_pex_dry_run(
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
     parasitics_file: str | None = None,
+    resistance_temperature: ResistanceTemperature | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -388,6 +393,7 @@ def run_pex_dry_run(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         parasitics_file=parasitics_file,
+        resistance_temperature=resistance_temperature,
     )
     file_out: dict[str, Any] = {}
     resolved_top, tops_block = _preflight_tops(
@@ -469,16 +475,7 @@ def run_pex_dry_run(
         "top": resolved_top,
         "tops": tops_block,
         "deck_options": resolved_deck_options(deck_name, deck_options, parasitics_file),
-        # Additive (issue #11236): present only with `--parasitics-file`.
-        **(
-            {
-                "parasitics_file": file_out["coefficient_file"].report_block(
-                    repo_root=repo_root
-                )
-            }
-            if "coefficient_file" in file_out
-            else {}
-        ),
+        **coefficient_fields(file_out, repo_root),
         "declared_pins": sorted(declared_pins) if declared_pins else None,
         # Issue #9556: one key per pin-promotion control given, none otherwise.
         **pin_control_fields(options),
