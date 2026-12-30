@@ -11,6 +11,7 @@ from threading import Event
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.batch_owner_fakes import answers_heartbeats
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_observer
@@ -35,8 +36,7 @@ _NO_WAIT = "no capacity wait budget (one attempt)"
 
 
 class _Launcher(_FakeRunner):
-    """Answers each provisioner launch command as ``refuse(job id, attempt)``
-    says: a refusal's stderr, or ``None`` to launch."""
+    """Answers a launch as ``refuse(job id, attempt)`` says: stderr, or ``None``."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +66,7 @@ class _Fleet(_MultiFleet):
         self.reported: dict[int, Event] = defaultdict(Event)
         self.settled: dict[int, Event] = defaultdict(Event)
 
+    @answers_heartbeats
     def read(self, argv, timeout_s):
         if argv[1] == "status":
             return fake_completed(json.dumps(inventory()))
@@ -80,8 +81,7 @@ class _Fleet(_MultiFleet):
 
 
 def _fleet(monkeypatch, status: dict | None = None):
-    """A deck fleet that launches for real, on a fake clock; the split path's
-    watch is on that clock. Returns the fleet and the clock."""
+    """A real-launch deck fleet, and the fake clock it and the split watch use."""
     clock = _FakeClock()
     fleet = _Fleet(status)
     install_fake_batch(monkeypatch, fleet)
