@@ -3997,10 +3997,10 @@ integer value, or a float at or below zero, can only be restored in the request
 file, since the flag is read as a float and must be positive. A record without
 the field keeps the plain refusal
 ([#11882](https://github.com/2AMLogic/klayout-tools/issues/11882)).
-On a shard map with an unlaunched shard still recorded as `submitted`, the
-refusal warns that a plain `--attach` can launch that shard under its recorded
-job id once no live submitter holds it. `--attach --collect-partial` collects
-finished shards without launching any.
+If a shard recorded as `submitted` never started, a plain `--attach` or
+`--resume` can launch it under its recorded job id, even if the submitter
+heartbeat cannot be read. The refusal warns about this and points to
+`--attach --collect-partial` to collect finished shards without launching any.
 New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before

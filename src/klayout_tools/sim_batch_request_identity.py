@@ -220,9 +220,9 @@ def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
     rows = record.get("shards") or []  # a shard map's; a receipt has none
     if any(isinstance(row, dict) and row.get("state") == "submitted" for row in rows):
         hint += (
-            "; the map lists a shard as submitted: if it never started and no "
-            "live submitter holds it, a plain --attach or --resume can launch it "
-            "(--attach --collect-partial launches nothing)"
+            ". If a shard listed as submitted never started, a plain --attach or "
+            "--resume can launch it even if the submitter heartbeat cannot be read. "
+            "Use --attach --collect-partial to collect without launching"
         )
     return hint
 

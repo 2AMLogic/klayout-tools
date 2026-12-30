@@ -174,7 +174,7 @@ def test_attach_without_the_flag_collects_or_names_it(
         message = job.assert_refused(code, report)
         assert f"pass --timeout-s {timeout_s}" in message
         # Every job was launched, so there is nothing to warn about.
-        assert "launches" not in message
+        assert "--collect-partial" not in message
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["recorded", "older-record"])
@@ -270,24 +270,28 @@ def test_a_value_the_flag_cannot_express_is_not_answered_with_it(
 
 
 @pytest.mark.parametrize("partial", [False, True], ids=["plain", "collect-partial"])
+@pytest.mark.parametrize("heartbeat", ["exited", "unreadable"])
 def test_following_the_hint_after_an_interrupted_submit(
-    tmp_path, monkeypatch, capsys, partial
+    tmp_path, monkeypatch, capsys, partial, heartbeat
 ):
-    """The one attach that launches: a plain map attach finishes a submit that
-    stopped between launches, under the recorded job id. The refusal says so,
-    and names the form that launches nothing."""
+    """A plain attach can launch the recorded job even if the heartbeat read
+    fails. The refusal warns about both cases and names the collection-only flag."""
     job = _Submitted(tmp_path, monkeypatch, capsys, True, True, interrupt=True)
     document = json.loads(job.record.read_text())
     rows = document["shards"]
     assert [row["state"] for row in rows] == ["launched", "submitted"]
     job_id = rows[1]["job_id"]
+    if heartbeat == "unreadable":
+        # Model a still-running submitter on another host whose record is hidden.
+        job.runner.heartbeats.rewrite(state="running", locks=[])
+        job.runner.heartbeats.failing = {"list"}
 
     message = job.assert_refused(*job.attach())
 
     assert "pass --timeout-s 600" in message
-    assert "no live submitter holds it" in message
     assert "a plain --attach or --resume can launch it" in message
-    assert "(--attach --collect-partial launches nothing)" in message
+    assert "even if the submitter heartbeat cannot be read" in message
+    assert "Use --attach --collect-partial to collect without launching" in message
 
     # The unstarted job publishes no status: the probe, then the launch's check.
     for _ in range(2):
@@ -295,9 +299,16 @@ def test_following_the_hint_after_an_interrupted_submit(
     flags = ["--collect-partial"] if partial else []
     code, report = job.attach("--timeout-s", "600", *flags)
 
+    remote = report["environment"]["remote"]
+    if heartbeat == "unreadable":
+        assert remote["submitter"]["liveness"] == "unknown"
+        assert remote["submitter"]["detail"] == "a submitter record could not be read"
+    else:
+        assert remote["submitter"]["liveness"] == "exited"
+
     if partial:
         job.assert_nothing_launched()
-        unfinished = report["environment"]["remote"]["unfinished_shards"]
+        unfinished = remote["unfinished_shards"]
         assert [(s["job_id"], s["state"]) for s in unfinished] == [
             (job_id, "unlaunched")
         ]
