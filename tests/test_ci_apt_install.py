@@ -601,6 +601,7 @@ _APT_WORKFLOWS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kb-drift-canary.yml", ("Install ngspice",)),
     ("magic-oracle.yml", ("Install magic build dependencies",)),
     ("place-and-route-smoke.yml", ("Install Yosys build dependencies",)),
+    ("post-route-sta-live.yml", ("Install Yosys build dependencies",)),
 )
 
 # The steps whose payload earns the widened #1224/#2662 budget (an 11.2 MB
