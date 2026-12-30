@@ -284,17 +284,18 @@ class SplitSubmitUnconfirmed(SimError):
             for flag in ("--job-status", "--cancel")
         )
         return (
-            f"Check each unconfirmed job: {status}. Collect the available work "
-            f"with `{attach} --collect-partial`. To give up unconfirmed jobs: "
-            f"(1) run {cancel}; (2) go on only once --job-status reads "
-            "`cancelled` for each cancelled job and "
-            f"`{command} --list-jobs`, on the same fleet, shows no live instance "
-            "for it; (3) repeat the submit command with --resume in place of "
-            "--submit-only (same request file, split settings and -o directory). "
-            "That run blocks, submits the cancelled jobs' decks as new jobs, "
-            "launches the shards never launched and waits on any other recorded "
-            "job that may still run. If a cancel fails or is not confirmed, keep "
-            "the map and job records, do not resume yet, and check again."
+            f"Check each unconfirmed job with {status}. Collect the available work "
+            f"with `{attach} --collect-partial`. For each unfinished job you want "
+            f"to abandon, run its cancel command ({cancel}). After any cancel "
+            "attempt, even an `already finished` refusal, recheck --job-status "
+            f"and `{command} --list-jobs` on the same fleet. Keep the map and job "
+            "records and repeat both checks until each affected job has no live "
+            "instance and reads `cancelled`, `done`, `failed` or `timeout`. "
+            "Then repeat the submit command with --resume in place of --submit-only "
+            "(same request file, split settings and -o directory). This run blocks. "
+            "It submits the cancelled jobs' decks as new jobs and collects the "
+            "results of finished jobs under their existing IDs. It also launches "
+            "shards never launched and waits on other recorded jobs that may still run."
         )
 
 

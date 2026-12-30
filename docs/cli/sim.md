@@ -3418,22 +3418,23 @@ steps:
 
 1. Keep the map. Check each job with `klt sim <request> --job-status <job-id>`,
    and collect the available work with
-   `klt sim <request> --attach <map> --collect-partial`, with the same split
-   settings and `-o` directory.
-2. To give up unconfirmed jobs, run `klt sim <request> --cancel <job-id>` for
-   each one.
-3. Go on only once `--job-status` reads `cancelled` for each and
-   `klt sim <request> --list-jobs`, on the same fleet, shows no live instance
-   for it. `cancelled` is only a marker
-   (["A cancelled job can come back `running`"](#cancel-can-come-back)).
-4. Repeat the submit command with `--resume` in place of `--submit-only` (same
-   request file, split settings and `-o` directory). This run **blocks**: it
-   submits the cancelled jobs' decks as new jobs, launches the shards never
-   launched and waits on any other recorded job that may still run.
-
-If a cancel fails or is not confirmed (an older provisioner refuses to cancel a
-queued job with `batch_cancel_nothing_to_cancel`), keep the map and job
-records, do not resume yet, and check again.
+   `klt sim <request> --attach <map> --backend batch --collect-partial`,
+   using the original split settings and `-o` directory.
+2. For each unfinished job you want to abandon, run
+   `klt sim <request> --cancel <job-id>`. If the job finishes first,
+   `--cancel` reports `already finished` and the job keeps its result.
+3. After each cancel attempt, even a refusal, recheck `--job-status` and
+   `klt sim <request> --list-jobs` on the same fleet. Keep the map and job
+   records and repeat both checks until each affected job has **no live
+   instance** and reads `cancelled`, `done`, `failed` or `timeout`.
+   An older provisioner can refuse a still-pending job with
+   `batch_cancel_nothing_to_cancel`, and a
+   [cancelled job can come back `running`](#cancel-can-come-back).
+4. Repeat the submit command with `--resume` in place of `--submit-only`, using
+   the same request file, split settings and `-o` directory. This run **blocks**.
+   It submits the cancelled jobs' decks as new jobs and collects the results
+   of jobs that finished under their existing IDs. It also launches shards
+   never launched and waits on other recorded jobs that may still run.
 
 The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
