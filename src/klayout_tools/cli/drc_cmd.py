@@ -69,6 +69,7 @@ from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
 from ..drc_deck_define import validate_deck_defines
 from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
 from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
+from ..drc_violation_cap import check_caps
 from . import (
     _drc_batch_cmd,
     _drc_deck_hash,
@@ -87,6 +88,7 @@ from ._drc_request_fields import (
     _expect_deck_hash,
     _expect_rule_categories,
     _request_rules,
+    _request_violation_caps,
 )
 from .drc_text import _print_crosscheck_text, _print_text
 from .output import (
@@ -237,6 +239,7 @@ _REQUEST_FIELD_DESTS = {
     "output": "output",
     "tile": "tile",
     "max_violations": "max_violations",
+    "max_violations_per_rule": "max_violations_per_rule",
     "portable_paths": "portable_paths",
     "repeat": "repeat",
 }
@@ -327,9 +330,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             # Issue #4393: resolved against the request document's directory.
             "output": _path("output"),
             "tile": _str("tile"),
-            "max_violations": reqdoc.get_int(
-                request, "max_violations", verb="drc", error_cls=DrcError
-            ),
+            **_request_violation_caps(request),
             "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
             "portable_paths": _drc_portable.request_field(request),
         }
@@ -343,6 +344,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         ("--waivers", args.waivers),
         ("--tile", args.tile),
         ("--max-violations", args.max_violations),
+        ("--max-violations-per-rule", args.max_violations_per_rule),
         ("--expect-deck-hash", args.expect_deck_hash),
     ):
         if value is not None:
@@ -431,6 +433,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control_categories=_negative_control_categories(args),
         negative_control_top_var=_negative_control_top_var(args),
         max_violations=args.max_violations,
+        max_violations_per_rule=args.max_violations_per_rule,
         repeat=args.repeat,
         keep_deck_artifacts=args.keep_deck_artifacts,
         expect_deck_hash=args.expect_deck_hash,
@@ -442,8 +445,7 @@ def _run(args: argparse.Namespace) -> dict:
         check_repeat_engine(args.engine)
     if args.engine == "both":
         return _run_crosscheck(args)
-    if args.max_violations is not None and args.max_violations < 0:
-        raise DrcError(f"--max-violations must be >= 0 (got {args.max_violations})")
+    check_caps(args.max_violations, args.max_violations_per_rule, DrcError)
     if args.engine == "klayout":
         return _run_klayout_engine(args)
 
@@ -467,6 +469,7 @@ def _run(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
+        max_violations_per_rule=args.max_violations_per_rule,
     )
     assert_deck_hash(report, args.expect_deck_hash, DrcError)
     return report

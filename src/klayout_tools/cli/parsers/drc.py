@@ -417,6 +417,21 @@ def add_drc_parser(
         ),
     )
     drc_parser.add_argument(
+        "--max-violations-per-rule",
+        dest="max_violations_per_rule",
+        metavar="N",
+        type=int,
+        default=None,
+        help=(
+            "issue #12294: serialize at most N `violations[]` entries of each "
+            "rule (the first N in the report's sort order), so one dominant "
+            "rule cannot hide another's locations; 0 = summary-only. Counts "
+            "and `status` keep the true totals; a capped report records N in "
+            "`max_violations_per_rule`. --engine curated or klayout; not with "
+            "--max-violations. Default: unlimited. See docs/cli/drc.md"
+        ),
+    )
+    drc_parser.add_argument(
         "--portable-paths",
         action="store_true",
         help=(

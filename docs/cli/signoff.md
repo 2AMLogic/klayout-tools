@@ -691,9 +691,9 @@ of `rules` × `instances` (× 1 for a record without `instances`). Any other
 violation, a count that moves, or a changed hash leaves
 item 3 `unmet` (`check_failed`), with
 `detail.foundry_cell_exceptions = {"applied": false, "lapsed": [...]}`.
-A report capped by `--max-violations` (`violations_truncated: true`;
-[drc.md](drc.md)) is not gradeable — only its first N violations are
-serialized, so the dropped ones cannot be checked against the excepted
+A report capped by `--max-violations` or `--max-violations-per-rule`
+(`violations_truncated: true`; [drc.md](drc.md)) is not gradeable — only some
+of its violations are serialized, so the dropped ones cannot be checked against the excepted
 cells — and lapses as `violations_truncated`; cite an uncapped report (or
 one capped at `N >= violation_count`) instead.
 A `bare_cell_report` that cannot be read as that report — invalid JSON,
