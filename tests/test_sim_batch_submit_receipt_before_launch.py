@@ -35,7 +35,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools.sim_batch_earlier_receipt import EarlierReceipt
 from klayout_tools.sim_batch_launch_record import LaunchRecord
-from test_sim_batch import _error_envelope, _status
+from test_sim_batch import _batch_request, _error_envelope, _status
 from test_sim_batch_receipt_before_launch import (
     _fail_receipt_writes,
     _FullDiskStderr,
@@ -205,7 +205,9 @@ def test_a_signal_before_dispatch_keeps_the_earlier_job(
 def test_a_signal_as_a_refusal_is_recorded_reports_no_launch(
     tmp_path, out, fleet, monkeypatch, signum, submit_only
 ):
-    path = corner_case(tmp_path, batch={"capacity_wait_s": 600})
+    # An override replaces the whole `batch` block, so add to the standard one.
+    batch = _batch_request(tmp_path)["batch"] | {"capacity_wait_s": 600}
+    path = corner_case(tmp_path, batch=batch)
     _submit(path, out)
     (first,) = fleet.paid
     before = (out / sb.BATCH_RECEIPT_FILENAME).read_text()

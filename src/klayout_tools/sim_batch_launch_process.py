@@ -198,6 +198,9 @@ class _Delivery:
             raise
         finally:
             self._holding = before
+            # Also when the block failed some other way: the launchers are
+            # already stopped, so the interrupt wins over that error, which
+            # stays on it as ``__context__``.
             if not before:
                 self._raise_pending()
 
