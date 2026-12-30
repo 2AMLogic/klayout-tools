@@ -2748,8 +2748,8 @@ limit which labels count toward the interface. A literal `in|out` text is a
 single label. Repeated spellings such as `in` and `IN` count once.
 
 For `layout.netlist`, decks written by `klt extract` carry the selected texts in
-a SPICE comment tied to the exported deck. Older or edited decks provide the
-literal names in their pin declarations. A combined spelling such as `in|out`
+a SPICE comment tied to the exported port declarations. Older decks and decks
+whose declarations changed provide the literal names of their pins. A combined spelling such as `in|out`
 or `in,out` is ambiguous without the extraction comment. Rerunning extraction
 restores the label evidence.
 
