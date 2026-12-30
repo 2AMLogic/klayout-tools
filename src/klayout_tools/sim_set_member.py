@@ -1,9 +1,8 @@
 """One member of ``klt sim --batch-set``: how its report reads into its entry,
 what each of its ``run`` calls is issued with, what its entry records when an
-attempt raised, the member's two bounded retries, and the text rendering of
-an entry and of the aggregate. Split out of :mod:`klayout_tools.sim_set` to
-keep that module under the file-size ceiling, as
-:mod:`klayout_tools.sim_set_runtime` is.
+attempt raised and the member's two bounded retries. Split out of
+:mod:`klayout_tools.sim_set` to keep that module under the file-size ceiling,
+as :mod:`klayout_tools.sim_set_runtime` is.
 
 ``--retry-interrupted`` (issue #9310) answers a member whose Spot instance
 the fleet reclaimed mid-run: its poll gives up after ``batch.interrupted_grace_s``
@@ -97,9 +96,10 @@ def collected_fields(
     """The fields of an entry whose member's ``run`` returned ``report``:
     its status and exit code, the job ids it names and any outstanding jobs,
     the path of the report
-    written for it (relative to ``portable_base`` under ``--portable-paths``),
-    and -- only when true -- ``interrupted``, for a member the client
-    stopped."""
+    written for it (relative to ``portable_base`` under ``--portable-paths``)
+    and, only when they apply, ``refused_codes``, the capacity refusals its
+    units still report (issue #12109: the entry has no ``error`` to carry
+    them), and ``interrupted``, for a member the client stopped."""
     ids = list(dict.fromkeys([*job_ids(report, shards), *outstanding]))
     fields: dict[str, Any] = {
         "status": report["status"],
@@ -111,6 +111,8 @@ def collected_fields(
         else report_path,
         "shards": shards,
     }
+    if refused := sorted(CAPACITY_CODES & _diagnostic_codes(report)):
+        fields["refused_codes"] = refused
     if client_interrupted(report):
         fields["interrupted"] = True
     return fields
@@ -460,40 +462,3 @@ def _announce_capacity_retry(
         f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
         f"(retry {used} of {limit}) in {backoff_s:g}s"
     )
-
-
-def shard_text_lines(entry: dict[str, Any]) -> list[str]:
-    """Text-mode per-shard summary lines for one request entry."""
-    return [
-        f"    shard {_escaped(sh['job_id'])}: {_escaped(sh['last_state'])}  "
-        f"interrupted_observations={sh['interrupted_observations']}"
-        + (f" ({_escaped(sh['error']['message'])})" if "error" in sh else "")
-        for sh in entry.get("shards") or ()
-    ]
-
-
-def print_set_text(report: dict) -> None:
-    if report.get("dry_run"):
-        print("dry run: every member passed preflight; nothing was submitted")
-    print(
-        f"status: {report['status']}  requests: {report['request_count']}  "
-        f"submitted: {report['submitted']}  refused: {report['refused']}  "
-        f"max_in_flight: {report['max_in_flight']}"
-    )
-    for entry in report["requests"]:
-        line = f"  {_escaped(entry['request'])}  [{entry['status']}]"
-        if entry["job_ids"]:
-            line += f"  job={_escaped(','.join(entry['job_ids']))}"
-        error = entry["error"]
-        if error:
-            code, message = error["code"] or "error", error["message"]
-            line += f"  {_escaped(code)}: {_escaped(message)}"
-        if entry.get("interrupted_retries"):
-            line += f"  interrupted_retries={entry['interrupted_retries']}"
-        if entry.get("capacity_retries"):
-            line += f"  capacity_retries={entry['capacity_retries']}"
-        print("\n".join([line, *shard_text_lines(entry)]))
-        if plan := entry.get("plan"):
-            print(f"    {plan['unit_count']} unit(s) in {plan['shard_count']} shard(s)")
-            for warning in plan["warnings"]:
-                print(f"    warning: {_escaped(warning)}")

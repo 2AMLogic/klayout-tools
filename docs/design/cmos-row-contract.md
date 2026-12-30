@@ -21,16 +21,21 @@ row = normalize_spice_row(
     rails={"vdd": "Vp", "vss": "Vn"},
     bodies={"n": "Nb", "p": "Pb"},
     pinned_order={"n": ["Xn2", "Xn1"]},
-    port_constraints={"Bias": {"edge": "top", "x_dbu": 17}},
+    port_constraints={"Pb": {"edge": "top", "x_dbu": 850}},
 )
 
 from klayout_tools.cmos_row_plan import plan_row
 
 plan = plan_row(row)
 
+from klayout_tools.cmos_row_geometry import complete_row_geometry
+from klayout_tools.cmos_row_router import route_row
 from klayout_tools.cmos_row_schedule import schedule_row
 
-geometry = schedule_row(row, plan)
+geometry = complete_row_geometry(row, schedule_row(row, plan))
+routing = route_row(
+    geometry, ports=row["ports"], port_constraints=row["port_constraints"]
+)
 ```
 
 The required keyword arguments select the subcircuit, PDK family, scale and
@@ -460,30 +465,58 @@ scale (`resolve_row_rules`); `build_row_grid` adds the geometry:
   that cannot represent the fixed cut raises `unsupported_scale`.
 - Via edges are the only M1–M2 links. Routing may join same-net metal. The
   router checks the resulting merged shape.
-- Minimum area (`m1.6`, `m2.6`), same-net merging and via arrays are cited or
-  named but left to the router. Access, obstacles and widths on any other layer
+- Minimum area (`m1.6`, `m2.6`), minimum hole area (`m1.7`, `m2.7`), same-net
+  merging and via arrays are cited or named but left to the router. Access, obstacles and widths on any other layer
   are `unsupported_layer`, never ignored.
 
 ## Routing
 
-`klayout_tools.cmos_row_router.route_row(geometry, *, variant=None,
-max_nodes=DEFAULT_MAX_NODES)` is a pure library call from the completed
-`klt.cmos_row.geometry/1` document to `klt.cmos_row.routing/1`, on sky130
-and on gf180mcu. It draws no boundary port: `ports` is empty until #11301.
-`routing_shapes(routing, pdk)` gives the wires, cuts and landing pads as
-geometry shapes, `routed_layout(geometry, routing)` the completed row with
-its routing as a `klayout.db` layout, and `write_row_routing` writes it.
+`klayout_tools.cmos_row_router.route_row(geometry, *, ports=(),
+port_constraints=None, variant=None, max_nodes=DEFAULT_MAX_NODES)` routes a
+completed `klt.cmos_row.geometry/1` on sky130 or gf180mcu. Supply the
+normalized row's ordered `ports` and its `port_constraints` as in the
+library example above. A geometry-only call returns an empty `ports` list.
 
-* **Nets and terminals.** Every net with two or more distinct access boxes
-  is routed; its distinct boxes are its terminals. A net with one terminal
-  draws nothing.
+The routing document reports one port per declaration, including supplies,
+in declaration order and spelling. Each `(x_dbu, y_dbu)` is the point
+on the outer face of the conductor at the named edge of `bounds_dbu`.
+An exact X fixes that coordinate even between routing tracks. With a left
+or right edge the X must equal that side's boundary X. All metal vertices
+must fit inside the bounds and land on the manufacturing grid.
+
+The router reserves constrained ports first, starting with those with the
+fewest legal candidates. It then places the remaining ports, including when
+the constraint map is empty. Candidates use the requested X or the existing
+tracks along the allowed edges. The router prefers existing same-net access,
+then ranks inward-facing pads by length and distance to a net access,
+allowing one pitch for a change of metal. Existing access that covers the
+label point can be used at a corner, with the reservation clipped to the
+existing metal. Adjacent slots on one edge keep at least the larger of their
+two metal spacing rules. A new pad has enough area on its own and serves as
+a terminal on its metal. The original grid and its stubs can join the pad
+with a jog. If a net fails to route, the router can retry the net's pad or
+one that blocks a route for it. Candidates continue to satisfy the original
+request. All attempts, including searches for a blocked route, share the
+same node-expansion budget.
+
+`routing_shapes(routing, pdk)` gives the routed rectangles.
+`routed_layout(geometry, routing)` draws these over the geometry and its
+access labels. For each reported port it adds GDS text at the exact
+reported point on the label purpose of the reported conductor layer.
+For M1 and M2 these purposes are 68/5 and 69/5 on sky130, and 34/10 and
+36/10 on gf180mcu. `write_row_routing` writes the completed layout.
+
+* **Nets and terminals.** Every net with two or more distinct terminal
+  boxes is routed. A single access box can thus route to a new boundary
+  pad. An undeclared single-terminal net draws nothing.
 * **Grid and stubs.** Each net routes on the `build_row_grid` its handoff
   gives it, clear of the row's static conductors. A terminal no track node
-  lies in is reached by a *stub*: one wire along a track through the pad's
-  centre line, or two wires along the pad's centre line to a track and then
-  along that track for at most one pitch. A via may also land under a pad's centre, with the same stubs on
-  M2. A bend costs an extra pitch and a wire that runs beside its own pad
-  another, so straight stubs inside the pad come first.
+  lies in is reached by a *stub* to the point nearest the pad midpoint that
+  aligns wire, cut and landing vertices with the manufacturing grid. A stub
+  is one wire along a track or two wires along the pad's centre line and then
+  along a track for at most one pitch. A via may land at the same centre,
+  with the same stubs on M2. A bend costs an extra pitch and a wire that runs
+  beside its own pad another, so straight stubs inside the pad come first.
 * **Search.** A net's terminals are joined by a tree of shortest paths over
   the grid: a wire costs its length and a via one pitch, so a detour under a
   pitch beats a via, and ties break by node index. A tree that runs into a
@@ -495,6 +528,11 @@ its routing as a `klayout.db` layout, and `write_row_routing` writes it.
   geometry drew for that net. Two cuts of one net keep the cut spacing from
   each other in the same way. The same check enforces each metal's minimum
   area (`m1.6` / `m2.6`, `M1.3` / `M2.3`, now resolved in `cmos_row_rules`).
+  It also measures the merged metal, port pads included, for a neck under the
+  minimum width (shapes that only overlap at a corner) and, on sky130, for an
+  enclosed hole under the minimum hole area (`m1.7` / `m2.7`). gf180mcu's
+  curated deck has no metal hole-area rule. A port pad that fails this check
+  retries another candidate.
 * **Negotiation.** Nets share the row by negotiated congestion
   (`cmos_row_negotiate`). Each net first routes alone, so two may draw metal
   that conflicts. While any wire, pad or cut of one net is within the spacing
@@ -506,12 +544,12 @@ its routing as a `klayout.db` layout, and `write_row_routing` writes it.
   rounds. `h` is shared by all nets and only grows, so a contested place gets
   dearer until a net that has another way takes it. A net whose prices leave
   it no legal tree keeps its last route for that round.
-* **Bound.** There are at most **50 rounds** after the first
-  (`cmos_row_negotiate.MAX_ROUNDS`). A route that still conflicts then is
-  `unroutable`, whatever `max_nodes` is. `max_nodes` counts the node
-  expansions of every round, so a large row that cannot be routed may reach
-  it first and report `search_limit`. The default is 100,000; the rows in the
-  tests need under 10,000.
+* **Bound.** Each placement gets at most **50 rounds** after the first
+  (`cmos_row_negotiate.MAX_ROUNDS`). If conflicts remain, an implicated port
+  can retry or report `infeasible_port` when it exhausts its candidates. A
+  failure with no implicated port reports `unroutable`. `max_nodes` counts
+  the node expansions of every search. Reaching it reports `search_limit`.
+  The default is 100,000; the rows in the tests need under 10,000.
 * **Output.** `wires` are the merged rectilinear runs
   `{net, layer, start_dbu, end_dbu, width_dbu}`, one axis apart, whose
   rectangle spans `start - width // 2` to `end + width - width // 2` on the
@@ -520,9 +558,9 @@ its routing as a `klayout.db` layout, and `write_row_routing` writes it.
   two landing pads. Identical input gives the identical document.
 
 The six in-tree rows of `tests/cmos_row_geometry_support.py` and the
-transmission-gate mux with its select inverter route on both families. The
-search is a heuristic: `unroutable` after the last round does not prove that
-no joint route exists.
+transmission-gate mux with its select inverter route on both families. Slot
+selection and joint routing are deterministic heuristics. A failed route
+describes the access and paths the router tried.
 
 ## Errors and reusable fixtures
 
@@ -543,7 +581,8 @@ as ordinary Python exceptions.
 | `unsupported_connectivity` | Unsupported directive or terminal count, invalid or repeated port, unresolved rail/body role, coincident rails, missing polarity, or explicit B inconsistent with its assigned body. |
 | `duplicate_device` | Two occurrences have the same case-insensitive full ID. |
 | `invalid_order` | A supplied order fails to enumerate one polarity's devices exactly once. |
-| `invalid_port_constraint` | Port reference, edge, constraint keys or integer X is invalid. |
+| `invalid_port_constraint` | Malformed declarations or requests, including an unknown port reference, invalid edge, unsupported key, or fractional DBU X. |
+| `infeasible_port` | A declared port lacks net access, its exact X and edge admit no legal access, its slot conflicts with reserved access, or its pad prevents its own or another net from routing. The message identifies the port and names the other ports for a slot conflict. Placement and routing return no partial document. Node-budget exhaustion raises `search_limit`. |
 | `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. Scheduler: not a `klt.cmos_row.input/1` input with a device list of well-formed devices. |
 | `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
 | `search_limit` | Planner: the `max_nodes` budget ran out before the optimum was proven. Router: the node expansions of all rounds ran past `max_nodes`. No plan or route is returned. |

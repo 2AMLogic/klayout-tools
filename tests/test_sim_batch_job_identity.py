@@ -205,6 +205,17 @@ def test_a_displaced_client_finds_the_live_shards_of_its_deck_request(
 # --------------------------------------------------------------------------- #
 
 
+def _without_content_keys(metadata: dict, case) -> dict:
+    """``metadata`` less the content identity keys (issue #12097), which a
+    corner job carries and a deck-list job does not."""
+    rest = dict(metadata)
+    keys = ("units-sha256", "input-sha256")
+    found = [key for key in keys if len(rest.pop(key, "")) == 64]
+    corners = case in (CASES[0], _two_corner_requests)
+    assert found == (list(keys) if corners else [])
+    return rest
+
+
 def _split_submit(path: Path, out: Path) -> dict:
     """A detached submit of a request split one unit to a job."""
     return sim.run_sim(
@@ -218,7 +229,8 @@ def test_a_single_submit_only_job_is_its_whole_request(tmp_path, bucket, capsys,
         str(case(tmp_path)), submit_only=True, artifacts_dir=str(tmp_path / "out")
     )
     job_id = payload["job_id"]
-    assert bucket.jobs[job_id]["metadata"] | {"submit-token": ""} == {
+    metadata = _without_content_keys(bucket.jobs[job_id]["metadata"], case)
+    assert metadata | {"submit-token": ""} == {
         "request-sha256": payload["request_sha256"],
         "unit-count": str(payload["unit_count"]),
         "shard-index": "0",
@@ -268,7 +280,8 @@ def test_a_split_submit_only_names_every_shard(tmp_path, bucket, capsys, make):
     assert len(shards) == 4
     digest = _digest(path)
     for shard in payload["shards"]:
-        assert bucket.jobs[shard["job_id"]]["metadata"] | {} == {
+        metadata = bucket.jobs[shard["job_id"]]["metadata"]
+        assert _without_content_keys(metadata, make) == {
             "request-sha256": digest,
             "unit-count": str(shard["unit_count"]),
             "shard-index": str(shard["index"]),

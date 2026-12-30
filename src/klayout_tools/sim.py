@@ -224,6 +224,7 @@ from .sim_batch import (
 )
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
+from .sim_batch_content_identity import narrow_to_job_units, note_submission
 from .sim_batch_errored_retry import refuse_misuse as _refuse_retry_misuse
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -234,7 +235,6 @@ from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_job_identity import submission_scope, submitting
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
-from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
 from .sim_batch_submit_record import check_submit_token
@@ -398,6 +398,7 @@ from .sim_report_rollup import rollup_measurements as _rollup_measurements
 from .sim_resume_engine import close_resume_checkpoint
 from .sim_resume_engine import local_engine_identity as local_engine_identity
 from .sim_resume_engine import open_resume_checkpoint as _open_resume_checkpoint
+from .sim_run_fingerprint import run_fingerprint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -1669,7 +1670,8 @@ def _dispatch_deck_request(
         capacity_wait_s, resolved_backend, attach_job_id, host_backend
     )
     # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
-    request = _with_capacity_wait_override(request, capacity_wait_s)
+    launch_wait_s = capacity_wait_s if attach_job_id is None else None
+    request = _with_capacity_wait_override(request, launch_wait_s)
     refuse_deck_flag_conflicts(dry_run, submit_only, attach_job_id, hosts)
     if resume is None:
         resume = attach_job_id is None and bool(
@@ -1718,7 +1720,7 @@ def _dispatch_deck_request(
         attach_job_id=attach_job_id,
         dry_run=dry_run,
         collect_partial=collect_partial,
-        capacity_wait_flag=capacity_wait_s,
+        capacity_wait_flag=launch_wait_s,
         capacity_retries=capacity_retries,
         report_out=report_out,
         submit_token=submit_token,
@@ -2584,6 +2586,8 @@ def _run_sim_corners(
     Its own function so the deck dispatch adds nothing to this sweep's
     complexity budget. ``request`` is ``run_sim``'s already-loaded one, so the
     file is read and expanded once per run."""
+    # An attach submits nothing, so the flag reaches no job (issue #12097).
+    launch_wait_s = capacity_wait_s if attach_job_id is None else None
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -2598,7 +2602,7 @@ def _run_sim_corners(
         fail_on_diagnostic=fail_on_diagnostic,
         max_units_per_job=max_units_per_job,
         max_concurrent_jobs=max_concurrent_jobs,
-        capacity_wait_s=capacity_wait_s,
+        capacity_wait_s=launch_wait_s,
         capacity_retries=capacity_retries,
         pdk_root=pdk_root,
         timeout_s=timeout_s,
@@ -2690,41 +2694,11 @@ def _run_sim_corners(
     sim_report_destination.protect_corner_recovery(
         artifacts_dir, checkpoint_path, backend, resume, dry_run, attach_job_id
     )
-    corner_points, attach_evidence = shard_attach_scope(resolved, attach_job_id)
-    fingerprint_inputs: dict[str, Any] = {
-        "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
-        "netlist_path": dispatch_netlist_path,
-        "models_lib": models_lib,
-        "analysis": analysis,
-        "measurements_spec": per_corner_specs,
-        "corner_points": corner_points,
-        "timeout_s": timeout_s,
-        "engine": engine,
-        "osdi_preload": osdi_preload,
-        "corner_section_libs": corner_section_libs,
-        "save_mode": save_mode,
-        "save_vectors": save_vectors,
-        "complex_vectors": complex_vectors,
-        "ngspice_options": ngspice_options,
-        "ngspice_init": ngspice_init_lines,
-        "transient_noise_seed": transient_noise_seed,
-        "stimulus_lines": stimulus_lines,
-        "terminal_voltage": resolved.terminal_voltage,
-    }
-    # Ship the gated closure and cite the original request (#10175).
-    netlist_digests, report_netlist_digests = _capture_netlist_digests(
-        request,
-        netlist_path,
-        dispatch_netlist_path,
-        backend=backend,
-        repo_root=repo_root,
+    corner_points, attach_evidence, hosts = narrow_to_job_units(
+        resolved, attach_job_id, hosts, *shard_attach_scope(resolved, attach_job_id)
     )
-    shard_fingerprint = resume_fingerprint(
-        request,
-        fingerprint_inputs,
-        local=backend not in OFFHOST_BACKENDS,
-        snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
-        pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
+    shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
+        run_fingerprint(resolved, corner_points)
     )
     harvesting = resume and backend == "batch" and attach_job_id is None
     sim_batch_legacy_resume.adopt_for_resume(
@@ -2973,6 +2947,15 @@ def _run_sim_corners(
         dry_run=dry_run,
     )
 
+    # Issue #12097: the jobs staged below are found again by their content.
+    note_submission(
+        resolved,
+        backend,
+        dry_run or attach_job_id is not None,
+        shard_fingerprint,
+        netlist_digests,
+    )
+
     bin_diagnostic = sim_bin_range.preflight_with_bins(
         netlist_path, models_lib, _find_width_ceiling_culprit, param_file, corner_points
     )
@@ -3077,7 +3060,7 @@ def _run_sim_corners(
                 {
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
-                    "capacity_wait_flag": capacity_wait_s,
+                    "capacity_wait_flag": launch_wait_s,
                     "attach_evidence": attach_evidence,
                     "explicit_points": dispatch_points if resume_subset else None,
                 }

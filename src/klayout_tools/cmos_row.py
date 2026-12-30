@@ -262,19 +262,41 @@ def _orders(
     return result
 
 
-def _constraints(
-    constraints: Mapping[str, PortConstraint],
-    ports: list[str],
+def _port_spellings(ports: Sequence[str]) -> dict[str, str]:
+    if isinstance(ports, (bytes, str)) or not isinstance(ports, Sequence):
+        raise RowError("invalid_port_constraint", "Expected a sequence of port names")
+    spellings = {}
+    for name in ports:
+        if not isinstance(name, str) or not name or name.upper() in spellings:
+            raise RowError(
+                "invalid_port_constraint", f"Invalid or repeated port {name!r}"
+            )
+        spellings[name.upper()] = name
+    return spellings
+
+
+def normalize_port_constraints(
+    constraints: Mapping[str, PortConstraint] | None,
+    ports: Sequence[str],
 ) -> dict[str, PortConstraint]:
+    """Validate boundary requests and key them by declared spelling."""
+    spellings = _port_spellings(ports)
+    if constraints is None:
+        return {}
+    if not isinstance(constraints, Mapping):
+        raise RowError("invalid_port_constraint", "Expected a map of port constraints")
     result: dict[str, PortConstraint] = {}
-    spellings = {p.upper(): p for p in ports}
     for name, request in constraints.items():
-        port = spellings.get(name.upper())
+        port = spellings.get(name.upper()) if isinstance(name, str) else None
         if port is None or port in result:
             raise RowError(
                 "invalid_port_constraint", f"Unknown or repeated port {name!r}"
             )
-        if not request or set(request) - {"edge", "x_dbu"}:
+        if (
+            not isinstance(request, Mapping)
+            or not request
+            or set(request) - {"edge", "x_dbu"}
+        ):
             raise RowError(
                 "invalid_port_constraint", f"{port}: expected edge and/or x_dbu"
             )
@@ -350,5 +372,5 @@ def normalize_spice_row(
         rails=rail_nets,
         bodies=body_nets,
         pinned_order=_orders(pinned_order or {}, devices),
-        port_constraints=_constraints(port_constraints or {}, ports),
+        port_constraints=normalize_port_constraints(port_constraints, ports),
     )

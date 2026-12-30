@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
-from klayout_tools import sim
+from klayout_tools import sim, sim_checkpoint
 from klayout_tools import sim_terminal_voltage as tv
 from klayout_tools.sim_exit_reason import exit_reason_env
 
@@ -214,6 +214,34 @@ def test_every_kind_of_device_is_listed_once(fixture_report):
         assert devices["Xa.M2"]["pairs"]["vsb"]["peak_v"] == pytest.approx(0.7)
         assert corner["terminal_voltage"]["unresolved"] == []
         assert corner["terminal_voltage"]["reasons"] == []
+
+
+@pytest.mark.parametrize(
+    ("limit", "reused", "status"), [(2.0, 1, "pass"), (0.5, 0, "fail")]
+)
+def test_resume_respects_terminal_voltage_ratings(
+    tmp_path, monkeypatch, limit, reused, status
+):
+    netlist = ".model nm nmos level=1\nVg gate 0 1\nM1 0 gate 0 0 nm\n"
+    path = _write(tmp_path, netlist, {"checks": _checks({"nm": _all(2.0)})})
+    artifacts = str(tmp_path / "results")
+    # Retain the completed corner as it would be after an interruption.
+    with monkeypatch.context() as patch:
+        patch.setattr(sim_checkpoint._Checkpoint, "clear", lambda self: None)
+        first = sim.run_sim(
+            str(path), backend="local", resume=True, artifacts_dir=artifacts
+        )
+    assert first["status"] == "pass"
+
+    request = json.loads(path.read_text())
+    request["checks"]["terminal_voltage"]["limits"]["nm"]["vgs"] = limit
+    path.write_text(json.dumps(request))
+    report = sim.run_sim(
+        str(path), backend="local", resume=True, artifacts_dir=artifacts
+    )
+    assert report["environment"]["resume"]["resumed_corners"] == reused
+    assert report["status"] == status
+    assert _devices(report["corners"][0])["M1"]["pairs"]["vgs"]["limit_v"] == limit
 
 
 def test_limits_follow_the_model_and_grade_the_corner(fixture_report):
