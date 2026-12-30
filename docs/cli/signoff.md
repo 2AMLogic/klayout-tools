@@ -3458,6 +3458,32 @@ it. And the informational "raw bytes differ; canonical yaml hash unchanged"
 note is not produced for a records-format check, because the raw hash is
 not committed.
 
+##### A committed tier report repeats the member hashes (issue #12305)
+
+A renewal that leaves the envelope byte-identical can still change a tier
+report. Each `met` citation of a record-format envelope repeats the records
+file's digests at
+`items[].citation.artifact_binding.members[].content_hash`, and a bare
+`evidence` entry in a `"mixed-signal"` manifest repeats them in both
+partitions. So after an edit that moves a covered file's digest and a
+successful re-attest, the item is `met` again but the committed report has
+drifted: a byte comparison differs, and `--manifest --check` exits `3` naming
+`…members.N.content_hash`. `--reproducible` does not prevent this. (A
+`presence` member records no digest, and a comment-only edit of an `attest:
+"yaml"` member does not move it.)
+
+Once the renewal succeeds, regenerate the report in the
+[same mode](#reproducible-records---reproducible-issues-10106-and-11337),
+`--check` it, and commit it with the edit and the pair. If a declared audit
+itself runs `--manifest --check` on this report, the renewal is circular: the
+audit fails until the report is current (see
+[that case](#ci-usage---check)).
+
+Edits to different files may merge cleanly in the records file and the
+report, but that is not guaranteed: `--check` the report after a merge and
+regenerate it if it drifts. For a conflict, see
+[the merge sequence](#when-an-audit-reads-the-committed-tier-report-issue-12305).
+
 #### Resolving a merge conflict (`--resolve`, issue #5946)
 
 Two branches that each re-attested can leave the pair unmerged after
@@ -3491,7 +3517,9 @@ text; a command argument, absolute or relative to the command's `cwd`, is
 compared as a path in the checkout. Resolve and `git add` those, then retry. A conflict the audit does not
 read, such as another audit's pair, does not hold it up, so independent
 audits can be resolved in either order. A file a command only opens on its
-own is not one of these inputs; resolve it first if the command reads it.
+own is not one of these inputs; resolve it first if the command reads it
+(for a committed tier report, see
+[below](#when-an-audit-reads-the-committed-tier-report-issue-12305)).
 The artifacts' own conflicts are what the flag is for: they may be unmerged,
 cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
 
@@ -3647,6 +3675,46 @@ can still carry local-only checks. Classic
 attestations, and the ordinary `--records` write and `--check`, are
 unchanged: the manual path after a refusal is still that write, run once
 you have reviewed what the refusal named.
+
+##### When an audit reads the committed tier report (issue #12305)
+
+Two branches that renewed the same file can leave a committed tier report
+unmerged along with the records file. The report is normally not one of the
+audit's inputs, so `--resolve` does not refuse over it. A declared command
+that opens and parses it still reads the conflict markers and fails, and
+`--resolve` exits `3` with nothing written. Making the report readable is a
+precondition for running that audit. Regenerating it is a separate, later
+step:
+
+```bash
+# 1. Resolve and `git add` the inventory and covered files first.
+# 2. Give the audit a readable report: here, temporarily, our branch's side.
+git checkout --ours -- reports/block.signoff.json
+git add reports/block.signoff.json
+# 3. Resolve the pair. The first run is refused (exit 1), naming the member
+#    both branches changed. Review the merged file, then accept it.
+klt signoff --attest 10 --inventory attest/item10.json \
+    --records attest/item10.records -o evidence/item10.json --resolve
+klt signoff --attest 10 --inventory attest/item10.json \
+    --records attest/item10.records -o evidence/item10.json \
+    --resolve --accept-member records/a.md
+git add attest/item10.records evidence/item10.json
+# 4. Replace the temporary side with a fresh render, then verify and stage.
+klt signoff --manifest manifest.json --reproducible --format json \
+    -o reports/block.signoff.json   # exit 3 if any T1 item is unmet
+klt signoff --manifest manifest.json --reproducible \
+    --check reports/block.signoff.json
+klt signoff --attest 10 --inventory attest/item10.json \
+    --check evidence/item10.json
+git add reports/block.signoff.json
+git commit
+```
+
+Do not commit the side from step 2: it holds one branch's hashes. The audit
+still has to pass, and a readable file is not always enough for that. An
+audit that checks the report's contents against the tree, such as
+`--manifest --check`, rejects a branch's side; see
+[the circular case](#ci-usage---check).
 
 #### Migrating classic evidence to the record format: `--migrate-records` (issue #5947)
 
@@ -6953,7 +7021,9 @@ record *says* about a live comparison, never a verdict:
   renders without the flag on a host that has the deck.
 
 **The contract for committed records.** Render and verify a record in the
-same mode on every host:
+same mode on every host. The flag does not freeze evidence hashes: renewing
+a record-format attestation can still change the report
+([member hashes](#a-committed-tier-report-repeats-the-member-hashes-issue-12305)).
 
 - Verify a record rendered with `--reproducible` using
   `--check --reproducible`. Checking it without the flag on a
