@@ -223,10 +223,13 @@ def _build(
 
 def _stream(geometry: Mapping, routing: Mapping, suffix: str) -> bytes:
     """The reproducible GDS or OASIS bytes of the routed row."""
-    with tempfile.TemporaryDirectory(prefix="klt-cmos-row-") as scratch:
-        path = os.path.join(scratch, f"row{suffix}")
-        write_layout(routed_layout(geometry, routing), path, OSError)
-        return Path(path).read_bytes()
+    try:
+        with tempfile.TemporaryDirectory(prefix="klt-cmos-row-") as scratch:
+            path = os.path.join(scratch, f"row{suffix}")
+            write_layout(routed_layout(geometry, routing), path, OSError)
+            return Path(path).read_bytes()
+    except OSError as exc:
+        raise RowError("write_failed", f"could not render the layout: {exc}") from exc
 
 
 def _publish(files: list[tuple[str, bytes]]) -> None:

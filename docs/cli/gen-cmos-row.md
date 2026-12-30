@@ -36,7 +36,7 @@ in [the row contract](../design/cmos-row-contract.md).
 | `bodies` | yes | `{"n": net, "p": net}`. Every device's B terminal must be its polarity's body. |
 | `pinned_order` | no | `{"n": [...], "p": [...]}`: every instance of a polarity, left to right. Omit a polarity to let the planner order it. |
 | `port_constraints` | no | `{port: {"edge": "top"\|"bottom"\|"left"\|"right", "x_dbu": int}}`, either key or both. |
-| `report` | no | Report path. Default: the output path with its suffix replaced by `.row.json`. |
+| `report` | no | Report path, relative to the working directory like `-o`. Default: the output path with its suffix replaced by `.row.json`. |
 | `max_nodes` | no | Search budget of the planner and of the router (default 100000 each). |
 
 The accepted SPICE (device cards, units, suffixes) is the contract's

@@ -84,7 +84,7 @@ data (see below) — the tables in this section are never hand-maintained
 separately from the PCell declarations that back them
 (`src/klayout_tools/gen.py`).
 
-`cmos_row` is the exception to this page. It takes a SPICE subcircuit rather
+`cmos_row` is the exception to the rest of this page. It takes a SPICE subcircuit rather
 than PCell params, needs no PDK install and prints a
 `klt.cmos_row.report/1` document instead of the response below. See
 [`klt gen cmos_row`](gen-cmos-row.md).

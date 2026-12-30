@@ -58,7 +58,10 @@ does not name, or a label shared by disconnected layout nets
   breaking change to one command's JSON shape does not force a version bump
   on another. A command bumps its own `schema_version` only when it makes a
   non-additive (breaking) change to its own payload; adding new fields does
-  not require a bump.
+  not require a bump. One document differs: `klt gen cmos_row` prints a row
+  contract document whose `schema_version` is the string
+  `"klt.cmos_row.report/1"` (see [its page](cli/gen-cmos-row.md)). Its error
+  envelope is the shared one below.
 - All other top-level fields are defined by the individual command's own
   documentation (e.g. `docs/cli/layers.md`).
 - Written to **stdout only**, as indented JSON with a trailing newline.

@@ -19,6 +19,7 @@ from cmos_row_cli_support import (
     run_row,
     write_params,
 )
+from klayout_tools import gen_cmos_row
 from klayout_tools.cli import main
 from klayout_tools.cmos_row_geometry import complete_row_geometry
 from klayout_tools.cmos_row_plan import plan_row
@@ -231,6 +232,21 @@ def test_a_failed_second_rename_restores_the_first_file(tmp_path, capsys, monkey
     assert error["code"] == "write_failed"
     assert "No space left on device" in error["message"]
     assert snapshot(out_dir) == before
+
+
+def test_a_layout_that_cannot_be_rendered_publishes_nothing(
+    tmp_path, capsys, monkeypatch
+):
+    def refuse(layout, path, error_cls):
+        raise error_cls("scratch volume is read-only")
+
+    monkeypatch.setattr(gen_cmos_row, "write_layout", refuse)
+    monkeypatch.chdir(tmp_path)
+    params = write_params(tmp_path, "sky130", "inv")
+    exit_code, out = run_row(capsys, "--params", params, "--pdk", "sky130")
+    assert exit_code == 1
+    assert json.loads(out.err)["error"]["code"] == "write_failed"
+    assert os.listdir(tmp_path) == ["params.json"]
 
 
 @pytest.mark.parametrize(
