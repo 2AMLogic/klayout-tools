@@ -16,6 +16,7 @@ from typing import Any
 
 from ._jsonnum import is_finite_number
 from ._power_activity import power_basis_block
+from ._sta_activity_file import activity_file_basis
 from ._sta_request_diag import extract_block
 
 POWER_GROUPS_BEGIN = "===KLT_STA_POWER_GROUPS_BEGIN==="
@@ -45,6 +46,7 @@ def response_fields(
     stdout: str,
     power_activity: dict[str, Any] | None,
     has_spef: bool,
+    clock_period_ns: float | None = None,
 ) -> dict[str, Any]:
     """One corner session's ``estimated_power_mw``, ``power_basis`` and
     ``power_breakdown_mw``, in response order."""
@@ -56,12 +58,18 @@ def response_fields(
         for term in _TERMS
     }
     breakdown["by_group"] = _parse_groups(stdout)
+    basis = power_basis_block(power_activity, has_spef)
+    if power_activity and "file" in power_activity:  # issue #12032
+        assert clock_period_ns is not None
+        basis.update(
+            activity_file_basis(power_activity["file"], stdout, clock_period_ns)
+        )
     return {
         "estimated_power_mw": (
             round(total_w * 1000, 4) if total_w is not None else None
         ),
         # Issue #3744: the assumptions behind that figure.
-        "power_basis": power_basis_block(power_activity, has_spef),
+        "power_basis": basis,
         # Issue #11113: what it consists of.
         "power_breakdown_mw": breakdown,
     }

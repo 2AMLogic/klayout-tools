@@ -57,6 +57,7 @@ from .decks.parasitics import (
 from .extract_base import spice_safe_net_name
 from .extract_parasitics_coupling import _lateral_facing_length_um, _net_pair_key
 from .extract_parasitics_neighbours import neighbour_index
+from .extract_progress_phases import phase
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -378,6 +379,7 @@ def add_cross_layer_coupling(
     geometry, folded into the ``coupled_pairs`` list
     :func:`~klayout_tools.extract_parasitics_coupling.compute_coupling`
     returned -- the call ``_compute_parasitics`` makes after it."""
+    phase("cross_layer_coupling")
     cross_ff, cross_pairs = compute_cross_layer_coupling(
         metal_regions,
         poly_regions,

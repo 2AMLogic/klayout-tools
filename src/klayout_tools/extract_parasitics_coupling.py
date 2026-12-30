@@ -11,9 +11,10 @@ check). :func:`compute_coupling` is the entry point; each pass's docstring
 carries its model.
 
 It imports only ``klayout.db``, the deck types, ``spice_safe_net_name``, the
-candidate search of :mod:`klayout_tools.extract_parasitics_neighbours` and
-the capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`,
-never ``extract_parasitics`` or ``extract`` (pinned by
+candidate search of :mod:`klayout_tools.extract_parasitics_neighbours`, the
+progress phases of :mod:`klayout_tools.extract_progress_phases` and the
+capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`, never
+``extract_parasitics`` or ``extract`` (pinned by
 ``tests/test_extract_base_imports.py``) -- and, like the rest of the
 parasitics subsystem, is a **private implementation module, not part of the
 public API**.
@@ -30,9 +31,10 @@ from .extract_cap_top_plate import (
     capacitor_plate_masks,
 )
 from .extract_parasitics_neighbours import neighbour_index
+from .extract_progress_phases import phase, phase_counter
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     import klayout.db as kdb
 
@@ -72,6 +74,7 @@ def _accumulate_level_pair(
     deduction_regions: dict[tuple[kdb.Net, int], kdb.Region],
     coupling_ff: dict[tuple[int, int], float],
     coupling_levels: dict[tuple[int, int], set[tuple[int, int]]],
+    tick: Callable[[], None],
 ) -> None:
     """Fold every coupling net pair of the adjacent level pair ``(i, i+1)``,
     whose curated ``metal_overlaps[i]`` is ``coef``, into the three
@@ -123,6 +126,7 @@ def _accumulate_level_pair(
             key = _net_pair_key(id_a, id_b)
             coupling_ff[key] = coupling_ff.get(key, 0.0) + overlap_area_um2 * coef
             coupling_levels.setdefault(key, set()).add((i, i + 1))
+        tick()  # one lower-level net done, whatever it overlapped
 
 
 def compute_vertical_coupling(
@@ -195,29 +199,31 @@ def compute_vertical_coupling(
     coupling_ff: dict[tuple[int, int], float] = {}
     coupling_levels: dict[tuple[int, int], set[tuple[int, int]]] = {}
     num_metals = len(parasitics_deck.metals)
+    levels: list[tuple[int, float]] = []
     for i in range(num_metals - 1):
         coef = (
             parasitics_deck.metal_overlaps[i]
             if i < len(parasitics_deck.metal_overlaps)
             else None
         )
-        if coef is None:
-            continue
-        lower_nets = metal_regions[i]
-        upper_nets = metal_regions[i + 1]
-        if not lower_nets or not upper_nets:
-            continue
+        if coef is not None and metal_regions[i] and metal_regions[i + 1]:
+            levels.append((i, coef))
+    # One count across the level pairs, so it never restarts within the phase.
+    total = sum(len(metal_regions[i]) for i, _coef in levels)
+    tick = phase_counter("vertical_coupling", total, unit="net-levels")
+    for i, coef in levels:
         _accumulate_level_pair(
             i,
             coef,
-            lower_nets,
-            upper_nets,
+            metal_regions[i],
+            metal_regions[i + 1],
             net_ids,
             capacitor_masks,
             dbu,
             deduction_regions,
             coupling_ff,
             coupling_levels,
+            tick,
         )
     return deduction_regions, coupling_ff, coupling_levels
 
@@ -460,12 +466,15 @@ def compute_coupling(
     deduction_regions, coupling_ff, coupling_levels = compute_vertical_coupling(
         metal_regions, net_ids, parasitics_deck, dbu, circuit, capacitor_top_regions
     )
+    phase("shielded_landings")
     add_shielded_landing_deductions(
         deduction_regions, circuit, deck, capacitor_top_regions, metal_regions, net_ids
     )
+    phase("lateral_coupling")
     lateral_coupling_ff, lateral_coupling_levels = compute_lateral_coupling(
         metal_regions, net_ids, net_names, parasitics_deck, dbu, critical_nets
     )
+    phase("coupling_merge")
     names_by_id = {net_ids[net]: name for net, name in net_names.items()}
     return (
         collapse_deductions_um2(deduction_regions, dbu),
