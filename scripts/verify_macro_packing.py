@@ -247,7 +247,6 @@ def _check_core(core: Rect, rects: list[Occupied]) -> list[dict[str, Any]]:
 
 
 def _check_keepouts(
-    case: Case,
     rects: list[Occupied],
     named: dict[str, Rect],
     kind: str,
@@ -318,7 +317,7 @@ def _check_routing(
     if not case.routing:
         return []
     corridors = _check_keepouts(
-        case, rects, case.routing.corridors, "reserved_corridor", 0, "corridor"
+        rects, case.routing.corridors, "reserved_corridor", 0, "corridor"
     )
     out = _check_channels(case, rects) + corridors
     if case.routing.access is not None:
@@ -419,7 +418,7 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
     if case.core is not None:
         violations += _check_core(case.core, rects)
     violations += _check_keepouts(
-        case, rects, case.regions, "reserved_region", case.clearance, "region"
+        rects, case.regions, "reserved_region", case.clearance, "region"
     )
     violations += _check_routing(case, placed, rects)
     violations += [
