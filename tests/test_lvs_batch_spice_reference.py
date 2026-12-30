@@ -312,6 +312,7 @@ def test_every_spelling_the_reader_follows_is_found(tmp_path, directive) -> None
         ".lib tt",
         '.lib "typical"',
         ".lib 'typical'",
+        ".lib tt.1v8",
         ".endl tt",
         "R1 a b 1 ; .inc x",
     ],
@@ -329,6 +330,10 @@ def test_lines_that_read_no_file_are_not_refused(tmp_path, line) -> None:
         ('.lib "typical"', False),
         (".lib 'typical'", False),
         ('.lib "cells.spice"', False),
+        (".lib tt.1v8", False),
+        (".lib tt+25_c,a:b/d$e#f[0]", False),
+        (".lib cells.spice", False),
+        (".lib cells.spice tt", True),
         ('.lib "cells.spice" tt', True),
         (".lib 'cells.spice' 'tt'", True),
     ],
@@ -351,8 +356,9 @@ def test_lib_argument_count_matches_what_the_reader_opens(
     assert bool(file_directives(str(path))) is opens_a_file
 
 
-def test_quoted_library_section_submits_and_matches(tmp_path, fake, capsys) -> None:
-    netlist = '.lib "typical"\nR9 a b 1\n.endl\n' + _netlist("plain-element")
+@pytest.mark.parametrize("section", ['"typical"', "tt.1v8"])
+def test_library_section_submits_and_matches(tmp_path, fake, capsys, section) -> None:
+    netlist = f".lib {section}\nR9 a b 1\n.endl\n" + _netlist("plain-element")
     doc = _checkout(tmp_path / "repo", "plain-element", netlist=netlist)
     local_rc, local = _run(capsys, _argv(doc))
 

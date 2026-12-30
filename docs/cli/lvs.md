@@ -6368,7 +6368,10 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `reference.netlist` (standalone or composite) that reads another file is
   refused before any S3 write, naming the card: any `.include` / `.inc`, and
   any `.lib` other than a one-argument `.lib <section>` opening (bare or
-  quoted). The check reads the netlist as archived for upload. This holds
+  quoted). Its line breaks must be LF or CRLF: a lone CR, form feed, vertical
+  tab or other Unicode line break is refused too, because the `subckt-call`
+  converter starts a new card there and the SPICE reader does not. The check
+  reads the netlist as archived for upload. This holds
   whether the other file is tracked or not. Inline it (or flatten the netlist) to use
   batch, or run `--backend local`, which records the closure.
 - **One compare per job.** `--check` (with or without `--rerun`), `--layout`

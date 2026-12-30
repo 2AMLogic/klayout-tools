@@ -1,13 +1,15 @@
 """What binds a ``klt lvs --backend batch`` report of a standalone SPICE
 reference (issue #12180) to what was submitted: the netlist check reads the
-archived bytes, and a ``reference.deck`` that steers the reader is recorded,
-checked and replayed.
+archived bytes and refuses card boundaries the run would read differently,
+conversion evidence of the wrong shape is refused, and a ``reference.deck``
+that steers the reader is recorded, checked and replayed.
 
 Shares the fixtures of ``tests/test_lvs_batch_spice_reference.py``.
 """
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -15,6 +17,7 @@ import jsonschema
 import pytest
 
 from klayout_tools import lvs_batch as lb
+from klayout_tools.lvs_batch_reference import ambiguous_break
 from lvs_batch_support import git
 from test_lvs_batch import _matches_local, _run
 from test_lvs_batch_attach import _launched_id, _writes
@@ -67,6 +70,69 @@ def test_attach_refuses_a_submitted_netlist_that_reads_a_file(
 
     assert rc == 1, error
     assert ".include cells.spice" in error["error"]["message"]
+    assert not out.exists()
+
+
+# The converter ends a card at these; the reader does not.
+_STRAY_BREAKS = ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
+
+
+@pytest.mark.parametrize("hidden", [".include cells.spice", "X9 out nc my_fuse"])
+@pytest.mark.parametrize("form", FORMS)
+def test_card_hidden_behind_a_page_break_is_refused_before_upload(
+    tmp_path, fake, capsys, form, hidden
+) -> None:
+    netlist = f"* note\f{hidden}\n" + _netlist(form)
+    doc = _checkout(tmp_path / "repo", form, netlist=netlist)
+
+    rc, error = _run(capsys, _batch(doc))
+
+    assert rc == 1, error
+    assert "U+000C on line 1" in error["error"]["message"]
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("stray", _STRAY_BREAKS)
+def test_every_break_the_reader_does_not_share_is_found(tmp_path, stray) -> None:
+    path = tmp_path / "ref.spice"
+    data = f"* title\n* note{stray}R1 a b 1\n".encode()
+    for written in (data, gzip.compress(data)):
+        path.write_bytes(written)
+        assert ambiguous_break(str(path)) == f"U+{ord(stray):04X} on line 2"
+
+
+def test_crlf_netlist_submits_and_matches(tmp_path, fake, capsys) -> None:
+    netlist = _netlist("plain-element").replace("\n", "\r\n")
+    doc = _checkout(tmp_path / "repo", "plain-element", netlist=netlist)
+
+    rc, report = _run(capsys, _batch(doc))
+
+    assert rc == 0, report
+    assert report["status"] == "match"
+
+
+# --------------------------------------------------------------------------- #
+# Conversion evidence of the wrong shape
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("recorded", [["subckt-call"], "subckt-call", None, {}])
+@pytest.mark.parametrize("form", FORMS)
+def test_malformed_reference_conversion_is_refused_without_a_verdict(
+    tmp_path, fake, capsys, form, recorded
+) -> None:
+    repo = tmp_path / "repo"
+    doc = _checkout(repo, form)
+    out = repo / "lvs-report.json"
+    _tamper(fake, lambda report: report.update(reference_conversion=recorded))
+
+    rc, error = _run(capsys, _batch(doc, "-o", str(out)))
+
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert any(
+        p.startswith("reference_conversion") for p in error["error"]["input_mismatches"]
+    )
     assert not out.exists()
 
 
