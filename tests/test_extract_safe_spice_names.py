@@ -118,7 +118,7 @@ def test_flag_off_preserves_the_written_names_and_cards(tmp_path):
     assert all("spice_name" not in net for net in report["nets"])
     assert all("spice_name" not in device for device in report["devices"])
     text = (tmp_path / "series.spice").read_text()
-    deck, trailer, _ = text.partition("\n* klt-port-labels-v1 ")
+    deck, trailer, _ = text.partition("\n* klt-port-labels-v2 ")
     assert trailer
     assert deck == (
         "* extracted by klt extract --deck sky130\n"

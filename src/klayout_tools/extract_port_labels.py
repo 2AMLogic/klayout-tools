@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Sequence, Set
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 from ._spice_text import numbered_spice_cards
+from .decks.finfet import FinFETExtractionDeck
+from .extract_port_islands import PortLocations, port_islands, substrate_tap_layers
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
-    from .decks.finfet import FinFETExtractionDeck
 
-_PROPERTY = "klt_selected_port_labels"
-_SPICE_TRAILER = "\n* klt-port-labels-v1 "
+PinIslands = list[list[str]]
+
+_PROPERTY = "klt_port_islands"
+PIN_ISLANDS = "klt_drawn_port_islands"
+_SPICE_TRAILER = "\n* klt-port-labels-v2 "
 _SUBCKT_HEADER = re.compile(r"^\s*\.subckt\s", re.IGNORECASE)
 
 
@@ -33,35 +37,50 @@ def _port_declarations_digest(text: str) -> str:
 
 def record_port_labels(
     circuit: kdb.Circuit,
-    by_cluster: Mapping[int, Set[str]],
+    locations: PortLocations,
+    l2n: kdb.LayoutToNetlist,
+    deck: ExtractionDeck,
     *declared_sets: Set[str] | None,
 ) -> None:
-    """Record literal texts on surviving pins, respecting the declared interface."""
+    """Record the selected names on each drawn island of a promoted pin."""
     allowed = [names for names in declared_sets if names is not None]
-    rows: list[list[str]] = []
+    substrate_layers = substrate_tap_layers(l2n)
+    rows = []
     for pin in circuit.each_pin():
         net = circuit.net_for_pin(pin.id())
-        names = by_cluster.get(net.cluster_id, set()) if net is not None else set()
-        rows.append(sorted(set(names).intersection(*allowed) if allowed else names))
+        if net is None:
+            rows.append([])
+            continue
+        marks = locations.by_cluster.get(net.cluster_id, set())
+        selected = {
+            mark for mark in marks if all(mark.name in names for names in allowed)
+        }
+        rows.append(port_islands(l2n, net, deck, selected, substrate_layers))
     circuit.set_property(_PROPERTY, rows)
 
 
-def selected_port_labels(circuit: kdb.Circuit) -> list[list[str]] | None:
+def selected_port_labels(circuit: kdb.Circuit) -> list[PinIslands] | None:
     """The physical texts per extracted port slot, if collected."""
     return circuit.property(_PROPERTY)
+
+
+def pin_islands(pin: kdb.Pin) -> PinIslands:
+    """The bound physical groups, or a literal SPICE pin without extraction evidence."""
+    islands = pin.property(PIN_ISLANDS)
+    return [[pin.name()]] if islands is None else islands
 
 
 def append_spice_port_labels(
     path: str,
     circuit: str,
-    labels: Sequence[Sequence[str]],
+    labels: Sequence[PinIslands],
     permutation: Sequence[int] | None = None,
     tied_pins: Sequence[str] = (),
 ) -> None:
     """Append a comment in final port order, bound to the SPICE declarations."""
     if not labels:
         return
-    rows = [*labels, *([name] for name in tied_pins)]
+    rows = [*labels, *([[name]] for name in tied_pins)]
     if permutation is not None:
         if len(permutation) != len(rows):
             return
@@ -72,85 +91,95 @@ def append_spice_port_labels(
         handle.write(_SPICE_TRAILER + record + "\n")
 
 
-def read_spice_port_labels(text: str, circuit: kdb.Circuit) -> list[list[str]] | None:
+def valid_port_rows(rows: object, count: int) -> TypeGuard[list[PinIslands]]:
+    """Validate persisted SPICE or checkpoint evidence before binding its slots."""
+    return (
+        isinstance(rows, list)
+        and len(rows) == count
+        and all(
+            isinstance(row, list)
+            and all(
+                isinstance(island, list)
+                and all(isinstance(label, str) for label in island)
+                for island in row
+            )
+            for row in rows
+        )
+    )
+
+
+def read_spice_port_labels(text: str, circuit: kdb.Circuit) -> list[PinIslands] | None:
     """Read matching port evidence for the declared interfaces."""
-    deck, separator, encoded = text.rpartition(_SPICE_TRAILER)
+    _, separator, encoded = text.rpartition(_SPICE_TRAILER)
     if not separator:
         return None
     try:
-        digest, name, rows = json.loads(encoded)
+        digest, name, rows = json.loads(encoded.partition("\n")[0])
     except (TypeError, ValueError):
         return None
     if (
         not isinstance(name, str)
         or name.upper() != circuit.name.upper()
-        or digest != _port_declarations_digest(deck)
-        or not isinstance(rows, list)
-        or len(rows) != circuit.pin_count()
-        or not all(
-            isinstance(row, list) and all(isinstance(label, str) for label in row)
-            for row in rows
-        )
+        or digest != _port_declarations_digest(text)
+        or not valid_port_rows(rows, circuit.pin_count())
     ):
         return None
     return rows
 
 
-def _pin_net_labels(
+def _collect_top_labels(
+    locations: PortLocations,
     l2n: kdb.LayoutToNetlist,
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     circuit: kdb.Circuit,
-    deck: ExtractionDeck | FinFETExtractionDeck,
-) -> dict[int, set[str]]:
-    """Top-cell texts on each pin's net, keyed by ``cluster_id``.
-
-    Read from the text connectivity extraction already built, never with
-    ``probe_net``: every netlist write collects these, so a label sweep here
-    would undo the probe caching of issue #10077.
-    """
+    deck: ExtractionDeck,
+) -> None:
+    """Match text connectivity against top-cell shapes on the same label layer."""
     import klayout.db as kdb
 
-    drawn: set[tuple[str, int, int]] = set()
-    for layer_pair in (deck.well_label, deck.poly_label, *deck.metal_labels):
-        if layer_pair is None:
+    finfet = isinstance(deck, FinFETExtractionDeck)
+    # FinFET registers gate_label and numbers its metal label layers from one.
+    first_metal = 1 if finfet else 0
+    layers = [
+        ("well_label", "nwell", deck.well_label),
+        ("gate_label" if finfet else "poly_label", "poly", deck.poly_label),
+        *(
+            (f"metal{i + first_metal}_label", f"metal{i}", layer)
+            for i, layer in enumerate(deck.metal_labels)
+        ),
+    ]
+    pins = {
+        net.cluster_id: net
+        for pin in circuit.each_pin()
+        if (net := circuit.net_for_pin(pin.id())) is not None and net.cluster_id
+    }
+    for registered, role, layer in layers:
+        index = layout.find_layer(*layer) if layer is not None else None
+        label_index = l2n.layer_index(registered)
+        if index is None or label_index is None:
             continue
-        index = layout.find_layer(*layer_pair)
-        if index is not None:
-            texts = kdb.Texts(top_cell.shapes(index))
-            drawn.update((text.string, text.x, text.y) for text in texts.each())
-    # Conductor layers carry no texts, so only the label layers answer.
-    layers = list(l2n.layer_indexes())
-    by_cluster: dict[int, set[str]] = {}
-    for pin in circuit.each_pin():
-        net = circuit.net_for_pin(pin.id())
-        if net is None or net.cluster_id == 0 or net.cluster_id in by_cluster:
-            continue
-        by_cluster[net.cluster_id] = {
-            text.string
-            for index in layers
-            for text in l2n.texts_of_net(net, index, False).each()
-            if (text.string, text.x, text.y) in drawn
-        }
-    return by_cluster
+        drawn = {(t.string, t.x, t.y) for t in kdb.Texts(top_cell.shapes(index)).each()}
+        if drawn:
+            for net in pins.values():
+                for t in l2n.texts_of_net(net, label_index, False).each():
+                    if (t.string, t.x, t.y) in drawn:
+                        locations.add(net, role, t.string, kdb.Point(t.x, t.y))
 
 
 def record_extracted_port_labels(
-    enabled: bool,
+    locations: PortLocations | None,
     circuit: kdb.Circuit | None,
     l2n: kdb.LayoutToNetlist,
     layout: kdb.Layout,
     top_cell: kdb.Cell,
-    deck: ExtractionDeck | FinFETExtractionDeck,
+    deck: ExtractionDeck,
     *declared_sets: Set[str] | None,
-    selected: Mapping[int, Set[str]] | None = None,
+    include_top_labels: bool = True,
 ) -> None:
-    """Record a flat extraction's port evidence while ``l2n`` is alive.
-
-    ``selected`` (``pin_source_cells`` runs) replaces the top-cell texts.
-    """
-    if not enabled or circuit is None:
+    """Complete the selected port evidence while the extractor is alive."""
+    if locations is None or circuit is None:
         return
-    if selected is None:
-        selected = _pin_net_labels(l2n, layout, top_cell, circuit, deck)
-    record_port_labels(circuit, selected, *declared_sets)
+    if include_top_labels:
+        _collect_top_labels(locations, l2n, layout, top_cell, circuit, deck)
+    record_port_labels(circuit, locations, l2n, deck, *declared_sets)

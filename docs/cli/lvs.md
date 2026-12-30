@@ -2741,17 +2741,25 @@ set of top-level pin names. No separate option is needed, and
 `options.anchor_top_level_pins: false` turns this off with anchoring. The
 `"netgen"` and `"klayout-runset"` engines do not run this check.
 
-For `layout.file`, extraction resolves the top-cell texts on each conductor.
-When `layout.pin_source_cells` is set, the texts come from the selected cells.
-Only promoted pins contribute, and `layout.declared_pins` and `layout.def_pins`
-limit which labels count toward the interface. A literal `in|out` text is a
-single label. Repeated spellings such as `in` and `IN` count once.
+For `layout.file`, extraction resolves each top-cell text on its own label
+layer. With `layout.pin_source_cells`, the texts come from the selected cells.
+With `layout.def_net_names`, a DEF routing property can also identify a port
+on its conductor. Only promoted pins contribute, and `layout.declared_pins`
+and `layout.def_pins` limit which names count toward the interface. A literal
+`in|out` text supplies one label. Repeated spellings such as `in` and `IN`
+on the same conductor count once.
 
-For `layout.netlist`, decks written by `klt extract` carry the selected texts in
-a SPICE comment tied to the exported port declarations. Older decks and decks
-whose declarations changed provide the literal names of their pins. A combined spelling such as `in|out`
-or `in,out` is ambiguous without the extraction comment. Rerunning extraction
-restores the label evidence.
+Two taps that share the deck's synthesized substrate still need a drawn path
+between them to satisfy a wire-only reference connection. An explicit
+`hints.layout_short_nets` tie groups its ports on the asserted connection and
+produces a `hints.layout_short_nets_applied` warning.
+
+For `layout.netlist`, decks written by `klt extract` carry the selected names
+grouped by drawn conductor in a SPICE comment tied to the exported port
+declarations. Later comments and a final `.end` preserve that evidence.
+Older decks and decks whose declarations changed provide the literal names of
+their pins. A combined spelling such as `in|out` or `in,out` is ambiguous
+without the extraction comment. Rerunning extraction restores the evidence.
 
 On a wire carrying multiple selected reference ports, LVS creates one pin per
 named port before comparing, so `counts.pins.layout` counts both ports of a
@@ -10241,7 +10249,7 @@ effect.
 | `net.layout` / `net.reference` | one layout net carrying a port of the group, and the reference net |
 | other `net` fields | `null` (the finding names the nets) |
 | `details.reference_ports` | the sorted pin names on the reference net |
-| `details.layout_groups` | for each layout net carrying one of them, the sorted reference pin names on that net |
+| `details.layout_groups` | for each candidate layout conductor carrying one of them, the sorted reference pin names on that conductor |
 | `details.layout_wired` | `true` when a multi-port group has a named port with only wired candidates, or every common candidate is wired to devices or cells |
 
 Two swapped lanes give one entry per reference net:

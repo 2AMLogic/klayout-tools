@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .extract_port_labels import PIN_ISLANDS, pin_islands
+
 #: Issue #5632: ``hints.layout_short_nets`` joined named layout nets into one
 #: before comparing (always a warning; one entry per applied group). Defined
 #: here, not in ``lvs`` -- same self-contained-category convention
@@ -71,7 +73,9 @@ def parse_layout_short_nets(hints: dict[str, Any], engine: str) -> Any:
     return spec
 
 
-def apply_layout_short_nets(spec: Any, layout_circuit: Any) -> list[dict[str, Any]]:
+def apply_layout_short_nets(
+    spec: Any, layout_circuit: Any, *, preserve_ports: bool = False
+) -> list[dict[str, Any]]:
     """Join every ``hints.layout_short_nets.nets`` group into one net on the
     layout's selected top circuit and return the disclosure entries (issue
     #5632).
@@ -124,7 +128,7 @@ def apply_layout_short_nets(spec: Any, layout_circuit: Any) -> list[dict[str, An
             # group's own join already folded it in) is a harmless no-op,
             # not a double-join error -- same treatment as `hints.short_nets`.
             if other is not primary:
-                layout_circuit.join_nets(primary, other)
+                _join_layout_nets(layout_circuit, primary, other, preserve_ports)
         from .extract import spice_safe_net_name
 
         merged_net = spice_safe_net_name(primary.expanded_name())
@@ -148,3 +152,28 @@ def apply_layout_short_nets(spec: Any, layout_circuit: Any) -> list[dict[str, An
             )
         )
     return entries
+
+
+def _join_layout_nets(
+    circuit: Any, primary: Any, other: Any, preserve_ports: bool
+) -> None:
+    # KLayout coalesces the two nets' pins and renumbers unrelated pins.
+    # Keep evidence on the pin objects, and carry all members of this
+    # asserted connection to the surviving pin.
+    names = (
+        {
+            name
+            for net in (primary, other)
+            for ref in net.each_pin()
+            for island in pin_islands(ref.pin())
+            for name in island
+        }
+        if preserve_ports
+        else set()
+    )
+    circuit.join_nets(primary, other)
+    if preserve_ports:
+        for ref in primary.each_pin():
+            circuit.pin_by_id(ref.pin().id()).set_property(
+                PIN_ISLANDS, [sorted(names)] if names else []
+            )

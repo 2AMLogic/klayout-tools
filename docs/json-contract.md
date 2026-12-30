@@ -1224,7 +1224,9 @@ way. `pin.grouping` **forces** `status: "mismatch"`, so a layout that left or
 swapped wire-joined ports and reported `"match"` now fails, while one carrying
 both labels of each wire on one net changes from `"mismatch"` to `"match"`
 (see `docs/cli/lvs.md`, "Pins joined only by a wire"). Grouping uses the
-individual port labels selected by extraction. An older SPICE deck with only
+port names assigned to drawn conductors by extraction, including resolved DEF
+names. Two taps on separate routing islands contribute separate layout groups
+even when extraction joins them through the common substrate. An older SPICE deck with only
 a combined pin spelling can produce `pin.grouping_unchecked`. A repeated port
 label still permits a grouping error when the named ports share no candidate
 conductor.

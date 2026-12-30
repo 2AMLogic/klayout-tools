@@ -69,6 +69,7 @@ from .extract_abstract import (
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
 from .extract_net_locations import extracted_netlist
+from .extract_port_islands import PortLocations
 from .extract_port_labels import record_extracted_port_labels
 from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
@@ -803,9 +804,12 @@ def _def_net_name_warnings(
     metals: list[kdb.Region],
     probes: dict[str, Any],
     top_name: str,
+    port_locations: PortLocations | None,
 ) -> list[str]:
     """Apply DEF net names and report unresolved probes as on the planar path."""
-    renamed, unresolved = _apply_def_net_name_overrides(l2n, metals, probes)
+    renamed, unresolved = _apply_def_net_name_overrides(
+        l2n, metals, probes, port_locations
+    )
     if not probes:
         return [
             "--def-net-names found no DEF net-name shape property "
@@ -875,11 +879,12 @@ def _extract_with_parasitics(
     drop_ignored_cell_devices(
         layout, top_cell, deck, netlist.circuit_by_name(top_cell.name), *ignore_devices
     )
+    port_locations = PortLocations(top_cell.name) if capture_port_labels else None
     pin_warnings: list[str] = []
     if def_net_names:
         # Planar-path ordering: after `extract_netlist`, before pins/purge.
         pin_warnings = _def_net_name_warnings(
-            l2n, layers.metals, def_net_name_probes, top_cell.name
+            l2n, layers.metals, def_net_name_probes, top_cell.name, port_locations
         )
     netlist.combine_devices()
     netlist.make_top_level_pins()
@@ -888,14 +893,9 @@ def _extract_with_parasitics(
     if declared_pins is not None:
         _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
     _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
+    top_circuit = netlist.circuit_by_name(top_cell.name)
     record_extracted_port_labels(
-        capture_port_labels,
-        netlist.circuit_by_name(top_cell.name),
-        l2n,
-        layout,
-        top_cell,
-        deck,
-        declared_pins,
+        port_locations, top_circuit, l2n, layout, top_cell, deck, declared_pins
     )
     _extend_finfet_probes(l2n, netlist, top_cell, probes, probe_results, layout, layers)
 

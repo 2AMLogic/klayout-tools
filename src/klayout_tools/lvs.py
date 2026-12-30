@@ -1388,7 +1388,6 @@ def _run_loaded_lvs(
         extraction_deck,
         layout_checkpoint,
         port_label_nets,
-        top_pin_texts,
         wired_pin_ids,
     ) = layout_stage
     ref_stage = _read_reference_stage(
@@ -1453,7 +1452,6 @@ def _run_loaded_lvs(
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
             layout_net_locations=layout_net_locations,
-            top_pin_texts=top_pin_texts,
             wired_before_flatten=wired_pin_ids,
         )
     else:

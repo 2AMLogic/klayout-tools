@@ -46,7 +46,7 @@ SIDECAR_SUFFIX = ".checkpoint.json"
 #: (:func:`~klayout_tools.lvs_port_short.port_label_nets`), which the netlist
 #: cannot carry and ``pin.short`` needs.
 PORT_LABELS_STATE = "port_label_nets"
-TOP_PIN_LABELS_STATE = "selected_pin_label_texts"
+TOP_PIN_LABELS_STATE = "selected_pin_islands"
 
 
 class Checkpoint(NamedTuple):

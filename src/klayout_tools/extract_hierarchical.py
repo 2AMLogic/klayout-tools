@@ -53,6 +53,7 @@ from .extract_netlist_cleanup import (
     _promote_orphan_named_nets,
     _purge_preserving_named_nets,
 )
+from .extract_port_islands import PortLocations
 from .extract_progress import advance, stage
 from .extract_top_cell_pins import _reconcile_top_pins
 
@@ -197,6 +198,8 @@ def _label_records(
     label_scope: str | None,
     roles: Sequence[LabelRole],
     resolver: OccurrenceResolver,
+    port_locations: PortLocations | None,
+    l2n: kdb.LayoutToNetlist,
 ) -> list[tuple[kdb.Net, str, int, int]]:
     """``(net, text, x, y)`` for every label that names a net.
 
@@ -219,8 +222,14 @@ def _label_records(
         drawn = layout.find_layer(*conductor)
         if index is None or drawn is None:
             continue
+        top_texts = kdb.Texts(top_cell.shapes(index))
+        drawn_ports = (
+            {(t.string, t.x, t.y) for t in top_texts.each()}
+            if port_locations is not None
+            else set()
+        )
         texts = (
-            kdb.Texts(top_cell.shapes(index))
+            top_texts
             if label_scope == LABEL_SCOPE_TOP
             else kdb.Texts(top_cell.begin_shapes_rec(index))
         )
@@ -231,6 +240,12 @@ def _label_records(
             net = resolver.probe(region, point)
             if net is not None:
                 records.append((net, text.string, text.x, text.y))
+                if (
+                    port_locations is not None
+                    and (text.string, text.x, text.y) in drawn_ports
+                ):
+                    role = l2n.layer_name(l2n.layer_of(region))
+                    port_locations.add(net, role, text.string, point)
     return records
 
 
@@ -261,33 +276,6 @@ def _reconcile_occurrence_names(
         if net.name != joined:
             net.name = joined
     return [(net.cluster_id, text, x, y) for net, text, x, y in records]
-
-
-def _occurrence_port_labels(
-    enabled: bool,
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    roles: Sequence[LabelRole],
-    records: Sequence[tuple[kdb.Net, str, int, int]],
-) -> dict[int, set[str]] | None:
-    """The top-cell texts among ``records``, which already probed each label."""
-    if not enabled:
-        return None
-    import klayout.db as kdb
-
-    drawn: set[tuple[str, int, int]] = set()
-    for label_layer, _, _ in roles:
-        if label_layer is None:
-            continue
-        index = layout.find_layer(*label_layer)
-        if index is not None:
-            texts = kdb.Texts(top_cell.shapes(index))
-            drawn.update((text.string, text.x, text.y) for text in texts.each())
-    selected: dict[int, set[str]] = {}
-    for net, text, x, y in records:
-        if (text, x, y) in drawn:
-            selected.setdefault(net.cluster_id, set()).add(text)
-    return selected
 
 
 def extract_hierarchical_netlist(
@@ -349,15 +337,15 @@ def extract_hierarchical_netlist(
         "top circuit must exist immediately after l2n.extract_netlist()"
     )
     resolver = OccurrenceResolver(l2n, top_circuit)
+    port_labels = PortLocations(top_cell.name) if capture_port_labels else None
     records = _label_records(
         layout,
         top_cell,
         label_scope=label_scope,
         roles=label_roles,
         resolver=resolver,
-    )
-    port_labels = _occurrence_port_labels(
-        capture_port_labels, layout, top_cell, label_roles, records
+        port_locations=port_labels,
+        l2n=l2n,
     )
     labelled = _reconcile_occurrence_names(records)
     # Every other pin the extractor left unbound on some instance too, so no
@@ -428,7 +416,7 @@ def extract_hierarchical_netlist(
     warnings.extend(_dotted_rename_warnings(dotted_renames))
     final_circuit = netlist.circuit_by_name(top_cell.name)
     if port_labels is not None and final_circuit is not None:
-        record_port_labels(final_circuit, port_labels, declared_pins)
+        record_port_labels(final_circuit, port_labels, l2n, deck, declared_pins)
     net_label_positions: dict[int, list[dict[str, Any]]] = {}
     device_instance_paths: dict[int, list[dict[str, Any]]] = {}
     if final_circuit is not None:

@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+    from .extract_port_labels import PinIslands
 
 #: ``(text, x_um, y_um)``, as ``nets[].label_positions_um`` rounds a label.
 _LabelKey = tuple[str, float, float]
@@ -60,8 +61,8 @@ class LayoutPortLabels:
     """Label evidence from inline extraction, also kept in its checkpoint."""
 
     shorts: list[dict[str, Any]] = field(default_factory=list)
-    # One list of texts per top pin, in SPICE declaration order.
-    pin_texts: list[list[str]] | None = None
+    # Drawn islands of selected names per top pin, in SPICE declaration order.
+    pin_texts: list[PinIslands] | None = None
     _spice: str | None = None
 
     def read_extracted(self, circuit: kdb.Circuit | None) -> None:
@@ -74,22 +75,23 @@ class LayoutPortLabels:
         if self.pin_texts is not None:
             self._spice = text
 
-    def by_pin_id(self, circuit: kdb.Circuit) -> dict[int, list[str]] | None:
+    def bind_to_pins(self, circuit: kdb.Circuit) -> None:
         """Resolve port slots against the unmodified top circuit."""
-        from .extract_port_labels import read_spice_port_labels
+        from .extract_port_labels import (
+            PIN_ISLANDS,
+            read_spice_port_labels,
+            valid_port_rows,
+        )
 
         texts = self.pin_texts
         if self._spice is not None:
             texts = read_spice_port_labels(self._spice, circuit)
             self._spice = None
-        if texts is None:
-            return None
-        if len(texts) != circuit.pin_count():
-            return {}
-        return {
-            pin.id(): names
-            for pin, names in zip(circuit.each_pin(), texts, strict=True)
-        }
+        if texts is not None:
+            if not valid_port_rows(texts, circuit.pin_count()):
+                texts = [[] for _ in circuit.each_pin()]
+            for pin, islands in zip(circuit.each_pin(), texts, strict=True):
+                pin.set_property(PIN_ISLANDS, islands)
 
 
 def _label_key(label: Mapping[str, Any]) -> _LabelKey:

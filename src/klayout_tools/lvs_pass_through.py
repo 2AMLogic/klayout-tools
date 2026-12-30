@@ -18,9 +18,10 @@ Without it, only literal declared SPICE port names identify reference ports.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Set
+from collections.abc import Iterator, Mapping, Set
 from typing import Any, NamedTuple
 
+from .extract_port_labels import pin_islands
 from .lvs_base import CATEGORY_HINTS_REJECTED, STATUS_INCONCLUSIVE
 from .lvs_mismatch import _mismatch
 from .lvs_net_identity import NULL_NET_IDENTITY, _name_or_none
@@ -116,39 +117,48 @@ def _reference_ports(circuit: Any) -> _Ports:
     return _Ports(spelled, groups, wire_only)
 
 
+class _Island(NamedTuple):
+    """A drawn conductor of an electrical pin net and the reference ports it carries."""
+
+    entry: _PinNet
+    names: set[str]
+
+
 class _LayoutNames(NamedTuple):
-    """Which layout nets name which reference pins."""
-
     entries: list[_PinNet]
-    #: ``{reference pin name: indices into entries}``.
+    islands: list[_Island]
+    #: Reference port name -> candidate drawn conductor indices.
     carried: dict[str, set[int]]
-    #: ``{index into entries: reference pin names}``.
-    held: dict[int, set[str]]
-    #: ``{layout pin ID: reference names evidenced by that pin}``.
+    #: Layout pin ID -> reference names evidenced by that pin.
     pin_ports: dict[int, set[str]]
-
-    def add(self, index: int, names: Iterable[str]) -> None:
-        for name in names:
-            self.carried.setdefault(name, set()).add(index)
-            self.held.setdefault(index, set()).add(name)
 
 
 def _layout_names(
-    layout_circuit: Any,
-    ports: _Ports,
-    top_pin_texts: Mapping[int, list[str]] | None,
-    wired_before_flatten: Set[int],
+    layout_circuit: Any, ports: _Ports, wired_before_flatten: Set[int]
 ) -> _LayoutNames:
     entries = list(_pin_nets(layout_circuit, wired_before_flatten))
-    layout = _LayoutNames(entries, {}, {}, {})
-    for index, entry in enumerate(entries):
-        for pin_id, spelling in entry.pins:
-            texts = (
-                (spelling,) if top_pin_texts is None else top_pin_texts.get(pin_id, ())
-            )
-            names = {name for text in texts if (name := text.upper()) in ports.spelled}
-            layout.pin_ports[pin_id] = names
-            layout.add(index, names)
+    layout = _LayoutNames(entries, [], {}, {})
+    for entry in entries:
+        # Ordinary pins of one net sit on one conductor. Extraction can
+        # partition a substrate-connected port slot into distinct islands.
+        conductors: list[set[str]] = [set()]
+        for pin_id, _ in entry.pins:
+            held: set[str] = set()
+            for i, texts in enumerate(pin_islands(layout_circuit.pin_by_id(pin_id))):
+                names = {
+                    name for text in texts if (name := text.upper()) in ports.spelled
+                }
+                held.update(names)
+                if i == 0:
+                    conductors[0].update(names)
+                else:
+                    conductors.append(names)
+            layout.pin_ports[pin_id] = held
+        for conductor in conductors:
+            index = len(layout.islands)
+            layout.islands.append(_Island(entry, conductor))
+            for name in conductor:
+                layout.carried.setdefault(name, set()).add(index)
     return layout
 
 
@@ -161,9 +171,11 @@ def _grouping(
     wired_nets = {
         index
         for index in candidates
-        if len(group) > 1 and not layout.entries[index].is_wire_only
+        if len(group) > 1 and not layout.islands[index].entry.is_wire_only
     }
-    viable = any(group.issuperset(layout.held[index]) for index in common - wired_nets)
+    viable = any(
+        group.issuperset(layout.islands[index].names) for index in common - wired_nets
+    )
     wired = bool(common and common <= wired_nets) or any(
         found <= wired_nets for found in own.values()
     )
@@ -172,8 +184,10 @@ def _grouping(
         group,
         missing=sorted(group - own.keys()),
         repeated=sorted(name for name, found in own.items() if len(found) > 1),
-        layout_nets=[str(_name_or_none(layout.entries[i].net)) for i in candidates],
-        layout_groups=[sorted(layout.held[i]) for i in candidates],
+        layout_nets=[
+            str(_name_or_none(layout.islands[i].entry.net)) for i in candidates
+        ],
+        layout_groups=[sorted(layout.islands[i].names) for i in candidates],
         wired=wired,
         differs=bool(own) and not viable,
     )
@@ -211,7 +225,6 @@ def prepare_pass_through(
     reference_circuit: Any,
     *,
     enabled: bool,
-    top_pin_texts: Mapping[int, list[str]] | None,
     wired_before_flatten: Set[int] = frozenset(),
 ) -> _PassThrough | None:
     """Read the layout evidence once, then split pins before comparing."""
@@ -220,7 +233,7 @@ def prepare_pass_through(
     ports = _reference_ports(reference_circuit)
     if not ports.groups:
         return None
-    layout = _layout_names(layout_circuit, ports, top_pin_texts, wired_before_flatten)
+    layout = _layout_names(layout_circuit, ports, wired_before_flatten)
     groupings = [_grouping(layout, net, group) for net, group in ports.groups]
     _split_pins(layout_circuit, layout, ports)
     return _PassThrough(ports, groupings, reference_circuit.name)

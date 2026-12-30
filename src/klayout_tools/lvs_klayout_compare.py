@@ -88,7 +88,6 @@ def _run_klayout_compare(
     combine_lineage: Any = None,
     layout_placeholder_classes: Mapping[str, str] | None = None,
     layout_net_locations: LayoutNetLocations | None = None,
-    top_pin_texts: dict[int, list[str]] | None = None,
     wired_before_flatten: frozenset[int] = frozenset(),
 ) -> _CompareResult:
     """Apply the request hooks, compare the circuits and classify mismatches.
@@ -229,7 +228,6 @@ def _run_klayout_compare(
         layout_circuit,
         reference_circuit,
         enabled=reference.anchor_top_level_pins,
-        top_pin_texts=top_pin_texts,
         wired_before_flatten=wired_before_flatten,
     )
     compare_started = time.monotonic()

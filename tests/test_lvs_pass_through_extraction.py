@@ -23,16 +23,22 @@ from test_lvs_pass_through import (
 from test_lvs_pass_through import tmp_path as tmp_path
 
 
-@pytest.mark.parametrize("replace_trailer", ["remove", "invalid-json", "edit-deck"])
+@pytest.mark.parametrize(
+    "replace_trailer", ["remove", "legacy-trailer", "invalid-json", "edit-deck"]
+)
 def test_ambiguous_legacy_or_stale_spice_groups_are_unchecked(
     tmp_path, capsys, replace_trailer
 ):
     layout = _extracted(tmp_path, capsys, _gds(tmp_path, _CORRECT))
     path = Path(layout["netlist"])
-    text, trailer, record = path.read_text().partition("\n* klt-port-labels-v1 ")
+    text, trailer, record = path.read_text().partition("\n* klt-port-labels-v2 ")
     assert trailer
     if replace_trailer == "remove":
         path.write_text(text)
+    elif replace_trailer == "legacy-trailer":
+        digest, circuit, rows = json.loads(record)
+        legacy = [digest, circuit, [names for row in rows for names in row]]
+        path.write_text(text + "\n* klt-port-labels-v1 " + json.dumps(legacy) + "\n")
     elif replace_trailer == "invalid-json":
         path.write_text(text + trailer + "[]\n")
     else:
@@ -161,10 +167,10 @@ def test_export_preserves_evidence_when_ports_are_reordered(tmp_path, capsys):
     layout = _gds(tmp_path, _CORRECT)
     layout = _extracted(tmp_path, capsys, layout, "--pins", "i1,o1,i0,o0")
     text = Path(layout["netlist"]).read_text()
-    header, separator, provenance = text.partition("\n* klt-port-labels-v1 ")
+    header, separator, provenance = text.partition("\n* klt-port-labels-v2 ")
     assert ".SUBCKT top i1|o1 i0|o0" in header
     assert separator
-    assert json.loads(provenance)[2] == [["i1", "o1"], ["i0", "o0"]]
+    assert json.loads(provenance)[2] == [[["i1", "o1"]], [["i0", "o0"]]]
 
     report = run_lvs(json.dumps(_request(tmp_path, layout, _WIRES_ONLY)))
 
@@ -174,8 +180,8 @@ def test_export_preserves_evidence_when_ports_are_reordered(tmp_path, capsys):
 
 
 def _port_rows(netlist: str) -> list[list[str]]:
-    record = Path(netlist).read_text().partition("\n* klt-port-labels-v1 ")[2]
-    return sorted(json.loads(record)[2])
+    record = Path(netlist).read_text().partition("\n* klt-port-labels-v2 ")[2]
+    return sorted(island for row in json.loads(record)[2] for island in row)
 
 
 def test_netlist_export_reads_port_names_without_probing(tmp_path, capsys, monkeypatch):

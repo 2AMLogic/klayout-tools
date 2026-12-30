@@ -103,8 +103,6 @@ class _LayoutStage(NamedTuple):
     #: Issue #11759: the layout top's nets carrying two or more top-cell
     #: labels, for `pin.short` (`[]` for every engine but `"klayout"`).
     port_label_nets: list[dict[str, Any]]
-    #: Selected layout texts per pin ID. None when the SPICE has no evidence.
-    top_pin_texts: dict[int, list[str]] | None
     wired_pin_ids: frozenset[int]
 
 
@@ -196,7 +194,7 @@ def _resolve_layout_stage(
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
     layout_top = select_circuit(layout_netlist, layout_spec.get("top"), "layout")
-    top_pin_texts = port_labels.by_pin_id(layout_top)
+    port_labels.bind_to_pins(layout_top)
     supply_findings = supply_fragmentation_findings(
         layout_top, opts.supply_nets, layout_net_label_positions
     )
@@ -218,7 +216,8 @@ def _resolve_layout_stage(
     # (empty list) unless the request declares the hint.
     layout_short_nets_warnings = apply_layout_short_nets(
         opts.layout_short_nets,
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        layout_top,
+        preserve_ports=capture_pin_texts,
     )
 
     # Issue #2027: which *kind* of artifact `layout_hash_source` is, for
@@ -404,7 +403,6 @@ def _resolve_layout_stage(
         extraction_deck,
         checkpoint,
         port_labels.shorts,
-        top_pin_texts,
         attached_pins,
     )
 

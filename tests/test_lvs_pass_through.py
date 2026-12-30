@@ -83,7 +83,7 @@ def _spice(
         f".subckt top {header}\n{body}\n.ends\n.subckt mylib__inv_1 A Y\n.ends\n"
     )
     if labels is not None:
-        append_spice_port_labels(str(path), "top", labels)
+        append_spice_port_labels(str(path), "top", [[names] for names in labels])
     return {"netlist": str(path)}
 
 
@@ -417,7 +417,7 @@ def test_checkpoint_without_top_pin_evidence_is_extracted_again(tmp_path):
     run_lvs(str(path))
     sidecar = tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json"
     record = json.loads(sidecar.read_text())
-    del record["state"]["selected_pin_label_texts"]
+    del record["state"]["selected_pin_islands"]
     sidecar.write_text(json.dumps(record))
     request["options"] = {"resume_extract": True}
     path.write_text(json.dumps(request))
@@ -429,7 +429,10 @@ def test_checkpoint_without_top_pin_evidence_is_extracted_again(tmp_path):
     assert len(_of(report, _UNCHECKED)) == 2
 
 
-def test_incomplete_checkpoint_pin_evidence_cannot_bind_to_the_wrong_wire(tmp_path):
+@pytest.mark.parametrize("damage", ["missing-slot", "unpartitioned-names"])
+def test_incomplete_checkpoint_pin_evidence_cannot_bind_to_the_wrong_wire(
+    tmp_path, damage
+):
     layout = _gds(tmp_path, _CORRECT)
     request = _request(tmp_path, layout, _WIRES_ONLY, keep_extracted=True)
     path = tmp_path / "request.json"
@@ -437,7 +440,10 @@ def test_incomplete_checkpoint_pin_evidence_cannot_bind_to_the_wrong_wire(tmp_pa
     run_lvs(str(path))
     sidecar = tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json"
     record = json.loads(sidecar.read_text())
-    del record["state"]["selected_pin_label_texts"][0]
+    if damage == "missing-slot":
+        del record["state"]["selected_pin_islands"][0]
+    else:
+        record["state"]["selected_pin_islands"][0] = ["i0", "o0"]
     sidecar.write_text(json.dumps(record))
     request["options"] = {"resume_extract": True}
     path.write_text(json.dumps(request))
