@@ -213,6 +213,9 @@
       "kind": "verb",
       "description": "`klt drc` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools.abut_check",
+        "klayout_tools.cli.abut_check_cmd",
+        "klayout_tools.cli.parsers.abut_check",
         "klayout_tools.cli._drc_batch_cmd",
         "klayout_tools.cli._drc_check",
         "klayout_tools.cli._drc_deck_hash",
