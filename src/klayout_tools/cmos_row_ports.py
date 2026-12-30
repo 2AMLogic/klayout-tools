@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .cmos_row import PortConstraint, RowError, normalize_port_constraints
-from .cmos_row_clearance import inside_box, square_box
+from .cmos_row_clearance import Box, inside_box, square_box
 from .cmos_row_grid import Access, RowGridModel, row_grid_model
 from .cmos_row_route_graph import apart
 from .cmos_row_routing import Port, Wire, wire_box
@@ -67,6 +67,20 @@ def _locations(
 _INWARD = {"left": (1, 0), "right": (-1, 0), "bottom": (0, 1), "top": (0, -1)}
 
 
+def _existing_box(
+    own: Sequence[Access], role: str, port: Port, cap: Box, step: int
+) -> Box | None:
+    """Reserve the part of the endcap already covered by same-net access."""
+    x, y = port["x_dbu"], port["y_dbu"]
+    if x % step or y % step:
+        return None
+    for access in own:
+        if access.role == role and inside_box((x, y, x, y), access.box):
+            x0, y0, x1, y1 = access.box
+            return max(x0, cap[0]), max(y0, cap[1]), min(x1, cap[2]), min(y1, cap[3])
+    return None
+
+
 def _slot(
     model: RowGridModel, own: Sequence[Access], port: Port, role: str
 ) -> Slot | None:
@@ -79,14 +93,13 @@ def _slot(
     x = port["x_dbu"] + dx * inset
     y = port["y_dbu"] + dy * inset
     cap = square_box(x, y, width)
+    name = port["name"]
+    clearance = model.blocking.metals[role]
+    existing = _existing_box(own, role, port, cap, step)
+    if existing is not None and clearance.clears(existing, width):
+        return Slot(port, Access(name, role, existing), None, 0, layer.space)
     if any(v % step for v in cap) or not inside_box(cap, model.bounds):
         return None
-    clearance = model.blocking.metals[role]
-    if not clearance.clears(cap, width):
-        return None
-    name = port["name"]
-    if any(a.role == role and inside_box(cap, a.box) for a in own):
-        return Slot(port, Access(name, role, cap), None, 0, layer.space)
 
     # Extend by a multiple of two steps to keep the pad centre (the
     # router's off-track stub endpoint) on the same lattice as its cap.

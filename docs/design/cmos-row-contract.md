@@ -489,12 +489,15 @@ fewest legal candidates. It then places the remaining ports, including when
 the constraint map is empty. Candidates use the requested X or the existing
 tracks along the allowed edges. The router prefers existing same-net access,
 then ranks inward-facing pads by length and distance to a net access,
-allowing one pitch for a change of metal. Adjacent slots on one edge keep
-at least the larger of their two metal spacing rules. A new pad has enough area
-on its own and serves as a terminal on its metal. The original grid and its
-stubs can therefore join the pad with a jog. If that net fails to route,
-the router retries its remaining candidates that satisfy the original
-request. All attempts share the same node-expansion budget.
+allowing one pitch for a change of metal. Existing access that covers the
+label point can be used at a corner, with the reservation clipped to the
+existing metal. Adjacent slots on one edge keep at least the larger of their
+two metal spacing rules. A new pad has enough area on its own and serves as
+a terminal on its metal. The original grid and its stubs can join the pad
+with a jog. If a net fails to route, the router can retry the net's pad or
+one that blocks a route for it. Candidates continue to satisfy the original
+request. All attempts, including searches for a blocked route, share the
+same node-expansion budget.
 
 `routing_shapes(routing, pdk)` gives the routed rectangles.
 `routed_layout(geometry, routing)` draws these over the geometry and its
@@ -508,11 +511,12 @@ For M1 and M2 these purposes are 68/5 and 69/5 on sky130, and 34/10 and
   pad. An undeclared single-terminal net draws nothing.
 * **Grid and stubs.** Each net routes on the `build_row_grid` its handoff
   gives it, clear of the row's static conductors. A terminal no track node
-  lies in is reached by a *stub*: one wire along a track through the pad's
-  centre line, or two wires along the pad's centre line to a track and then
-  along that track for at most one pitch. A via may also land under a pad's centre, with the same stubs on
-  M2. A bend costs an extra pitch and a wire that runs beside its own pad
-  another, so straight stubs inside the pad come first.
+  lies in is reached by a *stub* to the point nearest the pad midpoint that
+  aligns wire, cut and landing vertices with the manufacturing grid. A stub
+  is one wire along a track or two wires along the pad's centre line and then
+  along a track for at most one pitch. A via may land at the same centre,
+  with the same stubs on M2. A bend costs an extra pitch and a wire that runs
+  beside its own pad another, so straight stubs inside the pad come first.
 * **Search.** A net's terminals are joined by a tree of shortest paths over
   the grid: a wire costs its length and a via one pitch, so a detour under a
   pitch beats a via, and ties break by node index. A tree that runs into a
@@ -535,12 +539,12 @@ For M1 and M2 these purposes are 68/5 and 69/5 on sky130, and 34/10 and
   rounds. `h` is shared by all nets and only grows, so a contested place gets
   dearer until a net that has another way takes it. A net whose prices leave
   it no legal tree keeps its last route for that round.
-* **Bound.** There are at most **50 rounds** after the first
-  (`cmos_row_negotiate.MAX_ROUNDS`). A route that still conflicts then is
-  `unroutable`, whatever `max_nodes` is. `max_nodes` counts the node
-  expansions of every round, so a large row that cannot be routed may reach
-  it first and report `search_limit`. The default is 100,000; the rows in the
-  tests need under 10,000.
+* **Bound.** Each placement gets at most **50 rounds** after the first
+  (`cmos_row_negotiate.MAX_ROUNDS`). If conflicts remain, an implicated port
+  can retry or report `infeasible_port` when it exhausts its candidates. A
+  failure with no implicated port reports `unroutable`. `max_nodes` counts
+  the node expansions of every search. Reaching it reports `search_limit`.
+  The default is 100,000; the rows in the tests need under 10,000.
 * **Output.** `wires` are the merged rectilinear runs
   `{net, layer, start_dbu, end_dbu, width_dbu}`, one axis apart, whose
   rectangle spans `start - width // 2` to `end + width - width // 2` on the
@@ -573,7 +577,7 @@ as ordinary Python exceptions.
 | `duplicate_device` | Two occurrences have the same case-insensitive full ID. |
 | `invalid_order` | A supplied order fails to enumerate one polarity's devices exactly once. |
 | `invalid_port_constraint` | Malformed declarations or requests, including an unknown port reference, invalid edge, unsupported key, or fractional DBU X. |
-| `infeasible_port` | A declared port lacks net access, its exact X and edge admit no legal pad, its slot conflicts with reserved access, or the net of a new pad cannot complete its route. The message identifies the port and names the other ports for a slot conflict. Placement and routing return no partial document. Node-budget exhaustion raises `search_limit`. |
+| `infeasible_port` | A declared port lacks net access, its exact X and edge admit no legal access, its slot conflicts with reserved access, or its pad prevents its own or another net from routing. The message identifies the port and names the other ports for a slot conflict. Placement and routing return no partial document. Node-budget exhaustion raises `search_limit`. |
 | `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. Scheduler: not a `klt.cmos_row.input/1` input with a device list of well-formed devices. |
 | `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
 | `search_limit` | Planner: the `max_nodes` budget ran out before the optimum was proven. Router: the node expansions of all rounds ran past `max_nodes`. No plan or route is returned. |

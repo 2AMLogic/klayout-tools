@@ -134,6 +134,11 @@ def test_boundary_ports_from_spice_to_gds(pdk, right, constrained, tmp_path):
         )
         check_jog(doc, routing, "Pb", 850)
 
+    check_gds(doc, routing, tmp_path)
+
+
+def check_gds(doc, routing, tmp_path):
+    pdk, ports = doc["pdk"], routing["ports"]
     path = write_row_routing(doc, routing, tmp_path / "row.gds")
     loaded = kdb.Layout()
     loaded.read(path)
@@ -148,6 +153,48 @@ def test_boundary_ports_from_spice_to_gds(pdk, right, constrained, tmp_path):
         assert bounds.contains(loaded.top_cell().bbox(loaded.layer(*pair)).p2)
     drc = run_drc(path, pdk)
     assert (drc["status"], drc["violations"]) == ("clean", [])
+
+
+def test_bottom_port_keeps_gf180mcu_rail_stubs_and_vias_on_grid(tmp_path):
+    pdk = "gf180mcu"
+    row = normalize_spice_row(
+        FIXTURES / f"{pdk}.spice", top="pair", pdk=pdk, dbu_um=0.001, **PAIR_ROLES
+    )
+    doc = build(row, plan_row(row))
+    routing = route_row(
+        doc,
+        ports=row["ports"],
+        port_constraints={"Pb": {"edge": "bottom", "x_dbu": 850}},
+        variant=VARIANTS[pdk],
+    )
+    pb = next(p for p in routing["ports"] if p["name"] == "Pb")
+    assert (pb["edge"], pb["x_dbu"], pb["y_dbu"]) == ("bottom", 850, 0)
+    check_gds(doc, routing, tmp_path)
+
+
+@pytest.mark.parametrize("pdk", ["sky130", "gf180mcu"])
+@pytest.mark.parametrize("corner", ["left", "right"])
+def test_existing_supply_can_be_labeled_near_a_corner(pdk, corner, tmp_path):
+    row = normalize_spice_row(
+        FIXTURES / f"{pdk}.spice", top="pair", pdk=pdk, dbu_um=0.001, **PAIR_ROLES
+    )
+    doc = build(row, plan_row(row))
+    _, _, right, top = doc["bounds_dbu"]
+    x = 50 if corner == "left" else right - 50
+    routing = route_row(
+        doc,
+        ports=row["ports"],
+        port_constraints={"Vp": {"edge": "top", "x_dbu": x}},
+        variant=VARIANTS[pdk],
+    )
+    vp = next(p for p in routing["ports"] if p["name"] == "Vp")
+    assert (vp["layer"], vp["edge"], vp["x_dbu"], vp["y_dbu"]) == (
+        METALS[pdk][0],
+        "top",
+        x,
+        top,
+    )
+    check_gds(doc, routing, tmp_path)
 
 
 def simple_row():
@@ -244,6 +291,80 @@ def test_isolated_layer_retries_the_same_exact_slot_on_the_other_metal():
             "y_dbu": 4000,
         }
     ]
+
+
+def blocked_corridor():
+    m1 = METALS["sky130"][0]
+    doc = simple_row()
+    doc["access"] = [
+        {"net": "A", "layer": m1, "box_dbu": [750, 1650, 1150, 2050]},
+        {"net": "A", "layer": m1, "box_dbu": [5150, 1650, 5550, 2050]},
+        {"net": "B", "layer": m1, "box_dbu": [4000, 3000, 4350, 3350]},
+    ]
+    doc["obstacles"] = [
+        {"net": None, "layer": m1, "box_dbu": [2750, 0, 3500, 3200]},
+        {"net": None, "layer": CUTS["sky130"], "box_dbu": [0, 0, 3510, 4000]},
+    ]
+    return doc
+
+
+@pytest.mark.parametrize("alternate", [True, False])
+def test_port_blocking_an_internal_net_retries_the_same_exact_point(
+    alternate, tmp_path
+):
+    doc = blocked_corridor()
+    m2 = METALS["sky130"][1]
+    if not alternate:
+        doc["obstacles"].append(
+            {"net": None, "layer": m2, "box_dbu": [2800, 3650, 3200, 4000]}
+        )
+    assert any(w["net"] == "A" for w in route_row(doc)["wires"])
+    options = dict(ports=["B"], port_constraints={"B": {"edge": "top", "x_dbu": 3000}})
+    if not alternate:
+        with pytest.raises(RowError, match=r"Port 'B'.*net 'A'") as exc:
+            route_row(doc, **options)
+        assert exc.value.code == "infeasible_port"
+        return
+
+    routing = route_row(doc, **options)
+    assert {w["net"] for w in routing["wires"]} == {"A", "B"}
+    assert routing["ports"] == [
+        {"name": "B", "layer": m2, "edge": "top", "x_dbu": 3000, "y_dbu": 4000}
+    ]
+    # Materialize the access and the M1 wall. The via obstacle is a keepout.
+    doc.update(
+        cell="corridor",
+        layers=STACKS["sky130"],
+        labels=[],
+        shapes=[*doc["access"], doc["obstacles"][0]],
+    )
+    path = write_row_routing(doc, routing, tmp_path / "corridor.gds")
+    loaded = kdb.Layout()
+    loaded.read(path)
+    check_connections(loaded, doc, routing["ports"])
+
+
+def test_a_pad_is_not_blamed_for_an_already_unroutable_net():
+    doc = blocked_corridor()
+    doc["obstacles"][0]["box_dbu"][3] = 4000  # Close A's corridor in the base row.
+    with pytest.raises(RowError, match="Net 'A'") as exc:
+        route_row(
+            doc, ports=["B"], port_constraints={"B": {"edge": "top", "x_dbu": 4500}}
+        )
+    assert exc.value.code == "unroutable"
+
+
+def test_existing_corner_metal_reserves_space_across_layers():
+    m1, m2 = METALS["sky130"]
+    doc = simple_row()
+    doc["access"] = [
+        {"net": "A", "layer": m1, "box_dbu": [0, 3500, 400, 4000]},
+        {"net": "B", "layer": m2, "box_dbu": [0, 3500, 400, 4000]},
+    ]
+    requests = {"A": {"edge": "top", "x_dbu": 50}, "B": {"edge": "top", "x_dbu": 200}}
+    with pytest.raises(RowError, match="Port 'B' conflicts.*'A'") as exc:
+        route_row(doc, ports=["A", "B"], port_constraints=requests)
+    assert exc.value.code == "infeasible_port"
 
 
 def test_ports_must_declare_distinct_nets_with_access():

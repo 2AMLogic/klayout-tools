@@ -26,8 +26,8 @@ Model
   (:mod:`~klayout_tools.cmos_row_negotiate`).
 * **Terminals.** A net's terminals are its distinct access boxes. One that
   no track node lies in is reached by a **stub**: one or two wires on the
-  pad's own layer from a track node beside the pad to the pad's centre,
-  bending where the track meets the pad's centre line. A bend costs an
+  pad's own layer from a track node beside the pad to its nearest legal
+  centre, bending where the track meets that centre line. A bend costs an
   extra pitch, so the search takes a straight stub over a bent one and a
   grid wire over either. A stub is drawn as ordinary wires.
 * **Own metal.** A shape of a net must either join the net's own metal on
@@ -43,9 +43,9 @@ Model
   a detour shorter than a pitch is preferred to a via. Ties break by node
   index, so identical input gives the identical route.
 * **Failure.** A missing path, a rule violation or unresolved competition
-  for metal fails the route. A net with a new boundary pad can retry at
-  another candidate satisfying its constraints. The node-expansion budget
-  spans all placements and negotiation rounds.
+  for metal fails a placement. A pad on the failing net or blocking another
+  net can retry at another candidate satisfying its constraints. The
+  node-expansion budget spans all placements, probes and negotiation rounds.
 * **Checked.** Every merged same-net shape on each metal, routed metal
   together with the metal the geometry drew for that net, meets the rule's
   minimum area. No route is returned while a wire, pad or cut of one net
@@ -57,26 +57,17 @@ Model
 
 from __future__ import annotations
 
-import heapq
-from collections.abc import Iterable, Mapping, Sequence, Set
-from itertools import combinations
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .cmos_row import PortConstraint, RowError
-from .cmos_row_clearance import Box, facing_gaps, union_area
+from .cmos_row_clearance import Box
 from .cmos_row_geometry import GEOMETRY
 from .cmos_row_grid import RowGridModel, build_row_grid, row_grid_model
 from .cmos_row_negotiate import NetFailure, NetProblem, NetRoute, negotiate
 from .cmos_row_ports import Slot, port_candidates, reserve_slots
-from .cmos_row_route_graph import (
-    Graph,
-    Terminal,
-    apart,
-    build_graph,
-    components,
-    draw,
-    edge_boxes,
-)
+from .cmos_row_route_graph import Graph, build_graph, components
+from .cmos_row_route_search import NodeBudget, search_net
 from .cmos_row_routing import (
     SCHEMA_VERSION,
     Port,
@@ -106,23 +97,6 @@ __all__ = [
 
 DEFAULT_MAX_NODES = 100_000
 _METALS = ("m1", "m2")
-
-
-class _Budget:
-    """Counts node expansions against ``max_nodes``."""
-
-    def __init__(self, max_nodes: int):
-        self.max_nodes = max_nodes
-        self.left = max_nodes
-
-    def consume(self, net: str) -> None:
-        if not self.left:
-            raise RowError(
-                "search_limit",
-                f"Search limit {self.max_nodes} reached while routing net "
-                f"{net!r}; raise max_nodes",
-            )
-        self.left -= 1
 
 
 def _handoff(geometry: object) -> tuple[str, float, list[int], list, list]:
@@ -168,229 +142,30 @@ def _own_metal(
     }
 
 
-def _search(
-    graph: Graph,
-    sources: Iterable[int],
-    targets: frozenset[int],
-    budget: _Budget,
+def _placed_obstacles(
+    obstacles: Sequence[Mapping], slots: Mapping[str, Slot]
+) -> list[Mapping]:
+    return list(obstacles) + [
+        {"net": name, "layer": slot.port["layer"], "box_dbu": slot.pad.box}
+        for name, slot in slots.items()
+        if slot.wire is not None
+    ]
+
+
+def _problem(
+    base: Mapping[str, Any],
+    access: Sequence[Mapping],
+    obstacles: Sequence[Mapping],
     net: str,
-) -> tuple[int | None, dict[int, int], int]:
-    """The nearest target from the sources: its index, predecessors and the
-    nodes expanded. Deterministic: equal costs expand the lower index first."""
-    dist: dict[int, int] = dict.fromkeys(sources, 0)
-    previous: dict[int, int] = {}
-    queue = [(0, source) for source in dist]
-    heapq.heapify(queue)
-    done: set[int] = set()
-    while queue:
-        cost, node = heapq.heappop(queue)
-        if node in done:
-            continue
-        done.add(node)
-        budget.consume(net)
-        if node in targets:
-            return node, previous, len(done)
-        for other, weight in graph.edges[node]:
-            reach = cost + weight
-            if other not in done and reach < dist.get(other, float("inf")):
-                dist[other] = reach
-                previous[other] = node
-                heapq.heappush(queue, (reach, other))
-    return None, previous, len(done)
-
-
-def _path(previous: Mapping[int, int], hit: int, sources: Set[int]) -> list[int]:
-    """The nodes of a found path from ``hit`` back to a source."""
-    nodes = [hit]
-    while nodes[-1] not in sources:
-        nodes.append(previous[nodes[-1]])
-    return nodes
-
-
-def _crowded(model: RowGridModel, drawn: Iterable[tuple[str, Box]]) -> set[Box]:
-    """The net's cuts that are closer than the cut spacing to another of its
-    cuts. The grid keeps routed cuts off the geometry's, not off each other."""
-    cuts = sorted({box for role, box in drawn if role == "via"})
-    return {
-        box
-        for pair in combinations(cuts, 2)
-        if not apart(*pair, model.rules.via_space)
-        for box in pair
-    }
-
-
-def _culprits(
-    model: RowGridModel,
-    graph: Graph,
-    path: Mapping[tuple[int, int], list[tuple[str, Box]]],
-    metal: Mapping[str, list[Box]],
-    crowded: Set[Box],
-) -> list[tuple[int, int]]:
-    """The path's edges behind a spacing gap in ``metal``: a landing pad or
-    a wire running along the side of the net's metal, which no joining wire
-    can repair; and those that draw a ``crowded`` cut. A grid edge or via
-    goes before a stub, since a stub is a terminal's own reach; a thin wire
-    in the gap goes last."""
-    close = {
-        edge
-        for edge, boxes in path.items()
-        if any(role == "via" and box in crowded for role, box in boxes)
-    }
-    found = list({e for e in close if e not in graph.stubs} or close)
-    for role in _METALS:
-        width = model.rules.layers[role].width
-        for first, second in facing_gaps(metal[role], model.rules.layers[role].space):
-            along = 1 if first[2] <= second[0] or second[2] <= first[0] else 0
-            touching = set()
-            thick = set()
-            for edge, boxes in path.items():
-                for layer, box in boxes:
-                    if layer != role or not any(
-                        box[0] < s[2]
-                        and s[0] < box[2]
-                        and box[1] < s[3]
-                        and s[1] < box[3]
-                        for s in (first, second)
-                    ):
-                        continue
-                    touching.add(edge)
-                    if (box[3] - box[1] if along else box[2] - box[0]) > width:
-                        thick.add(edge)
-            free = {e for e in thick if e not in graph.stubs} or thick
-            found += free or {e for e in touching if e not in graph.stubs} or touching
-    return sorted(set(found))
-
-
-def _drop(graph: Graph, a: int, b: int) -> None:
-    graph.edges[a] = [e for e in graph.edges[a] if e[0] != b]
-    graph.edges[b] = [e for e in graph.edges[b] if e[0] != a]
-
-
-def _join(
-    graph: Graph,
-    terminals: Sequence[Terminal],
-    budget: _Budget,
-    net: str,
-    model: RowGridModel,
-    own: Mapping[str, list[list[Box]]],
-) -> dict[tuple[int, int], list[tuple[str, Box]]]:
-    """The edges of a tree over the graph that joins every terminal, with
-    the rectangles each draws.
-
-    The first path starts from whichever access point of the first terminal
-    serves it best: they all lie on one pad, but one may be a dead end. A
-    terminal's nodes are alternatives, not a connected set: every other one
-    is reached through a drawn path or not at all. A path that leaves a
-    spacing gap in the net's metal loses the edges behind it and is searched
-    again, so the tree never holds two shapes of the net closer than the
-    rule without joining.
-    """
-    for terminal in terminals:
-        if not terminal.nodes:
-            raise NetFailure(
-                net,
-                f"no legal track node or stub reaches {terminal.label} on "
-                f"{model.names[terminal.role]}",
-            )
-    tree: set[int] = set()
-    reached = {0}
-    used: dict[tuple[int, int], list[tuple[str, Box]]] = {}
-    while len(reached) < len(terminals):
-        targets = frozenset().union(
-            *(t.nodes for i, t in enumerate(terminals) if i not in reached)
-        )
-        sources = tree or terminals[0].nodes
-        while True:
-            hit, previous, searched = _search(graph, sources, targets, budget, net)
-            if hit is None:
-                missing = next(t for i, t in enumerate(terminals) if i not in reached)
-                raise NetFailure(
-                    net,
-                    f"no legal path on the grid joins {missing.label} to the rest of "
-                    f"the net; the search expanded {searched} nodes",
-                )
-            nodes = _path(previous, hit, sources)
-            path = {
-                edge: edge_boxes(model, graph.points, *edge)
-                for edge in zip(nodes, nodes[1:], strict=False)
-            }
-            drawn = [b for boxes in used.values() for b in boxes]
-            drawn += [b for boxes in path.values() for b in boxes]
-            metal = {
-                role: [b for part in own[role] for b in part]
-                + [b for r, b in drawn if r == role]
-                for role in _METALS
-            }
-            culprits = _culprits(model, graph, path, metal, _crowded(model, drawn))
-            if not culprits:
-                break
-            for a, b in culprits:
-                _drop(graph, a, b)
-        tree.update(nodes)
-        used.update(path)
-        reached |= {i for i, t in enumerate(terminals) if t.nodes & tree}
-    return used
-
-
-def _grow(
-    graph: Graph,
-    terminals: Sequence[Terminal],
-    budget: _Budget,
-    net: str,
-    model: RowGridModel,
-    own: Mapping[str, list[list[Box]]],
-) -> dict[tuple[int, int], list[tuple[str, Box]]]:
-    """The tree of :func:`_join`, grown again from each other terminal in
-    turn while it runs into a dead end; the first failure is the error."""
-    first = None
-    for start in range(len(terminals)):
-        # _join drops edges as it goes, so each try has its own copy.
-        edges = {node: list(near) for node, near in graph.edges.items()}
-        turned = [*terminals[start:], *terminals[:start]]
-        trial = Graph(graph.points, edges, graph.stubs)
-        try:
-            return _join(trial, turned, budget, net, model, own)
-        except NetFailure as failure:
-            first = first or failure
-    assert first is not None  # a routed net has two terminals or more
-    raise first
-
-
-def _check(
-    model: RowGridModel,
-    net: str,
-    drawn: Sequence[tuple[str, Box]],
-    own: Mapping[str, list[list[Box]]],
-) -> None:
-    """The net's metal on each layer, drawn and from the geometry, keeps the
-    spacing rule wherever it does not merge, every merged shape meets the
-    minimum area, and its cuts keep their spacing."""
-    for box in sorted(_crowded(model, drawn)):
-        raise NetFailure(
-            net,
-            f"the routed {model.names['via']} cut at {list(box)} is closer than "
-            f"the {model.rules.via_space} DBU cut spacing to another of the net's",
-        )
-    for role in _METALS:
-        layer = model.rules.layers[role]
-        name = model.names[role]
-        metal = [b for part in own[role] for b in part] + [
-            b for r, b in drawn if r == role
-        ]
-        for a, b in facing_gaps(metal, layer.space):
-            raise NetFailure(
-                net,
-                f"two routed {name} shapes at {list(a)} and {list(b)} are "
-                f"closer than the {layer.space} DBU spacing without joining",
-            )
-        for part in components(metal):
-            area = union_area(part)
-            if area < layer.area:
-                raise NetFailure(
-                    net,
-                    f"a routed {name} shape of {area} square DBU at "
-                    f"{list(part[0])} is under the {layer.area} minimum area",
-                )
+    slot: Slot | None,
+) -> NetProblem:
+    model = row_grid_model(**base, obstacles=obstacles, net=net)
+    grid = build_row_grid(**base, obstacles=obstacles, net=net)
+    boundary = slot.pad if slot and slot.wire is not None else None
+    graph, terminals = build_graph(model, grid, access, boundary)
+    return NetProblem(
+        model, graph, terminals, _own_metal(model, access, obstacles, net)
+    )
 
 
 def _problems(
@@ -399,40 +174,99 @@ def _problems(
     obstacles: Sequence[Mapping],
     slots: Mapping[str, Slot],
 ) -> dict[str, NetProblem]:
-    """The graph of every net with two or more distinct terminals, in
-    lexical order."""
-    obstacles = list(obstacles) + [
-        {"net": name, "layer": slot.port["layer"], "box_dbu": slot.pad.box}
-        for name, slot in slots.items()
-        if slot.wire is not None
-    ]
+    """The graph of every net with two or more distinct terminals, in lexical order."""
+    obstacles = _placed_obstacles(obstacles, slots)
     entries = row_grid_model(**base, obstacles=obstacles, net=None).entries
     problems = {}
     for net in sorted({entry.net for entry in entries}):
-        model = row_grid_model(**base, obstacles=obstacles, net=net)
-        grid = build_row_grid(**base, obstacles=obstacles, net=net)
-        slot = slots.get(net)
-        boundary = slot.pad if slot and slot.wire is not None else None
-        graph, terminals = build_graph(model, grid, access, boundary)
-        if len(terminals) > 1:
-            own = _own_metal(model, access, obstacles, net)
-            problems[net] = NetProblem(model, graph, terminals, own)
+        problem = _problem(base, access, obstacles, net, slots.get(net))
+        if len(problem.terminals) > 1:
+            problems[net] = problem
     return problems
 
 
 def _route_nets(
-    problems: Mapping[str, NetProblem], slots: Mapping[str, Slot], budget: _Budget
+    problems: Mapping[str, NetProblem], slots: Mapping[str, Slot], budget: NodeBudget
 ) -> dict[str, NetRoute]:
     def draw_net(net: str, graph: Graph) -> NetRoute:
-        problem = problems[net]
-        model, own = problem.model, problem.own
-        edges = _grow(graph, problem.terminals, budget, net, model, own)
         slot = slots.get(net)
-        wires, vias, boxes = draw(model, graph, edges, net, slot.wire if slot else None)
-        _check(model, net, boxes, own)
-        return NetRoute(list(edges), wires, vias, boxes)
+        return search_net(problems[net], graph, slot.wire if slot else None, budget)
 
     return negotiate(problems, draw_net)
+
+
+def _blocking_ports(
+    base: Mapping[str, Any],
+    access: Sequence[Mapping],
+    obstacles: Sequence[Mapping],
+    net: str,
+    pads: Mapping[str, Slot],
+    budget: NodeBudget,
+) -> list[str]:
+    """Find foreign pads that obstruct a route feasible before their placement."""
+    foreign = {name: slot for name, slot in pads.items() if name != net}
+    if not foreign:
+        return []
+    own = pads.get(net)
+    relaxed = _placed_obstacles(obstacles, {net: own} if own else {})
+    problem = _problem(base, access, relaxed, net, own)
+    try:
+        route = search_net(problem, problem.graph, own.wire if own else None, budget)
+    except NetFailure:
+        return []
+
+    blockers = []
+    for name, slot in foreign.items():
+        placed = _placed_obstacles(relaxed, {name: slot})
+        model = row_grid_model(**base, obstacles=placed, net=net)
+        if any(
+            not model.blocking.metals[role].clears(
+                box, min(box[2] - box[0], box[3] - box[1])
+            )
+            for role, box in route.boxes
+            if role in _METALS
+        ):
+            blockers.append(name)
+    return blockers
+
+
+def _route_with_ports(
+    base: Mapping[str, Any],
+    access: Sequence[Mapping],
+    obstacles: Sequence[Mapping],
+    choices: dict[str, list[Slot]],
+    budget: NodeBudget,
+) -> tuple[dict[str, Slot], dict[str, NetRoute]]:
+    while True:
+        slots = reserve_slots(choices)
+        problems = _problems(base, access, obstacles, slots)
+        try:
+            return slots, _route_nets(problems, slots, budget)
+        except NetFailure as failure:
+            pads = {name: slot for name, slot in slots.items() if slot.wire is not None}
+            implicated = [
+                name for name in (failure.net, *failure.rivals) if name in pads
+            ]
+            if not failure.rivals:
+                implicated = (
+                    _blocking_ports(base, access, obstacles, failure.net, pads, budget)
+                    + implicated
+                )
+            # If several pads are implicated, try one that can still move first.
+            port = min(
+                implicated, key=lambda name: len(choices[name]) == 1, default=None
+            )
+            if port is None:
+                raise RowError(
+                    "unroutable", f"Net {failure.net!r}: {failure.message}"
+                ) from None
+            choices[port].remove(slots[port])
+            if not choices[port]:
+                raise RowError(
+                    "infeasible_port",
+                    f"Port {port!r} exhausted its access candidates while routing "
+                    f"net {failure.net!r}: {failure.message}",
+                ) from None
 
 
 def route_row(
@@ -468,24 +302,9 @@ def route_row(
         access=access,
     )
     choices = port_candidates(base, obstacles, ports, port_constraints)
-    budget = _Budget(max_nodes)
-
-    while True:
-        slots = reserve_slots(choices)
-        problems = _problems(base, access, obstacles, slots)
-        try:
-            routes = _route_nets(problems, slots, budget)
-            break
-        except NetFailure as failure:
-            slot = slots.get(failure.net)
-            message = f"Net {failure.net!r}: {failure.message}"
-            if slot is None or slot.wire is None:
-                raise RowError("unroutable", message) from None
-            # A pad can fit on a legal layer yet be cut off from the net.
-            # Retry the failing port's alternatives within the original budget.
-            choices[failure.net].remove(slot)
-            if not choices[failure.net]:
-                raise RowError("infeasible_port", message) from None
+    slots, routes = _route_with_ports(
+        base, access, obstacles, choices, NodeBudget(max_nodes)
+    )
     wires = [wire for route in routes.values() for wire in route.wires]
     vias = [via for route in routes.values() for via in route.vias]
     wires.sort(key=lambda w: (w["net"], w["layer"], w["start_dbu"], w["end_dbu"]))
