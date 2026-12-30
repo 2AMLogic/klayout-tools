@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import io
 import os
 import select
 import socket
@@ -157,6 +158,42 @@ def test_a_file_backed_stream_is_written_through_itself(tmp_path):
 
     with gzip.open(path, "rt") as log:
         assert log.read() == "klt erc: run started\nklt erc: run done\n"
+
+
+@pytest.mark.parametrize("buffered", [False, True], ids=["write-through", "buffered"])
+def test_a_line_and_its_newline_leave_in_one_write(buffered):
+    # A write-through stream over an unbuffered file passes every `write`
+    # straight on, so another writer's line can land before a newline sent on
+    # its own (issue #12196). A buffered one must be flushed before returning.
+    writes = []
+
+    class Raw(io.RawIOBase):
+        def writable(self):
+            return True
+
+        def write(self, data):
+            writes.append(bytes(data))
+            return len(data)
+
+    stream = io.TextIOWrapper(
+        io.BufferedWriter(Raw()) if buffered else Raw(),
+        encoding="utf-8",
+        newline="",
+        write_through=not buffered,
+    )
+
+    print_best_effort("line", stream)
+
+    assert writes == [b"line\n"]
+
+
+def test_a_line_for_a_missing_stderr_is_dropped(monkeypatch, capsys):
+    # To `print`, `file=None` means stdout, where a JSON report must stay whole.
+    monkeypatch.setattr(sys, "stderr", None)
+
+    print_best_effort("klt erc: run started")
+
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
