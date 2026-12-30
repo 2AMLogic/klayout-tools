@@ -22,6 +22,7 @@ from .pdk_models import (
     known_device_subckt_names,
 )
 from .pex_netlist_text import (
+    _Assignments,
     _Counts,
     _dut_declares_a_circuit,
     _expand_reference_includes,
@@ -71,19 +72,26 @@ def _pdk_library_subckts(text: str, included: dict[str, str]) -> set[str]:
 
 
 def _reference_devices(
-    text: str, path: str, leaves: set[str], extracted_tops: set[str]
-) -> tuple[_Counts, list[str], list[str]]:
+    text: str,
+    path: str,
+    leaves: set[str],
+    extracted_tops: set[str],
+    *,
+    only_top: str | None = None,
+) -> tuple[_Counts, list[str], list[str], list[tuple[str, _Assignments]]]:
     """Count reference cards and identify called design cells, including split sources.
 
     A design definition contributes its cards once, preserving the raw hierarchy
     diagnostic. A device contributes only its call. Following design calls from
     the DUT also keeps unused library cells and private PDK helpers out of both
-    the counts and the flattening advice.
+    the counts and the flattening advice. The last result is the counted cards
+    themselves, as ``(model, parameter assignments)``. ``only_top`` follows
+    that one subcircuit's own hierarchy instead of the whole reference.
     """
     included_files: dict[str, str] = {}
     expanded = _expand_reference_includes(text, path, included_files)
     definitions = _subckt_interfaces(expanded)
-    cards = _subckt_cards(expanded, lambda _: 1)
+    cards = _subckt_cards(expanded, lambda assignments: assignments)
     # A selected top is the circuit being compared, even when its name is
     # also a device model. Its own cards still belong to the reference.
     design = definitions.keys() - (leaves - extracted_tops)
@@ -102,6 +110,8 @@ def _reference_devices(
         # An include-only DUT can use different top names from the extraction.
         roots = design.difference(*calls.values())
     pending = ["", *roots]
+    if only_top is not None:
+        pending = [only_top.lower()] if only_top.lower() in calls else []
     visited: set[str] = set()
     while pending:
         scope = pending.pop()
@@ -111,16 +121,20 @@ def _reference_devices(
 
     counts: _Counts = {}
     called = {target for scope in visited for target in calls[scope]}
-    for scope, body in cards.items():
-        if scope in visited:
-            for _, model, _ in body:
-                key = model.lower()
-                shown, count = counts.get(key, (model, 0))
-                counts[key] = (shown, count + 1)
+    counted = [
+        (model, assignments)
+        for scope, body in cards.items()
+        if scope in visited
+        for _, model, assignments in body
+    ]
+    for model, _ in counted:
+        key = model.lower()
+        shown, count = counts.get(key, (model, 0))
+        counts[key] = (shown, count + 1)
     hierarchy = [name for key, (name, _) in definitions.items() if key in called]
     in_file = _subckt_interfaces(text) if hierarchy else {}
     included = [name for name in hierarchy if name.lower() not in in_file]
-    return counts, hierarchy, included
+    return counts, hierarchy, included, counted
 
 
 def _leaf_device_rerun(behind_include: list[str], *, multi_top: bool) -> str:
@@ -255,7 +269,7 @@ def _compare_device_models(
         if extracted_top
         else set(_subckt_interfaces(extracted_text))
     )
-    reference_counts, hierarchy, included = _reference_devices(
+    reference_counts, hierarchy, included, _ = _reference_devices(
         reference_text,
         reference_netlist,
         extracted_counts.keys() | _device_subckts(deck),

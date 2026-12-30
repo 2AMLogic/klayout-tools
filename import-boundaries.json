@@ -1387,6 +1387,7 @@
         "klayout_tools.pex_measure_stderr",
         "klayout_tools.pex_progress_pipe",
         "klayout_tools.pex_model_mismatch",
+        "klayout_tools.pex_model_selection",
         "klayout_tools.pex_net_map",
         "klayout_tools.pex_layer_roles",
         "klayout_tools.pex_merged_cards",
