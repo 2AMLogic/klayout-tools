@@ -51,7 +51,7 @@ from ._verilog_params import (
     macro_blackbox_lines,
     synthesize_source_lines,
 )
-from .synthesize_abc import synth_flags
+from .synthesize_state import DEFAULT_STATE, StateOptions
 
 #: The memory outcome vocabulary, per module and overall. Fixed (a caller may
 #: branch on it); see ``docs/cli/synthesize.md`` for each value's meaning.
@@ -100,7 +100,7 @@ def memory_evidence_script_text(
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
     repo_root: str | None = None,
-    memory_nordff: bool = False,
+    state: StateOptions = DEFAULT_STATE,
     tri_state_mux_dump_path: str | None = None,
 ) -> str:
     """The side invocation's ``.ys`` text.
@@ -127,8 +127,8 @@ def memory_evidence_script_text(
     and ``memory_mapping`` degrades to ``indeterminate`` on every
     macro-bearing design.
 
-    ``memory_nordff`` adds the production script's own ``-nordff`` flag (issue
-    #11130), so both observe the same ``coarse`` passes.
+    ``state`` adds the production script's own ``synth`` flags and flip-flop
+    hiding (issues #11130, #12093), so both observe the same ``coarse`` passes.
 
     With ``repo_root`` set, every path that resolves inside it is written
     repo-relative (the main script's ``_script_path_text`` rule), so the
@@ -160,11 +160,12 @@ def memory_evidence_script_text(
     if tri_state_mux_dump_path is not None:
         lines.append(f"dump -o {rel(tri_state_mux_dump_path)} t:$mux t:$pmux")
     lines.append(f"tee -q -o {elaborated_stats_path} stat -json")
+    lines += state.hide_lines()  # After the count: it drops unread memories.
     if adder_techmap_path is not None:
         lines += ["opt_expr", "opt_clean"]
         lines += [f"read_verilog {rel(path)}" for path in adder_sources]
         lines.append(f"techmap -map {rel(adder_techmap_path)}")
-    lines.append(f"synth -top {hdl_toplevel}{synth_flags(memory_nordff)} -run :fine")
+    lines.append(f"synth -top {hdl_toplevel}{state.synth_flags} -run :fine")
     lines.append(f"tee -q -o {pre_lowering_stats_path} stat -json")
     return "\n".join(lines) + "\n"
 
@@ -407,7 +408,7 @@ def collect_memory_evidence(
     liberty_path: str | None = None,
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
-    memory_nordff: bool = False,
+    state: StateOptions = DEFAULT_STATE,
 ) -> tuple[dict[str, Any], list[str] | None]:
     """Run the side evidence invocation and return ``(memory_mapping,
     blackbox_modules)`` for the response.
@@ -466,7 +467,7 @@ def collect_memory_evidence(
                 defines=defines,
                 macro_inputs=macro_inputs,
                 repo_root=repo_root,
-                memory_nordff=memory_nordff,
+                state=state,
                 tri_state_mux_dump_path=tri_state_mux_dump_path,
             ),
         )

@@ -22,7 +22,13 @@ NAND2 plus buffer, or plus either constant, each crash; plus all three maps
 to INV and NAND2 only). The generated genlib therefore always appends three
 *placeholder* gates at a prohibitive area. A placeholder in the mapped
 netlist means the Liberty has no cell for that function and the netlist is
-not implementable: :func:`check_placeholders` fails the run naming it.
+not implementable: :func:`klayout_tools.synthesize_genlib_checks.check_placeholders`
+fails the run naming it.
+
+Every ``GATE`` names the Liberty cell's own output pin (issue #11964): Yosys
+writes the mapped instances against the Liberty's cell, so a ``Y`` gate for an
+``X`` cell left an empty netlist with ``status: "ok"``.
+:mod:`klayout_tools.synthesize_genlib_checks` holds what fails such a run.
 """
 
 from __future__ import annotations
@@ -43,7 +49,7 @@ from .synthesize_abc_stages import SynthesizeError
 
 #: The three gates ABC's mapper needs and a small library may lack (module
 #: docstring). Named so a reader of the netlist sees they are not library
-#: cells; :func:`placeholder_cells` matches exactly these names.
+#: cells; ``synthesize_genlib_checks.placeholder_cells`` matches exactly these.
 PLACEHOLDER_BUF = "klt_abc_buf"
 PLACEHOLDER_CONST0 = "klt_abc_const0"
 PLACEHOLDER_CONST1 = "klt_abc_const1"
@@ -259,12 +265,14 @@ def _area_text(area: float) -> str:
     return f"{area:.10g}"
 
 
-def _classify(cell: Group, exclude: tuple[str, ...]) -> str | tuple[float, str]:
-    """Why ``cell`` cannot be a genlib gate, or its ``(area, formula)``.
+def _classify(cell: Group, exclude: tuple[str, ...]) -> str | tuple[float, str, str]:
+    """Why ``cell`` cannot be a genlib gate, or its ``(area, output, formula)``.
 
     A cell is a gate only when it is combinational (no ``ff``/``latch``
     group), has exactly one output pin carrying a ``function`` over every
-    one of its input pins, and a finite positive ``area``.
+    one of its input pins, that pin's name is a genlib identifier, and a
+    finite positive ``area``. ``output`` is that pin's own name (module
+    docstring, issue #11964).
     """
     name = cell.args[0]
     if name in PLACEHOLDER_GATES:
@@ -279,8 +287,11 @@ def _classify(cell: Group, exclude: tuple[str, ...]) -> str | tuple[float, str]:
     area = _usable_area(cell)
     if area is None:
         return "no_usable_area"
+    output = outputs[0].args[0]
+    if _IDENTIFIER_RE.fullmatch(output) is None:
+        return "unexpressible_output_pin"
     formula = genlib_formula(outputs[0].attributes["function"], _input_names(cell))
-    return "unexpressible_function" if formula is None else (area, formula)
+    return "unexpressible_function" if formula is None else (area, output, formula)
 
 
 def _matching_glob(name: str, globs: tuple[str, ...]) -> str | None:
@@ -299,7 +310,8 @@ def genlib_text(
     order; ``report["skipped_cells"]`` maps every other cell to why it was
     left out (:func:`_classify` -- ``"excluded"`` for a cell matching an
     ``exclude`` glob, i.e. the run's ``dont_use`` list, which the genlib path
-    applies by omission).
+    applies by omission). Each gate's output is the cell's own pin name
+    (module docstring); only the placeholders use ``Y``.
     """
     lines = [
         f"GATE {PLACEHOLDER_CONST0} {_area_text(_PLACEHOLDER_AREA)} Y=CONST0;",
@@ -316,8 +328,8 @@ def genlib_text(
         if isinstance(verdict, str):
             skipped[cell.args[0]] = verdict
             continue
-        area, formula = verdict
-        lines.append(f"GATE {cell.args[0]} {_area_text(area)} Y={formula};")
+        area, output, formula = verdict
+        lines.append(f"GATE {cell.args[0]} {_area_text(area)} {output}={formula};")
         if formula not in ("CONST0", "CONST1"):
             lines.append(_PIN_LINE)
         cells.append(cell.args[0])
@@ -354,29 +366,6 @@ def write_genlib(
         "placeholders": list(PLACEHOLDER_GATES),
         "constraints_applied": False,
     }
-
-
-def placeholder_cells(counts: dict[str, int]) -> list[str]:
-    """The placeholder gates present in a final ``num_cells_by_type``."""
-    return sorted(cell for cell in PLACEHOLDER_GATES if counts.get(cell))
-
-
-def check_placeholders(
-    report: dict[str, Any] | None, counts: dict[str, Any], error_cls: type[Exception]
-) -> None:
-    """Fail a genlib run whose mapped netlist needs a placeholder gate: the
-    Liberty has no cell for that function, so the netlist is not
-    implementable. ``report`` is ``None`` on the ``-liberty`` path: no-op.
-    """
-    if report is None:
-        return
-    found = placeholder_cells(counts if isinstance(counts, dict) else {})
-    if found:
-        raise error_cls(
-            "request.synthesis.abc_genlib left placeholder gate(s) in the "
-            "netlist: " + ", ".join(found) + ". The liberty has no cell ABC "
-            "could use for that function, so the netlist is not implementable."
-        )
 
 
 # --------------------------------------------------------------------------- #

@@ -27,7 +27,7 @@ geometry, never calls :func:`klayout_tools.gen.generate`/
 stream. Netlist ingestion goes through ``klt lvs``'s own reference-side
 reader (via :mod:`klayout_tools.netlist_digest`), never a private SPICE
 parse. ``request.pdk`` is validated for shape only (the same
-:data:`klayout_tools.gen_compose._ALLOWED_PDK_KEYS` allow-list every
+:data:`klayout_tools.gen_compose_request_keys._ALLOWED_PDK_KEYS` allow-list every
 ``klt gen``-family verb uses); this module never calls
 :func:`klayout_tools.pdk.find_pdk`, so validating a plan needs no PDK on
 disk. Whether a group's devices all share one device class, and whether

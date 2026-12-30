@@ -184,7 +184,14 @@ def test_a_record_reuse_is_no_round_and_an_open_history_still_outranks_it(tmp_pa
 
     def begin(directory, record):
         return history.begin(
-            str(tmp_path / directory), "fp", request, 2, True, True, None, record
+            str(tmp_path / directory),
+            "fp",
+            request,
+            2,
+            True,
+            True,
+            None,
+            record,
         )
 
     reused = begin("record", carried)

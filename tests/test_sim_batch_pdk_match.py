@@ -353,6 +353,32 @@ def test_requested_staging_cannot_use_a_legacy_workers_image_stamp():
     }
 
 
+def test_gate_with_staged_models_is_refused_before_launch():
+    gated_staged = {
+        "options": {"stage_model_inputs": True, "require_pdk_match": True},
+        "models": {"pdk_expect": {"stamp_sha256": _WORKER_SHA}},
+    }
+    # Grading reads the outcome off the request alone (above), so no pin,
+    # host stamp or later collector could change it.
+    for submit_only in (False, True):
+        with pytest.raises(sim.SimError, match="cannot be combined") as err:
+            sim_batch_pdk.require_expected_stamp(gated_staged, submit_only, None)
+        assert "pdk_stamp_mismatch" not in str(err.value)
+        assert "stamp_sha256: " not in str(err.value)
+
+    # An attach collects a job already run; decks never stage; ungated or
+    # unstaged requests are none of the launch path's business.
+    for request, attach in [
+        (gated_staged, "klt-sim-1"),
+        ({**gated_staged, "decks": []}, None),
+        ({"options": {"stage_model_inputs": True}}, None),
+        ({"options": {"require_pdk_match": True}}, None),
+        ({"options": {"require_pdk_match": True, "stage_model_inputs": False}}, None),
+    ]:
+        # `submit_only` leaves the no-stamp check out of these cases.
+        sim_batch_pdk.require_expected_stamp(request, True, attach)
+
+
 def test_resume_requires_the_same_revision_evidence(tmp_path, monkeypatch):
     request = _local_pdk(tmp_path, monkeypatch, text="build 1")
     path = str(_write_body(tmp_path))
