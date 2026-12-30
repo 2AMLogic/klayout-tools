@@ -23,7 +23,7 @@ from .sim_batch_corner_libs import (
     _lib_pairs,
     runner_corner_section_libs,
 )
-from .sim_batch_fleet_rollups import attach_fleet_rollups
+from .sim_batch_fleet_rollups import attach_fleet_rollups, comparison_blocks
 from .sim_batch_fleet_rollups import (
     fleet_runner_compatibility as fleet_runner_compatibility,
 )
@@ -156,6 +156,14 @@ def refusal_diagnostic(
     }
 
 
+#: The findings a job block carries only until the report lifts them out.
+REMOTE_DIAGNOSTIC_KEYS = (
+    "request_feature_diagnostic",
+    "engine_minimum_diagnostic",
+    "runner_version_diagnostic",
+)
+
+
 def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
     """Lift ``request_feature_diagnostic`` (#2901), the pre-launch
     ``engine_minimum_diagnostic`` (#11264) and
@@ -167,11 +175,7 @@ def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
     members = remote.get("fleet")
     blocks = [remote, *(members if isinstance(members, list) else [])]
     lifted = []
-    for key in (
-        "request_feature_diagnostic",
-        "engine_minimum_diagnostic",
-        "runner_version_diagnostic",
-    ):
+    for key in REMOTE_DIAGNOSTIC_KEYS:
         found = [b.pop(key, None) for b in blocks if isinstance(b, dict)]
         lifted.extend([d for d in found if d][:1])
     return lifted
@@ -340,13 +344,9 @@ def attach_models_lib_comparison(environment: dict[str, Any], backend: str) -> N
     client_libs = environment.get("corner_section_libs")
     models_lib = environment.get("models_lib")
     client_absent = isinstance(models_lib, dict) and models_lib.get("scope") == "absent"
-    entries = [remote_environment]
-    fleet = remote_environment.get("fleet")
-    if isinstance(fleet, list):
-        entries = [entry for entry in fleet if isinstance(entry, dict)]
     if client_scope not in (None, "client"):
         client_sha = None
-    for entry in entries:
+    for entry in comparison_blocks(remote_environment):
         worker_env = entry.get("worker_environment")
         pdk = worker_env.get("pdk") if isinstance(worker_env, dict) else None
         staged = isinstance(pdk, dict) and pdk.get("models_staged") is True

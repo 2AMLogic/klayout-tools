@@ -166,7 +166,6 @@ from ._report_verify import (
     hash_check,
     resolve_committed_path,
 )
-from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
@@ -358,6 +357,7 @@ from .extract_netlist_write import (
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
 from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
+from .extract_openrcx import load_committed_extract_report as _load_committed_report
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (

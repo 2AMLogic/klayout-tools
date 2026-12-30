@@ -10,7 +10,9 @@ whose target lies outside that mount.
 invocation's own and is not an input; the same command reading a file
 anywhere else names a caller's file (issue #11364: ``klt place-and-route
 --eco`` opens a routed database it never writes).
-``read_spef`` can name a request-supplied file in another directory.
+``read_spef`` can name a request-supplied file in another directory, and so
+can ``extract_parasitics``, whose ``-ext_model_file`` is a rules file (issue
+#12076).
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ _TCL_SEPARATORS = " \t\n\v\f\r"
 #: start of a line (Tcl ignores leading whitespace before a command).
 _INPUT_READ_RE = re.compile(
     rf"(?:read_liberty|read_lef|read_verilog|read_def|read_spef|read_db"
-    rf"|read_guides)[{_TCL_SEPARATORS}]"
+    rf"|read_guides|extract_parasitics)[{_TCL_SEPARATORS}]"
 )
 
 #: The two input commands that usually name the invocation's own checkpoint

@@ -359,7 +359,9 @@ def _verilog_time_units(
 ) -> _ModuleTimeUnits:
     """Index declarations by lexical scope, retaining each module's own unit."""
     stack: list[_Module] = []
-    text = "\n".join(source_texts)
+    # Comments and strings are not code (issue #12086). One source at a time,
+    # so an unclosed one cannot run into the next file.
+    text = "\n".join(map(_hdl_code, source_texts))
     default = _compilation_timescale(
         text, default_unit, default_precision, system_verilog
     )

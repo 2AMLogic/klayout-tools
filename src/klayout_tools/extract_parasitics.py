@@ -123,6 +123,7 @@ from .extract_parasitics_unmodelled_overlap import (
 )
 from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
+from .extract_progress_phases import counted
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
 from .extract_sub_metals import sub_metal_landings
@@ -586,7 +587,7 @@ def _measure_ground_roles(
     # Always on (issue #10571): counts and prices the cuts, no graph mesh or solve.
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
 
-    for net in nets:
+    for net in counted("ground_rc", nets, unit="nets"):
         # This net's inter-layer landings, fetched once and shared by every role
         # they bound: contacts, `vias[i]` and the `sub_metals` cuts.
         net_contacts, net_vias = _net_port_regions(
@@ -945,7 +946,7 @@ def _compute_parasitics(
         capacitor_top_regions=capacitor_top_regions,
         deck=deck,
     )
-    for net in references:
+    for net in counted("gate_reference_geometry", references, unit="nets"):
         measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
     coupled_pairs = add_cross_layer_coupling(
         coupled_pairs,
@@ -1003,12 +1004,11 @@ def _build_net_by_layer(
     no geometry on this net is omitted entirely, exactly like the per-net
     inclusion test, so a net entirely on one layer gets a single-entry list.
 
-    Metal capacitance is the *effective* (post-coupling-deduction) term --
-    the one actually folded into ``capacitance_ff`` -- not the raw
-    pre-deduction area, so summing ``by_layer[].resistance_ohm``/
-    ``capacitance_ff`` across a net's entries reproduces that net's
-    ``resistance_ohm``/``capacitance_ff`` totals exactly (modulo ordinary
-    floating-point rounding).
+    Metal capacitance is the *effective* (post-coupling-deduction) term -- the
+    one actually folded into ``capacitance_ff`` -- not the raw pre-deduction
+    area, so summing ``by_layer[].resistance_ohm``/``capacitance_ff`` across a
+    net's entries reproduces that net's ``resistance_ohm``/``capacitance_ff``
+    totals exactly (modulo ordinary floating-point rounding).
 
     Not adjusted for a subsequent ``--mom-net``/``--mom-rlc-net``
     substitution: those overwrite the entry's ``resistance_ohm``/
@@ -1070,7 +1070,7 @@ def _build_ground_entries(
         or state.net_cuts[net]["unlisted_cut_count"]
     ]
     graph_collector.resolve_terminals(measured_nets)
-    for net in measured_nets:
+    for net in counted("ground_entries", measured_nets, unit="nets"):
         cuts = state.net_cuts[net]
         c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2

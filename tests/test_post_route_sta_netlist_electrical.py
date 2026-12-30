@@ -28,6 +28,7 @@ from test_post_route_sta import (
     _setup_verilog_success_env,
     _write_request,
 )
+from test_post_route_sta_limit_census import _census_block
 
 _PINNED = "26Q3-1510-g6cb3f2b704"
 _CLASSES = {
@@ -147,8 +148,12 @@ def test_netlist_run_reports_violators_and_the_wire_load_in_effect(
 ):
     """A netlist session's violators reach the response with their nets, next
     to the `wire_load` block that says which estimate model produced them."""
+    session = _session_stdout(max_capacitance=_CAP_VIOLATING, min_period=None)
     _stub_engine(
-        monkeypatch, _session_stdout(max_capacitance=_CAP_VIOLATING, min_period=None)
+        monkeypatch,
+        session
+        + "\n"
+        + _census_block("min_pulse_width", (4, 4, 0, 0), margin=(0.321, "ff1/CLK")),
     )
     request_path = _setup_verilog_success_env(
         tmp_path,
@@ -178,6 +183,8 @@ def test_netlist_run_reports_violators_and_the_wire_load_in_effect(
     for name in ("max_transition", "min_pulse_width"):
         assert block[name]["coverage"] == "checked", name
         assert block[name]["violation_count"] == 0, name
+    pulse = block["min_pulse_width"]
+    assert (pulse["min_slack_ns"], pulse["min_slack_pin"]) == (0.321, "ff1/CLK")
     assert block["min_period"]["coverage"] == "not_run"
     assert report["wire_load"] == {
         "model": "Medium",

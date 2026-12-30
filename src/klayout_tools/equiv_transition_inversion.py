@@ -290,11 +290,15 @@ class SimulatedPairing:
         self, named: list[_Pair], gold: list[StateBit], gate: list[StateBit]
     ) -> list[_Pair]:
         """Pairs covering all of ``gold`` and ``gate``, each labelled by its
-        gold flip-flop, or none. Only tried when the two are as many and one
-        of them names a reset value."""
+        gold flip-flop, or none. Only tried when the two are as many, one of
+        them names a reset value and none is a latch: the lowered export still
+        holds latches as latches, not transparent while open, so a latch is
+        paired by name alone (issue #12095)."""
 
         bits = gold + gate
         if len(gold) != len(gate) or all(reset_value(b.type) is None for b in bits):
+            return []
+        if any(b.type.startswith("$_DLATCH") for b in bits):
             return []
         modules = self._lowered
         if modules is None:
