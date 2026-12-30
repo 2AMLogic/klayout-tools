@@ -150,8 +150,11 @@ def test_a_cut_wire_inside_a_layout_wrapper_is_an_open_pin(tmp_path):
 def test_the_flatten_layout_advice_is_not_repeated(tmp_path, flatten_layout):
     """Black boxes named unlike the reference cells leave a hierarchical
     layout against a single reference circuit. Advising ``flatten_layout`` is
-    for the run that has not set it."""
-    layout = stubs._LAYOUT.replace("mylib__", "other__")
+    for the run that has not set it. The drawn device keeps the layout from
+    reading as wholly abstracted, so the unpaired reference stubs flatten."""
+    layout = stubs._LAYOUT.replace("mylib__", "other__").replace(
+        "X1 in mid", "M1 out in VGND VGND nfet W=1U L=0.15U\nX1 in mid"
+    )
 
     report = _lvs(tmp_path, layout=layout, flatten_layout=flatten_layout)
 
