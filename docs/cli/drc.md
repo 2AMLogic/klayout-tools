@@ -5342,6 +5342,13 @@ support that. A 4x layout fails the exact-width rules (`FIN.W.1`,
 `tests/test_drc_asap7_deck.py::test_drawn_scale_convention_is_1x` checks.
 The 0.00025 um dbu from `asap7.lyt` represents every DRM value.
 
+**Input database unit.** The input does not have to use that dbu. When its grid
+is not a subdivision of 0.25 nm (the 1 nm of the pinned tech LEF, for one), the
+deck checks on the common grid of the two, so a legal 34 nm GATE gap stays legal
+and thresholds such as 34.25 nm or 0.25 nm are not rounded away. No geometry
+moves, and report coordinates stay in the input's database units
+(`tests/test_drc_asap7_input_grid.py`).
+
 **Layers.** GDS numbers are those the pinned `asap7.lyp` names (`fin
 drawing - 2/0`, ...), which equal the DRM mask IDs (Tables 2.1.1-2.4.1). A
 test cross-checks the deck against the fetched `.lyp`.
