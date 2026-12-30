@@ -379,6 +379,7 @@
         "klayout_tools.equiv_rerun",
         "klayout_tools.equiv_reset_start",
         "klayout_tools.equiv_resume_inputs",
+        "klayout_tools.equiv_rtlil_names",
         "klayout_tools.equiv_seq_ports",
         "klayout_tools.equiv_snapshot",
         "klayout_tools.equiv_seq_stage1",
@@ -647,6 +648,8 @@
         "klayout_tools.functional_verification_runs",
         "klayout_tools.functional_verification_hdl_units",
         "klayout_tools.functional_verification_sdf",
+        "klayout_tools.functional_verification_sdf_bound_model",
+        "klayout_tools.functional_verification_sdf_bounds",
         "klayout_tools.functional_verification_sdf_cond_entries",
         "klayout_tools.functional_verification_sdf_cond_model",
         "klayout_tools.functional_verification_sdf_cond_placement",
@@ -983,6 +986,7 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_checkpoint",
         "klayout_tools.lvs_body",
+        "klayout_tools.lvs_body_hierarchy",
         "klayout_tools.lvs_ignore_devices",
         "klayout_tools.lvs_combine",
         "klayout_tools.lvs_combine_attempts",
@@ -1516,6 +1520,7 @@
         "klayout_tools.place_and_route_via_index",
         "klayout_tools.place_and_route_via_pad",
         "klayout_tools.place_and_route_via_tip",
+        "klayout_tools.place_and_route_via_tip_edges",
         "klayout_tools.place_and_route_via_tip_repair"
       ]
     },
@@ -1842,6 +1847,7 @@
         "klayout_tools.signoff_pex_inputs",
         "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
+        "klayout_tools.signoff_power_delivery_route",
         "klayout_tools.signoff_power_delivery_port_location",
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
@@ -2182,6 +2188,7 @@
         "klayout_tools.sim_set_member",
         "klayout_tools.sim_set_runtime",
         "klayout_tools.sim_set_slot_watch",
+        "klayout_tools.sim_set_stall",
         "klayout_tools.sim_set_tracker",
         "klayout_tools.sim_settled",
         "klayout_tools.sim_slug",
@@ -2385,6 +2392,7 @@
         "klayout_tools.synthesize_preplacement_verify",
         "klayout_tools.synthesize_report_check",
         "klayout_tools.synthesize_script",
+        "klayout_tools.synthesize_state",
         "klayout_tools.synthesize_structural",
         "klayout_tools.synthesize_timeout",
         "klayout_tools.synthesize_unused_sources",
@@ -3162,6 +3170,11 @@
     },
     {
       "consumer": "signoff",
+      "exporter": "place_and_route",
+      "reason": "Issue #11758: T1 item 11 matches a cited route's skipped LEF rules with the producer's own rule identity (lef_rule_id), coverage scope and status tokens, so the verb and signoff can never disagree about which rules a route skipped."
+    },
+    {
+      "consumer": "signoff",
       "exporter": "drc",
       "reason": "Issue #9550: a drc citation's report-only deck_drift places and hashes the cited report's deck with drc_report_check.resolve_report_deck -- the resolver and per-engine hashing klt drc --check's provenance.deck.content_hash row uses -- so 'stale' agrees with that row by construction instead of through a second resolver kept in step."
     },
@@ -3413,12 +3426,6 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
-    },
-    {
-      "consumer": "klayout_tools.lvs_finfet_power",
-      "exporter": "klayout_tools.verilog_netlist",
-      "symbol": "_RAIL_PIN_NAMES",
-      "reason": "Issue #11263: the FinFET gate-level power derivation files a device-less cell's pin as a rail by the same set `convert_gate_level_verilog_expanded` ties to the module-level net of that name, so a filler-shaped cell never withholds the derived verdict in one place and counts as a supply in the other. Retire this entry if the set is promoted to a public or shared name."
     },
     {
       "consumer": "klayout_tools.cmos_row_strip_rules",

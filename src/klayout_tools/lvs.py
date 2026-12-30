@@ -1391,7 +1391,6 @@ def _run_loaded_lvs(
         layout_checkpoint,
         port_label_nets,
     ) = layout_stage
-
     ref_stage = _read_reference_stage(
         reference_spec,
         layout_spec,
@@ -1406,13 +1405,14 @@ def _run_loaded_lvs(
         preparation=reference_preparation,
         layout_abstracted_cells=layout_abstracted_cells,
     )
-    anchor_top_level_pins = ref_stage.anchor_top_level_pins
     reference_netlist = ref_stage.reference_netlist
     with stage(NETLIST_PREPARATION):
-        # Issue #8191: `options.normalize_stacks` reduces every circuit pair the
-        # two netlists share, then runs the flattens both stages deferred to it.
         stack_records = _stack_normalise(
-            (layout_netlist, reference_netlist), request, opts, flatten_warnings
+            (layout_netlist, reference_netlist),
+            request,
+            opts,
+            flatten_warnings,
+            expanded_subckts=ref_stage.expanded_subckts,
         )
         (
             layout_circuit,
@@ -1437,7 +1437,7 @@ def _run_loaded_lvs(
 
     if engine == "klayout":
         if on_stage is not None:
-            setting = "enabled" if anchor_top_level_pins else "disabled"
+            setting = "enabled" if ref_stage.anchor_top_level_pins else "disabled"
             on_stage(f"netlist compare (top-level pin anchoring {setting})")
         comparison = _run_klayout_compare(
             request=request,
@@ -1599,7 +1599,7 @@ def _run_loaded_lvs(
         same_nets_declared=(request.get("hints") or {}).get("same_nets"),
         power_connectivity=power_connectivity,
         body_verification=body_verification,
-        anchor_top_level_pins=anchor_top_level_pins,
+        anchor_top_level_pins=ref_stage.anchor_top_level_pins,
         anchored_pins=comparison.anchored_pins,
         derived_anchors=comparison.derived_anchors,
         device_parameter_coverage=comparison.device_parameter_coverage,
