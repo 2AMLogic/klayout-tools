@@ -408,6 +408,7 @@ def warn_unlaunched(manifest: Any, hosts: int) -> None:
 def attach_batch_shards(
     *,
     manifest_path: str,
+    recovery_check: Callable[[], None] | None = None,
     config: sim_batch.BatchConfig,
     corner_points: list[sim_batch.CornerPoint],
     netlist_path: str,
@@ -476,6 +477,7 @@ def attach_batch_shards(
             shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
+            recovery_check=recovery_check,
             collect_partial=collect_partial,
             legacy_adoption=legacy,
             read_only=adopt_legacy_fingerprint and collect_partial,
