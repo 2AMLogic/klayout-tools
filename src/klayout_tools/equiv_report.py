@@ -39,6 +39,7 @@ from .equiv_coverage import coverage_block
 from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
+from .equiv_gold_x import ignore_gold_x_checks
 from .equiv_opaque_buffers import recorded_assumptions
 from .equiv_opaque_request import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
@@ -46,6 +47,7 @@ from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sid
 from .equiv_rerun import tolerated_absent_paths
 from .equiv_reset_start import reset_checks
 from .equiv_stage import stage_record_path
+from .equiv_transition_register_map import register_map_checks
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
 
@@ -359,7 +361,9 @@ def check_equiv_report_with(
     appended after the content hash, so no earlier position moves --
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
     ``gate.parameters``. A dropped, added or changed value reports ``drifted``
-    naming ``<side>.<field>``, or ``reset`` (#11563, :func:`reset_checks`).
+    naming ``<side>.<field>``, ``reset`` (#11563, :func:`reset_checks`),
+    ``ignore_gold_x`` (#11742, :func:`ignore_gold_x_checks`) or
+    ``register_map`` (#12115, :func:`register_map_checks`).
 
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
@@ -389,6 +393,8 @@ def check_equiv_report_with(
     )
     checks.extend(opaque_cut_checks(committed, request_doc))
     checks.extend(reset_checks(committed, request_doc))
+    checks.extend(ignore_gold_x_checks(committed, request_doc))
+    checks.extend(register_map_checks(committed, request_doc))
     build = build_check_result
     if all(check["match"] for check in checks):
         checks.extend(

@@ -1,0 +1,288 @@
+"""The phases ``parasitics_compute`` reports on stderr (issue #12168).
+
+One ``timing`` stage is several passes. Its heartbeat names the pass that is
+running and, where the pass walks a list known up front, how much of it is
+done. The extraction tests hold a real pass on its Nth item until the
+heartbeat has reported N-1 items done, so every count asserted was on stderr
+while extraction had not returned -- without depending on how fast the host is.
+"""
+
+from __future__ import annotations
+
+import functools
+import io
+import json
+import re
+import sys
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools import extract_parasitics, extract_progress, place_and_route
+from klayout_tools import extract_parasitics_coupling as coupling
+from klayout_tools import extract_parasitics_unmodelled_overlap as unmodelled
+from klayout_tools.cli import main
+from klayout_tools.extract import run_extract
+from klayout_tools.extract_progress import StageTimer, active_timer, stage, stage_count
+from klayout_tools.extract_progress_phases import counted, phase
+from test_extract import _write_gds
+from test_place_and_route import (
+    _setup_success_env,
+    _stub_merge_def_to_gds,
+    _stub_openroad_success_with_post_route_spef,
+)
+
+_STILL = "parasitics_compute still running "
+#: Horizontal Metal1, vertical Metal2 and horizontal Metal3 wires, one net each.
+_WIRES = {"m1": 6, "m2": 4, "m3": 3}
+_NETS = sum(_WIRES.values())
+#: The vertical pass walks the lower level of each adjacent pair: M1, then M2.
+_NET_LEVELS = _WIRES["m1"] + _WIRES["m2"]
+
+
+class _WaitableStream(io.StringIO):
+    """A stderr stand-in a test can block on until some line matches."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._written = threading.Condition()
+
+    def write(self, text: str) -> int:
+        with self._written:
+            size = super().write(text)
+            self._written.notify_all()
+        return size
+
+    def wait_for(self, pattern: str) -> None:
+        with self._written:
+            found = self._written.wait_for(
+                lambda: re.search(pattern, self.getvalue(), flags=re.M), timeout=30
+            )
+        assert found, (pattern, self.getvalue())
+
+
+def _draw_wires(layout: kdb.Layout, top: kdb.Cell) -> None:
+    def wire(layer: int, name: str, box: kdb.Box) -> None:
+        top.shapes(layout.layer(layer, 0)).insert(box)
+        label = kdb.Text(name, kdb.Trans(box.center().x, box.center().y))
+        top.shapes(layout.layer(layer, 25)).insert(label)
+
+    for i in range(_WIRES["m1"]):
+        wire(8, f"h{i}", kdb.Box(0, i * 1000, 8000, i * 1000 + 300))
+    for i in range(_WIRES["m2"]):
+        wire(10, f"v{i}", kdb.Box(500 + i * 1500, 0, 800 + i * 1500, 6000))
+    for i in range(_WIRES["m3"]):
+        wire(30, f"t{i}", kdb.Box(0, 100 + i * 1500, 8000, 400 + i * 1500))
+
+
+@pytest.fixture
+def wires_gds(tmp_path) -> str:
+    layout = kdb.Layout()
+    _draw_wires(layout, layout.create_cell("TOP"))
+    return _write_gds(layout, tmp_path / "wires.gds")
+
+
+@pytest.fixture
+def fast_heartbeat(monkeypatch):
+    monkeypatch.setattr(
+        extract_progress,
+        "StageTimer",
+        functools.partial(StageTimer, heartbeat_s=0.01),
+    )
+
+
+def _waitable_stderr(monkeypatch) -> _WaitableStream:
+    """stderr as a stream the held passes below can wait on. Call it from the
+    test body: pytest reinstalls its own stderr after fixture setup."""
+    stream = _WaitableStream()
+    monkeypatch.setattr(sys, "stderr", stream)
+    return stream
+
+
+def _hold(monkeypatch, module, name: str, before: Callable[..., None]) -> None:
+    real = getattr(module, name)
+
+    def held(*args, **kwargs):
+        before(*args, **kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, held)
+
+
+def _hold_ground_rc(monkeypatch, stream: _WaitableStream) -> list[int]:
+    """Hold each net's measurement until the nets before it are reported."""
+    held: list[int] = []
+
+    def before(*_args, **_kwargs):
+        stream.wait_for(rf"-- phase ground_rc -- {len(held)}/\d+ nets$")
+        held.append(len(held))
+
+    _hold(monkeypatch, extract_parasitics, "_measure_non_metal_roles", before)
+    return held
+
+
+def _counts(err: str, name: str, unit: str) -> list[tuple[int, int]]:
+    """``(done, total)`` of every heartbeat of phase ``name``, in order."""
+    pattern = rf"{_STILL}.* -- phase {name} -- (\d+)/(\d+) {unit}$"
+    return [(int(a), int(b)) for a, b in re.findall(pattern, err, flags=re.M)]
+
+
+def _assert_advances(counts: list[tuple[int, int]], total: int) -> None:
+    done = [d for d, _total in counts]
+    assert {t for _d, t in counts} == {total}
+    assert done == sorted(done) and done[-1] <= total
+    # Every intermediate value was seen before the item after it could run.
+    assert set(range(total)) <= set(done)
+
+
+def test_counts_advance_per_phase_before_extraction_returns(
+    monkeypatch, wires_gds, fast_heartbeat
+):
+    stream = _waitable_stderr(monkeypatch)
+    held = _hold_ground_rc(monkeypatch, stream)
+    lower_nets: list[str] = []
+
+    def before_pair(box_a, _box_b):
+        if str(box_a) not in lower_nets:
+            stream.wait_for(
+                rf"-- phase vertical_coupling -- {len(lower_nets)}/\d+ net-levels$"
+            )
+            lower_nets.append(str(box_a))
+
+    _hold(monkeypatch, coupling, "_bbox_overlap", before_pair)
+
+    report = run_extract(wires_gds, "sg13g2", parasitics=True, progress=True)
+    err = stream.getvalue()
+
+    assert len(held) == _NETS == len(report["parasitics"]["nets"])
+    assert len(lower_nets) == _NET_LEVELS
+    _assert_advances(_counts(err, "ground_rc", "nets"), _NETS)
+    # One count over both level pairs: it does not restart at the second.
+    _assert_advances(_counts(err, "vertical_coupling", "net-levels"), _NET_LEVELS)
+    assert err.rindex("phase ground_rc") < err.index("phase vertical_coupling")
+
+
+def test_a_phase_without_a_count_never_shows_an_earlier_fraction(
+    monkeypatch, wires_gds, fast_heartbeat
+):
+    stream = _waitable_stderr(monkeypatch)
+
+    def before(*_args):
+        stream.wait_for(r"-- phase unmodelled_overlaps$")
+
+    _hold(monkeypatch, unmodelled, "_level_drawn", before)
+
+    run_extract(wires_gds, "sg13g2", parasitics=True, progress=True)
+    lines = stream.getvalue().splitlines()
+
+    later = [line for line in lines if "phase unmodelled_overlaps" in line]
+    assert later and all(
+        line.startswith(f"klt extract: {_STILL}")
+        and line.endswith(" -- phase unmodelled_overlaps")
+        for line in later
+    )
+    # The stage's own `finished` line claims no fraction and no phase.
+    (finished,) = [line for line in lines if "parasitics_compute finished" in line]
+    assert re.fullmatch(
+        r"klt extract: parasitics_compute finished in [\d.]+s \(\d+s total\)", finished
+    )
+
+
+def test_cli_progress_leaves_stdout_spef_and_rc_unchanged(
+    monkeypatch, tmp_path, wires_gds, capsys, fast_heartbeat
+):
+    def run(flag: str, stderr: io.StringIO) -> tuple[dict, str, str]:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        spef = tmp_path / f"{flag.strip('-')}.spef"
+        argv = ["extract", wires_gds, "--deck", "sg13g2", "--parasitics", flag]
+        argv += ["--spef", str(spef), "-o", str(tmp_path / "out.spice")]
+        assert main([*argv, "--format", "json"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        return report, spef.read_text(encoding="utf-8"), stderr.getvalue()
+
+    quiet_report, quiet_spef, quiet_err = run("--no-progress", io.StringIO())
+    narrated = _WaitableStream()
+    held = _hold_ground_rc(monkeypatch, narrated)
+    report, spef, err = run("--progress", narrated)
+
+    assert quiet_err == ""
+    assert len(held) == _NETS
+    assert _counts(err, "ground_rc", "nets")
+    assert all(line.startswith("klt extract: ") for line in err.splitlines())
+    assert spef == quiet_spef
+    assert report["parasitics"] == quiet_report["parasitics"]
+    assert set(report["timing"]["stages"]) == set(quiet_report["timing"]["stages"])
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+def test_place_and_route_spef_pass_reports_the_phase_counts(
+    tmp_path, monkeypatch, capsys, fast_heartbeat
+):
+    """The normal `klt place-and-route` path: the pass's own `run_extract` on
+    the wires; only OpenROAD and the DEF->GDS merge are stubbed."""
+    request = _setup_success_env(tmp_path, monkeypatch, post_route_spef=True)
+    _stub_openroad_success_with_post_route_spef(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+    merge = place_and_route._merge_def_to_gds
+
+    def merge_wires(**kwargs):
+        info = merge(**kwargs)
+        layout = kdb.Layout()
+        top = layout.create_cell("gcd")
+        for i in range(3):
+            top.shapes(layout.layer(68, 20)).insert(
+                kdb.Box(0, i * 1000, 8000, i * 1000 + 300)
+            )
+            top.shapes(layout.layer(68, 5)).insert(kdb.Text(f"n{i}", 4000, i * 1000))
+        layout.write(kwargs["out_path"])
+        return info
+
+    monkeypatch.setattr(place_and_route, "_merge_def_to_gds", merge_wires)
+    stream = _waitable_stderr(monkeypatch)
+    held = _hold_ground_rc(monkeypatch, stream)
+
+    assert main(["place-and-route", request, "--format", "json"]) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    spef = Path(report["spef_sta"]["spef_path"]).read_text(encoding="utf-8")
+    assert "*D_NET n0 " in spef
+    assert held == [0, 1, 2]
+    _assert_advances(_counts(stream.getvalue(), "ground_rc", "nets"), 3)
+
+
+def test_a_phase_drops_the_count_and_keeps_it_off_the_finished_line():
+    stream = io.StringIO()
+    timer = StageTimer(progress=True, stream=stream)
+    with active_timer(timer), stage("work"):
+        for item in counted("first", ["a", "b"], unit="nets"):
+            done = 0 if item == "a" else 1
+            assert timer._heartbeat_line().endswith(f"-- phase first -- {done}/2 nets")
+        assert timer._heartbeat_line().endswith("-- phase first -- 2/2 nets")
+        phase("second")
+        assert timer._heartbeat_line().endswith("s total) -- phase second")
+        stage_count(1, 4, unit="pairs")
+    assert stream.getvalue().splitlines()[-1] == (
+        "klt extract: work finished in 0.0s (0s total)"
+    )
+
+
+def test_an_empty_phase_claims_no_count():
+    timer = StageTimer(progress=True, stream=io.StringIO())
+    with active_timer(timer), stage("work"):
+        assert list(counted("nothing", [], unit="nets")) == []
+        assert timer._heartbeat_line().endswith("s total) -- phase nothing")
+
+
+def test_phases_are_noops_without_an_active_timer():
+    phase("first")
+    assert list(counted("second", [1, 2], unit="nets")) == [1, 2]
+
+
+def test_a_phase_outside_any_stage_is_a_noop():
+    timer = StageTimer(progress=True, stream=io.StringIO())
+    with active_timer(timer):
+        assert list(counted("first", [1], unit="nets")) == [1]
+        assert timer._heartbeat_line() is None

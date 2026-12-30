@@ -9,7 +9,8 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-Within the ``equiv`` group it imports the error, flatten and path helpers.
+Within the ``equiv`` group it imports the error, flatten, gold-``x`` policy
+and path helpers.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from ._verilog_params import (
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
+from .equiv_gold_x import bits_differ, miter_proof_lines
+from .equiv_liberty_ff import liberty_logic_reads
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -208,16 +211,11 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     """
     mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
-    if side.get("liberty"):
-        # No `-lib`: turns each cell's liberty `function` string into
-        # real logic (a plain module `flatten` can inline), not an
-        # opaque blackbox -- see `_resolve_side`'s `liberty` docs.
-        # `-ignore_miss_func` skips any cell lacking a `function` spec
-        # (e.g. a pure sequential cell) rather than erroring the whole
-        # liberty read; such a cell surfaces instead as a missing-submodule
-        # `hierarchy` error if the netlist actually instantiates it.
-        liberty = _engine_liberty_path(side["liberty"])
-        lines.append(f"read_liberty -ignore_miss_func {liberty}")
+    if path := side.get("liberty"):
+        # Import functional cell logic that `flatten` can inline. Cells with
+        # missing functions are skipped and `hierarchy` only reports them
+        # when the netlist instantiates them.
+        lines += liberty_logic_reads(path, _engine_liberty_path(path))
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
@@ -226,9 +224,10 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     # (`liberty`'s own reading, so both sides expand it identically);
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
-    if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
-        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
+    if path := side.get("liberty_fallback"):
+        lines += liberty_logic_reads(
+            path, _engine_liberty_path(path), ignore_redef=True
+        )
     lines += [
         line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
     ]
@@ -312,6 +311,7 @@ def _write_script(
     port_map: dict[str, str],
     netlist_path: str,
     sat_timeout_s: int,
+    gold_x_miter_path: str | None = None,
 ) -> None:
     """Generate the ``.ys`` equivalence-check script.
 
@@ -326,6 +326,9 @@ def _write_script(
     counterexample-confirmation testbench, see :func:`confirm_counterexample`);
     build a ``miter -equiv`` circuit with an assertion that the two never
     diverge; and ask ``sat -prove-asserts`` to prove or refute it.
+
+    ``gold_x_miter_path`` selects ``request.ignore_gold_x`` (#11742): see
+    :func:`~klayout_tools.equiv_gold_x.miter_proof_lines`.
 
     Every path embedded in the script is absolute, so the script runs
     correctly regardless of the invoking process's own working directory.
@@ -342,10 +345,7 @@ def _write_script(
         + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
     )
     lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
-    lines.append("miter -equiv -make_assert -make_outputs -flatten gold gate miter")
-    lines.append("flatten miter")
-    lines.append("hierarchy -top miter")
-    lines.append(f"sat -prove-asserts -show-ports -timeout {sat_timeout_s} miter")
+    lines += miter_proof_lines(sat_timeout_s, gold_x_miter_path)
 
     try:
         with open(script_path, "w", encoding="utf-8") as handle:
@@ -454,10 +454,14 @@ def _decode_bin(bin_str: str) -> int | None:
     return None
 
 
-def _build_counterexample(signals: dict[str, str]) -> dict[str, Any]:
+def _build_counterexample(
+    signals: dict[str, str], ignore_gold_x: bool = False
+) -> dict[str, Any]:
     """Turn the parsed miter signal table into the documented
     ``counterexample`` shape: ``inputs``/``gold_outputs``/``gate_outputs``
-    (each ``{name: {bin, width, value}}``) plus ``diverging_outputs``.
+    (each ``{name: {bin, width, value}}``) plus ``diverging_outputs``, which
+    under ``ignore_gold_x`` counts only bits the model holds defined on the
+    gold side.
     """
     inputs: dict[str, Any] = {}
     gold_outputs: dict[str, Any] = {}
@@ -474,11 +478,12 @@ def _build_counterexample(signals: dict[str, str]) -> dict[str, Any]:
         # "trigger" (and any other miter-internal signal) is intentionally
         # ignored -- it is not part of either module's own interface.
 
+    differs = bits_differ if ignore_gold_x else str.__ne__
     diverging = sorted(
         name
         for name in gold_outputs
         if name in gate_outputs
-        and gold_outputs[name]["bin"] != gate_outputs[name]["bin"]
+        and differs(gold_outputs[name]["bin"], gate_outputs[name]["bin"])
     )
 
     return {

@@ -54,6 +54,7 @@ docs/
     inspect.md
     polygons.md
     kb.md
+    abut-check.md
     array-check.md
     fill.md
     keepout-check.md

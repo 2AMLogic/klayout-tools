@@ -613,7 +613,9 @@ between A and B, and **remove** it from both nets' substrate-area term.
   `Region &` between two nets' already-registered per-level regions — no halo
   search, no neighbour-search structure, no new dependency, no second geometry
   backend. Coefficients come from the same public tech file, via the same
-  curation-with-citation pattern (§1.4). The real work is the **pairwise
+  curation-with-citation pattern (§1.4). (Since issue #12187 a box-tree query
+  picks the candidate pairs, so the pass no longer walks every net pair; the
+  Boolean itself is unchanged.) The real work is the **pairwise
   attribution plumbing** (which nets interact, per level pair) and the JSON /
   SPICE contract extension — both of which Stage 2b then reuses unchanged.
 - **How measured:** §5 (this is the proposed first increment; its full

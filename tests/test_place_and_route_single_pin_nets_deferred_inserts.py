@@ -96,8 +96,10 @@ def _reference_pass(
     lef_paths,
     net_layers,
     coarsen_grid=None,
+    lef_step=1,
 ):
     """The pass as it was before #11673, ``_stamp_pin`` included."""
+    assert lef_step == 1
     from klayout_tools.extract import DEF_NET_NAME_PROPERTY_ID, def_net_instance_pins
 
     single_pin = {

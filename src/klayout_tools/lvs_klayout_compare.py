@@ -216,6 +216,7 @@ def _run_klayout_compare(
         placeholder_excluded,
         deck_narrowed,
         compare_scoped_narrowed,
+        class_pairs,
     )
     excluded_parameters.update(placeholder_excluded)
 

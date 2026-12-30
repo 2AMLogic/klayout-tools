@@ -165,7 +165,6 @@ from ._report_verify import (
     hash_check,
     resolve_committed_path,
 )
-from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
@@ -307,6 +306,7 @@ from .extract_labelled_mos_capacitor import (
     resolve_labelled_mos_capacitors,
 )
 from .extract_layer_coverage import _unread_stream_layers
+from .extract_load_solve import resolve_load_solve, solve_load_case
 from .extract_mom_capacitor import register_mom_capacitors
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
@@ -356,6 +356,7 @@ from .extract_netlist_write import (
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
 from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
+from .extract_openrcx import load_committed_extract_report as _load_committed_report
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -732,6 +733,7 @@ def run_extract(
     parasitics_file: str | None = None,
     *,
     parasitics_exclude_mom_cap_metal: bool = False,
+    load_solve: str | Mapping[str, Any] | None = None,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     resistance_subcircuit: str | None = None,
     on_resistance: Mapping[str, Any] | None = None,
@@ -802,6 +804,7 @@ def run_extract(
     ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
     the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
     ``on_resistance`` (``--on-resistance-*``, #12011) adds that report block.
+    ``load_solve`` (``--load-solve``, #12099): see :mod:`.extract_load_solve`.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``), or is ``None`` for a deck-less
@@ -2234,6 +2237,7 @@ def run_extract(
         parasitics=parasitics,
         probes=probes,
     )
+    load_case = resolve_load_solve(load_solve, parasitics_deck)
     declared_ports = resolve_resistance_ports(
         resistance_ports,
         parasitics_deck,
@@ -2377,13 +2381,9 @@ def run_extract(
 
     netlist_path, scratch_dir = _resolve_netlist_target(path, output, no_netlist)
 
-    # `_purge_preserving_named_nets()` (in `_extract_netlist`) still drops a
-    # circuit entirely when it has no devices, no named/labelled nets, and no
-    # subcircuits -- a legitimate "nothing extracted" result, not an error:
-    # report zero devices/nets rather than dereferencing a `None` circuit. A
-    # circuit with named/labelled nets but zero devices survives with those
-    # nets/pins intact instead (issue #539) -- `circuit` below is only ever
-    # `None` for the genuinely-empty case.
+    # `_purge_preserving_named_nets()` drops only a circuit with no devices,
+    # named nets or subcircuits: report zero devices/nets for that `None`
+    # circuit. Named nets without devices survive (issue #539).
     #
     # `devices[]`/`nets[]` are built from the schematic-equivalent netlist
     # *before* any parasitic R/C is injected, so they carry their exact
@@ -2403,6 +2403,9 @@ def run_extract(
 
     circuit = netlist.circuit_by_name(top_cell_name)
     bend_approximations = _bends.resistor_bend_approximations(circuit, deck)
+    load_field = solve_load_case(
+        load_case, netlist, extractors, deck, top_cell_name, dbu_um
+    )
     if circuit is not None:
         # JSON and SPICE read the same device parameters after any corrections.
         devices, device_counts = _describe_devices(circuit, device_instance_paths)
@@ -2420,13 +2423,8 @@ def run_extract(
     # See `_pre_parasitic_device_ids`' own docstring.
     pre_parasitic_device_ids = _pre_parasitic_device_ids(circuit, subcircuit_cell)
 
-    # `--matched-group` (issue #1018): a caller-declared set of device
-    # instances expected to stay geometrically matched (a differential pair,
-    # a current-mirror leg) -- see `run_extract`'s own `matched_device_groups`
-    # docstring paragraph and `_describe_matched_device_groups`'s docstring
-    # for the exact comparison. Computed from the already-built `devices[]`
-    # (so it reuses the same rounded `params` values every other consumer of
-    # this response reads), independent of `--parasitics`/`--pdk`.
+    # `--matched-group` (issue #1018): see `_describe_matched_device_groups`.
+    # Computed from `devices[]`, independent of `--parasitics`/`--pdk`.
     matched_device_groups_report, matched_group_warnings = (
         _describe_matched_device_groups(matched_device_groups, devices)
     )
@@ -2640,6 +2638,7 @@ def run_extract(
         result["global_port_renames"] = port_renames
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
+    result.update(load_field)
     return result
 
 

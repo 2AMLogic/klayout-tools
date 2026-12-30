@@ -65,6 +65,7 @@
         "rule_selection": {"$ref": "#/$defs/rule_selection"},
         "tile": {"$ref": "#/$defs/tile"},
         "engine_deck_errors": {"$ref": "#/$defs/engine_deck_errors"},
+        "deck_execution": {"$ref": "#/$defs/deck_execution"},
         "coverage_assertion": {"$ref": "#/$defs/coverage_assertion"},
         "deck_output": {"$ref": "#/$defs/deck_output"},
         "repeat": {"$ref": "#/$defs/repeat"},
@@ -98,6 +99,7 @@
         "required": ["metrics"],
         "properties": {
           "engine_deck_errors": false,
+          "deck_execution": false,
           "coverage_assertion": false,
           "deck_output": false,
           "repeat": false,
@@ -353,7 +355,7 @@
         "rules_skipped": {"$ref": "#/$defs/strings"},
         "drm_rule_ids": {"description": "Curated engine only (issue #11142). Deck rule id to the official foundry rule id its provenance cites, for every id in rules_checked, rules_skipped and inapplicable. Ids without provenance are omitted. Informational: does not change `status`, the violations or the exit code.", "type": "object", "additionalProperties": {"type": "string"}},
         "implant_warnings": {
-          "description": "SG13G2 selected cells with unimplanted source/drain active under the curated well checks.",
+          "description": "SG13G2/SG13CMOS5L selected cells with unimplanted source/drain active under the curated well checks.",
           "type": "array",
           "items": {
             "type": "object",
@@ -449,6 +451,18 @@
         "omitted": {"$ref": "#/$defs/strings"},
         "deck_rule_count": {"type": "integer", "minimum": 0},
         "subset": {"type": "boolean", "description": "True exactly when `omitted` is non-empty."}
+      },
+      "additionalProperties": true
+    },
+    "deck_execution": {
+      "type": "object",
+      "description": "Execution mode of the packaged ASAP7 deck (issue #12088). Absent for any other deck.",
+      "required": ["mode", "requested_mode"],
+      "properties": {
+        "mode": {"enum": ["flat", "hierarchical"]},
+        "requested_mode": {"type": "string"},
+        "flat_rules": {"$ref": "#/$defs/strings", "description": "Hierarchical runs only: rules evaluated flat."},
+        "fallback_reason": {"type": "string", "description": "Why a hierarchical request ran flat."}
       },
       "additionalProperties": true
     },

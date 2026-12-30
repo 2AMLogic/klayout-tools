@@ -1,7 +1,7 @@
 """MOS participation in `klt lvs`'s ``device_parameter_coverage`` block
 (issue #5653): a MOS class's ``L``/``W`` are compared, and the block now says
 so positively, while the ``device.geometry_not_compared`` warning stays
-resistor/capacitor-only. Issue #11267: such an entry also carries
+resistor/capacitor/diode-only. Issue #11267: such an entry also carries
 ``warning_absent_reason``, the prose the warning would have carried, so the
 report itself says the secondary parameters are not verified. Split out of
 test_lvs.py for the file-size ratchet."""
@@ -62,7 +62,7 @@ def _mos_entry(report, class_name):
 def test_device_parameter_coverage_reports_mos_without_a_warning(tmp_path):
     """Issue #5653: a MOS class's `L`/`W` *are* compared, and the coverage
     block now says so positively (so `[]` is no longer ambiguous) -- but the
-    `device.geometry_not_compared` warning stays resistor/capacitor-only
+    `device.geometry_not_compared` warning stays resistor/capacitor/diode-only
     (#2461), so no per-run noise is added."""
     report = _mos_report(tmp_path)
 
@@ -269,7 +269,7 @@ def test_device_parameter_coverage_mixed_mos_and_resistor(tmp_path):
     assert report["error_count"] == 0
 
     geometry = _geometry_entries(report)
-    assert len(geometry) == 1, "the warning is resistor/capacitor-only"
+    assert len(geometry) == 1, "the warning is resistor/capacitor/diode-only"
     assert geometry[0]["device"]["class"] == "RES"
 
     coverage = report["device_parameter_coverage"]
@@ -290,29 +290,32 @@ def test_device_parameter_coverage_mixed_mos_and_resistor(tmp_path):
     assert report["category_error_counts"] == {}
 
 
-_DIODE_ONLY_SPICE = """
-.subckt dio A K
-D1 A K dmod
+_BJT_ONLY_SPICE = """
+.subckt bjt C B E
+Q1 C B E pnp area=1
 .ends
 """
 
 
 def test_device_parameter_coverage_is_empty_without_a_participating_class(tmp_path):
     """The documented meaning of `[]` (issue #6105): a run with no
-    participating MOS, resistor or capacitor class reports an empty list --
-    not `null` (that is `"engine": "netgen"` only) and not an absent key. A
-    diode is neither a geometry-disclosure kind nor a coverage-only kind."""
+    participating MOS, resistor, capacitor or diode class reports an empty
+    list -- not `null` (that is `"engine": "netgen"` only) and not an absent
+    key. A bipolar is neither a geometry-disclosure kind nor a coverage-only
+    kind: its `AE` is primary and compared. (Before issue #12000 this fixture
+    was a diode; a diode now *is* a geometry-disclosure kind -- see
+    `test_lvs_diode_coverage.py`.)"""
     report = run_lvs(
         _write_request(
             tmp_path / "request.json",
             {
                 "layout": {
-                    "netlist": _write(tmp_path / "layout.spice", _DIODE_ONLY_SPICE),
-                    "top": "dio",
+                    "netlist": _write(tmp_path / "layout.spice", _BJT_ONLY_SPICE),
+                    "top": "bjt",
                 },
                 "reference": {
-                    "netlist": _write(tmp_path / "ref.spice", _DIODE_ONLY_SPICE),
-                    "top": "dio",
+                    "netlist": _write(tmp_path / "ref.spice", _BJT_ONLY_SPICE),
+                    "top": "bjt",
                 },
             },
         )
@@ -320,5 +323,6 @@ def test_device_parameter_coverage_is_empty_without_a_participating_class(tmp_pa
 
     assert report["status"] == "match"
     assert report["error_count"] == 0
+    assert report["counts"]["devices"] == {"layout": 1, "reference": 1, "matched": 1}
     assert report["device_parameter_coverage"] == []
     assert _geometry_entries(report) == []

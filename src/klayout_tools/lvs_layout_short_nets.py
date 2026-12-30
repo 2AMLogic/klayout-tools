@@ -49,6 +49,12 @@ def parse_layout_short_nets(hints: dict[str, Any], engine: str) -> Any:
         raise LvsError(
             "hints.layout_short_nets must be a JSON object with a 'nets' key"
         )
+    if "taps" in spec:  # issue #12166: never silently ignored
+        raise LvsError(
+            "hints.layout_short_nets.taps is only supported for engine "
+            "'klayout-runset', where it selects extracted tap devices (see "
+            'docs/cli/lvs.md, "klayout-runset")'
+        )
     net_groups = spec.get("nets")
     if not net_groups:
         raise LvsError(

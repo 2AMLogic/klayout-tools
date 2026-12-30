@@ -46,6 +46,21 @@ def test_stage_script_order(cell_library, stage):
     assert baseline == lines[: end + len(defaults)] + lines[end + len(expected) :]
 
 
+@pytest.mark.parametrize(
+    "cell_library",
+    [SKY, "gf180mcu_fd_sc_mcu9t5v0", "sg13g2_stdcell"],
+)
+def test_other_libraries_keep_the_bare_repair_calls(cell_library):
+    for stage, expected in (
+        ("place", ["repair_design", "repair_timing"]),
+        ("cts", ["repair_timing", "repair_timing -hold"]),
+    ):
+        lines = _stage_lines(cell_library, stage)
+        assert [
+            line for line in lines if line.startswith(("repair_", "unset_dont_use"))
+        ] == expected
+
+
 def setup_run(tmp_path, monkeypatch, library, *, cells):
     path = _setup_success_env(tmp_path, monkeypatch, library=library)
     (liberty,) = (tmp_path / "install").rglob("*.lib")
@@ -151,8 +166,15 @@ def test_asap7_keep_out_recipe_reaches_every_post_floorplan_stage():
     assert library == {**_validate_library(None, name), "dont_use": tuple(keep_out)}
 
     emitted = [f"set_dont_use {{{cell}}}" for cell in keep_out]
-    for stage in ("place", "cts", "route"):
+    default = "set_dont_use {HB*xp*_ASAP7*}"
+    for stage, hold_repairs in (("place", 1), ("cts", 2), ("route", 0)):
         lines = _stage_lines(name, stage, library=library)
-        assert [line for line in lines if line.startswith("set_dont_use ")] == emitted
+        # Issue #11927: each hold repair lifts the HB default, applies the
+        # keep-out list again over it and restores it afterwards.
+        assert [line for line in lines if line.startswith("set_dont_use ")] == [
+            default,
+            *emitted,
+            *[*emitted, default] * hold_repairs,
+        ]
     floorplan = _stage_lines(name, "floorplan", library=library)
     assert not [line for line in floorplan if line.startswith("set_dont_use ")]

@@ -48,15 +48,17 @@ from ..extract import (
     rerun_extract_report,
     run_extract,
 )
-from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
+from ..extract_runset import DEFAULT_ENGINE, parse_device_params
 from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
+from . import extract_openrcx_cmd as openrcx
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
     _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
     _parse_resistance_paths,
+    _require_deck,
 )
 from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request, _on_resistance
 from ._parsing import (
@@ -204,11 +206,9 @@ def run(args: argparse.Namespace) -> int:
         # fields the argv form produces, so everything below sees one shape.
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        # A module, a runset or a coefficient file with layers can supply the deck.
-        if args.engine != RUNSET_ENGINE and not any(
-            (args.deck, args.deck_file, args.parasitics_file)
-        ):
-            raise ExtractError("argument --deck is required")
+            if args.engine == "openrcx":  # issue #12076: routed DEF -> SPEF
+                return openrcx.run(args)
+        _require_deck(args)
         if (usage := _parasitics_usage_error(args)) is not None:
             # Usage errors (exit 2): a parasitic-only flag without the
             # `--parasitics` switch that turns the pass on.
@@ -320,6 +320,7 @@ def run(args: argparse.Namespace) -> int:
             parasitics_top_cell_only=args.parasitics_top_cell_only,
             parasitics_delay=args.parasitics_delay,
             parasitics_exclude_mom_cap_metal=args.parasitics_exclude_mom_cap_metal,
+            load_solve=args.load_solve,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
@@ -330,18 +331,15 @@ def run(args: argparse.Namespace) -> int:
             resistance_ports=args.resistance_ports,
             resistance_subcircuit=args.resistance_subcircuit,
             on_resistance=_on_resistance(args),
-            # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
-            # the star/Gamma-shunt R/C model with a distributed ladder for
-            # every `--critical-net`-named net. `False` when the flag was
-            # never given, unchanged from every call site that predates it.
+            # `--distributed-rc` (#977, Epic #709 Phase 2b): replaces the
+            # star/Gamma-shunt R/C model with a distributed ladder for every
+            # `--critical-net`-named net. `False` when the flag was not given.
             distributed_rc=args.distributed_rc,
-            # `--substrate-tie-ohms` (issue #3089): `None` when the flag was
-            # never given -- the default 1e12 tie.
+            # `--substrate-tie-ohms` (issue #3089): `None` -- the 1e12 tie.
             substrate_tie_ohms=args.substrate_tie_ohms,
             # `--resistance-path` (issue #2765): shortest series path
             # resistance queries over --distributed-rc ladders. `None` when
-            # the flags were never given, unchanged from every call site
-            # that predates them.
+            # the flags were never given, as for every predating call site.
             resistance_paths=resistance_paths,
             resistance_path_max_nodes=args.resistance_path_max_nodes,
             resistance_path_max_resistors=args.resistance_path_max_resistors,
@@ -419,6 +417,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
         _refuse_batch_coefficient_file("--parasitics-file")
     if args.file is not None and looks_like_request_document(args.file):
         request, base_dir = load_request_arg(args.file)
+        openrcx.refuse_batch(request)
         if request.get("parasitics_file"):
             _refuse_batch_coefficient_file("parasitics_file")
         reqdoc.check_schema(

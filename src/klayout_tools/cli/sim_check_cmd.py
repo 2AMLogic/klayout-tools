@@ -39,6 +39,7 @@ _NO_CLOSURE_MODES = (
     ("--job-status", "job_status"),
     ("--cancel", "cancel"),
     ("--list-jobs", "list_jobs"),
+    ("--find-completed", "find_completed"),
     ("--check-models", "check_models"),
 )
 
@@ -196,4 +197,6 @@ def _check_misuse(args: argparse.Namespace, check_models: str | None) -> int | N
         )
     if check_models is not None:
         return _emit_usage("--check-models cannot be combined with --check", args)
+    if getattr(args, "find_completed", False):
+        return _emit_usage("--find-completed cannot be combined with --check", args)
     return None

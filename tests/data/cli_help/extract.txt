@@ -11,7 +11,7 @@ NOT a stable contract across klayout versions or host platforms (issue #1063)
 'Anonymous net numbering' section.
 
 positional arguments:
-  file|request path to a GDSII or OASIS layout file, OR a `klt extract` request document (issue #1867): a path to a JSON file, '-' to read the request from stdin, or an inline JSON object string. The two forms share this slot and are told apart by value shape, never by position -- '-', a value starting with '{', or a file whose first non-whitespace byte is '{' is a request document; anything else is a layout path. A request document is mutually exclusive with this command's own flags, which it carries as fields instead -- see docs/cli/extract.md, 'Request document'. Omit when using --check (the input path is read from the committed report instead; give it alongside --check to override that recorded path, issue #2699)
+  file|request path to a GDSII or OASIS layout file, OR a `klt extract` request document (issue #1867): a path to a JSON file, '-' to read the request from stdin, or an inline JSON object string. The two forms share this slot and are told apart by value shape, never by position -- '-', a value starting with '{', or a file whose first non-whitespace byte is '{' is a request document; anything else is a layout path. A request document is mutually exclusive with this command's own flags, which it carries as fields instead -- see docs/cli/extract.md, 'Request document'. A request with engine 'openrcx' takes a routed DEF and writes SPEF ('OpenRCX engine'). Omit when using --check (the input path is read from the committed report instead; give it alongside --check to override that recorded path, issue #2699)
 
 options:
   -h, --help show this help message and exit
@@ -98,4 +98,5 @@ options:
   --batch-root BATCH_ROOT --backend batch only: the directory whose git-tracked files are uploaded as the job's input tree (default: the layout's git checkout). The layout must be a tracked file under it; the uncompressed total is capped at 64 MiB
   --batch-include GLOB --backend batch only, repeatable: upload only the git- tracked files under the batch root matching this root- relative glob (a bare directory name selects everything under it)
   --batch-exclude GLOB --backend batch only, repeatable: leave the files matching this root-relative glob out of the upload (applied after --batch-include)
+  --load-solve CASE.json DC node voltages of one net under a known current at each of its terminals: CASE.json names the net, the reference ports and their voltages, and each load's current into the net. One solve, no N x N matrix. Adds `load_solve` to the report. Requires --parasitics. See docs/cli/extract.md's '--load-solve' section.
   --format {text,json} output format (default: text)

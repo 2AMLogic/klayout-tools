@@ -44,6 +44,7 @@ class _ShardTracker:
         self._stall_request: tuple[str, float] | None = None
         self._outstanding: list[str] = []
         self._closed = False
+        self._settled = False
 
     def observer(
         self,
@@ -277,7 +278,7 @@ class _ShardTracker:
         """Decide whether to hold or close a member at one instant under the lock."""
         with self._lock:
             now = self._clock()
-            job_id = self._stalled_job(now, budget_s)
+            job_id = None if self._settled else self._stalled_job(now, budget_s)
             if job_id is None:
                 self._stall_request = None
                 return None
@@ -289,6 +290,11 @@ class _ShardTracker:
                     return _Stall(job_id, True, None)
             self._closed = True
             return _Stall(job_id, False, failure)
+
+    def settle(self) -> None:
+        """The worker has its outcome: no later scan may end it as stalled."""
+        with self._lock:
+            self._settled = True
 
     def capacity_retry(
         self, limit: int, signal: RetrySignal, budget_s: float | None = None

@@ -1,0 +1,115 @@
+"""Per-job records of one ``batch`` run across its dispatch rounds (issue
+#12137).
+
+``environment.remote.fleet[]`` describes the invocation that wrote the report.
+So that a ``--resume`` report can also describe earlier rounds' jobs, each
+job's record is kept on its run-history row when it is observed
+(:func:`retain`) and listed from there as ``environment.remote.run.jobs[]``
+(:func:`listing`). Nothing is reconstructed: a job with no kept record says so.
+
+Split out of :mod:`klayout_tools.sim_batch_history`."""
+
+from __future__ import annotations
+
+import copy
+from collections import Counter
+from typing import Any
+
+from .sim_batch_corner_jobs import JOB_ID_FIELD
+from .sim_batch_features import REMOTE_DIAGNOSTIC_KEYS
+from .sim_batch_fleet_rollups import (
+    RECORD_OBSERVED,
+    RECORD_STATUS,
+    RECORD_UNKNOWN,
+    job_records,
+)
+from .sim_batch_resume import _corner_ran
+
+#: A history row's retained job record.
+RECORD = "record"
+
+#: Keys of a single job's ``environment.remote`` that are about the run or the
+#: report, not about that job.
+_NOT_JOB_FIELDS = frozenset(
+    {"run", "fleet", "job_ids", "unrun_units", "resumable", "shard_map"}
+    | set(REMOTE_DIAGNOSTIC_KEYS)
+)
+
+#: What a job with no retained record reports: every value unknown.
+_UNKNOWN_RECORD: dict[str, Any] = {
+    "state": None,
+    "runner_klt_version": None,
+    "runner_compatibility": "unknown",
+    "client_submitted_at": None,
+    "client_launched_at": None,
+    "client_status_terminal_at": None,
+    "client_collected_at": None,
+    "corner_ids": None,
+    "worker_environment": None,
+}
+
+
+def retain(row: dict[str, Any], observed: dict[str, Any]) -> None:
+    """Keep ``observed`` -- a job's ``fleet[]`` entry, or a single job's block
+    -- on its history ``row``. Call it before the report's comparisons are
+    written onto the block.
+
+    The round that collected a job's outputs is its record; a later look adds
+    nothing. Until then a newer observation replaces an older one, except
+    where it knows less: a re-attach never sees the submit or launch time."""
+    record = {k: v for k, v in observed.items() if k not in _NOT_JOB_FIELDS}
+    prior = row.get(RECORD)
+    if isinstance(prior, dict):
+        if prior.get("client_collected_at"):
+            return
+        # Re-reading the same state later is the same observation.
+        if prior.get("state") == record.get("state"):
+            if prior.get("client_status_terminal_at"):
+                record.pop("client_status_terminal_at", None)
+        record = {**prior, **{k: v for k, v in record.items() if v is not None}}
+    row[RECORD] = copy.deepcopy(record)
+
+
+def _named_units(corners: list[dict[str, Any]]) -> tuple[Counter[str], int]:
+    """``(units each job ran, units that ran under no named job)``."""
+    ran = [corner for corner in corners if _corner_ran(corner)]
+    named = Counter(
+        corner[JOB_ID_FIELD]
+        for corner in ran
+        if isinstance(corner.get(JOB_ID_FIELD), str)
+    )
+    return named, len(ran) - sum(named.values())
+
+
+def names_unobserved_job(corners: list[dict[str, Any]], remote: dict[str, Any]) -> bool:
+    """Whether a unit ran under a job this invocation has no record of."""
+    observed = {job.get("job_id") for job in job_records(remote) if job}
+    return bool(_named_units(corners)[0].keys() - observed)
+
+
+def listing(
+    rows: dict[str, dict[str, Any]], corners: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """``(run.jobs, run.unattributed_units)``: every job with launch evidence
+    or named by a unit that ran, once each, in the order first observed."""
+    named, unattributed = _named_units(corners)
+    ids = [j for j, row in rows.items() if row.get("launched") is True or j in named]
+    ids += [job_id for job_id in named if job_id not in rows]
+    jobs = []
+    for job_id in ids:
+        row = rows.get(job_id, {})
+        record, status = row.get(RECORD), RECORD_OBSERVED
+        if not isinstance(record, dict):
+            record, status = _UNKNOWN_RECORD, RECORD_UNKNOWN
+        jobs.append(
+            {
+                **copy.deepcopy(record),
+                "job_id": job_id,
+                RECORD_STATUS: status,
+                # With unnamed units about, "none" cannot be said of a job.
+                "contributed_units": named[job_id] or (None if unattributed else 0),
+                "launched_at": row.get("launched_at"),
+                "terminal_states": dict(row.get("terminal_states", {})),
+            }
+        )
+    return jobs, unattributed

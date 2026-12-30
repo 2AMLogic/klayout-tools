@@ -8,12 +8,11 @@ from typing import Any
 
 from . import gen_layer_params
 from .gen_layer_params import (
-    PDK_ROLE_LAYERS,
     _ring_implant_margin_um,
-    _ring_layer_params,
     mfg_grid_um,
     pdk_family,
 )
+from .gen_layer_tables import _PDK_RING_GAP_CONTACT_ENCLOSURE_UM, PDK_ROLE_LAYERS
 from .gen_snap import _GRID_DBU_UM, _snap_cut_box_dbu, _snap_square_box_um
 from .gen_spec import _GeneratorSpec
 from .pdk import resolve_pdk_dbu
@@ -22,17 +21,12 @@ from .pdk import resolve_pdk_dbu
 _GF180_IMPLANT_SPACING_UM = 0.40
 
 
-def _guard_ring_gap_contact_enclosure_um(family: str) -> float:
-    """Comp enclosure at the cut face for a standalone guard ring (CO.4)."""
-    return 0.07 if family == "gf180mcu" else 0.0
-
-
 def standalone_ring_cut_params(family: str) -> dict[str, float]:
     """Cut geometry used by the standalone ring PCells and their reports."""
     layer = PDK_ROLE_LAYERS[family]["contact"]
     return {
         "contact_fixed_size_um": gen_layer_params.cut_fixed_size_um(family, layer),
-        "gap_contact_enclosure_um": _guard_ring_gap_contact_enclosure_um(family),
+        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
         "mfg_grid_um": mfg_grid_um(family, layer),
     }
 
@@ -55,16 +49,6 @@ def standalone_ring_layout(pcell: Any, dbu: float) -> dict[str, Any]:
         mfg_grid_um=pcell.mfg_grid_um,
         contact_fixed_size_um=pcell.contact_fixed_size_um,
     )
-
-
-def _guard_ring_layer_params(
-    pdk_info: dict[str, Any], params: dict[str, Any]
-) -> dict[str, Any]:
-    layers = _ring_layer_params(pdk_info, params)
-    layers["gap_contact_enclosure_um"] = _guard_ring_gap_contact_enclosure_um(
-        pdk_family(pdk_info["variant"])
-    )
-    return layers
 
 
 def _validate_standalone_ring_implant_gap(
@@ -113,9 +97,10 @@ def _validate_standalone_ring_implant_gap(
         raise GenError(error)
 
 
-def _mos_array_ring_layout(
-    params: dict[str, Any], layer: dict[str, Any]
+def _resolved_mos_array_layout(
+    params: dict[str, Any], layer: dict[str, Any], *, tap_reach_um: float = 0.0
 ) -> dict[str, Any]:
+    """Use the drawing PCell's geometry for port reporting and ring-gap validation."""
     from .gen import _mos_array_layout
 
     draw_well_tap = (
@@ -135,7 +120,7 @@ def _mos_array_ring_layout(
         params["finger_topology"],
         layer["gate_pad_clearance_um"],
         draw_well_tap,
-        True,
+        params["add_guard_ring"],
         params["ring_gap_side"],
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
@@ -150,12 +135,14 @@ def _mos_array_ring_layout(
         params["pitch_y_um"],
         top_endcap_um=layer["top_endcap_um"],
         well_enclosure_um=layer["device_well_enclosure_um"],
-        tap_reach_um=0.0,  # a ring is drawn, so no tap pads (#3648)
+        tap_reach_um=tap_reach_um,
+        tap_pad_um=layer["tap_pad_um"],
         share_sd=params["share_sd"],
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
         dummy_rows=params["dummy_rows"],
+        tap_poly_space_um=layer["tap_poly_space_um"],
     )
 
 
@@ -206,7 +193,7 @@ def _validate_device_ring_implant_gap(
     if spec.name == "diff_pair":
         info = _diff_pair_pcell_layout(SimpleNamespace(**(params | layer)))
     else:
-        info = _mos_array_ring_layout(params, layer)
+        info = _resolved_mos_array_layout(params, layer)
     ring = info["ring"]
     assert ring is not None and ring["gap"] is not None
     ox, oy = info["ring_offset_um"]
@@ -311,11 +298,14 @@ def _contacts_clear_of_gap(
     dbu: float,
     mfg_grid_um: float,
     fixed_cut_um: float,
+    offset_um: tuple[float, float] = (0.0, 0.0),
 ) -> list[tuple[float, float, float, float]]:
     """Keep contacts with sufficient Comp past their final drawn edges."""
-    from .gen import _ring_grid_dbu, _snap_ring_box_um
+    from .gen import _ring_grid_dbu, _shift_box, _snap_ring_box_um
 
-    snapped_gap = _snap_ring_box_um(gap["box_um"], mfg_grid_um, dbu)
+    snapped_gap = _snap_ring_box_um(
+        _shift_box(gap["box_um"], *offset_um), mfg_grid_um, dbu
+    )
     left, bottom, right, top = (round(edge / dbu) for edge in snapped_gap)
     enclosure = round(enclosure_um / dbu)
     if gap["side"] in ("N", "S"):
@@ -327,7 +317,7 @@ def _contacts_clear_of_gap(
     grid_dbu = _ring_grid_dbu(mfg_grid_um, dbu)
     retained = []
     for box in boxes_um:
-        x0, y0, x1, y1 = (round(edge / dbu) for edge in box)
+        x0, y0, x1, y1 = (round(edge / dbu) for edge in _shift_box(box, *offset_um))
         drawn_box = _snap_cut_box_dbu((x0, y0, x1, y1), fixed_dbu, grid_dbu)
         if not _boxes_overlap(drawn_box, keepout):
             retained.append(box)

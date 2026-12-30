@@ -93,6 +93,50 @@ geometry sources per request:
 
 A request naming both, or neither, is a request error.
 
+### Parameter overrides (`#(...)`, issue #11854)
+
+`klt synthesize` keeps the overrides on instances of a parameterised black
+box (`ram #(.P(32'sd4)) u0 (...)`), and OpenSTA's Verilog reader rejects the
+form (`[ERROR STA-0171] ... syntax error`). No hand edit is needed: `klt sta`
+writes a copy without the `#( ... )` blocks to `<work dir>/<netlist
+stem>.engine.v` and OpenSTA reads that. Declare the cell as usual, for
+example as an [untimed black box](#untimed-black-boxes-a-macro-with-no-lef-issue-5707).
+
+- **Your file is not modified.** `verilog_path` and `provenance.input` name and
+  hash the netlist you supplied, so they still match `klt synthesize`'s
+  `netlist_sha256`.
+- **Only the `#( ... )` blocks change.** Instance, module and net names and all
+  connections stay as they were, and line numbers are preserved, so an engine
+  diagnostic's line number also applies to your file. `#(` inside a comment,
+  string, attribute or escaped identifier is left alone. The single-value
+  shorthand without parentheses (`ram #4 u0`) is not rewritten.
+- **The values are recorded.** `engine_netlist.removed_parameter_overrides`
+  has one `{module, instance, cell, parameters}` entry per instance.
+  `parameters` is `[{name, value}]`: `value` is the Verilog source text as
+  written (a string keeps its quotes), and `name` is `null` for a positional
+  override.
+- **Timing does not depend on the values.** The cell is timed from the model
+  you declare for it (LEF and liberty, or none), whatever its parameters. If
+  timing differs between configurations, supply the liberty for this one.
+- A netlist without overrides is read as supplied: no copy, and no
+  `engine_netlist` field.
+
+```json
+"engine_netlist": {
+  "path": ".klt/sta/top_synth.engine.v",
+  "scope": "repo",
+  "content_hash": "sha256:...",
+  "removed_parameter_overrides": [
+    {
+      "module": "top",
+      "instance": "u0",
+      "cell": "ram",
+      "parameters": [{"name": "P", "value": "32'sd4"}]
+    }
+  ]
+}
+```
+
 ## What this is not
 
 - **Not a `klt place-and-route` replacement.** It has no floorplan, no
@@ -185,14 +229,16 @@ primary clock’s ideal slew during analysis.
 | `constraints.path_delays` | array\<object\> \| omitted | Additive field (issue #11551). List of `{from, to, max, min?, ignore_clock_latency?, through?, *_edge?}` entries bounding the paths between two named ends **absolutely**, in ns: `set_max_delay <max>` and, when `min` is given, `set_min_delay <min>` over the selection, each with `-ignore_clock_latency` when requested, in every analyzed corner and in both input modes. The selectors are `constraints.multicycle_paths`' (see that row). `max` is a required finite non-negative number, `min` the same and optional (omitting it leaves the clock-relative hold check in force), and `ignore_clock_latency` a boolean (default `false`) that makes the bound the data-path delay alone, leaving the clock latencies out -- what a Gray-coded pointer between clocks with no fixed phase needs. A multicycle multiplier is not a substitute: it stays relative to the two clock edges. Errors as for `false_paths`, naming `constraints.path_delays[<i>]`; a non-finite or negative bound and a non-boolean flag are rejected before the engine runs. Omitted or `[]` emits nothing and the Tcl is byte-identical to before. Each corner's response carries the measured `path_delays` records -- see "A bound between two named ends" below. |
 | `constraints.wire_load_model` / `.wire_load_mode` | string \| omitted | (Issue #1825.) **Only valid in `verilog` mode** — a request error otherwise. Drives OpenSTA's own `set_wire_load_model`/`set_wire_load_mode`, the parasitics-estimate mechanism for a from-scratch netlist session that has no placement or routing to estimate from. See "From-scratch netlist input" below. |
 | `constraints.propagated_clock` | boolean \| omitted | Additive field (issue #2739). **`def` mode only.** `true` marks the request's created clock propagated (`set_propagated_clock`) in every analyzed corner, so hold/removal checks include the DEF's clock-tree insertion delay and skew (and, with a caller-supplied `spef`, its clock-net RC) — the timing a routed post-CTS design actually meets. Omitted or `false` (the default) keeps the **ideal** SDC-only clock this command has always timed — byte-for-byte the pre-#2739 behavior — so existing requests' numbers never change. Any non-boolean value is a request error; `true` together with `verilog` is a request error (a linked netlist has no placed clock tree to propagate through). Meaningful only for a **post-CTS** DEF: a pre-CTS DEF propagates through plain wires and reports ~zero insertion delay — the response's `clock_propagation` evidence block is what says what propagation actually reached (see "Propagated-clock timing" below). |
-| `constraints.power_activity` | object \| omitted | Additive field (issue #3744). `{"activity": <number >= 0>, "duty": <number in [0, 1]>}`, each key optional but at least one required. Emits `set_power_activity -global -activity <a> -duty <d>` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode), so `estimated_power_mw` reflects that switching activity instead of OpenSTA's built-in default. Omitted (the default) emits nothing — the generated script and every number are unchanged. A boolean, negative or non-finite value, `duty` outside `[0, 1]`, an empty object, an unknown key or a non-object is a request error (exit 1) raised before the engine runs. Not VCD/SAIF input; the response's `power_basis` records what was applied. |
-| `constraints.power_activity_pins` | list \| omitted | Additive field (issue #9590): per-pin switching activity, for a caller holding per-net toggle data (e.g. from gate-level simulation) that one global pair would collapse to a single mean. A non-empty list of `{"pins": [<pin name>, ...], "activity"?: <number >= 0>, "duty"?: <number in [0, 1]>}` entries, each with at least one of `activity`/`duty` (the same bounds as `constraints.power_activity`). Each entry emits one `set_power_activity -pins ... [-activity a] [-duty d]` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode); pins no entry names keep OpenSTA's built-in default activity. Omitted (the default) emits nothing — the generated script and every number are unchanged. **Mutually exclusive with `constraints.power_activity`**: on the pinned engine (OpenROAD 26Q3-1510) OpenSTA ignores every per-pin activity once a `-global` pair is set, whichever statement comes first, so the combination would report the global-only `estimated_power_mw` under overrides that never applied; giving both is a request error. **Pins are instance pins named `instance/PIN`, matched literally against the pin's full name** (no globs: `inv_*/Y` names no pin). A **top-level port name is not accepted** — OpenSTA's `-pins` rejects ports (`STA-0332`, even as an object), so name an instance pin on the net instead. OpenSTA only *warns* (`STA-0363`) about a name it cannot resolve and then drops the override, so `klt sta` checks every pin against the loaded design inside the engine session and fails the request (`openroad sta run failed: [ERROR KLT-POWER-PINS] … no instance pin named exactly <names>`) instead of reporting a figure that silently lacks it. A non-list, an empty list, an entry that is not an object, lacks `pins` or both numbers, has an unknown key, an empty/whitespace/control-character pin name, a pin named twice (in one entry or across entries — which entry wins would be the engine's call), or a boolean/non-finite/out-of-range number is a request error (exit 1) raised before the engine runs. Not VCD/SAIF input. `klt place-and-route` does not accept this field. |
+| `constraints.power_activity` | object \| omitted | Additive field (issue #3744). `{"activity": <number >= 0>, "duty": <number in [0, 1]>}`, each key optional but at least one required. Emits `set_power_activity -global -activity <a> -duty <d>` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode), so `estimated_power_mw` reflects that switching activity instead of OpenSTA's built-in default. Omitted (the default) emits nothing — the generated script and every number are unchanged. A boolean, negative or non-finite value, `duty` outside `[0, 1]`, an empty object, an unknown key or a non-object is a request error (exit 1) raised before the engine runs. For a VCD or SAIF file use [`constraints.power_activity_file`](#switching-activity-from-a-vcd-or-saif-file-constraintspower_activity_file-issue-12032). The response's `power_basis` records what was applied. |
+| `constraints.power_activity_pins` | list \| omitted | Additive field (issue #9590): per-pin switching activity, for a caller holding per-net toggle data (e.g. from gate-level simulation) that one global pair would collapse to a single mean. A non-empty list of `{"pins": [<pin name>, ...], "activity"?: <number >= 0>, "duty"?: <number in [0, 1]>}` entries, each with at least one of `activity`/`duty` (the same bounds as `constraints.power_activity`). Each entry emits one `set_power_activity -pins ... [-activity a] [-duty d]` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode); pins no entry names keep OpenSTA's built-in default activity. Omitted (the default) emits nothing — the generated script and every number are unchanged. **Mutually exclusive with `constraints.power_activity`**: on the pinned engine (OpenROAD 26Q3-1510) OpenSTA ignores every per-pin activity once a `-global` pair is set, whichever statement comes first, so the combination would report the global-only `estimated_power_mw` under overrides that never applied; giving both is a request error. **Pins are instance pins named `instance/PIN`, matched literally against the pin's full name** (no globs: `inv_*/Y` names no pin). A **top-level port name is not accepted** — OpenSTA's `-pins` rejects ports (`STA-0332`, even as an object), so name an instance pin on the net instead. OpenSTA only *warns* (`STA-0363`) about a name it cannot resolve and then drops the override, so `klt sta` checks every pin against the loaded design inside the engine session and fails the request (`openroad sta run failed: [ERROR KLT-POWER-PINS] … no instance pin named exactly <names>`) instead of reporting a figure that silently lacks it. A non-list, an empty list, an entry that is not an object, lacks `pins` or both numbers, has an unknown key, an empty/whitespace/control-character pin name, a pin named twice (in one entry or across entries — which entry wins would be the engine's call), or a boolean/non-finite/out-of-range number is a request error (exit 1) raised before the engine runs. For a VCD or SAIF file use [`constraints.power_activity_file`](#switching-activity-from-a-vcd-or-saif-file-constraintspower_activity_file-issue-12032). `klt place-and-route` does not accept this field. |
+| `constraints.power_activity_file` | object \| omitted | Additive field (issue #12032). `{"path": <VCD or SAIF file>, "scope": <DUT scope, e.g. "tb/dut">}`: switching activity from a gate-level simulation, applied net by net in every analyzed corner (`def` and `verilog` mode). Mutually exclusive with both fields above. See [`constraints.power_activity_file`](#switching-activity-from-a-vcd-or-saif-file-constraintspower_activity_file-issue-12032). |
 | `constraints.clock_transition_ns` | number or null | Ideal-clock slew in ns for the primary clock in each analyzed corner. Accepts a finite value ≥ 0. Omit or use `null` for the engine default. Incompatible with `propagated_clock: true`. |
 | `constraints.clock_uncertainty_ns` | number \| object \| null \| omitted | Additive field (issue #4240). A number `>= 0` applies the same uncertainty to setup and hold. An object must supply at least one of `setup_ns` and `hold_ns`. Each side accepts a number `>= 0` or `null`. A null or omitted side is unconstrained. A numeric zero applies 0 ns. Each numeric side emits `set_clock_uncertainty -setup <ns> [get_clocks <clock>]` or its `-hold` equivalent for **every** clock the session creates (issue #10934) — the primary `clock_port` (or first `constraints.clocks` entry), each secondary `clocks` port, each `virtual_clocks` name and each generated clock (its explicit `name` or the default `klt_gen_clk_<i>`) — once the clocks are declared, in every analyzed corner of both input modes. A single-clock request generates the same lines as before. **Behaviour change (issue #10934):** until then only the primary clock was derated; a multi-clock request that sets this field now reports a lower setup and hold slack on every other domain too. This works with `propagated_clock`. Omitting the field, passing `null`, or giving only null sides emits no clock uncertainty commands. A boolean, negative or non-finite value, an empty object, an unknown key or any other type is a request error (exit 1) raised before the engine runs. Values are in ns. The response’s `clock_uncertainty` records what was applied. |
 | `constraints.timing_derate` | object \| omitted | Additive field (issue #7014). The `set_timing_derate -early/-late` equivalent: `{"early": <number > 0>, "late": <number > 0>}`, each key optional but at least one required; dimensionless factors, `1.0` neutral. Emits one global `set_timing_derate -early <factor>` and/or `set_timing_derate -late <factor>` (no object list, every clock) in every analyzed corner of both `def` and `verilog` mode, before any timing is reported; an omitted side emits nothing. Omitted or `null` (the default) emits nothing — the generated script is byte-for-byte unchanged. An empty object, an unknown key, a non-object value, or a factor that is zero, negative, boolean, a string, `null`, non-finite or too large for a float is a request error (exit 1) naming the offending field, raised before the engine runs. Per-object, per-corner and per-clock derates are not supported. The response's `timing_derate` records what was applied. |
-| `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
+| `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`, or per interconnect corner from a routed DEF with the PDK's [OpenRCX rules](extract.md#openrcx-engine-spef-from-a-routed-def-issue-12076)) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
 | `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
+| `sdf_preset_clear_arcs` | boolean \| omitted | Additive field (issue #12089). **Requires `sdf: true`** for `true`. `true` writes the characterised delays of asynchronous set/reset arcs (`IOPATH RESET_B Q` and the like), which are otherwise written as **`0.000`**. No response timing field changes. Omitted or `false` (the default) leaves the generated Tcl and the SDF as before. A non-boolean value, or `true` without `sdf: true`, is a request error (exit 1). See "Set/reset arcs in the SDF" below. |
 | `spef_annotation_full_lists` | boolean \| omitted | Additive field (issue #11187). **Requires `spef`.** `true` adds `spef_annotation.full_lists`: every uncorrelated design net and every gating unannotated driver, where the `*_sample` fields stop at 20. Omitted or `false` (the default) adds nothing and leaves the generated Tcl and the response unchanged. Any non-boolean value, and `true` without `spef`, is a request error (exit 1). See "Complete lists" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
@@ -424,7 +470,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`). The engine computes it from arrivals **propagated** through the clock network in **both** clock modes, so under `clock_mode: "ideal"` no reported slack includes it — read `clock_skew_basis` beside it. In `def` mode the network is the one the loaded DEF contains (its clock tree, plus clock-net RC when a `spef` is given). In `verilog` mode there is no placed tree: the figure comes from the netlist's own clock network, using liberty cell delays and any wire-load estimate, so a gate on one branch of a clock (a clock gate with a large unbuffered fanout, say) reports its cell delay here as skew against the registers wired straight to that clock. `null` when the engine emits no skew metric. `0` is not evidence of a clock tree: a netlist with no register pair reports `0`. |
 | `clock_skew_basis` | string \| null | Additive field (issue #11856). How `clock_skew_ns` relates to the slacks beside it. `"propagated_not_in_slacks"` (`clock_mode: "ideal"`, both geometry modes): the figure is a propagated one; the slacks were timed with ideal clocks (zero clock network delay) and do not describe it. `"propagated_in_slacks"` (`clock_mode: "propagated"`, `def` mode only): the slacks were timed with the same propagated arrivals. `null` exactly when `clock_skew_ns` is `null`. Carried by the single-corner response and by each `corners[]` entry; `--format text` appends a note to `clock_skew_ns` in the `"propagated_not_in_slacks"` case. Like every additive field it takes part in `--check --rerun`, so a report committed before the field existed reads `drifted` until regenerated. |
 | `estimated_power_mw` | number \| null | From `report_power_metric`, against whatever parasitics (SPEF-annotated or LEF-capacitance-only) this run used. |
-| `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, or `"pins"` when `constraints.power_activity_pins` was given, issue #9590), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. |
+| `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, `"pins"` when `constraints.power_activity_pins` was given, issue #9590, or `"vcd"` / `"saif"` when `constraints.power_activity_file` was, issue #12032), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. Under `"vcd"` / `"saif"` an additive `activity_file` object names the file and reports the annotation (see [`constraints.power_activity_file`](#switching-activity-from-a-vcd-or-saif-file-constraintspower_activity_file-issue-12032)); it is absent otherwise. |
 | `power_breakdown_mw` | object | Additive field (issue #11113), present on the single-corner response and on every `corners[]` entry. What that total consists of, in mW: `{internal, switching, leakage, total, by_group}`. See "Power breakdown" below. |
 | `clock_transition` | object | Reports `{"applied": true, "ns": 0.15}` when the primary clock has an explicit transition and `{"applied": false}` otherwise. Present once at the top level in both report shapes. |
 | `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>, "clocks": [<name>, ...]}`. An omitted or null side is unconstrained and appears as `null`. `clocks` (issue #10934) names every clock the value was applied to, in the order the session creates them: the primary clock, the secondary `constraints.clocks` ports, the virtual clocks and the generated clocks. Before #10934 the block carried no `clocks` and the value reached the primary clock alone. Check it before comparing slack against a spec that assumes clock uncertainty. |
@@ -434,6 +480,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. Each class carries a `limit_census` (issue #11278): how many pins or checks had a limit, how many had none, how many the engine skipped. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
+| `engine_netlist` | object \| omitted | Additive field (issue #11854), present only when the `verilog` netlist carries instance parameter overrides and OpenSTA therefore read a derived copy (hoisted to the top level on a `corners` response). `{path, scope, content_hash, removed_parameter_overrides}`: the copy's identity and what it leaves out. `verilog_path` and `provenance.input` still name and hash the netlist you supplied. See "Parameter overrides" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. Every report also carries `request_sha256`, the digest of the request document (issue #11143) — see [`--check` / `--rerun`](#--check----rerun-issue-5841). |
 
 ### Power breakdown (`power_breakdown_mw`, issue #11113)
@@ -474,6 +521,132 @@ bump. Reports without the field still verify, and `--check` treats
 - A report written before this field existed reads `drifted` under
   [`--check --rerun`](#--check----rerun-issue-5841) on `power_breakdown_mw`
   until it is regenerated. A plain `--check` is unaffected.
+
+## Switching activity from a VCD or SAIF file (`constraints.power_activity_file`, issue #12032)
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10,
+  "power_activity_file": { "path": "sim/gls.vcd", "scope": "tb/dut" }
+}
+```
+
+`klt sta` reads the file, computes each signal's toggle rate and duty, and
+sets them on the design's driver pins before the power report, in every
+analyzed corner of `def` and `verilog` mode. Omitted (the default), the
+generated script and the response are unchanged.
+
+| Key | Meaning |
+|---|---|
+| `path` | A VCD or SAIF file, told apart by its content. A relative path is resolved against the request's directory. Uncompressed text only; an `artifact:` URI is not accepted here. |
+| `scope` | The scope holding the design under test, `/`-separated (`tb/dut`), as the file declares it. Required. |
+
+The file is read on the host, never by the engine, so it may lie anywhere the
+`klt` process can read, including outside the directories a containerized
+`openroad` wrapper mounts. Both formats are read in full, in pure Python. There
+is no begin/end time window: record only the interval you want analyzed
+(`$dumpoff` / `$dumpon` intervals in a VCD are left out of the duration).
+VCD parameter snapshots are ignored when measuring the recorded duration
+and annotating nets.
+
+### How names are matched
+
+A signal's name is its path below `scope`, joined with `/`, with Verilog escape
+backslashes removed on both sides. A design net takes the value of:
+
+1. the signal with the net's own name (`n1`, `u_core/n1` for a flattened
+   hierarchy, a top-level port's name), else
+2. the signal named after a pin on the net as `instance/PIN` (`u1/Y`), which is
+   what a simulator that dumps each cell instance's ports records.
+
+A bus is matched bit by bit (`data[3]`), whether the file declares it as a
+vector (`data [7:0]`) or one bit at a time. Signals that match no net (a cell
+model's internal variables, for instance) are ignored. So is a signal that is
+never `0` or `1`.
+
+### How rates are computed and normalised
+
+For each signal: toggles are changes between `0` and `1` (a pass through
+`x`/`z` and back to the same value is not one), and duty is the fraction of the
+recorded time spent at `1`. A SAIF's `TC` and `T1` give the same two numbers.
+
+Activity is **per clock cycle of the file, evaluated at the request's clock
+period** (each corner's own, under a per-corner `clock_period_ns` map). The
+file's period is measured from the signal named `clock_port` at `scope`: in a
+VCD the median interval between rising edges, in a SAIF `2 * DURATION / TC`.
+
+- **Periods agree** (VCD: within 0.1 %; SAIF: `TC` within one toggle of the
+  expected count): rates are used as recorded.
+- **Periods differ:** every rate is multiplied by
+  `file period / clock_period_ns`, so a net that toggled once a cycle still
+  does, at the request's frequency. `clock_period_mismatch` is `true`.
+- **No clock in the file** (a virtual `clock_port`, or the clock was not
+  recorded): rates are used as recorded, in toggles per nanosecond of
+  simulated time, and both period fields are `null`. Check that the testbench
+  ran at the period you are analyzing.
+
+With several clocks, the one ratio measured on `clock_port` scales every net.
+That is exact when the other clocks kept their ratio to it in the simulation.
+There is no separate period field.
+
+### What keeps another activity
+
+- **Clock-network nets** (the clock port and what clock buffers and inverters
+  drive) always take the activity of the clock definition; the engine ignores a
+  value set on them. They are counted in `design_nets_clock`, not as annotated.
+  A net behind a clock *gate* is annotated from the file.
+- **Nets the file does not cover** get no value from it: the engine propagates
+  activity to them from their drivers, or applies its built-in default.
+  Undriven nets and nets driven only by an `inout` port cannot be annotated.
+
+Compare `design_nets_annotated` with `design_nets_total` before quoting the
+power figure.
+
+### Response: `power_basis.activity_file`
+
+```json
+"power_basis": {
+  "activity_source": "vcd",
+  "activity": null,
+  "duty": null,
+  "parasitics": "estimate_only",
+  "activity_file": {
+    "path": { "path": "sim/gls.vcd", "scope": "repo" },
+    "content_hash": "sha256:...",
+    "format": "vcd",
+    "dut_scope": "tb/dut",
+    "file_clock_period_ns": 10.0,
+    "clock_period_mismatch": false,
+    "design_nets_annotated": 14,
+    "design_nets_total": 15,
+    "design_nets_clock": 1
+  }
+}
+```
+
+`path` is the usual `{path, scope}` envelope (`scope` there is `"repo"` or
+`"external"`); the DUT scope is `dut_scope`. `design_nets_total` counts every
+net of the linked design with at least one pin or port (supply nets have none).
+A plain [`--check`](#--check----rerun-issue-5841) re-hashes the file against
+`content_hash`.
+
+### Errors
+
+Each is exit 1 and never a power figure:
+
+- the field is not `{path, scope}`, or is combined with
+  `constraints.power_activity` or `constraints.power_activity_pins`;
+- the file is missing, unreadable or malformed, does not declare `scope` (the
+  message lists the scopes it has), or has no `0`/`1` value below it. The
+  message names the file;
+- a VCD ends inside a `$dumpvars`, `$dumpall`, `$dumpon` or `$dumpoff` block,
+  or a SAIF entry's state times (`T0`, `T1`, `TX`, `TZ`, `TB`) add up to more
+  than `DURATION`;
+- two signals with different activity have the same name once scopes are
+  joined with `/` (for example an escaped wire `\u/Y ` and port `Y` of
+  instance `u`), or one file signal matches two design nets;
+- no design net matched: `openroad sta run failed: [ERROR KLT-ACTIVITY-FILE] …`.
 
 ## Inputs from the artifact store (`artifact:` URIs, issue #10185)
 
@@ -730,9 +903,11 @@ consume the same declaration.
   "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
     "violation_count": 0, "net_count": 0, "worst_excess": null, "worst_pin": null },
   "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 2, "worst_slack_ns": -0.07557, "worst_pin": "ff1/CLK" },
+    "violation_count": 2, "worst_slack_ns": -0.07557, "worst_pin": "ff1/CLK",
+    "min_slack_ns": -0.07557, "min_slack_pin": "ff1/CLK" },
   "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+    "min_slack_ns": 0.375, "min_slack_pin": "ff2/CLK" }
 }
 ```
 
@@ -753,6 +928,7 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
 "min_period": {
   "coverage": "checked", "limit_source": "liberty", "unit": "ns",
   "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+  "min_slack_ns": null, "min_slack_pin": null,
   "limit_census": {
     "count_unit": "pins", "population": 2,
     "limited_count": 0, "unlimited_count": 2,
@@ -776,21 +952,35 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
 - `limit_source` — always `"liberty"` today: `klt sta` has no limit-override
   constraints, so the limits are the loaded deck's own per-pin / per-cell
   values (which differ per corner).
-- `violation_count` — violating pins; `net_count` — distinct nets those pins
+- For `max_transition` and `max_capacitance`, `violation_count` counts
+  violating pins and `net_count` counts the distinct nets those pins
   sit on. `worst_excess` is `value - limit` (positive) of the worst violator,
   in `unit` (`ns` for transition, `pF` for capacitance); `worst_pin` is where.
 
-- `min_pulse_width` / `min_period` (issue #5241) — slack-reported rather than
-  excess-reported: they carry `worst_slack_ns` (negative for a violator; the
-  smallest slack across violators) instead of `worst_excess`/`net_count`.
-  Limits come from the liberty (`limit_source: "liberty"`); a liberty with no
-  such limits is `checked` with `violation_count: 0` (sky130 declares
-  pulse-width limits but no `min_period`) -- the class's `limit_census`
-  (below) is what tells that case from a clean one. If the report prints
-  violator rows `klt sta` cannot parse into a pin and slack, the class is
-  `"unsupported"` rather than a guessed count. `worst_pin` omits the
-  `(low)`/`(high)` edge qualifier OpenSTA prints. `coverage`'s null rules
-  apply: counts, slack and pin are `null` unless `"checked"`.
+- For `min_pulse_width` and `min_period`, `violation_count` counts only
+  rows OpenSTA marks `(VIOLATED)`. Two violating pulse-width edges on the
+  same pin count twice. The existing `worst_slack_ns` and `worst_pin` give
+  the smallest slack among violators and its pin. Both are `null` for a
+  passing design or when the violator report is unavailable.
+
+- **Minimum slack across all evaluated checks (issue #12129).** For each of
+  these two classes, `min_slack_ns` is the smallest slack OpenSTA reports in
+  nanoseconds, and `min_slack_pin` names the corresponding pin. Positive slack
+  gives the remaining margin above the Liberty limit, and negative slack
+  gives the worst shortfall. A check exactly at its limit reports numeric
+  zero. Slack uses the engine's five-decimal report precision.
+  Both pulse-width edges participate. Both pin fields omit the edge suffix.
+  Skipped checks and pins or edges without a limit contribute no slack.
+
+  The pair comes from the all-check report used for `limit_census` in the
+  same corner and request. Both fields are `null` when the engine evaluated
+  no checks (`limited_count: 0`) or the margin could not be read. A failed
+  census leaves its counts and the margin `null`. The separate violator
+  report determines `coverage`, `violation_count`, `worst_slack_ns` and
+  `worst_pin`. Each report can succeed independently. If a readable violator
+  has less slack than the all-check minimum, both margin fields are `null`
+  because the all-check report missed that shortfall. These two new fields
+  are additive in both DEF and netlist mode.
 
 - **Unreadable rows (issue #9589).** When a class is `"unsupported"` because
   some `(VIOLATED)` rows could not be parsed (not because OpenSTA rejected the
@@ -1852,7 +2042,8 @@ timing numbers that corner's session reports:
 - **Same command and flags as `post_route_sdf`** — one shared helper emits
   `write_sdf -divider . -include_typ <path>` in both verbs, immediately after
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
-  never counted as SPEF reader warnings) and before every report command. See
+  never counted as SPEF reader warnings) and before every report command
+  (`sdf_preset_clear_arcs` moves it: see "Set/reset arcs in the SDF"). See
   [`place-and-route.md` "SDF export"](place-and-route.md#sdf-export-post_route_sdf-issue-1002)
   for why each flag is there, and its
   [SDF `min:typ:max` members](place-and-route.md#sdf-mintypmax-members-issue-11545)
@@ -1872,7 +2063,57 @@ timing numbers that corner's session reports:
   stamps a `(DATE ...)` line into the header, so two runs of the same request
   write different bytes; cite the hash of the file you actually consume.
 - **The file is in the Liberty `time_unit`** unless `sdf_time_unit` asks
+  otherwise — see [below](#explicit-sdf-time-unit-sdf_time_unit-issue-8332).
+- **Set/reset arcs are written as zero** unless `sdf_preset_clear_arcs` asks
   otherwise — see the next section.
+
+## Set/reset arcs in the SDF (`sdf_preset_clear_arcs`, issue #12089)
+
+OpenSTA disables a flip-flop's asynchronous preset/clear arcs by default, so
+`write_sdf` writes them as zero even though the Liberty file characterises
+them:
+
+```
+(IOPATH RESET_B Q () (0.000:0.000:0.000))
+```
+
+A gate-level run annotated from that file applies **no set/reset delay**, and
+`klt functional-verification` still reports `annotated: true`. This covers
+`RESET_B`/`SET_B` on sky130 and `RN`/`SETN` on gf180mcu.
+
+`"sdf_preset_clear_arcs": true` here, or
+`"post_route_sdf_preset_clear_arcs": true` on `klt place-and-route` (with
+`post_route_sdf: true`), writes the characterised values:
+
+```
+(IOPATH RESET_B Q () (0.150:0.150:0.150))
+```
+
+- **Timing results do not change.** Enabling the arcs also adds paths through
+  them (`reset port -> RESET_B -> Q -> ...`), which can become the worst setup
+  path. So the arcs are enabled for the export only: the session runs every
+  report first, then sets OpenSTA's `sta_preset_clear_arcs_enabled`, writes
+  the SDF, and clears it again. `worst_slack_ns`, TNS, violation counts, fmax
+  and the path records are those of a run without the field.
+- **Other values in the SDF can move by a few ps.** With the arcs enabled, the
+  set/reset arcs' output slew also takes part in the flop output's slew, which
+  downstream delays and checks see.
+- **Recovery and removal checks** are unaffected, in the report and the SDF.
+- Conditional entries are written non-zero too. Icarus applies the
+  unconditional `IOPATH`, not its `COND` variants
+  ([`functional-verification.md`](functional-verification.md)).
+
+Measured on 2026-12-29 with OpenROAD `26Q3-1510-g6cb3f2b704` and Icarus
+Verilog 13.0, taking each SDF through `klt functional-verification`:
+
+| Flow and cells | Simulated set/reset-to-`Q` delay without the field | with it |
+|---|---|---|
+| `klt sta`, two `sky130_fd_sc_hd__dfrtp_1` | 0.000 ns (`RESET_B`) | 0.150 ns |
+| `klt place-and-route`, gf180mcu 9-track `dffrnq_1` | 0.000 ns (`RN`) | 0.264 ns |
+| `klt place-and-route`, gf180mcu 9-track `dffsnq_1` | 0.000 ns (`SETN`) | 0.514 ns |
+
+The sky130 STA half is a `live_openroad` test in
+`tests/test_sdf_preset_clear_arcs.py`.
 
 ## Explicit SDF time unit (`sdf_time_unit`, issue #8332)
 
@@ -4978,9 +5219,11 @@ report includes:
   "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
     "violation_count": 2, "net_count": 2, "worst_excess": 0.4335, "worst_pin": "u_ctrl/u_drv/Y" },
   "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null },
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+    "min_slack_ns": null, "min_slack_pin": null },
   "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+    "min_slack_ns": null, "min_slack_pin": null }
 }
 ```
 
@@ -5235,6 +5478,12 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
     particular a report written before the field existed now reads `drifted`
     until it is regenerated; this is deliberate. A request that *drops* its
     `spef` adds no SPEF entry; the request digest below reports that change.
+  - **Activity file digest (issue #12032).** A request with
+    `constraints.power_activity_file` adds a
+    `power_basis.activity_file.content_hash` entry
+    (`corners[<corner>].power_basis.activity_file.content_hash` for each corner
+    of a `corners` report), so a re-simulated VCD or SAIF reads `drifted`.
+    These entries follow the SPEF ones. A request without the field adds none.
   - **Request digest (issue #11143).** The file digests do not cover the
     request's own fields, so every report, flat or multi-corner, records
     `provenance.request_sha256` and `--check` compares it with the request it

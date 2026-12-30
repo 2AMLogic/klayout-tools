@@ -306,7 +306,10 @@ def test_merge_of_the_fixture_writes_the_bytes_the_reference_loop_wrote(
     kwargs = _build_fixture(tmp_path)
     real = place_and_route_gds_merge.repair_min_area
 
-    def reference(kdb_, *, layout, top_cell, variant, routing_layers, die_area_um=None):
+    def reference(
+        kdb_, *, layout, top_cell, variant, routing_layers, die_area_um, lef_step
+    ):
+        assert lef_step == 1
         limits, dbu_um = plain_layer_limits(variant)
         scale = dbu_um / layout.dbu
         die_box = (
@@ -334,6 +337,7 @@ def test_merge_of_the_fixture_writes_the_bytes_the_reference_loop_wrote(
             variant=variant,
             routing_layers=routing_layers,
             die_area_um=die_area_um,
+            lef_step=lef_step,
         )
         assert report["patches"] == 0
         return report

@@ -19,11 +19,19 @@ LEAVES = {
     "cli.sta_cmd",
     "cli.sta_group_stages_text",
     "cli.sta_net_electrical_text",
+    "cli.sta_power_text",
     "cli.sta_spef_annotation_text",
 }
 
 # None marks leaves with no validation call in this guard.
 CASES = {
+    "_sta_activity_common": None,
+    "_sta_activity_file": (
+        "load_power_activity",
+        [{"file": {"path": "/dev/null/x.vcd", "scope": "tb"}}, ".", "clk"],
+    ),
+    "_sta_activity_saif": None,
+    "_sta_activity_vcd": None,
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),
     "_sta_boundary": (
         "validate_input_transitions",
@@ -110,6 +118,7 @@ CASES = {
         "validate_report_nets",
         [{"report_nets": False}, False],
     ),
+    "post_route_sta_netlist": None,
     "post_route_sta_path_class_rows": None,
     "post_route_sta_path_classes": (
         "_validate_path_classes",

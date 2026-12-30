@@ -43,6 +43,7 @@ _INCOMPATIBLE = (
     ("collect_partial", "--collect-partial"),
     ("job_status", "--job-status"),
     ("op_lint", "--op-lint"),
+    ("find_completed", "--find-completed"),
     ("plot", "--plot"),
     ("resume", "--resume"),
 )

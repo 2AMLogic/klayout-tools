@@ -64,6 +64,8 @@ if TYPE_CHECKING:
         sd_implant_present: bool
         share_sd: bool
         tap_layer: kdb.LayerInfo
+        tap_poly_space_um: float
+        gap_contact_enclosure_um: float
         tap_pad_um: float
         top_endcap_um: float
         topology: str

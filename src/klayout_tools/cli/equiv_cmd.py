@@ -150,12 +150,15 @@ def _print_text(report: dict) -> None:
     print(f"gate: top={report['gate']['top']}  sources={report['gate']['sources']}")
     if report.get("port_map"):
         print(f"port_map: {report['port_map']}")
+    if report.get("register_map"):
+        print(f"register_map: {report['register_map']}")
     if report.get("fsm_encoding") is not None:
         print(f"fsm_encoding: {report['fsm_encoding']}")
     if report.get("reset") is not None:
         reset = report["reset"]
         print(f"reset: input={reset['input']} active_level={reset['active_level']}")
     print(f"status: {report['status']}")
+    _print_gold_x(report)
     _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
@@ -166,6 +169,16 @@ def _print_text(report: dict) -> None:
 
     _print_counterexample(report["counterexample"])
     _print_artifacts(report["artifacts"])
+
+
+def _print_gold_x(report: dict) -> None:
+    """Issue #11742: a verdict under ``ignore_gold_x`` is not a strict one, so
+    say so next to the status, with the outputs it may have leaned on."""
+    if not report.get("ignore_gold_x"):
+        return
+    names = report["gold_x_outputs"]
+    listed = "unknown" if names is None else ", ".join(names) or "none"
+    print(f"ignore_gold_x: true  (gold x bits are don't-care; can be x: {listed})")
 
 
 def _print_opaque_cut(cut: dict | None) -> None:

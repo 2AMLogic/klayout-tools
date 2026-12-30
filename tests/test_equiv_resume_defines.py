@@ -56,9 +56,9 @@ endmodule
 _INV = {"INV": None}
 
 #: ``stage_fingerprint`` of this exact request with no ``defines`` in the
-#: payload, under Yosys ``engine_version`` "0.67" and stage-1 proof version 2.
+#: payload, under Yosys ``engine_version`` "0.67" and stage-1 proof version 4.
 _FINGERPRINT_WITHOUT_DEFINES = (
-    "f4e83f196d2574484cbf272f5e651dc2e3330cb44c1c73fcd15edead96112500"
+    "aaf13a3144fa65f4a79e19baf4e718afe4c31e051f3e9aa363f411d9f90711d6"
 )
 
 

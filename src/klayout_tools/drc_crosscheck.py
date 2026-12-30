@@ -105,6 +105,9 @@ GF180MCU_NATIVE_SPELLINGS = {
     "DF.4d_LV": "nwell.enclosing.comp.1",
     "NW.2a_LV": "nwell.space.1",
     "PL.1_LV": "poly2.width.1",
+    # Same statement as `PL.5a`, which these two rules cite (issue #12046).
+    "PL.5b_LV": "poly2.separation.comp.1",
+    "PL.5b_MV": "poly2.separation.comp.mv.1",
 }
 
 

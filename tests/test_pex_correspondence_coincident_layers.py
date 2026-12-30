@@ -13,6 +13,8 @@ nets ``D`` and ``S``.
 
 from __future__ import annotations
 
+import json
+
 import klayout.db as kdb
 import pytest
 
@@ -27,11 +29,13 @@ from helpers.parasitics_file_fixtures import (
     curated_document,
     write_file,
 )
+from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import ExtractError
 from klayout_tools.parasitics_file import resolve_parasitics_file
 from klayout_tools.pex import PexError, run_pex
 from klayout_tools.pex_net_correspondence import build_probes
+from klayout_tools.pex_netlist_text import _subckt_interfaces
 from klayout_tools.pex_runset import PexRunset
 from test_extract import _write_gds
 from test_extract_runset import fake_klayout as fake_klayout
@@ -50,11 +54,16 @@ GATE_R, GATE_C = {"G": 20.0, "vsubs": 1e12}, {"G": 0.088e-15}
 
 
 def _runset(
-    *, join_metal0: bool = False, read_copy: bool = False, metal0_labels: int = LABEL
+    *,
+    join_metal0: bool = False,
+    read_copy: bool = False,
+    metal0_labels: int = LABEL,
+    unnamed: int = METAL0,
 ):
-    """A stand-in runset saving metal0 on an unnamed layer. ``join_metal0``
-    wrongly shorts every metal0 pad; ``read_copy`` connects ``102/7`` too, and
-    ``metal0_labels`` is the datatype metal0 is named from."""
+    """A stand-in runset saving the ``unnamed`` metal (metal0 by default) on an
+    unnamed layer. ``join_metal0`` wrongly shorts every metal0 pad;
+    ``read_copy`` connects ``102/7`` too, and ``metal0_labels`` is the datatype
+    metal0 is named from."""
 
     def write_lvsdb(gds, schem, out, extract=True, extra_circuit=False):
         ly = kdb.Layout()
@@ -66,11 +75,18 @@ def _runset(
 
         act, poly = layer(ACTIVE, "act"), layer(POLY, "poly")
         bulk, contact = layer(BULK, "bulk"), layer(CONTACT, "contact")
-        v1, m1 = layer(V1, "v1"), layer(METAL1, "m1")
+        v1 = layer(V1, "v1")
         gate, sd = act & poly, act - poly
-        drawn = layer(METAL0, "drawn")
-        m0 = drawn & drawn
-        lvs.register(m0, "m0")
+
+        def metal(number: int, name: str):
+            if number != unnamed:
+                return layer(number, name)
+            drawn = layer(number, "drawn")
+            derived = drawn & drawn
+            lvs.register(derived, name)
+            return derived
+
+        m0, m1 = metal(METAL0, "m0"), metal(METAL1, "m1")
         lvs.extract_devices(
             kdb.DeviceExtractorMOS4Transistor("NMOS"),
             {"SD": sd, "G": gate, "tG": poly, "W": bulk},
@@ -104,15 +120,17 @@ def _runset(
     return write_lvsdb
 
 
-def _layout(*copies: int, copy_label: int | None = None) -> kdb.Layout:
-    """The NMOS fixture with both metal0 pads repeated on ``102/<datatype>``,
-    and optionally ``FROM_COPY`` labelling the drain pad on
-    ``102/<copy_label>``."""
+def _layout(
+    *copies: int, copy_label: int | None = None, metal: int = METAL0
+) -> kdb.Layout:
+    """The NMOS fixture with the ``metal`` shapes (both metal0 pads by default)
+    repeated on ``<metal>/<datatype>``, and optionally ``FROM_COPY`` labelling
+    the drain pad on ``102/<copy_label>``."""
     layout = make_nmos_layout()
     top = layout.top_cell()
-    drawn = top.shapes(layout.layer(METAL0, 0))
+    drawn = top.shapes(layout.layer(metal, 0))
     for datatype in copies:
-        top.shapes(layout.layer(METAL0, datatype)).insert(drawn)
+        top.shapes(layout.layer(metal, datatype)).insert(drawn)
     if copy_label is not None:
         text = kdb.Text("FROM_COPY", kdb.Trans(800, 500))
         top.shapes(layout.layer(METAL0, copy_label)).insert(text)
@@ -297,3 +315,74 @@ def test_the_declaration_is_accepted_beside_a_curated_deck(tmp_path):
     number, datatype = get_extraction_deck("sg13cmos5l").metals[0]
     with pytest.raises(ExtractError, match="a layer the extraction deck reads"):
         resolve([f"{number}/{datatype}"])
+
+
+@pytest.fixture
+def pinned(tmp_path, fake_klayout, monkeypatch, capsys):
+    """``klt pex --pins`` where only the labelled upper metal is unnamed in the
+    runset database (issue #12176). Return the exit code, both output streams
+    and the output path, which starts with sentinel content."""
+    monkeypatch.setattr(test_extract_runset, "_write_lvsdb", _runset(unnamed=METAL1))
+
+    def run(pins: str, *copies: int, ignore: list[str] | None = None):
+        work = tmp_path / f"run{len(list(tmp_path.glob('run*')))}"
+        work.mkdir()
+        deck = work / "pdk.lvs"
+        deck.write_text("# runset\n")
+        document = devices_document()
+        if ignore is not None:
+            document[IGNORE] = ignore
+        gds = _write_gds(_layout(*copies, metal=METAL1), work / "nmos.gds")
+        target = work / "out.spice"
+        target.write_text("preserved\n")
+        capsys.readouterr()
+        code = main(
+            ["pex", gds, "--engine", "klayout-runset", "--deck-file", str(deck)]
+            + ["--parasitics-file", str(write_file(work, document)), "--top", "TOP"]
+            + ["--critical-net-all", "--pins", pins, "--extract-only"]
+            + ["--format", "json", "--output", str(target)]
+            + ["--outdir", str(work / "art")]
+        )
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err, target
+
+    return run
+
+
+@pytest.mark.parametrize("pins", ["S", "D,S"])
+def test_a_pin_withheld_by_a_copy_names_the_pin_layers_and_remedy(pinned, pins):
+    code, _, err, target = pinned(pins, 7)
+    assert code == 1
+    error = json.loads(err)["error"]
+    assert error["code"] == "merged_pin_unresolved"
+    assert error["message"].startswith(
+        "merged PEX pin 'S': no unique runset correspondence: an unnamed runset "
+        "layer on net(s) S fits source layers 103/0, 103/7 equally. "
+    )
+    assert f"list it in {IGNORE} in the --parasitics-file" in error["message"]
+    assert target.read_text() == "preserved\n"
+
+
+def test_a_declared_copy_binds_the_pin_like_the_copy_free_control(pinned):
+    def bound(*copies: int, ignore: list[str] | None = None):
+        code, out, _, target = pinned("S", *copies, ignore=ignore)
+        assert code == 4  # extract-only grades nothing
+        corr = json.loads(out)["extraction"]["net_correspondence"]
+        netlist = target.read_text()
+        assert _subckt_interfaces(netlist)["top"][1] == ["S"]
+        cards = (_cards(netlist, "R"), _cards(netlist, "C"))
+        return corr, (corr["declared_ports"], corr["attached_card_count"], cards)
+
+    control, expected = bound()
+    declared, actual = bound(7, ignore=["103/7"])
+    assert actual == expected
+    assert [(p["declared"], p["curated"]) for p in expected[0]] == [("S", "S")]
+    assert IGNORE not in control
+    assert declared[IGNORE] == ["103/7"]
+
+
+def test_a_copy_elsewhere_does_not_block_another_pin(pinned):
+    code, out, _, _ = pinned("D", 7)
+    assert code == 4
+    corr = json.loads(out)["extraction"]["net_correspondence"]
+    assert [p["curated"] for p in corr["declared_ports"]] == ["D"]

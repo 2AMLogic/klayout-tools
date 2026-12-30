@@ -181,6 +181,20 @@ def _differences(where: str, recorded: Any, expected: Mapping[str, Any]) -> list
     ]
 
 
+def _conversion_problems(
+    report: Mapping[str, Any], expected: Mapping[str, Any], root: str
+) -> list[str]:
+    """``reference_conversion`` against the staged request. A genuine report
+    omits it or records a non-empty object, so any other value is refused
+    before :func:`_conversion` would read it as omitted."""
+    recorded = report.get("reference_conversion")
+    if "reference_conversion" in report and not (
+        isinstance(recorded, dict) and recorded
+    ):
+        return [f"reference_conversion is {recorded!r}, not a non-empty object"]
+    return _differences("reference_conversion", _conversion(recorded, root), expected)
+
+
 def net_correspondence_rows(report: Mapping[str, Any]) -> list[dict[str, Any]] | None:
     """The correspondence array with its required row fields, if well-formed."""
     rows = report.get("net_correspondence")
@@ -249,11 +263,7 @@ def echo_problems(
             f"reference_top is {top!r}, not the staged request's "
             f"{expected['reference_top']!r}"
         )
-    problems += _differences(
-        "reference_conversion",
-        _conversion(report.get("reference_conversion"), root),
-        expected["reference_conversion"],
-    )
+    problems += _conversion_problems(report, expected["reference_conversion"], root)
     problems += _differences("options", report.get("options"), expected["options"])
     passed = explicit_deck_options(get_path(report, ("provenance", "deck")))
     if passed != expected["deck_options"]:
