@@ -274,13 +274,40 @@ def unfinished_shard_cause(
     return error
 
 
+#: What the blocking ``--resume`` of an unconfirmed split submit does, by the
+#: kind of unit its request holds.
+_RESUME_OUTCOMES = {
+    "decks": (
+        "It submits the cancelled jobs' decks as new "
+        "jobs. A finished job not yet collected is collected under its existing "
+        "ID. For a job already collected, by the --collect-partial above for "
+        "instance, it reuses the verified passing decks and submits the errored, "
+        "timed out or incomplete ones again as new jobs. It also launches shards "
+        "never launched and waits on other recorded jobs that may still run."
+    ),
+    "corners": (
+        "It submits the cancelled jobs' corners as new jobs, collects finished "
+        "jobs under their existing IDs, launches shards never launched and "
+        "waits on other recorded jobs that may still run. It submits no new job "
+        "in place of an unconfirmed one you did not cancel."
+    ),
+}
+
+
 class SplitSubmitUnconfirmed(SimError):
-    """A split deck ``--submit-only`` that failed with shards left ``launching``
-    (issue #12192). Repeating the submit skips those map rows, so the message
-    says so and names every such job; the CLI appends the recovery commands."""
+    """A split ``--submit-only`` that failed with shards left ``launching``
+    (issues #12192, #12300). Repeating the submit skips those map rows, so the
+    message says so and names every such job; the CLI appends the recovery
+    commands. ``units`` is ``"decks"`` or ``"corners"``."""
 
     def __init__(
-        self, failure: str, job_ids: Sequence[str], manifest_path: str, *, code: str
+        self,
+        failure: str,
+        job_ids: Sequence[str],
+        manifest_path: str,
+        *,
+        code: str,
+        units: str,
     ) -> None:
         super().__init__(
             f"{failure} Re-run the same --submit-only to retry only shards whose "
@@ -292,6 +319,7 @@ class SplitSubmitUnconfirmed(SimError):
         )
         self.manifest_path = manifest_path
         self.job_ids = tuple(job_ids)
+        self.units = units
 
     def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
         command = shell_join(["klt", "sim", request])
@@ -317,12 +345,7 @@ class SplitSubmitUnconfirmed(SimError):
             "the original request and flags for --attach and --resume. "
             "Then repeat the submit command with --resume in place of --submit-only "
             "(same request file, split settings and -o directory). This run blocks "
-            "and can start paid jobs. It submits the cancelled jobs' decks as new "
-            "jobs. A finished job not yet collected is collected under its existing "
-            "ID. For a job already collected, by the --collect-partial above for "
-            "instance, it reuses the verified passing decks and submits the errored, "
-            "timed out or incomplete ones again as new jobs. It also launches shards "
-            "never launched and waits on other recorded jobs that may still run."
+            f"and can start paid jobs. {_RESUME_OUTCOMES[self.units]}"
         )
 
 

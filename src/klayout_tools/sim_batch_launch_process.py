@@ -58,7 +58,11 @@ class _StopScope:
 _scope: contextvars.ContextVar[_StopScope | None] = contextvars.ContextVar(
     "klt_sim_batch_stop_scope", default=None
 )
-#: The lifeline write end of each launcher running now.
+#: The job whose upload this thread is making under :func:`stoppable_transfers`.
+_transfer_job: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "klt_sim_batch_transfer_job", default=None
+)
+#: The lifeline write end of each supervised command running now.
 _lifelines: set[io.IOBase] = set()
 
 _Handler = Callable[[int, Any], None]
@@ -74,13 +78,14 @@ class LaunchNotStarted(BatchClientInterrupted):
     not_launched = True
 
 
-def _stop_signum() -> int | None:
+def stop_signum() -> int | None:
+    """The signal that stopped this thread's run, else ``None``."""
     scope = _scope.get()
     return None if scope is None else scope.signum
 
 
 def stop_requested() -> bool:
-    return _stop_signum() is not None
+    return stop_signum() is not None
 
 
 @contextlib.contextmanager
@@ -112,6 +117,18 @@ def scoped(target: Callable[_P, _R]) -> Callable[_P, _R]:
     return _target
 
 
+@contextlib.contextmanager
+def stoppable_transfers(job_id: str) -> Iterator[None]:
+    """Supervise this thread's transfer commands for ``job_id`` like a launcher
+    (on POSIX), so that a stopped run ends an upload part-way through instead of
+    waiting for it (issue #12300)."""
+    token = _transfer_job.set(job_id)
+    try:
+        yield
+    finally:
+        _transfer_job.reset(token)
+
+
 def stop_launchers(signum: int) -> None:
     """Stop every running launcher; the current run starts no other. Safe in
     a signal handler: it takes no lock."""
@@ -124,7 +141,7 @@ def stop_launchers(signum: int) -> None:
 def refuse_if_stopped(job_id: str) -> None:
     """Raise :class:`LaunchNotStarted` once this run has been stopped: the
     check of a queued job before it is uploaded or launched."""
-    if (signum := _stop_signum()) is not None:
+    if (signum := stop_signum()) is not None:
         raise _interrupted(job_id, signum, started=False)
 
 
@@ -317,10 +334,12 @@ def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
 def run(
     argv: list[str], timeout_s: float, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[str]:
-    """``subprocess.run`` with captured text, except that a launcher's process
-    group is tied to this process."""
+    """``subprocess.run`` with captured text, except that the process group of a
+    launcher, or of a :func:`stoppable_transfers` command, is tied to this
+    process."""
     timeout_s = launch_bounds.capped_timeout(argv, timeout_s)
-    if argv[1:3] != ["launch", "--job"] or os.name != "posix":
+    supervised = argv[1:3] == ["launch", "--job"] or _transfer_job.get() is not None
+    if not supervised or os.name != "posix":
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout_s, env=env
         )
@@ -366,7 +385,7 @@ def _withdrawn(
 def _run_launcher(
     argv: list[str], timeout_s: float, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[str]:
-    job_id = argv[3]
+    job_id = _transfer_job.get() or argv[3]
     lifeline_read, lifeline_write = os.pipe()
     status_read, status_write = os.pipe()
     with (
@@ -427,7 +446,7 @@ def _run_launcher(
         returncode = int(value)
     else:  # stopped from outside, or the supervisor itself died
         returncode = supervisor.returncode or -signal.SIGTERM
-    if (signum := _stop_signum()) is not None and returncode != 0:
+    if (signum := stop_signum()) is not None and returncode != 0:
         raise _interrupted(
             job_id,
             signum,

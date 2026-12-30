@@ -69,7 +69,6 @@ from .functional_verification_sdf_instance import (
     _ANSI_PORT_TOKEN_RE,
     _describe_sdf_unresolvable_endpoints,
     _find_gate_level_module,
-    _load_sdf_scope_context,
     _non_ansi_gate_level_chunk,
 )
 from .functional_verification_sdf_module_index import (
@@ -1974,21 +1973,18 @@ def _sdf_unresolvable_interconnect_endpoints(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> list[tuple[int, str]]:
-    """``(line, token)`` for each top-cell ``INTERCONNECT`` endpoint whose
-    path names no instance in ``names`` (see
-    :func:`_reject_sdf_unresolvable_interconnect_instances`). ``entries`` is
-    :func:`_sdf_interconnect_entries`' walk of ``text``, for a caller that
-    already holds it."""
+    """Return ``(line, token)`` for top-cell endpoints whose path contains
+    an unescaped divider and has no instance prefix in ``names``. Bare names
+    pass. Endpoints in a named CELL are relative to that instance.
+    """
 
     def resolves(parts: list[str]) -> bool:
         return any(
             divider.join(parts[:count]) in names for count in range(1, len(parts))
         )
 
-    if entries is None:
-        entries = _sdf_interconnect_entries(text)
     offenders: list[tuple[int, str]] = []
     for cell_instance, entry_start, entry_text in entries:
         if cell_instance not in ("", "*"):
@@ -2010,7 +2006,7 @@ def _raise_sdf_unresolvable_interconnect_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> None:
     """Raise over :func:`_sdf_unresolvable_interconnect_endpoints`'s
     offenders (issue #3740); a no-op when there are none."""
@@ -2029,44 +2025,6 @@ def _raise_sdf_unresolvable_interconnect_instances(
         "Regenerate the SDF from the same netlist the simulation reads, and "
         "write top-level ports as bare names (no design-name prefix)"
     )
-
-
-def _reject_sdf_unresolvable_interconnect_instances(
-    sdf_path: str,
-    source_paths: list[str],
-    hdl_toplevel: str,
-    scope: str | None = None,
-) -> None:
-    """Fail loud, before ``vvp`` starts, when an ``INTERCONNECT`` entry of
-    the design's top cell names ``<instance><DIVIDER><pin>`` where
-    ``<instance>`` is not an instance of ``hdl_toplevel`` (issue #3740).
-
-    Icarus 13.0's ``$sdf_annotate`` does not report such an endpoint: its
-    INTERCONNECT path resolver walks off the end of the scope's item list and
-    ``vvp`` dies with ``ERROR: NULL handle passed to vpi_scan.`` /
-    ``Assertion `0' failed`` (SIGABRT). Measured live on raw
-    ``iverilog -ginterconnect``/``vvp`` -- same abort for either endpoint, for
-    scalar or bus ports, and for both ``DIVIDER`` characters -- while a bare
-    name with no divider (an unknown net or port) fails soft with ``Could not
-    find handles for both ports!``. Typical producers: the design name used
-    as a path prefix on a port (``top/a``), or a cell the netlist no longer
-    has (the SDF and the netlist come from different runs or stages).
-
-    The check is deliberately conservative -- it can only turn a ``vvp``
-    abort into a named error, never reject a run that would have worked:
-
-    * a no-op when the top module's instance list cannot be derived
-      (:func:`_find_gate_level_instances`, e.g. an ANSI header or RTL top);
-    * only the design's own top ``CELL`` (empty ``(INSTANCE)``) is checked --
-      a ``CELL`` scoped to a sub-instance has endpoints relative to it;
-    * an endpoint with no unescaped ``DIVIDER`` is never flagged;
-    * an endpoint resolves when its path before the final divider equals an
-      instance name or begins with ``<instance><DIVIDER>`` (hierarchy below a
-      top-level instance is not inspected).
-    """
-    context = _load_sdf_scope_context(sdf_path, source_paths, hdl_toplevel, scope)
-    if context is not None:
-        _raise_sdf_unresolvable_interconnect_instances(*context)
 
 
 def _resolve_sdf_scope_module(

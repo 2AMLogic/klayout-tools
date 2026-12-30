@@ -21,12 +21,17 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256
+from .sim_batch_contract import BATCH_WAITING_STATES
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
 from .sim_batch_request_identity import collection_request_sha256
 from .sim_batch_stale import _submitted_timeout_s
 from .sim_errors import SimError
+
+#: The ``status.json`` states only a job that got an instance reaches. A queued
+#: job can publish ``pending``, and ``cancelled`` can withdraw one that never ran.
+_RAN_STATES = (*BATCH_WAITING_STATES, "done", "failed", "timeout")
 
 
 def _read_contract(
@@ -59,17 +64,21 @@ def reconcile_launched(
     config: sim_batch.BatchConfig,
     runner: remote_transport.CommandRunner | None = None,
 ) -> None:
-    """Move to ``launched`` every ``pending`` or ``submitted`` row whose job has
-    evidence of a launch: an instance in the fleet's inventory, which it holds
-    before its first status, or a ``status.json``. A map whose later writes were
-    lost can still record such a state; uploading or launching from it would act
-    on a running job or pay for it twice. A job is unlaunched only when its
-    ``status.json`` is confirmed missing and the inventory accounts for every
-    instance without listing it. Anything else raises."""
+    """Move to ``launched`` every ``pending``, ``submitted`` or ``launching``
+    row whose job has evidence of a launch: an instance in the fleet's
+    inventory, which it holds before its first status, or a ``status.json``. A
+    map whose later writes were lost can still record such a state; uploading or
+    launching from a ``pending`` or ``submitted`` one would act on a running job
+    or pay for it twice. Such a job is unlaunched only when its ``status.json``
+    is confirmed missing and the inventory accounts for every instance without
+    listing it; anything else raises. A ``launching`` row moves only on an
+    instance or a status that says the job ran (:data:`_RAN_STATES`), and
+    otherwise stays as it is: the retry never launches it again
+    (issue #12300)."""
     unsettled = {
         key: str(entry["job_id"])
         for key, entry in entries.items()
-        if entry.get("state") in ("pending", "submitted")
+        if entry.get("state") in ("pending", "submitted", "launching")
     }
     if not unsettled:
         return
@@ -78,8 +87,13 @@ def reconcile_launched(
     # two reads has published its status.
     listed = sim_batch_launch_record.listed_jobs(config, run)
     for key, job_id in unsettled.items():
+        unconfirmed = entries[key].get("state") == "launching"
         if listed is not None and job_id in listed:
             phase = "allocated"
+        elif unconfirmed:
+            if not _status_says_ran(config, job_id, run):
+                continue
+            phase = "launched"
         elif sim_batch_launch_record.status_published(config, job_id, run):
             phase = "launched"
         elif listed is None or None in listed:
@@ -97,6 +111,20 @@ def reconcile_launched(
             continue
         updated = sim_batch_shard_map.advance_entry(entries[key], phase)
         entries[key] = updated or entries[key]
+
+
+def _status_says_ran(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+) -> bool:
+    """Whether the job's ``status.json`` parses and states that it ran. One that
+    cannot be read is no evidence."""
+    try:
+        status = sim_batch._read_status(config, job_id, run)
+    except sim_batch.BatchError:
+        return False
+    return status is not None and status.get("state") in _RAN_STATES
 
 
 def _settings(document: dict[str, Any]) -> dict[str, Any]:
