@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,9 @@ def test_capture_without_a_usable_sidecar_or_digest(tmp_path):
         "-Wl,--as-needed,-L/opt/pdk/lib",
         "-Clink-arg=-L/opt/pdk/lib",
         "-isysroot/opt/sdk",
+        "-iframework/Library/Frameworks",
+        "+incdir+/opt/pdk/include",
+        "+incdir+relative+/opt/private",
     ],
 )
 @pytest.mark.parametrize("field", ["revision", "input", "build_id", "flags"])
@@ -175,6 +179,8 @@ def test_a_manifest_naming_a_host_path_is_refused_whole(tmp_path, field, value):
         "code/bsimcmg/vacode111",
         "sha256:" + SHA_A,
         "-I../include",
+        "-iframework../Frameworks",
+        "+incdir+models/include+../common",
         "--target-cpu=generic",
         "-Wl,-L../lib,-lm",
         "-DRATIO=1/2",
@@ -197,8 +203,14 @@ def test_a_runner_reported_block_is_validated_again():
     assert om.reported_build({**stale, "extra": "/tmp/x"}, SHA_A) == stale
     hostile = {**available(), "target": "/home/runner/x"}
     assert om.reported_build(hostile, SHA_A) == unavailable("host_path")
-    forwarded = available(flags=["-Wl,-L/opt/pdk/lib"])
-    assert om.reported_build(forwarded, SHA_A) == unavailable("host_path")
+    for flag in (
+        "-Wl,-L/opt/pdk/lib",
+        "-iframework/Library/Frameworks",
+        "+incdir+/opt/pdk",
+    ):
+        assert om.reported_build(available(flags=[flag]), SHA_A) == unavailable(
+            "host_path"
+        )
     assert om.reported_build(available(), None) == unavailable("object_unhashed")
 
 
@@ -316,6 +328,66 @@ def test_staging_sends_only_the_reason_for_a_refused_sidecar(tmp_path, text, rea
     copy = write_object(tmp_path / "worker" / "model.osdi", b"one")
     copy.with_name(staged.staged_name).write_text(staged.content)
     assert om.capture_build(str(copy), sha256_of(copy)) == unavailable(reason)
+
+
+def test_shared_projection_keeps_the_first_sidecars_digest(tmp_path):
+    netlist = write_object(tmp_path / "body.spice", b"R1 a b 1k\n")
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    link = tmp_path / "alias.osdi"
+    link.symlink_to(obj)
+    first = write_manifest(obj)
+    second = write_manifest(link)
+    second.write_text(second.read_text() + "\n")
+
+    job = _stage(tmp_path, netlist, [obj.name, link.name])
+
+    (asset,) = [a for a in job.model_assets if a.kind == "osdi_manifest"]
+    assert asset.field == "options.osdi_preload[0]"
+    assert asset.source_path == str(first)
+    assert asset.to_json()["source_sha256"] == sha256_of(first)
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_unmeasured_sidecar_has_unknown_source_digest(tmp_path, oversized):
+    netlist = write_object(tmp_path / "body.spice", b"R1 a b 1k\n")
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    sidecar = tmp_path / "model.osdi.build.json"
+    if oversized:
+        sidecar.write_bytes(b"x" * 65537)
+    else:
+        sidecar.mkdir()
+
+    job = _stage(tmp_path, netlist, [obj.name])
+
+    entry = job.model_assets[-1].to_json()
+    assert entry["source_sha256"] is None
+    content = job.model_files[-1].content
+    assert content is not None
+    assert entry["sha256"] == hashlib.sha256(content.encode()).hexdigest()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires a FIFO")
+def test_sidecar_fifo_is_rejected_before_reading(tmp_path, monkeypatch):
+    blocking_modes = []
+    fstat = os.fstat
+
+    def check_descriptor(fd):
+        blocking_modes.append(os.get_blocking(fd))
+        return fstat(fd)
+
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    sidecar = tmp_path / "model.osdi.build.json"
+    os.mkfifo(sidecar)
+    # Keep the test bounded even if a blocking open is reintroduced.
+    writer = os.open(sidecar, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(writer, b"invalid")
+        monkeypatch.setattr(os, "fstat", check_descriptor)
+        assert om.capture_build(str(obj), sha256_of(obj)) == unavailable("unreadable")
+        assert blocking_modes == [False]
+        assert os.read(writer, 7) == b"invalid"
+    finally:
+        os.close(writer)
 
 
 def test_staging_sends_only_the_documented_fields(tmp_path):

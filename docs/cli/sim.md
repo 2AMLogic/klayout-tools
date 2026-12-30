@@ -16385,7 +16385,8 @@ them with the job
   rewritten hashes differently from its source; `rewritten` says so; an
   `.osdi` never does). `source_sha256` hashes the *original* source bytes
   (equal to `sha256` when `rewritten` is false), so a rewritten library can
-  still be tied back to its source. `transform` (issue #5325) is present
+  still be tied back to its source. An unreadable or oversized build manifest
+  has `source_sha256: null`. `transform` (issue #5325) is present
   exactly when `rewritten` is true and names what staging did
   (`"include-path-rewrite"`: `.include`/`.lib` targets rewritten to flat
   job-relative names; `"build-manifest-projection"`: a build manifest written
@@ -16897,11 +16898,12 @@ the documented fields of an accepted manifest, or, for a refused one, only the
 It appears in `environment.staged_model_inputs` with
 `kind: "osdi_manifest"`, `rewritten: true` and
 `transform: "build-manifest-projection"`; its `source_sha256` is the
-sidecar's, or the staged bytes' when the sidecar could not be read. One staged
-that would exceed the staging limits is not uploaded. A `batch` run reads each
-sidecar once, so the report, the job's content identity and the upload agree
-even if the file changes meanwhile. When one object is listed by two paths (a symlink,
-say) with different sidecars, each is staged under its own name. An
+sidecar's digest, or `null` if the sidecar was unreadable or exceeded 64 KiB.
+When aliases share a staged projection, the first entry supplies both the field
+and the source digest. Staging skips projections that exceed its limits.
+A `batch` run reads each sidecar once, so the report, the job's content identity
+and the upload agree even if the file changes meanwhile. When two paths to one
+object have different sidecars, staging gives each its own name. An
 image-baked object's manifest must be baked into the image beside it: the
 submitting host's manifest is never used for it, even for a file of the same
 name.

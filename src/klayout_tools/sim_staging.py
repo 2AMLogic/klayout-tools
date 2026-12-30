@@ -224,11 +224,11 @@ class StagedModelAsset:
     ``field`` is the request field the file was reached from (the file's
     own field for a declared input, the declaring field for a dependency);
     ``kind`` is ``"library"`` (a declared ``.lib`` source), ``"osdi"`` (an
-    ``options.osdi_preload`` binary) or ``"dependency"`` (reached through a
-    library's ``.include``/``.lib``). ``sha256`` hashes the bytes the worker
-    actually receives -- the rewritten text when ``rewritten`` is true, the
-    source file's own bytes otherwise; ``source_sha256`` always hashes the
-    original source bytes (equal to ``sha256`` when ``rewritten`` is false).
+    ``options.osdi_preload`` binary), ``"osdi_manifest"`` (its projected sidecar)
+    or ``"dependency"`` (reached through a library's ``.include``/``.lib``).
+    ``sha256`` hashes the bytes the worker receives after any rewrite.
+    ``source_sha256`` hashes the original bytes when measured. An unreadable
+    or oversized OSDI manifest lacks this digest.
     """
 
     name: str
@@ -237,7 +237,7 @@ class StagedModelAsset:
     source_path: str
     sha256: str
     rewritten: bool
-    source_sha256: str = ""
+    source_sha256: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return staged_asset_json(self)

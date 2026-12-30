@@ -81,8 +81,10 @@ _FILE_URL_RE = re.compile(r"\bfile:", re.IGNORECASE)
 _HOST_PATH_RE = re.compile(
     r"""(?: ^ | [\s=,:;'"(\[{@|]
           | (?: ^ | [\s=,:;'"(\[{@|] )
-            -(?: [A-Za-z] | isystem | isysroot | iquote | idirafter | imacros
-               | include | iprefix | iwithprefix | iwithprefixbefore | rpath ) )
+            -(?: [A-Za-z] | isystem | isysroot | iframework | iquote | idirafter
+               | imacros | include | iprefix | iwithprefix | iwithprefixbefore
+               | rpath )
+          | \+incdir\+ (?: [^\s+]* \+ )* )
         (?: / \S | ~ [\w.-]* [\\/] | \\ [\\\w] | [A-Za-z] : [\\/] )""",
     re.VERBOSE,
 )
@@ -168,10 +170,14 @@ def _documented(document: dict[str, Any]) -> dict[str, Any]:
 
 
 def _read_manifest(path: str) -> bytes:
-    # Stat first: opening a FIFO would block the run.
-    if not stat.S_ISREG(os.stat(path).st_mode):
-        raise _Refused("unreadable")
-    with open(path, "rb") as handle:
+    # A FIFO can block during open. Check the same descriptor we read.
+    with open(
+        path,
+        "rb",
+        opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NONBLOCK", 0)),
+    ) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise _Refused("unreadable")
         raw = handle.read(_MAX_BYTES + 1)
     if len(raw) > _MAX_BYTES:
         raise _Refused("malformed")
@@ -197,7 +203,8 @@ def current_snapshot() -> Snapshot | None:
 def _sidecar(object_path: str) -> bytes | str | None:
     """The sidecar of the object at ``object_path``: its bytes, the reason it
     could not be read, or ``None`` when there is none."""
-    path = object_path + MANIFEST_SUFFIX
+    # Match staging's spelling without resolving a symlink to its target.
+    path = os.path.abspath(object_path) + MANIFEST_SUFFIX
     snapshot = _SNAPSHOT.get()
     if snapshot is not None and path in snapshot:
         return snapshot[path]
@@ -270,17 +277,17 @@ def capture_build(object_path: str, object_sha256: str | None) -> dict[str, Any]
 
 def staged_manifest(
     object_path: str, object_sha256: str | None
-) -> tuple[str, str] | None:
+) -> tuple[str, str | None] | None:
     """What leaves this host for the object's sidecar, as ``(content,
     source_sha256)``, or ``None`` when there is no sidecar. ``content`` is
     written from the judged block, never copied from the file, which may be
-    anything (or a link to anything). ``source_sha256`` is empty when the file
+    anything (or a link to anything). ``source_sha256`` is None when the file
     was not read."""
     found = _sidecar(object_path)
     if found is None:
         return None
     content = _projection(object_sha256, _judged(found, object_sha256))
-    digest = hashlib.sha256(found).hexdigest() if isinstance(found, bytes) else ""
+    digest = hashlib.sha256(found).hexdigest() if isinstance(found, bytes) else None
     return content, digest
 
 
@@ -341,7 +348,7 @@ def stage_manifests(
     stager: _Stager,
     files: list[StagedFile],
     assets: list[StagedModelAsset],
-    manifests: dict[str, tuple[str, str] | None],
+    manifests: dict[str, tuple[str, str | None] | None],
 ) -> None:
     """Ship ``manifests`` (:func:`staged_manifest` by staged object name) as
     ``<staged name>.build.json``, appending to ``files`` and ``assets``, so

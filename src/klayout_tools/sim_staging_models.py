@@ -57,7 +57,7 @@ def stage_model_closure(
     staged_osdi: list[str] = []
     root_by_name: dict[str, _ModelRoot] = {}
     copies: dict[tuple[str, str | None], str] = {}
-    manifests: dict[str, tuple[str, str] | None] = {}  # by staged OSDI name
+    manifests: dict[str, tuple[str, str | None] | None] = {}  # by staged OSDI name
     for root in roots:
         mode = _MODE_BINARY if root.kind == "osdi" else _MODE_MODEL
         where = f"declared by {root.field}"
@@ -71,8 +71,8 @@ def stage_model_closure(
                 copies[key] = stager.stage(
                     root.path, mode=mode, field=root.field, where=where
                 )
+                manifests[copies[key]] = manifest
             name = copies[key]
-            manifests[name] = manifest
             staged_osdi.append(name)
         else:
             name = stager.stage(root.path, mode=mode, field=root.field, where=where)

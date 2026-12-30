@@ -30,7 +30,7 @@ from helpers.subprocess_fakes import (
     uploaded_input_bytes,
     uploaded_request_of,
 )
-from klayout_tools import sim
+from klayout_tools import sim, sim_osdi_manifest
 from klayout_tools import sim_batch_features as sbf
 from klayout_tools import sim_batch_job_identity as job_identity
 from test_sim_batch import (
@@ -246,6 +246,42 @@ def test_upload_matches_the_identity_when_a_sidecar_changes_between(
         uploaded = {p.name: sha256_of(p) for p in job_dir.glob("model.osdi*")}
         assert uploaded == noted[0]
     assert ("model.osdi.build.json" in noted[0]) is published_first
+
+
+@pytest.mark.parametrize("name", ["model.osdi", "./model.osdi"])
+def test_batch_uses_first_capture_for_staging(tmp_path, monkeypatch, name):
+    stub_ngspice(monkeypatch)
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    sidecar = write_manifest(obj, build_document("first"))
+    read = sim_osdi_manifest._read_manifest
+    reads = []
+
+    def publish_after_read(path):
+        raw = read(path)
+        if Path(path) == sidecar:
+            reads.append(path)
+            write_manifest(obj, build_document("second"))
+        return raw
+
+    monkeypatch.setattr(sim_osdi_manifest, "_read_manifest", publish_after_read)
+    fleet = _Fleet(tmp_path, lambda _unit: tmp_path)
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    path = write_request(
+        tmp_path,
+        [name],
+        options={"stage_model_inputs": True, "osdi_preload": [name]},
+        **_batch_overrides(tmp_path),
+    )
+
+    environment = sim.run_sim(str(path), artifacts_dir=str(tmp_path / "artifacts"))[
+        "environment"
+    ]
+
+    assert len(reads) == 1
+    assert environment["osdi_preload"][0]["build"] == available("first")
+    assert environment["remote"]["runner_osdi_preload"][0]["build"] == available(
+        "first"
+    )
 
 
 def test_batch_keeps_a_link_and_its_target_apart(tmp_path, monkeypatch):

@@ -155,7 +155,7 @@ def staged_asset_json(asset: StagedModelAsset) -> dict[str, Any]:
         "kind": asset.kind,
         "sha256": asset.sha256,
         "rewritten": asset.rewritten,
-        "source_sha256": asset.source_sha256 or asset.sha256,
+        "source_sha256": asset.source_sha256 if asset.rewritten else asset.sha256,
     }
     if asset.rewritten:
         doc["transform"] = (
