@@ -419,7 +419,7 @@ def _measure_variant(
             abc_timeout_s=options.abc_timeout_s,
             abc_fast=options.abc_fast,
             abc_script_path=options.abc_script_path,
-            memory_nordff=options.memory_nordff,
+            state=options.state,
             script_path=script_path,
             sources=sources,
             hdl_toplevel=top,
@@ -445,7 +445,9 @@ def _measure_variant(
         )
         entry["script_path"] = relative(script_path)
         run_mapping(
-            scripts, cwd=trial_dir if capture is not None else context.repo_root
+            scripts,
+            cwd=trial_dir if capture is not None else context.repo_root,
+            abc_log_path=abc_log_path,
         )
         _read_produced_netlist(netlist_path)
         module_stats = _read_stats(

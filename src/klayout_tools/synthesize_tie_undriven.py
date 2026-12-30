@@ -20,6 +20,7 @@ from .liberty_parse import LibertyParseError, parse_liberty
 from .netlist_connectivity_tie import tie_undriven_nets
 from .synthesize_abc import AbcMapping
 from .synthesize_abc_stages import SynthesizeError
+from .synthesize_genlib_checks import check_undriven_outputs
 from .synthesize_x_scan import open_input_scan
 
 #: Per-cell-library tie-high/tie-low cell for Yosys's ``hilomap`` pass,
@@ -215,11 +216,17 @@ def tie_netlist(
     rewrites ``netlist_path`` and updates ``stats`` in place when the scan
     finds undriven bits it can identify, and returns ``{"tied_undriven":
     {"cell", "port", "bits"}}`` -- ``bits`` empty when nothing was tied.
-    Raises before writing when the liberty lacks the tie-low driver."""
+    Raises before writing when the liberty lacks the tie-low driver, or when
+    a genlib mapping left a design output undriven."""
     if mapping is None or mapping.tie_undriven is None:
         return {}
     cell, port = TIE_CELLS[cell_library][1]
     scan = open_input_scan(netlist_path, liberty_path, macros, hdl_toplevel)
+    # Issue #11964's genlib failure is judged before tying: an output the module
+    # also reads is an undriven net too, and a tie would hide the lost driver.
+    check_undriven_outputs(
+        mapping.genlib_report, scan["undriven_outputs"], SynthesizeError
+    )
     tied: list[dict[str, Any]] = []
     if scan["undriven_nets"]:
         try:
