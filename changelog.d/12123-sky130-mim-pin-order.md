@@ -1,0 +1,1 @@
+- **`klt extract --pdk sky130A` now writes the MiM top plate first**, matching Magic for both `sky130_fd_pr__cap_mim_m3_1` and `sky130_fd_pr__cap_mim_m3_2` (#12123). Previously these cards placed the bottom plate first. The correction also applies with `--parasitics` and when reading a bound card for LVS or layout planning.

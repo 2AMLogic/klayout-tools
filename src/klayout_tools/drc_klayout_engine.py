@@ -33,6 +33,7 @@ from . import env_provenance, env_provenance_repo
 from ._drc_gf180_3lm import prelude_files
 from ._layout import load_layout
 from .coverage import coverage_rollup, rollup_status
+from .decks.asap7_execution import deck_execution_fields
 from .drc import SCHEMA_VERSION, DrcError
 from .drc_deck_define import derive_deck, validate_deck_defines
 from .drc_deck_includes import _deck_script_files as _deck_script_files
@@ -443,6 +444,7 @@ def run_drc_klayout_engine(
         "deck": tokenise_pdk_path(deck_file, deck_root),
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
+        **deck_execution_fields(deck_file, deck_vars, completed.stdout),  # #12088
         "environment": environment,
         # Additive, and present *only* when --allow-deck-errors actually
         # tolerated a failed deck run (issue #1941) -- an ordinary run's

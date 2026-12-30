@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_batch_pdk, sim_decks_pool_width, sim_errors
+from . import _warn, sim_batch_pdk, sim_corner_keys, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -390,6 +390,7 @@ def preflight_batch_request(
 
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
+    notices = sim_corner_keys.plan_remote_key_warnings(request, plan_out)
     for_launch = not dry_run and attach_job_id is None
     request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
     sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
@@ -422,7 +423,7 @@ def preflight_batch_request(
             _resolve_commands_capacity_wait(request)
         commands = request[sim_commands.COMMANDS_FIELD]
         if plan_out is not None and isinstance(commands, list) and commands:
-            plan_out.update(unit_count=len(commands), shard_count=1, warnings=[])
+            plan_out.update(unit_count=len(commands), shard_count=1, warnings=notices)
         return {}
     # Prepare the corner grid from the request already loaded and expanded.
     resolved = _prepare_sim_request(
@@ -469,7 +470,7 @@ def preflight_batch_request(
         plan_out.update(
             unit_count=len(points),
             shard_count=hosts,
-            warnings=([warning] if warning else []) + osdi_notices,
+            warnings=notices + ([warning] if warning else []) + osdi_notices,
         )
     return job_ceiling
 

@@ -228,6 +228,7 @@ def test_layout_outside_git_is_refused_naming_the_layout(repo, fake, tmp_path, c
 
 def test_request_document_is_forwarded_with_root_relative_inputs(repo, fake, tmp_path):
     (repo / "layout" / "lvs.json").write_text("{}\n", encoding="utf-8")
+    (repo / "layout" / "case.json").write_text("{}\n", encoding="utf-8")
     doc = repo / "layout" / "run.json"
     doc.write_text(
         json.dumps(
@@ -238,18 +239,20 @@ def test_request_document_is_forwarded_with_root_relative_inputs(repo, fake, tmp
                 "pdk": "sky130A",
                 "def_pins": "pins.def",
                 "net_names_from_lvs": "lvs.json",
+                "load_solve": "case.json",
                 "subcircuit": None,
                 "output": str(tmp_path / "o.spice"),
             }
         ),
         encoding="utf-8",
     )
-    _git(repo, "add", "layout/run.json", "layout/lvs.json")
+    _git(repo, "add", "layout/run.json", "layout/lvs.json", "layout/case.json")
     assert main(["extract", str(doc), "--backend", "batch", "--format", "json"]) == 0
     request = json.loads(_tar_members(fake)["request.json"])
     assert request["file"] == "layout/top.gds"
     assert request["def_pins"] == "layout/pins.def"
     assert request["net_names_from_lvs"] == "layout/lvs.json"
+    assert request["load_solve"] == "layout/case.json"
     assert (tmp_path / "o.spice").read_text(encoding="utf-8") == NETLIST
 
 

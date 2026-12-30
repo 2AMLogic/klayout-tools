@@ -19,7 +19,13 @@ from test_extract_runset import fake_klayout as fake_klayout
 from test_parasitics_file_pex import _cards as _merged_cards
 from test_parasitics_file_pex import _extract_only
 from test_parasitics_file_pex import wiring_runset as wiring_runset
-from test_parasitics_temperature import _extract, _gds, _pex, _tempco
+from test_parasitics_temperature import (
+    _extract,
+    _gds,
+    _pex,
+    _tempco,
+    _unit_sheet_file,
+)
 from test_pex_multi_top import _make_two_top_resistor_layout, _two_top_request
 from test_pex_multi_top_runs import _PROMOTED_TAP_LABELS
 
@@ -112,3 +118,28 @@ def test_merged_runset_route_prices_its_cards_at_the_temperature(
     text = (tmp_path / "out.spice").read_text()
     assert "resistance evaluated at 75 C (reference 25 C)" in text
     assert _merged_cards(text, "R")["D"] == pytest.approx(1.0 * 1.2, rel=1e-5)
+
+
+def test_load_solve_voltages_follow_the_temperature(tmp_path):
+    """``--load-solve`` (#12099) solves from the re-priced values, its via
+    included: 1 mA through the 4.5 ohm cut, raised by half at 75 C."""
+    pad = {"name": "pad", "layer": "metal0", "edge": "left", "voltage_v": 0.0}
+    load = {"name": "load", "layer": "metal1", "box": [2.0, 0, 2.2, 0.2]}
+    case = tmp_path / "case.json"
+    case.write_text(
+        json.dumps(
+            {"net": "S", "ports": [pad], "loads": [load | {"current_into_net_a": 1e-3}]}
+        )
+    )
+    options = {
+        "parasitics_file": str(_unit_sheet_file(tmp_path)),
+        "load_solve": str(case),
+    }
+    cuts = {"cuts[0]": {"tc1_per_c": 0.01}}
+    request = ResistanceTemperature(str(_tempco(tmp_path, cuts)), 75)
+
+    cold = _extract(tmp_path, "cold", **options)
+    hot = _extract(tmp_path, "hot", resistance_temperature=request, **options)
+
+    volts = [r["load_solve"]["terminals"][0]["voltage_v"] for r in (cold, hot)]
+    assert volts[1] - volts[0] == pytest.approx(1e-3 * 4.5 * 0.5, rel=1e-6)

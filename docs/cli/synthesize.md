@@ -1548,6 +1548,9 @@ timing status, and a `multicycle_paths` record per entry. Each record includes
 the selectors, matched endpoint count, and setup and hold slacks with and without
 that entry. For example, a four-cycle feedback exception can improve setup slack
 on that feedback path while an adjacent register retains its single-cycle check.
+When that analysis had to read a copy without
+[`#(...)` parameter overrides](sta.md#parameter-overrides--issue-11854), the
+result also lists them in `removed_parameter_overrides`.
 The existing `sta` field measures native, SDC-free delay. The `timing` and
 `clock_targets` fields describe ABC mapping.
 
@@ -3413,6 +3416,12 @@ read after the sources' `setattr -mod -unset whitebox =A:whitebox`
 ("Generated `.ys` script"), so a `verilog_blackbox` file marked
 `(* whitebox *)` keeps the attribute and the macro stays opaque: its stub
 body is never synthesized (issue #10949).
+
+**A parameterised blackbox keeps its overrides.** The written netlist carries
+them (`ram #(.P(32'sd4)) u0 (...)`), and `netlist_sha256` hashes that file.
+OpenSTA cannot read the form, so `klt sta` and `klt place-and-route` read a
+copy without it and record the removed values
+([details](sta.md#parameter-overrides--issue-11854)).
 
 **A macro `lib` map with no entry for the run's corner (and no `"default"`)
 is a request error**, naming the macro, the corner, and the keys that are
