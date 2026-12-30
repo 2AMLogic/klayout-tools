@@ -9,8 +9,262 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-30
+
+- **Issue #12233** (closed): Replace three batch build_tarball wrappers with aliases to the shared request writer
+- **PR #12272**: refactor(batch): share the request tarball writer across DRC, extract and LVS
+- **Issue #11568** (closed): [Epic #11333] Phase 2b: klt chip ring, pad-ring generator writing GDS, DEF and netlist
+- **PR #12284**: feat(chip): add klt chip ring, the pad-ring generator (#11568)
+- **Issue #12276** (closed): pex: nested SG13G2 via landing pad leaves a uniquely shaped conductor ambiguous
+- **Issue #12271** (closed): place-and-route --eco: one-cell resize fails on a freshly routed database (DRT-0218 from ODB; reroute stalls from DEF)
+- **Issue #12207** (closed): Remove unused _lvs_passes from layout benchmark validation
+- **PR #12281**: Verify a GF180 resize from both routed ECO input forms
+- **PR #12280**: fix(pex): match a net with a nested via landing pad (#12276)
+- **PR #12278**: Remove unused _lvs_passes from layout benchmark validation
+- **Issue #12253** (closed): Use AlterNetlistScan directly in parameter-target tests and remove the private sim wrapper
+- **PR #12274**: refactor(sim): remove the private _param_only_targets wrapper (#12253)
+- **Issue #12094** (closed): klt place-and-route refuses klt synthesize's netlist when the RTL leaves internal bits undriven, with no option but editing
+- **PR #12130**: feat(synthesize): tie undriven netlist bits with synthesis.tie_undriven (#12094)
+- **Issue #12218** (closed): Drop the unused Case argument from macro-packing keepout checks
+- **PR #12270**: refactor: drop the unused Case argument from macro-packing keepout checks
+- **Issue #12250** (closed): klt sim: report does not digest the files a model library includes, so the loaded model closure cannot be verified
+- **PR #12257**: Report nested ngspice model file hashes for local and batch runs
+- **Issue #12223** (closed): Remove the unused parse_congestion_report and tap_gap_warnings place-and-route wrappers
+- **PR #12269**: Remove the unused parse_congestion_report and tap_gap_warnings wrappers
+- **Issue #12259** (closed): lvs: the flat substrate-pin extraction for power_connectivity can run for hours, is not checkpointed, and is not identified in progress output
+- **PR #12267**: fix: resume the flat LVS substrate-pin census
+- **Issue #12260** (closed): Remove the test-only cancel_job wrapper from the batch cancel module
+- **PR #12268**: refactor: remove the test-only batch cancel wrapper
+- **Issue #12255** (closed): Remove the pass-through _readable_slug helper from sim_slug
+- **Issue #12237** (closed): Remove the unused JOB_UNKNOWN_CODES set left over from the batch resume hold rule
+- **PR #12264**: refactor: remove unused batch job lookup error set
+- **PR #12262**: refactor(sim): call the label slugifier directly
+- **Issue #12210** (closed): Remove four unused module-level names, including the superseded coverage-disclosure reader
+- **PR #12263**: Remove four unused module-level names
+- **Issue #12221** (closed): Remove the unused _top_cell_label_net_ids wrapper in top-cell pin handling
+- **Issue #12157** (closed): klt sim --backend batch: opt-in reuse of a matching completed job instead of launching
+- **PR #12261**: Remove unused top-cell label net ID wrapper
+- **PR #12249**: Reuse fully covered batch sweeps with --reuse-matching
+- **Issue #12226** (closed): Remove the test-only SDF CELL instance wrapper from production code
+- **PR #12266**: Remove the test-only SDF CELL instance guard wrapper
+- **Issue #12126** (closed): gen mos_array: sg13g2 PFET pSD encloses the gate by 0.18 um, below pSD.i / pSD.i1
+- **PR #12148**: Enclose SG13G2 PFET gates and keep pSD clear of well taps
+- **Issue #12247** (closed): klt sim --batch-set: a Spot-interrupted shard is still polled for ~30 min without ending or being replaced
+- **PR #12258**: fix(sim): replace a persistently interrupted shard in one --resume
+- **Issue #11882** (closed): klt sim --attach: request mismatch caused by a submit-time --timeout-s is reported as a wrong request file
+- **PR #12066**: fix(sim): name --timeout-s when an --attach refusal comes from it
+- **Issue #12252** (closed): functional-verification options.sdf: INTERCONNECT from a bus bit inside a mixed bus/scalar port concatenation fails to annotate (Icarus 13.0)
+- **PR #12256**: Explain the scalar-wire rewrite for concatenated vector inputs in SDF annotation
+- **Issue #12242** (closed): extract/pex: SG13G2 inductor2 TopMetal1 leads disconnect from the curated device and lose R/C on the merged runset leg
+- **PR #12248**: fix(extract,pex): connect SG13G2 inductor TopMetal1 leads and carry their R/C on the merged leg
+- **Issue #12265** (closed): place-and-route: timing repair sees only one Liberty corner (no multi-corner setup + hold repair)
+- **Issue #12224** (closed): pex: sky130 fixed-width poly resistors extract as the generic subckt, so model_mismatch forces not_checked
+- **PR #12235**: fix(pex): compare sky130 fixed-width poly resistors on the same wrapper model (#12224)
+- **Issue #12209** (closed): lvs: flatten_layout with flatten_reference drops black-box instances from both sides, so a missing instance reports match
+- **PR #12239**: fix(lvs): keep layout black boxes when both sides are flattened on a gate-level compare
+- **Issue #12205** (closed): decks/sg13g2 DRC: N+ Activ NWell rules require drawn nSD, so they are vacuous on standard-cell layouts
+- **PR #12216**: Check implicit SG13G2 N+ Activ against NWell
+- **Issue #12236** (closed): Netlist/sim: flag devices that exceed PDK per-device geometry limits before layout
+- **PR #12240**: feat: klt device-limits flags devices over PDK per-device size limits before layout
+- **Issue #12214** (closed): Warn when LVS reference or STA DEF paths are omitted because Git ignores the input
+- **PR #12222**: Warn when Git ignores an LVS reference or STA DEF
+- **Issue #12232** (closed): Native ASAP7 DRC flags legal 54 nm gate pitch on a 1 nm database grid
+- **PR #12234**: fix(drc): check native ASAP7 DRC on a grid that represents its thresholds (#12232)
+- **Issue #10911** (closed): klt equiv: inline (* blackbox *) module in sources is dropped or never compared, same as #10887
+- **Issue #11960** (closed): sim: batch shard map written before init-line keying cannot be resumed after upgrade, even for a request that declares no options.ngspice_init
+- **Issue #12042** (closed): klt sim: incomplete worker-read PDK runs should recommend shard-map attach after a capacity refusal
+- **PR #11942**: fix(equiv): check blackbox instances the request does not declare (#10911)
+- **PR #12075**: Merge 13 reviewed queue PRs as one tested batch (14)
+- **PR #12055**: klt sim: recommend shard-map attach when --resume refuses an incomplete run
+- **PR #12012**: fix(sim): let --resume adopt a batch shard map of unknown init lines (#11960)
+- **Issue #12146** (closed): sim: report per-device peak terminal voltages over a transient against model ratings
+- **PR #12190**: sim: report per-device peak terminal voltages against model ratings (#12146)
+- **Issue #11995** (closed): lvs: flatten_reference true reports match when a logic cell is absent from the abstracted layout netlist
+- **PR #12213**: fix(lvs): report a logic cell the abstracted layout netlist lacks under flatten_reference
+- **Issue #12192** (closed): sim batch: unconfirmed shards from an interrupted --submit-only cannot be relaunched
+- **PR #12198**: sim batch: say how to recover unconfirmed shards of a split --submit-only
+- **Issue #12208** (closed): synthesize: preserve_state drops function-local flip-flops and renames kept ones, so a proc-level state match by name fails
+- **Issue #12201** (closed): sim: two or more tran steps in analysis_steps[] still crash ngspice-47 on a netlist with a T line (#12136 follow-up)
+- **PR #12219**: Preserve clocked function and task state in synthesis
+- **PR #12206**: klt sim: refuse repeated tran steps over a lossless T line (#12201)
+- **Issue #12122** (closed): pex: no way to get parasitic resistance at the simulated temperature with per-layer coefficients
+- **PR #12191**: feat(pex): evaluate parasitic resistance at a requested temperature (#12122)
+- **Issue #12227** (closed): test: the corpus-backed VERILOG_DEFINES wrapper test still expects read_verilog without -nowb
+- **PR #12231**: test: assert -D REMOVER on read_verilog regardless of preceding flags
+- **Issue #12220** (closed): ci: the live OpenROAD lane fails on a stale #8293 xfail and on a test needing yosys
+- **PR #12229**: ci: fix the live OpenROAD lane's stale #8293 xfail and missing Yosys (#12220)
+- **Issue #12115** (closed): equiv yosys-sequential: no verdict when synthesis keeps no register names (no way to supply or recover a register map)
+- **PR #12169**: feat(equiv): state the register map when synthesis keeps no register names
+- **Issue #12211** (closed): librelane step tests: heartbeat line on stderr breaks JSON error-envelope parsing (magic.drc 005-bad-def, 007-bad-lef)
+- **PR #12217**: test: read the trailing error envelope in the librelane step tests (#12211)
+- **Issue #12225** (closed): test flake: test_a_reelaboration_that_times_out_is_unverifiable[elaboration] fails on Tests (Python 3.12, shard 2/2)
+- **Issue #12000** (closed): lvs: a wrong diode area reads match by default, with no not-compared finding for diode classes
+- **PR #12228**: test(equiv): inject the re-elaboration timeout instead of racing Yosys
+- **PR #12045**: lvs: disclose that a diode's A/P took no part in the compare (#12000)
+- **Issue #12167** (closed): place-and-route: sg13g2 default wire RC is much more optimistic than the PDK's fitted values and extracted parasitics
+- **PR #12194**: place-and-route: default sg13g2 wire RC to the IHP PDK's fitted values
+- **Issue #12046** (closed): gf180mcu curated DRC: transcribe PL.4 (gate Poly2 end cap) and PL.5a/PL.5b (field Poly2 to COMP space)
+- **PR #12096**: feat(drc): check gf180mcu gate end cap, field-poly space and COMP overhang (PL.4, PL.5, DF.6)
+- **Issue #12174** (closed): place-and-route (asap7): standard-cell GDS views are rounded to the LEF's 0.001 um dbu at merge, and output_dbu_um cannot restore them
+- **PR #12188**: fix(place-and-route): keep asap7 library geometry finer than the LEF grid, or report it (#12174)
+- **Issue #12180** (closed): klt lvs --backend batch: support device-level (subckt-call) compares, which can also be long-running
+- **PR #12186**: feat(lvs): carry device-level SPICE references on --backend batch (#12180)
+- **Issue #12071** (closed): pex: an unmapped net's series R screens the net's capacitance in AC analysis
+- **PR #12098**: pex: add --unmapped-net-resistance so an unmapped net's R need not screen its C (#12071)
+- **Issue #12155** (closed): equiv/formal: Liberty clear_preset_var is still mis-modelled for latch groups and in klt formal
+- **PR #12185**: equiv/formal: import Liberty clear/preset latches faithfully, and fix klt formal
+- **Issue #12196** (closed): Flaky heartbeat test: print_best_effort writes a progress line and its newline separately, so two writers can tear it
+- **PR #12200**: fix: send a progress line and its newline in one write (#12196)
+- **Issue #12187** (closed): extract --parasitics: vertical coupling scans every net pair across modeled adjacent metal levels
+- **PR #12199**: perf(extract): find vertical-coupling candidates with a box tree
+- **Issue #12109** (closed): klt sim --batch-set: --capacity-retries does not retry shards never launched for capacity
+- **Issue #12027** (closed): klt equiv on Yosys 0.72: escaped-port replay and an open z pin end inconclusive
+- **PR #12203**: fix(equiv): compare refined outputs and preserve aliased Z drivers
+- **PR #12170**: fix(sim): report capacity refusals from returned --batch-set reports
+- **Issue #12097** (closed): klt sim --backend batch: find a completed job by its inputs so another client can reuse it
+- **Issue #12076** (closed): sta: no way to extract SPEF from a routed DEF with the PDK's OpenRCX rules
+- **PR #12156**: feat(sim): find completed batch jobs by request content (#12097)
+- **PR #12101**: feat(extract): write SPEF from a routed DEF with the PDK's OpenRCX rules
+- **Issue #11301** (closed): Honor exact CMOS boundary port slots and edge coordinates
+- **PR #12138**: Honor exact boundary port coordinates in CMOS row routing
+- **Issue #12145** (closed): klt sim batch: SIGTERM with no paid launch in flight still says the job may have launched
+- **PR #12162**: Report batch client interrupts by paid launch phase
+- **Issue #11927** (closed): Define default resizer exclusions for ASAP7 hold buffers
+- **PR #12002**: feat(place-and-route): keep ASAP7 hold buffers for hold repair by default
+- **Issue #12212** (closed): sim --resume: a local download failure on a done shard re-dispatches it and drops the finished job id from the shard map
+- **Issue #12136** (closed): sim: ngspice still crashes on a subset of draws with measurements[].search under mismatch Monte Carlo (#11980 delivered the diagnostic only)
+- **PR #12202**: fix(sim): search no longer crashes ngspice on a netlist with a lossless T line (#12136)
+- **Issue #12141** (closed): drc: no way to run a pairwise abutment matrix over a set of cells
+- **Issue #12086** (closed): functional-verification timing_checks: 'module <name>' in a comment hides the modules after it, leaving every check unresolved
+- **PR #12197**: drc: add klt abut-check, a pairwise abutment DRC matrix
+- **PR #12112**: fix(functional-verification): do not read module/endmodule in comments as code (#12086)
+- **Issue #12137** (closed): klt sim --resume: final report does not list the earlier rounds' job records, so run provenance and cost need hand-editing
+- **PR #12184**: fix(sim): list earlier rounds' job records on a --resume report
+- **Issue #12127** (closed): gen mos_array: IHP output fails the PDK maximal DRC deck (Act.c, Gat.c, CntB, TGO.a) while the curated deck is clean
+- **PR #12163**: Fix IHP MOS array endcaps, contacts, and thick-oxide enclosure
+- **Issue #12095** (closed): equiv yosys-sequential: register-transition check does not model level-sensitive latches
+- **PR #12110**: feat(equiv): model level-sensitive latches in the register-transition check
+- **Issue #12114** (closed): equiv: a flip-flop with clear, preset and clear_preset_var is mis-modelled by read_liberty, giving a false counterexample
+- **PR #12164**: equiv: import Liberty clear/preset flip-flops faithfully
+- **Issue #12168** (closed): extract --parasitics: parasitics_compute runs for tens of minutes on a ~20k-cell routed block inside place-and-route
+- **PR #12195**: extract: report the parasitics_compute phase and completed/total on heartbeats (#12168)
+- **Issue #12120** (closed): erc: antenna-graded run on a large routed block is too slow to use; no way to restrict it to the antenna half
+- **PR #12175**: erc: add --antenna-only, the mirror of --findings-only (#12120)
+- **Issue #12089** (closed): sta: SDF export writes zero delay for flip-flop set/reset arcs (preset/clear arcs disabled)
+- **PR #12142**: feat(sta): opt-in set/reset arc delays in SDF exports (#12089)
+- **Issue #12133** (closed): pex: a poly resistor makes the merged runset leg's net correspondence report coordinate_mismatch for every net
+- **Issue #12182** (closed): test flake: test_each_launched_shard_of_a_split_reports_its_own_wait fails when shard backoffs overlap on the shared fake clock
+- **PR #12193**: test(sim): give each shard thread its own fake clock in deck capacity tests
+- **PR #12150**: fix(pex): preserve net matches across resistor boundary overhangs
+- **Issue #12081** (closed): place-and-route (asap7): the default stream dbu (0.001 um) is refused by the packaged asap7 extraction deck
+- **PR #12108**: fix(place-and-route): write asap7 streams at the FinFET deck's 0.00025 um by default
+- **Issue #12032** (closed): klt sta: accept a VCD/SAIF activity file for vector-based power
+- **PR #12053**: feat(sta): accept a VCD/SAIF activity file for vector-based power (#12032)
+- **Issue #12154** (closed): klt sim batch: the batch_no_capacity error envelope omits the job_id of the job it leaves queued
+- **PR #12171**: Report the staged job ID in single-job batch submit capacity errors
+- **Issue #11986** (closed): synthesize: expose pre-mapping hierarchy flattening for cross-module optimization
+- **PR #12041**: synthesize: opt-in pre-mapping hierarchy flattening (request.synthesis.flatten)
+- **Issue #12183** (closed): test flake: test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending fails when the refusal lands before shard 1 launches
+- **PR #12189**: test(sim): order shard 1's launch ahead of the runner refusal
+- **Issue #12176** (closed): pex: merged_pin_unresolved when an unread layer exactly repeats a metal carrying a pin (still after #11907)
+- **Issue #12166** (closed): lvs (klayout-runset): hints.layout_short_nets cannot name an unlabelled substrate or well net
+- **Issue #12036** (closed): synthesize: gf180mcu exclusions do not cover delay cells, so ABC can insert one as a buffer
+- **PR #12181**: pex: name coincident layers when they withhold a declared pin
+- **PR #12178**: lvs (klayout-runset): select layout ties on unlabelled well/substrate nets with hints.layout_short_nets.taps
+- **PR #12064**: synthesize: exclude gf180mcu delay cells from mapping by default
+- **Issue #12049** (closed): sim batch: a resumable shard map does not say whether its submitter is still alive
+- **PR #12084**: feat: a sharded batch shard map says whether its submitter is still alive
+- **Issue #12139** (closed): klt sim --attach on batch-shards.json fails after --resume completed the sharded sweep
+- **PR #12177**: klt sim: name the completion record when an attach finds its shard map retired
+- **Issue #12129** (closed): klt sta: report minimum pulse width / minimum period slack when the check passes, not only for violators
+- **PR #12153**: Report passing pulse-width and period margins in klt sta
+- **Issue #12123** (closed): SKY130 MIM SPICE export and Magic disagree on top and bottom electrode order
+- **PR #12159**: fix(extract): write the sky130 MiM top plate first
+- **Issue #12160** (closed): batch set: stall scan can overwrite a member's recorded capacity error (flaky slot-admission test)
+- **PR #12172**: fix(sim): stall scan keeps a batch-set member's recorded outcome (#12160)
+- **Issue #12165** (closed): sim: a search probe whose transient aborts is still evaluated, and the measurement reports pass/converged
+- **Issue #12105** (closed): klt sim batch: image_profile simlong with models.pdk ihp-sg13cmos5l is accepted although that image lacks the PDK, and CMOS5L has no long-running profile
+- **Issue #12116** (closed): place-and-route: antenna-repair passes re-run detailed_route even when there is nothing to repair
+- **Issue #12088** (closed): Support hierarchical execution of the packaged ASAP7 DRC deck
+- **PR #12173**: Fail sim searches when a probe analysis aborts
+- **PR #12158**: fix(sim): refuse image_profile simlong with SG13CMOS5L on batch (#12105)
+- **PR #12151**: Stop antenna repair reroutes after a clean detailed route
+- **PR #12149**: feat(drc): opt-in hierarchical execution for the packaged ASAP7 DRC deck
+- **Issue #12113** (closed): SDF annotation module inherits vendor time precision and silently rounds nonzero INTERCONNECT delays to zero
+- **PR #12161**: Honor explicit SDF annotation precision and diagnose wire delays rounded to zero
+- **Issue #12019** (closed): klt sim: an unrecognized request key such as remote.max_units_per_job is silently ignored
+- **PR #12068**: klt sim: warn about unknown remote keys and offer the unit cap in the ceiling message
+- **Issue #12121** (closed): extract: mirrored asymmetric MOS with source and drain on one net leaves a terminal unconnected
+- **Issue #12099** (closed): extract: no load-vector DC solve for a large analog rail; --resistance-graph pair matrix times out at ~7000 terminals
+- **Issue #12065** (closed): equiv yosys-sequential: registers stored inverted (reset-to-1 on a reset-to-0 library) cannot be paired, verdict inconclusive
+- **Issue #11854** (closed): sta: cannot read a synthesize netlist whose black-box instances carry #(...) parameter overrides (STA-0171 syntax error)
+- **Issue #11742** (closed): equiv: no opt-in to treat an x on the gold side as don't-care
+- **PR #12143**: Fix mirrored GF180 LDMOS extraction when source and drain share a net
+- **PR #12140**: extract: add --load-solve, a load-vector DC solve for one net
+- **PR #12079**: fix(equiv): pair registers stored inverted in the register-transition check
+- **PR #11913**: sta, place-and-route: read netlists whose instances carry #(...) parameter overrides
+- **PR #11753**: feat(equiv): opt-in ignore_gold_x treats a gold-side x as don't-care
+- **Issue #12135** (closed): klt pex (batch): a launch timeout on one leg discards the other leg's finished single-job run
+- **Issue #12103** (closed): gen mos_array: pfet devices on ihp-sg13cmos5l are drawn without the pSD implant
+- **PR #12147**: fix(pex): explain Batch launch timeouts and verify single-job resume
+- **PR #12144**: fix(gen): draw pSD on sg13cmos5l mos_array PFETs
+- **Issue #11999** (closed): klt sim --resume (batch): a never-started shard job with an unconfirmed launch is reported lost_shard until cancelled by hand
+- **PR #12056**: klt sim --resume submits a cancelled corner shard's units again (#11999)
+- **Issue #12102** (closed): place-and-route (asap7): a via-in-pin landing can turn a library pin's long M1 edge into a tip edge (M1.S.3); no control keeps the router off part of a pin
+- **Issue #12100** (closed): synthesize: ABC failure under a custom abc_script is reported without its cause or failing module
+- **Issue #11841** (closed): pex: a bare-poly net cannot be a --pins port on a merged runset leg
+- **Issue #11833** (closed): place-and-route: no way to keep clock constraints while turning off timing-driven placement and repair
+- **PR #11851**: feat(place-and-route): switches to keep clock constraints without timing-driven placement or repair (#11833)
+- **PR #12134**: fix(pex): join a metal-less net through its identified poly on a merged leg (#11841)
+- **PR #12128**: place-and-route (asap7): repair a library pin edge a via landing cut to a tip (M1.S.3)
+- **PR #12111**: fix(synthesize): name the failing module and ABC's cause when ABC fails
+- **Issue #12090** (closed): functional-verification: SDF run on Icarus leaves ifnone-edge arcs undelayed and lets duplicate IOPATH entries overwrite silently
+- **PR #12125**: Report SDF IOPATH overwrites and add opt-in delay bounds
+
 ### 2026-12-29
 
+- **Issue #12093** (closed): klt synthesize: no request field keeps every register and state encoding (FSM recoding cannot be turned off)
+- **Issue #12054** (closed): functional-verification: the two SDF IOPATH arc-drop lookups still scan every source once per cell type
+- **Issue #11989** (closed): klt sim --job-status: text output hides the never-started verdict, so an abandoned batch launch reads as plain pending
+- **Issue #11953** (closed): klt equiv on Yosys 0.72: opaque_cut planning and the FSM reset proof fail
+- **Issue #11758** (closed): signoff item 11: every gf180mcu place-and-route is ok_partial (Via1-Via4 LEF58_EOLENCLOSURE skipped), so a PnR citation can never pass
+- **PR #12132**: feat(synthesize): add preserve_state to keep every register and state encoding
+- **PR #12119**: functional-verification: index sources once in the two IOPATH arc drops (#12054)
+- **PR #12030**: fix(equiv): support Yosys 0.72 name tables and its JSON auto-name counter
+- **PR #12007**: fix(sim): show the never-started verdict in --job-status text output
+- **PR #11799**: feat(signoff): resolve a gf180mcu route's skipped LEF rules with PDK-runset evidence
+- **Issue #12083** (closed): lvs: body_verification inspects only the top circuit, so a hierarchical compare reports 'unchecked'
+- **Issue #11975** (closed): klt sim batch: concurrent shard launches are unbounded by the submitting host and overload it when capacity is refused
+- **PR #12124**: lvs: count MOS body terminals across the layout hierarchy (body_verification)
+- **PR #12028**: fix(sim): bound a process's concurrent batch launches and serialize them after any capacity refusal
+- **Issue #11937** (closed): lvs: declared empty filler/tap masters stay unmatched on the FinFET gate-level-verilog route
+- **PR #12035**: fix(lvs): match rail-labelled filler/tap masters on the gate-level-verilog route
+- **Issue #11813** (closed): erc: --pnr-response writes a supply spec for sky130 only, so preset-supported IHP/gf180/asap7 blocks need a hand-written spec
+- **PR #12044**: erc: generate the --pnr-response supply spec for gf180mcu, IHP SG13 and ASAP7 (#11813)
+- **Issue #11984** (closed): klt lvs: the klayout-runset engine cannot hold top-level pins to their names, so a swap of two symmetric ports matches
+- **Issue #11928** (closed): main push CI: the unsharded Python 3.12 test leg overran its 4800 s pytest deadline on 07dce18eb and 5213c0724
+- **PR #12057**: lvs: anchor top-level pins by name under klayout-runset (#11984)
+- **PR #11948**: CI: Give unsharded pytest runs room for coverage and cold setup
+- **Issue #12080** (closed): functional-verification timing_checks: static monitor tasks log the wrong check id under Icarus
+- **PR #12091**: fix(sdf): make timing monitor log tasks automatic so records keep their check id
+- **Issue #11810** (closed): functional-verification: Icarus transcript interleaves vvp stdout/stderr, splitting SDF diagnostic lines
+- **PR #11905**: fix(functional-verification): keep Icarus transcript lines whole
+- **Issue #11964** (closed): synthesize: abc_genlib names every gate output Y, so a library with another output pin name yields an empty netlist with status ok
+- **PR #12043**: fix(synthesize): name each genlib gate output after its Liberty cell's pin
+- **Issue #12072** (closed): pex (merged runset route): ambiguous_device still leaves series R unwritten after #11908
+- **PR #12085**: feat(pex): explain ambiguous_device refusals on the merged runset leg
+- **Issue #11998** (closed): sta: report electrical measurements and violating pins for selected nets at each corner
+- **PR #12029**: feat(sta): report electrical measurements and violating pins for selected nets (#11998)
+- **Issue #12078** (closed): equiv yosys-sequential: transition check is one SAT query, so a timeout reports nothing about which register bits were proven
+- **PR #12092**: fix(equiv): prove the register-transition check in groups on timeout
+- **Issue #11993** (closed): klt sim: an ngspice transient-op DC fallback is not reported; the step grades as ok
+- **Issue #12118** (closed): lef-abstract: abstracting an already-routed block needs a generated socket descriptor listing every pin's coordinates
+- **Issue #11916** (closed): characterize: no way to add cells to, or merge, existing NLDM Liberty libraries
+- **PR #11957**: liberty: add `klt liberty merge` for existing NLDM libraries (#11916)
+- **Issue #12011** (closed): extract: no port-to-port effective on-resistance of a multi-finger switch with its channels conducting
+- **PR #12052**: feat(extract): on-resistance between two ports of a conducting switch (#12011)
+- **Issue #12039** (closed): equiv: opaque_cut refuses any design where a macro output reaches a flip-flop or latch control, leaving no proof for buffer-only netlist changes
+- **PR #12077**: feat(equiv): opt-in two-state assumption so opaque_cut can prove logic fed by macro outputs (#12039)
 - **PR #11755**: klt sim --resume --retry-errored: re-run batch units that ran and errored, once, under their own seeds
 - **PR #12026**: place-and-route: keep a checkpoint of each completed detailed_route so a failing antenna-repair reroute does not discard a clean route (#11979)
 - **PR #12017**: Report ngspice transient operating-point recovery per analysis step
