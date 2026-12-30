@@ -16898,9 +16898,9 @@ It appears in `environment.staged_model_inputs` with
 `kind: "osdi_manifest"`, `rewritten: true` and
 `transform: "build-manifest-projection"`; its `source_sha256` is the
 sidecar's, or the staged bytes' when the sidecar could not be read. One staged
-that would exceed the staging limits is not uploaded. A run reads each sidecar
-once, so the report, the job's content identity and the upload agree even if
-the file changes meanwhile. When one object is listed by two paths (a symlink,
+that would exceed the staging limits is not uploaded. A `batch` run reads each
+sidecar once, so the report, the job's content identity and the upload agree
+even if the file changes meanwhile. When one object is listed by two paths (a symlink,
 say) with different sidecars, each is staged under its own name. An
 image-baked object's manifest must be baked into the image beside it: the
 submitting host's manifest is never used for it, even for a file of the same
