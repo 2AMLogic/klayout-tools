@@ -2776,7 +2776,8 @@ cancel commands and `error.job_id` name the affected job. A split deck-list
 `--submit-only` can also report `batch_launch_unknown` when it reopens a map
 left in that state. It reports that code whenever a shard launch is unknown,
 even if an earlier shard failed another way. `error.job_id` names the first
-unknown launch in shard order, and the message lists every unfinished job.
+unknown launch in shard order, and the message lists every unfinished job and
+the [recovery steps](#split-submit-unconfirmed) for the unconfirmed ones.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
@@ -2786,7 +2787,8 @@ killed while the command runs leaves the flag set, so no age authorizes a
 second launch of that job. To give it up, cancel it with `--cancel <job-id>`
 ([below](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351));
 a sharded corner run's next `--resume` then
-[submits its units again](#resume-cancelled-shard), and any other request is
+[submits its units again](#resume-cancelled-shard), a split deck-list submit
+follows [its own steps](#split-submit-unconfirmed), and any other request is
 run again without `--resume`. A shard whose `launching`
 record cannot be written is not launched (`batch_receipt_unwritable`). A later
 `--resume`, including a `--batch-set` member's `--retry-interrupted` retry,
@@ -3388,11 +3390,39 @@ job ID. To finish the submission, **re-run the same `--submit-only` command**
 with the same request, split override and output directory. The client reads
 the recorded slices and reuses their job IDs. It uploads a `pending` shard
 only if its job is absent, and launches an uploaded shard in place. It skips
-`launched` and `collected` shards. A shard left in `launching` has an unknown
-outcome and the retry reports it for inspection with `--job-status <job_id>`.
+`launched` and `collected` shards. Repeating the submit therefore retries only
+`pending` and `submitted` rows. A shard left in `launching` has an unknown
+outcome: the retry launches nothing for it, whatever `--job-status` reads, and
+reports it ([recovering unconfirmed shards](#split-submit-unconfirmed)).
 Once every shard is launched or collected, the retry returns the sharded
 receipt. While waiting for capacity, use `--attach <map> --collect-partial`
 to collect finished jobs. A later plain attach collects the whole list.
+
+<a id="split-submit-unconfirmed"></a>
+**Recovering unconfirmed shards**
+([#12192](https://github.com/2AMLogic/klayout-tools/issues/12192)). When an
+interrupted submit, or its repeat, leaves shards `launching`, the error
+message names the retained map and every unconfirmed job ID, and prints these
+steps:
+
+1. Keep the map. Check each job with `klt sim <request> --job-status <job-id>`,
+   and collect the available work with
+   `klt sim <request> --attach <map> --collect-partial`, with the same split
+   settings and `-o` directory.
+2. To give up unconfirmed jobs, run `klt sim <request> --cancel <job-id>` for
+   each one.
+3. Go on only once `--job-status` reads `cancelled` for each and
+   `klt sim <request> --list-jobs`, on the same fleet, shows no live instance
+   for it. `cancelled` is only a marker
+   (["A cancelled job can come back `running`"](#cancel-can-come-back)).
+4. Repeat the submit command with `--resume` in place of `--submit-only` (same
+   request file, split settings and `-o` directory). This run **blocks**: it
+   submits the cancelled jobs' decks as new jobs, launches the shards never
+   launched and waits on any other recorded job that may still run.
+
+If a cancel fails or is not confirmed (an older provisioner refuses to cancel a
+queued job with `batch_cancel_nothing_to_cancel`), keep the map and job
+records, do not resume yet, and check again.
 
 The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
@@ -4819,7 +4849,9 @@ it started share a process group that lives no longer than the client:
   decks of an unfinished slice carry `batch_client_interrupted`, and
   `environment.remote.interrupted` is `true`. `--submit-only` exits with
   `error.code: "batch_client_interrupted"`, listing the slices still to
-  launch, and keeps the shard map.
+  launch, and keeps the shard map. Repeating it does not retry a slice left
+  `launching`: the message names those jobs and gives the
+  [recovery steps](#split-submit-unconfirmed).
 - **The client dying any other way**, `SIGKILL` of it or of its whole process
   group included, ends the group the same way within 20 seconds, with nothing
   printed. A small supervisor process in its own session does this. Killing

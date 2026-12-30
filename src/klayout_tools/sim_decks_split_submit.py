@@ -35,7 +35,11 @@ from . import (
 )
 from .output_lock import hold_output_dir, owns_run
 from .sim_batch_prelaunch import reconcile_engine_minimum
-from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
+from .sim_batch_refusal import (
+    BatchLaunchUnknown,
+    SplitSubmitUnconfirmed,
+    unfinished_shard_cause,
+)
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
@@ -341,12 +345,15 @@ def _launch(
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
     causes = []
+    unconfirmed = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
         if state in ("launched", "collected") and error is None:
             continue
         error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
+        if state == "launching":
+            unconfirmed.append(entry["job_id"])
         reason = "launch outcome unknown" if state == "launching" else state
         failures.append(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
@@ -358,12 +365,17 @@ def _launch(
         # An unknown launch may still start, so it outranks a settled failure:
         # callers branch on the code and need that job's id.
         cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
+        code = cause.code or "batch_error"
+        listed = "\n".join(failures)
+        failure = f"--submit-only: {listed}\nShard map '{manifest.path}' retained."
+        if unconfirmed:
+            raise SplitSubmitUnconfirmed(
+                failure, unconfirmed, manifest.path, code=code
+            ) from cause
         raise SimError(
-            "--submit-only: "
-            + "\n".join(failures)
-            + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
-            "to retry eligible shards, or use --attach with --collect-partial.",
-            code=cause.code or "batch_error",
+            f"{failure} Re-run the same --submit-only to retry eligible shards, "
+            "or use --attach with --collect-partial.",
+            code=code,
             carried=(manifest.path,),
         ) from cause
 

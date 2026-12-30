@@ -206,6 +206,45 @@ def unfinished_shard_cause(
     return error
 
 
+class SplitSubmitUnconfirmed(SimError):
+    """A split deck ``--submit-only`` that failed with shards left ``launching``
+    (issue #12192). Repeating the submit skips those map rows, so the message
+    says so and names every such job; the CLI appends the recovery commands."""
+
+    def __init__(
+        self, failure: str, job_ids: Sequence[str], manifest_path: str, *, code: str
+    ) -> None:
+        super().__init__(
+            f"{failure} Re-run the same --submit-only to retry only shards whose "
+            "map row is pending or submitted. It launches nothing for a launching "
+            "row, whatever --job-status reads. Unconfirmed job(s): "
+            f"{', '.join(job_ids)}.",
+            code=code,
+            carried=(manifest_path,),
+        )
+        self.manifest_path = manifest_path
+
+    def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
+        command = shell_join(["klt", "sim", request])
+        attach = batch_attach_command(
+            request, self.manifest_path, {**options, "backend": "batch"}
+        )
+        return (
+            f"Check each unconfirmed job with `{command} --job-status <job-id>`, "
+            "and collect the available work "
+            f"with `{attach} --collect-partial`. To give up unconfirmed jobs: "
+            f"(1) run `{command} --cancel <job-id>` for each one; (2) go on only "
+            "once --job-status reads `cancelled` for each and "
+            f"`{command} --list-jobs`, on the same fleet, shows no live instance "
+            "for it; (3) repeat the submit command with --resume in place of "
+            "--submit-only (same request file, split settings and -o directory). "
+            "That run blocks, submits the cancelled jobs' decks as new jobs, "
+            "launches the shards never launched and waits on any other recorded "
+            "job that may still run. If a cancel fails or is not confirmed, keep "
+            "the map and job records, do not resume yet, and check again."
+        )
+
+
 @contextlib.contextmanager
 def attach_through(manifest_path: str) -> Iterator[None]:
     """Have an unknown shard launch attach through the shard map: ``--attach``
@@ -236,14 +275,20 @@ def refusal_fields(exc: BaseException) -> dict[str, Any]:
 def sim_launch_error(
     exc: BaseException, request: str, options: Mapping[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    """Return the recovery suffix and additional ``error`` fields for sim."""
+    """Return the recovery suffix and additional ``error`` fields for sim. A
+    split submit's recovery covers every unconfirmed shard, so it replaces the
+    single-job one; ``error.job_id`` still names the first unknown launch."""
+    recovery, fields = "", refusal_fields(exc)
     cause: BaseException | None = exc
     while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
         if isinstance(cause, BatchLaunchUnknown):
-            recovery = cause.sim_recovery(request, options)
-            return f" {recovery}", {**refusal_fields(exc), "job_id": cause.job_id}
+            recovery = f" {cause.sim_recovery(request, options)}"
+            fields["job_id"] = cause.job_id
+            break
         cause = cause.__cause__
-    return "", refusal_fields(exc)
+    if isinstance(exc, SplitSubmitUnconfirmed):
+        recovery = f" {exc.sim_recovery(request, options)}"
+    return recovery, fields
 
 
 #: Longest provisioner reason one refusal line carries, in characters: room for
