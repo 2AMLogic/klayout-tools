@@ -214,9 +214,9 @@ def test_run_erc_reports_two_gates(tmp_path):
     # issue #2036: `klt erc` is validated against two inputs, so the block
     # pins the spec's *contents* too -- not just the path echoed in the
     # top-level `spec` field -- in the same `sha256:`-prefixed form.
-    assert report["provenance"]["spec"] == {
-        "content_hash": f"sha256:{_sha256_file(spec)}"
-    }
+    assert report["provenance"]["spec"]["content_hash"] == (
+        f"sha256:{_sha256_file(spec)}"
+    )
 
 
 def test_run_erc_accumulates_connected_area_layer_by_layer(tmp_path):

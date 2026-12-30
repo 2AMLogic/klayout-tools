@@ -284,9 +284,9 @@ def test_omitted_and_null_anchor_produce_identical_reports(tmp_path):
     spec_path.write_text(json.dumps(_spec(None)))
     null = run_erc(str(gds), str(spec_path))
 
-    # Only the spec file's own bytes differ between the runs.
+    # Only the spec file's own hashes differ between the runs.
     for report in (omitted, null):
-        del report["provenance"]["spec"]["content_hash"]
+        del report["provenance"]["spec"]
     assert json.dumps(omitted, sort_keys=True) == json.dumps(null, sort_keys=True)
     assert null["erc_coverage"]["checked_by_assertion"] == []
 

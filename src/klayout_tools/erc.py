@@ -118,7 +118,7 @@ from .erc_modes import (
     net_connectivity_work,
 )
 from .erc_progress import narrated, staged
-from .erc_provenance import build_erc_provenance
+from .erc_provenance import build_erc_provenance, load_erc_spec
 from .erc_same_net_groups import same_net_groups
 from .erc_short_location import _cross_name_short_findings, metal_short_locator
 from .erc_spec import (
@@ -1746,16 +1746,16 @@ def _extract_connectivity(
     return l2n, circuit, layer_index, tie_layers
 
 
-def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
-    """Load and validate ``spec_path`` -- the layout-independent half of
-    :func:`run_erc` (issue #4034), shared with :func:`validate_erc_spec` so
-    the two entry points cannot drift.
+def _parse_erc_spec(spec_path: str, loaded: dict | None = None) -> tuple[Any, ...]:
+    """Validate ``spec_path`` (``loaded``: its already-read document) -- the
+    layout-independent half of :func:`run_erc` (issue #4034), shared with
+    :func:`validate_erc_spec` so the two entry points cannot drift.
 
     Returns ``(spec, stackup, stackup_names, vias, nets_decl, ties,
     ties_disclosure, devices, spec_antenna_limits, keepouts, rail_bindings)``;
     raises :class:`ErcError` on any defect.
     """
-    spec = load_spec_json(spec_path, ErcError)
+    spec = load_spec_json(spec_path, ErcError) if loaded is None else loaded
     reject_unknown_keys(
         spec,
         _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY, GATE_KEY),
@@ -2233,10 +2233,9 @@ def run_erc(
     ``gates[].levels[].verdict`` is ``"violate"``, else ``"violations"``)
     plus the shared ``provenance`` block
     (:func:`erc_provenance.build_erc_provenance`) -- together the two things
-    ``klt signoff`` needs to grade this output. That block additionally carries
-    (issue #2036) a verb-local ``provenance.spec.content_hash``, pinning ``spec_path``
-    the ``sha256:``-prefixed way ``provenance.input.content_hash`` pins the layout, so
-    a committed report can be re-verified against *both* inputs its verdict depends on.
+    ``klt signoff`` needs to grade this output. Its ``provenance.spec`` pins
+    ``spec_path`` (#2036's ``content_hash``, #12244's ``canonical_content_hash``), so a
+    committed report can be re-verified against *both* inputs its verdict depends on.
 
     Also returned (issue #2179): ``erc_status``/``erc_coverage`` -- the
     connectivity half's own roll-up, graded on ``erc_findings`` and the
@@ -2260,6 +2259,7 @@ def run_erc(
     pdk_limits = _resolve_antenna_limits(pdk)
     deck_obj = _resolve_deck(deck)
 
+    spec, spec_pins = load_erc_spec(spec_path, ErcError)
     (
         spec,
         stackup,
@@ -2272,7 +2272,7 @@ def run_erc(
         spec_limits,
         keepouts,
         rail_bindings,
-    ) = _parse_erc_spec(spec_path)
+    ) = _parse_erc_spec(spec_path, spec)
     fg_allowed = validate_floating_gate_allowed(spec, spec_path)
     antenna_limits = _merge_antenna_limits(pdk_limits, pdk, spec_limits, stackup_names)
 
@@ -2556,7 +2556,7 @@ def run_erc(
         pdk=pdk,
         deck=deck,
         file=file,
-        spec_path=spec_path,
+        spec_pins=spec_pins,
         devices_applied=devices_applied,
         net_exclusions=net_exclusions,
         fg_allowed=graded.floating_allowed,
