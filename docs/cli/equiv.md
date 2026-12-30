@@ -1735,7 +1735,8 @@ at `0`. If the check falls back, stage 1 can reuse its usual verified record.
     checks the declared input files before committing stage 1. A record from
     an earlier version could have fingerprinted different bytes than Yosys read.
     Version 3 imports Liberty set/reset flip-flops as the file states them
-    (issue #12114).
+    (issue #12114), version 4 the latches too (issue #12155), and version 5
+    stops at blackbox instances the request did not declare (issue #10911).
     The **elaborated RTLIL digest** replaces the per-side fields when a proof
     has an FSM map (issue #10176) or when its run directory needs quoting
     and it has no opaque cut. A mapped proof also fingerprints the **map bytes**.

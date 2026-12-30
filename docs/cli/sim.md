@@ -10353,7 +10353,9 @@ init lines, described after this one):
   submitted. Every check `--resume` makes on what it would reuse runs before
   the first write (the map, the resolved fleet location, a library only the
   worker reads, a completion record), so a refused resume leaves both files as
-  they were. The next `--resume` needs no flag.
+  they were. The map is written before the checkpoint; a run stopped between
+  the two is completed by the next `--resume`. The next `--resume` needs no
+  flag.
 - `klt sim <request> --attach <batch-shards.json> --collect-partial
   --adopt-legacy-fingerprint` reports the finished shards without writing
   anything: the map and checkpoint are left byte for byte. The flag on a map
@@ -10451,10 +10453,12 @@ applies only when all of these hold:
 - the request declares no `options.ngspice_init`.
 
 Every check `--resume` makes on what it would reuse runs before the first
-write. The map and checkpoint are then rewritten: the map records the adoption
+write. The map is written first, recording the adoption
 (`adopted_unkeyed_ngspice_init`: the adopted `job_ids` and the verdicts below),
-finished shards and checkpointed units are reused, and only outstanding units
-are submitted. The next `--resume` needs no flag. A checkpoint that records
+then the checkpoint. A run stopped between the two is completed by the next
+`--resume`, which applies the recorded verdicts to the checkpoint. Finished
+shards and checkpointed units are reused, and only outstanding units are
+submitted. The next `--resume` needs no flag. A checkpoint that records
 this request's `request_sha256` is reused by the ordinary rule above: its units
 do not rest on your assertion and are not listed below.
 
