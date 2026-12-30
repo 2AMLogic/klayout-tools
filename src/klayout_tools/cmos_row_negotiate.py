@@ -40,10 +40,11 @@ MAX_ROUNDS = 50
 class NetFailure(Exception):
     """A net that cannot be routed, with the evidence."""
 
-    def __init__(self, net: str, message: str):
+    def __init__(self, net: str, message: str, *, rivals: Sequence[str] = ()):
         super().__init__(message)
         self.net = net
         self.message = message
+        self.rivals = rivals
 
 
 @dataclass(frozen=True)
@@ -178,4 +179,5 @@ def negotiate(
         f"its route still conflicts with net {rivals[0]!r} after {MAX_ROUNDS} "
         f"rounds of negotiation, on the {problems[net].model.names[role]} edge "
         f"from {start} to {end}",
+        rivals=rivals,
     )
