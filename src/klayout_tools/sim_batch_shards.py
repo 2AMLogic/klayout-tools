@@ -12,13 +12,16 @@ from . import (
     _batch_common,
     sim_batch,
     sim_batch_init_lines,
+    sim_batch_owner,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
     sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
+from .sim_batch_errored_retry import MAX_ATTEMPTS
 from .sim_batch_launch_seen import observed_state, record_observed_launch
+from .sim_batch_refusal import refuse_retired_map
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
     corner_request_sha256,
@@ -77,8 +80,15 @@ def prepare_unsharded_checkpoint(
 ) -> None:
     """Keep reusable corners of a partial job. A full checkpoint can survive
     interrupted cleanup and lacks the job's terminal state. In that case
-    send the whole grid through ordinary receipt matching and collection."""
+    send the whole grid through ordinary receipt matching and collection.
+
+    A unit whose ``--retry-errored`` attempts are spent (#11689) is never
+    dropped: dispatching it again would bill it past the bound."""
+    attempts = getattr(checkpoint, "retried_units", None) or {}
+    spent = {unit for unit, count in attempts.items() if count >= MAX_ATTEMPTS}
     if completed and all(point.corner_id in completed for point in corner_points):
+        if spent:
+            return
         completed.clear()
         checkpoint.completed.clear()
         checkpoint.worker_models_lib.clear()
@@ -87,7 +97,7 @@ def prepare_unsharded_checkpoint(
         return
     # A partial checkpoint does not record the limits its corners ran under.
     for unit, corner in list(completed.items()):
-        if stopped_by_limit(corner):
+        if unit not in spent and stopped_by_limit(corner):
             del completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
@@ -355,16 +365,32 @@ def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
         )
     if fleet.collect_partial:
         gate_partial_shard(fleet, index, prior)
+    unlaunched = prior.get("state") == "submitted"
+    if unlaunched:
+        hold_for_submitter(fleet, index, str(prior["job_id"]))
     attached = fleet._run_job(
         shard_points,
         str(prior["job_id"]),
         attach=True,
         index=index,
-        launch_if_unlaunched=prior.get("state") == "submitted",
+        launch_if_unlaunched=unlaunched,
         launching=prior.get("state") == "launching",
     )
     sim_batch._mark_collected(manifest, index, attached)
     return sim_batch._mark_resumed(attached, True)
+
+
+def hold_for_submitter(fleet: Any, index: int, job_id: str) -> None:
+    """Leave an unlaunched shard to a live submitter (issue #12049): raise, as
+    :func:`gate_partial_shard` does, instead of launching it a second time."""
+    if (reason := sim_batch_owner.hold_back(fleet.manifest.path)) is None:
+        return
+    fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": "unlaunched"}
+    raise sim_batch.BatchError(
+        f"--attach: shard {index} (job {job_id}) is not launched yet and {reason}; "
+        "not launching it",
+        code=sim_batch_owner.LIVE_CODE,
+    )
 
 
 def warn_unlaunched(manifest: Any, hosts: int) -> None:
@@ -411,6 +437,7 @@ def attach_batch_shards(
         hosts = int(document["hosts"])
         stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        refuse_retired_map(manifest_path, exc, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
         raise SimError(
             sim_batch_shard_fingerprint.unreadable_message(
                 manifest_path, exc, attach=True

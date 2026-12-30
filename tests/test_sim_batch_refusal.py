@@ -1,18 +1,23 @@
 """Capacity refusal diagnostics at the CLI, with a recorded fleet transport."""
 
 import json
+import shutil
 
 import pytest
 
+from helpers.batch_submit_fakes import CASES, FakeBucket, corner_case, records
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_batch import (
     _CAP_REFUSAL,
     _CAPACITY_REFUSAL,
     _VCPU_REFUSAL,
+    FAKE_BUCKET,
     _FakeClock,
     _FakeRunner,
     _install_fake_batch_transport,
+    _provision_script,
 )
 from test_sim_batch_async import _stderr_json
 from test_sim_batch_capacity_exit import PROFILE_REFUSAL
@@ -120,6 +125,124 @@ def test_batch_set_member_keeps_refusal_fields(tmp_path, monkeypatch, capsys):
     assert member["error"]["image_profile"] == "sim"
     assert member["error"]["limit"] == "instance_cap"
     assert member["error"]["pool_error_counts"] == {}
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize(
+    ("prefix", "reported_prefix"),
+    [
+        ("nightly/jobs", "nightly/jobs"),
+        (f"{FAKE_BUCKET}/archive-{FAKE_BUCKET}/jobs", "<bucket>/archive-<bucket>/jobs"),
+    ],
+    ids=["plain-prefix", "bucket-in-prefix"],
+)
+@pytest.mark.parametrize(
+    ("refusal", "code", "limit"),
+    [
+        (_CAPACITY_REFUSAL, "batch_no_capacity", "spot_pools"),
+        (_CAP_REFUSAL, "batch_concurrency_cap", "instance_cap"),
+    ],
+    ids=["spot", "instance-cap"],
+)
+@pytest.mark.parametrize(
+    ("wait", "region", "attempts"),
+    [(5, "us-west-2", 2), (0, None, 1)],
+    ids=["retry", "no-wait"],
+)
+def test_submit_only_refusal_identifies_the_staged_job(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    case,
+    prefix,
+    reported_prefix,
+    refusal,
+    code,
+    limit,
+    wait,
+    region,
+    attempts,
+):
+    bucket = FakeBucket()
+    monkeypatch.setattr(sb, "_run_subprocess", bucket)
+    _on_clock(monkeypatch, _FakeClock())
+    script = _provision_script(
+        tmp_path,
+        fleet_env=(
+            f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX={prefix}\n"
+            f"BATCH_REGION={region or ''}\n"
+        ),
+    )
+    monkeypatch.setenv(sb.PROVISION_SCRIPT_ENV, str(script))
+    monkeypatch.delenv(sb.BUCKET_ENV, raising=False)
+    monkeypatch.delenv(sb.REGION_ENV, raising=False)
+    path = case(tmp_path, batch={})
+    bucket.launches = [
+        fake_completed(_POOL_ROWS, returncode=75, stderr=f"{FAKE_BUCKET}: {refusal}")
+    ] * attempts
+    report = tmp_path / "refusal.json"
+    out = tmp_path / "artifacts"
+    submit = ["sim", str(path), "--submit-only", "--wait-for-capacity", str(wait)]
+    assert (
+        main([*submit, "--format", "json", "--report-out", str(report), "-o", str(out)])
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    start = captured.err.index("{")
+    document = captured.err[start:]
+    assert report.read_text() == document
+    assert FAKE_BUCKET not in document
+    error = json.loads(document)["error"]
+    job_id = error["job_id"]
+    assert isinstance(job_id, str)
+    assert error["jobs_prefix"] == reported_prefix and error["region"] == region
+    assert error["code"] == code and error["limit"] == limit
+    assert error["image_profile"] == "sim"
+    assert error["pool_error_counts"] == (
+        {"InsufficientInstanceCapacity": 2, "SpotInstanceCountLimitExceeded": 1}
+        if limit == "spot_pools"
+        else {}
+    )
+    assert f"batch job {job_id} left submitted" in captured.err[:start]
+    assert list(bucket.jobs) == [job_id]
+    job_uri = f"s3://{FAKE_BUCKET}/{prefix}/{job_id}"
+    (upload,) = bucket.argvs_matching("cp", "/job.json", "--only-show-errors")
+    assert f"{job_uri}/job.json" in upload
+    launches = bucket.argvs_matching("launch", "--apply")
+    assert [argv[argv.index("--job") + 1] for argv in launches] == [job_id] * attempts
+    assert all(argv[1] not in {"cancel", "cancel-queued"} for argv in bucket.calls)
+
+    path.unlink()
+    shutil.rmtree(out)
+    assert main(["sim", "--job-status", job_id, "--format", "json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["state"] == "pending" and status["job_uri"] == job_uri
+    assert main(["sim", "--cancel", job_id, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "cancelled"
+    (cancel,) = bucket.argvs_matching("cancel", "--apply")
+    assert cancel[2] == job_id
+
+
+def test_refusal_during_upload_omits_the_minted_job(tmp_path, monkeypatch, capsys):
+    bucket = FakeBucket()
+    _install_fake_batch_transport(monkeypatch, runner=bucket)
+
+    def refuse_upload():
+        raise sb.BatchError("upload refused", code=sb.BATCH_NO_CAPACITY_CODE)
+
+    bucket.on_upload = refuse_upload
+    path = corner_case(tmp_path)
+    out = tmp_path / "out"
+    submit = ["sim", str(path), "--submit-only", "-o", str(out), "--format", "json"]
+    assert main(submit) == 1
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == sb.BATCH_NO_CAPACITY_CODE
+    assert {"job_id", "jobs_prefix", "region"}.isdisjoint(error)
+    (record,) = records(out)
+    assert record["job_id"] and not bucket.jobs
+    assert bucket.argvs_matching("launch", "--apply") == []
 
 
 def test_report_only_refusal_counts_rows_without_pool_identity(

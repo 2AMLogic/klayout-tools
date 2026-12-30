@@ -96,8 +96,9 @@ def _two_block_layout() -> kdb.Layout:
 
 def _write_lvsdb(gds: str, schem: str, out: str, *, isolate: bool) -> None:
     """Stand in for the PDK runset, flat: ``NMOS`` devices, metal1 joined
-    through contacts. ``isolate`` drops every contact join, so each electrical
-    net splits into fragments and the correspondence matches nothing."""
+    through contacts and the gate poly through its contact, as a real runset
+    does. ``isolate`` drops every contact join, so each electrical net splits
+    into fragments and the correspondence matches nothing."""
     ly = kdb.Layout()
     ly.read(gds)
     ly.flatten(ly.top_cell())
@@ -116,6 +117,7 @@ def _write_lvsdb(gds: str, schem: str, out: str, *, isolate: bool) -> None:
     if not isolate:
         l2n.connect(metal1, cont)
         l2n.connect(cont, sd)
+        l2n.connect(cont, poly)
     l2n.extract_netlist()
     l2n.netlist().make_top_level_pins()
     ref = kdb.Netlist()
@@ -278,7 +280,11 @@ def test_the_merged_run_emits_the_block_and_grades_under_the_opt_in(
     assert block["boundary_paths"]["substrate"]["dc_tie"] == corr["substrate_return"]
     netlist = open(str(tmp_path / "two.spice")).read()
     assert ".GLOBAL vsubs" in netlist and "Rvsubs_dctie vsubs 0 1e+12" in netlist
-    assert "RDY_plr DY DY__kltph" in netlist
+    # The gate is joined through its contact, so every terminal maps and DY's
+    # series R is a star over its legs rather than one hub resistor.
+    cards = [line.split()[:3] for line in netlist.splitlines()]
+    assert ["RDY_plt0", "DY__kltt0", "DY"] in cards
+    assert ["CDY_plc", "DY", "vsubs"] in cards
 
     pex = _write(tmp_path, "pex.json", report)
     manifest = _write(

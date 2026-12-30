@@ -204,7 +204,7 @@ klt pdk find --pdk sky130A               # locate an installed PDK, JSON out
 klt render design.gds                    # per-layer PNGs, headless
 klt sim request.json                     # SPICE PVT corner sweep (ngspice), JSON out
 klt size request.json                    # gm/Id sizing (single device or coupled diff-pair+mirror+tail), ngspice-scored
-klt sim-replay a.json b.json --tolerance 0  # two MC sim reports -> do they replay sample by sample (same seeds, same values)
+klt sim-replay a.json b.json --tolerance 0  # two MC sim reports -> do they replay sample by sample (same seeds, same ngspice init settings, same values)
 klt sim-reassess request.json report.json --on-unreached-null tsettle  # re-grade an archived sim report after a .meas on_unreached policy change, offline
 klt yield mc.json --limits spec.json     # MC sample set + spec limits -> yield estimate with CIs, Cpk, sample-size verdict (Rust core)
 klt yield-samples mc.json --negative-control bad.json --format json  # two MC sim reports -> yield sample set carrying a negative control
@@ -228,6 +228,7 @@ klt place-and-route request.json         # netlist -> placed+routed DEF/GDS (Ope
 klt sta request.json                     # standalone timing/power analysis of an already-routed DEF (OpenSTA), no re-implementation
 klt characterize request.json            # standard cell(s) + one PVT corner + a slew x load grid -> NLDM Liberty (.lib) delay/transition/power/leakage model (ngspice)
 klt liberty check inv.lib --lef inv.lef  # validate a standalone Liberty (.lib) file, no PDK or OpenROAD; JSON out
+klt liberty merge a.lib b.lib -o ab.lib --format json  # combine compatible NLDM libraries into a new .lib without re-simulating; JSON out
 klt power routed.gds power.json          # routed power/ground nets -> resistive network + static IR-drop map
 klt erc routed.gds erc.json --pdk sky130 # per-gate connectivity model + antenna-ratio verdict + core ERC findings (floating gate, unconnected/shorted net, missing tie)
 klt functional-verification verify.json  # cocotb regression (Icarus/Verilator) -> pass/fail + coverage

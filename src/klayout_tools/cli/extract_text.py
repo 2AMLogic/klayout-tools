@@ -26,6 +26,8 @@ from .._deck_refusal import RegistryRefusal
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
 from ..extract_base import ExtractError
+from ..extract_load_solve import load_solve_text
+from ..extract_on_resistance_report import on_resistance_text
 from ..extract_output_paths import scope_output_paths
 from ..extract_port_network import port_network_text
 from ._stdout_encoding import escaped
@@ -372,6 +374,8 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2245): a no-op unless --subcircuit was given.
     _print_subcircuit_text(report.get("subcircuit"))
     _print_port_network_text(report.get("resistance_subcircuit"))
+    print(on_resistance_text(report.get("on_resistance")), end="")
+    print(load_solve_text(report.get("load_solve")), end="")
     # Additive (issue #2722): a no-op unless --hierarchical-cells was given.
     _print_hierarchy_text(report.get("hierarchy"))
 

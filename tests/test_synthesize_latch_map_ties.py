@@ -292,4 +292,5 @@ def test_scan_accepts_a_tied_control_pin(tmp_path, tie_liberty, instance):
         "open_input_pins": [],
         "undriven_nets": [],
         "unchecked_cells": [],
+        "undriven_outputs": [],
     }

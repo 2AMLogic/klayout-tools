@@ -18,10 +18,20 @@ LEAVES = {
     "post_route_sta_verify",
     "cli.sta_cmd",
     "cli.sta_group_stages_text",
+    "cli.sta_net_electrical_text",
+    "cli.sta_power_text",
+    "cli.sta_spef_annotation_text",
 }
 
 # None marks leaves with no validation call in this guard.
 CASES = {
+    "_sta_activity_common": None,
+    "_sta_activity_file": (
+        "load_power_activity",
+        [{"file": {"path": "/dev/null/x.vcd", "scope": "tb"}}, ".", "clk"],
+    ),
+    "_sta_activity_saif": None,
+    "_sta_activity_vcd": None,
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),
     "_sta_boundary": (
         "validate_input_transitions",
@@ -52,6 +62,7 @@ CASES = {
     ),
     "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
+    "_sta_net_electrical_tcl": None,
     "_sta_path_selectors": None,
     "_sta_register_ends": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
@@ -103,6 +114,11 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
+    "post_route_sta_net_electrical": (
+        "validate_report_nets",
+        [{"report_nets": False}, False],
+    ),
+    "post_route_sta_netlist": None,
     "post_route_sta_path_class_rows": None,
     "post_route_sta_path_classes": (
         "_validate_path_classes",

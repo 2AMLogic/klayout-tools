@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from .equiv_transition_latch import input_kind
 from .equiv_transition_miter import Comparison, StateBit
 from .equiv_yosys import _classify_sat_result, _parse_signal_table
 
@@ -64,7 +65,7 @@ def _named(keys: Iterable[tuple[str, int]]) -> list[str]:
 
 
 def _details(
-    pairs: list[tuple[StateBit, StateBit, str]], compared: dict[str, int]
+    pairs: list[tuple[StateBit, StateBit, str]], compared: dict[str, int] | None
 ) -> dict[str, Any]:
     """The ``transition_check`` fields that describe an established map:
     each side's flip-flop count and the pairs they form, flip-flop types,
@@ -83,7 +84,8 @@ def _details(
         "compared": compared,
         "mapping": [
             {
-                "names": _named(left.keys & right.keys),
+                # Gold's own names for a pair no name identified.
+                "names": _named(left.keys & right.keys or left.keys),
                 "type": left.type,
                 "gold": [_named(member.keys) for member in left.members],
                 "gate": [_named(member.keys) for member in right.members],
@@ -91,6 +93,61 @@ def _details(
             for left, right, _ in pairs
         ],
     }
+
+
+def _complemented(pairs: list[tuple[StateBit, StateBit, str]]) -> list[str]:
+    """The labels of the pairs compared as one bit stored inverted: the only
+    pairs a map holds whose two flip-flop types differ (issue #12065)."""
+
+    return [label for left, right, label in pairs if left.type != right.type]
+
+
+def proven_message(
+    pairs: list[tuple[StateBit, StateBit, str]],
+    details: dict[str, Any],
+    *,
+    normalised: bool,
+) -> str:
+    """The ``equiv_transition_proven`` text: how the registers were paired --
+    by name, through a duplicate proof (issue #11227), by simulation or as
+    inverted storage (issue #12065) -- and what was compared."""
+
+    joined = sum(
+        len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
+    )
+    simulated = sum(not left.keys & right.keys for left, right, _ in pairs)
+    names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
+    how = f"mapped one-to-one by {names}"
+    if simulated:
+        named = len(pairs) - simulated
+        how = f"mapped one-to-one, {named} by {names} and {simulated} by simulation"
+    if joined:
+        how = (
+            f"mapped by {names}, {joined} of them joining flip-flops "
+            f"proven duplicates ({details['registers']['gold']} gold and "
+            f"{details['registers']['gate']} gate flip-flops)"
+        )
+        how += f", {simulated} by simulation" if simulated else ""
+    if inverted := len(_complemented(pairs)):
+        how += f", {inverted} stored complemented"
+    compared = details["compared"]
+    return (
+        f"register-transition correspondence proof succeeded: {len(pairs)} "
+        f"register pair(s) {how}; all {compared['output_bits']} primary output "
+        f"bit(s) and {compared['register_input_bits']} {input_kind(pairs)} input "
+        "bit(s) proven equal for every state and input"
+    )
+
+
+def proven_block(
+    pairs: list[tuple[StateBit, StateBit, str]], details: dict[str, Any]
+) -> dict[str, Any]:
+    """The ``transition_check`` object of a proof, which alone establishes
+    that the complemented pairs are one bit each."""
+
+    block = _block("proven", details, None, [])
+    block["complemented_registers"] = _complemented(pairs)
+    return block
 
 
 def _block(
@@ -105,9 +162,12 @@ def _block(
         "register_types": None,
         "compared": None,
         "mapping": None,
+        "proven": None,
+        "unproven": None,
         "violations": violations,
         "reason": reason,
         "hierarchy_separator_normalised": False,
+        "complemented_registers": None,
     }
     block.update(details)
     return block

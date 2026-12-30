@@ -10342,16 +10342,13 @@ def test_sky130_sd_implant_boxes_merge_below_min_spacing(tmp_path, pdk_root):
     assert region.space_check(380).count() == 0
 
 
-@pytest.mark.parametrize("flavor", ["nfet", "pfet"])
 def test_mos_array_sd_implant_absence_noted_on_sg13cmos5l(
-    tmp_path, sg13cmos5l_pdk_root, flavor
+    tmp_path, sg13cmos5l_pdk_root
 ):
-    """sg13cmos5l -- the third family with no ``"nplus"``/``"pplus"`` role
-    (its curated deck recognises a MOS from ``Activ``/well alone, like
-    sg13g2's). ``flavor="pfet"`` still fires the ``pplus``-flavoured note
-    even though that flavor's well-tie tap pad (#1473) draws its own
-    ``nSD`` implant via the separate ``well_tap_implant`` role -- the note
-    is about the *unit devices'* source/drain implant."""
+    """sg13cmos5l declares no ``"nplus"``/``"pplus"`` role, and its n+
+    ``flavor="nfet"`` needs no drawn implant; ``flavor="pfet"`` draws pSD
+    (#12103, see ``test_sg13cmos5l_pfet_implant.py``)."""
+    flavor = "nfet"
     output = tmp_path / f"mos_array_sg13cmos5l_sd_implant_{flavor}.gds"
     report = generate(
         {

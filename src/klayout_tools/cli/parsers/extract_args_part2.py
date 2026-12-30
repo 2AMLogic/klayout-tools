@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 
 from .._extract_passthrough_args import add_shared_arg
+from .extract_on_resistance import add_on_resistance_args
 
 
 def add_extract_args_part2(
@@ -126,6 +127,7 @@ def add_extract_args_part2(
             "'--resistance-subcircuit' section."
         ),
     )
+    add_on_resistance_args(extract_parser)
     add_shared_arg(
         extract_parser,
         "--resistance-graph-max-net-seconds",

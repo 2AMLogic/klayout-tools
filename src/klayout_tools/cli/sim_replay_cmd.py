@@ -6,7 +6,8 @@ Output goes through the shared envelope helpers in :mod:`.output`; see
 Exit codes:
     0 - every selected sample value agrees within tolerance (``"pass"``)
     1 - could not compare (unreadable or non-Monte-Carlo report, different or
-        incomplete seed list, missing measurement, missing or bad tolerance)
+        incomplete seed list, ngspice init settings known to differ, missing
+        measurement, missing or bad tolerance)
     2 - usage error (argparse, or a malformed ``--measurement-tolerance``)
     3 - at least one difference is above tolerance (``"fail"``)
     4 - no difference above tolerance, but not every selected value could be
@@ -65,7 +66,7 @@ def run(args: argparse.Namespace) -> int:
             measurements=args.measurement,
         )
     except SimReplayError as exc:
-        return emit_error("sim-replay", str(exc), args.format)
+        return emit_error("sim-replay", str(exc), args.format, code=exc.code)
     emit_success(report, args.format, _print_text)
     return _EXIT_BY_STATUS.get(report["status"], EXIT_PASS)
 
@@ -81,6 +82,8 @@ def _print_text(report: dict) -> None:
         f"differing {report['difference_count']}  "
         f"not compared {report['not_compared_count']}"
     )
+    init = report["init_settings"]
+    print(f"  init settings: {init['status']}  A: {init['a']}  B: {init['b']}")
     for row in report["measurements"]:
         print(
             f"  {escaped(row['name'])}: {row['status']}  "

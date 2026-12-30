@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .pex_errors import PexError
+from .pex_layer_roles import coincidence_cause
 from .pex_net_correspondence import preferred_renames
 from .pex_netlist_text import _logical_lines
 
@@ -85,11 +86,57 @@ def _missing_reason(
     )
 
 
+_NO_PROBE = (
+    "no unique runset correspondence: no probe reached this net from the runset "
+    "side. The correspondence probes a runset net on its identified metal, its "
+    "contact landings, or, when it has neither, its identified poly. This net's "
+    "runset counterpart has no metal or contact landing, and either no "
+    "identified poly outside the diffusion or none the curated deck reads as a "
+    "conductor. Give the net a metal landing or a contact."
+)
+
+_FRAME_MISMATCH = (
+    "no unique runset correspondence: the runset's saved geometry does not agree "
+    "with the source layout's coordinates (coordinate_mismatch), so no pairing "
+    "was made"
+)
+
+
+def _reaching_runset_clusters(
+    probes: Sequence[Mapping[str, Any]],
+) -> dict[int, set[int]]:
+    """``{curated cluster: runset clusters whose probes reached it}``."""
+    reached: dict[int, set[int]] = defaultdict(set)
+    for result in probes:
+        parts = str(result.get("name") or "").split("|")
+        if result.get("found") and parts[0] in {"kltcorr", "kltmaybe"}:
+            reached[result["cluster_id"]].add(int(parts[2]))
+    return reached
+
+
+def _unmatched_reason(
+    runset_clusters: set[int], incomplete: Sequence[Mapping[str, Any]]
+) -> str:
+    """Why a probed pin has no unique match. Coincident source layers are named
+    only for gaps on a runset net whose probes reached the pin's cluster."""
+    cause = coincidence_cause(
+        [
+            gap
+            for gap in incomplete
+            if gap.get("coincident_layers")
+            and gap["runset_cluster_id"] in runset_clusters
+        ]
+    )
+    reason = "no unique runset correspondence"
+    return f"{reason}: {cause}" if cause else reason
+
+
 def _resolve_ports(
     declared: frozenset[str],
     curated_nets: Sequence[Mapping[str, Any]],
-    matches: Sequence[Mapping[str, Any]],
+    corr: Mapping[str, Any],
     source: LayoutPreflight,
+    probes: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """Bind each drawn pin to one curated cluster and one matched runset net."""
     drawn: dict[str, list[int]] = defaultdict(list)
@@ -100,7 +147,8 @@ def _resolve_ports(
         for name in labels & declared:
             drawn[name].append(net["net_id"])
 
-    matched = {m["cluster_id"]: m for m in matches}
+    matched = {m["cluster_id"]: m for m in corr["matched"]}
+    reached = _reaching_runset_clusters(probes)
     ports: dict[int, dict[str, Any]] = {}
     for name in sorted(declared):
         ids = drawn[name]
@@ -109,7 +157,15 @@ def _resolve_ports(
         if len(ids) != 1 or ids[0] in ports:
             raise _unresolved(name, "ambiguous declared interface")
         if ids[0] not in matched:
-            raise _unresolved(name, "no unique runset correspondence")
+            if ids[0] in reached:
+                gaps = corr["incomplete_geometry"]
+                raise _unresolved(name, _unmatched_reason(reached[ids[0]], gaps))
+            mismatches = [
+                gap
+                for gap in corr["incomplete_geometry"]
+                if gap["reason"] == "coordinate_mismatch"
+            ]
+            raise _unresolved(name, _FRAME_MISMATCH if mismatches else _NO_PROBE)
         ports[ids[0]] = {"declared": name, **matched[ids[0]]}
     return sorted(ports.values(), key=lambda p: p["curated"])
 
@@ -171,9 +227,10 @@ def bind_declared_ports(
     report: dict[str, Any],
     runset_nets: Sequence[str],
     source: LayoutPreflight,
+    probes: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, str]:
     """Validate top-port mappings before publishing any netlist bytes."""
-    ports = _resolve_ports(declared, curated_nets, corr["matched"], source)
+    ports = _resolve_ports(declared, curated_nets, corr, source, probes)
     renames = preferred_renames(corr["matched"], runset_nets)
     global_nodes = {"0"}
     for line in _logical_lines(path.read_text(encoding="utf-8")):

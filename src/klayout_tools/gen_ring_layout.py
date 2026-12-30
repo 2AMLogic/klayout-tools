@@ -97,9 +97,10 @@ def _validate_standalone_ring_implant_gap(
         raise GenError(error)
 
 
-def _mos_array_ring_layout(
-    params: dict[str, Any], layer: dict[str, Any]
+def _resolved_mos_array_layout(
+    params: dict[str, Any], layer: dict[str, Any], *, tap_reach_um: float = 0.0
 ) -> dict[str, Any]:
+    """Use the drawing PCell's geometry for port reporting and ring-gap validation."""
     from .gen import _mos_array_layout
 
     draw_well_tap = (
@@ -119,7 +120,7 @@ def _mos_array_ring_layout(
         params["finger_topology"],
         layer["gate_pad_clearance_um"],
         draw_well_tap,
-        True,
+        params["add_guard_ring"],
         params["ring_gap_side"],
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
@@ -134,7 +135,8 @@ def _mos_array_ring_layout(
         params["pitch_y_um"],
         top_endcap_um=layer["top_endcap_um"],
         well_enclosure_um=layer["device_well_enclosure_um"],
-        tap_reach_um=0.0,  # a ring is drawn, so no tap pads (#3648)
+        tap_reach_um=tap_reach_um,
+        tap_pad_um=layer["tap_pad_um"],
         share_sd=params["share_sd"],
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
@@ -191,7 +193,7 @@ def _validate_device_ring_implant_gap(
     if spec.name == "diff_pair":
         info = _diff_pair_pcell_layout(SimpleNamespace(**(params | layer)))
     else:
-        info = _mos_array_ring_layout(params, layer)
+        info = _resolved_mos_array_layout(params, layer)
     ring = info["ring"]
     assert ring is not None and ring["gap"] is not None
     ox, oy = info["ring_offset_um"]

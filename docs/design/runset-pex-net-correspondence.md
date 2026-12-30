@@ -55,7 +55,8 @@ false`.
   (`activ ∧ poly`) is *inside* both the gate and the S/D clusters of either
   engine by construction. Device layers overlap; wells *contain* the
   diffusion they host. **Rule: the join runs on the metal routing stack
-  only, and only on points strictly interior to the runset polygon.**
+  only — and, for a net with nothing there, on its identified poly (below)
+  — and only on points strictly interior to the runset polygon.**
 - **R2 — boundary points produce false matches even on metal.** The
   substrate cluster's bbox centre (a whole-die polygon) landed exactly on
   the gate metal's top edge and probed the gate net. **Rule: sample points
@@ -73,10 +74,17 @@ false`.
 ## The landed rule
 
 Use the runset layer's original GDS layer and datatype when available.
-Verify that each identified layer reproduces the complete source islands it
-overlaps. Either the full circuit bounding box or a whole nonempty source
-mask must agree in source coordinates. A mismatch withholds every pairing. For
-anonymous layers, compare the selected circuit's per-layer union with the
+The saved DBU must agree with the source DBU, and each identified layer must
+reproduce the complete source islands it overlaps. An equal circuit bounding
+box or an equal nonempty mask anchors the coordinate frame. A partial mask
+can also anchor it if its islands span the source layer's full bounding box
+and include an island of minimum source area. Shrinking the islands would
+reduce their span. Enlarging them would increase their minimum area. At unit
+scale, translating them would move at least one edge of the bounding box.
+This lets a derived device shape extend the circuit boundary while the metal
+still establishes the frame. A coordinate mismatch withholds every pairing.
+
+For anonymous layers, compare the selected circuit's per-layer union with the
 complete overlapping islands of each original mask. This comparison allows
 the circuit to omit whole islands. Containment of at least 99 % of the
 runset area identifies *candidate* metal roles. A match requires exactly one
@@ -96,6 +104,36 @@ The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact
 connection on the runset side, including a fragment with only a contact.
+
+**A net with nothing in the metal stack (issue #11841).** A bare poly gate
+line carries neither metal nor a contact landing, so the rule above gave it
+no probe, and a `--pins` port on it could never bind. Such a net — and only
+such a net — is probed on its **poly** instead: one strictly interior point
+on every piece, outside the source's diffusion, of the polygons it holds on
+a runset layer identified as the deck's poly. A net with metal keeps its
+metal probes alone. This stays sound under R1, whose channel zone
+(`activ ∧ poly`) lies inside the gate and the substrate clusters of either
+engine by construction: that zone is carried on *device* layers (on the
+pinned IHP runset the substrate cluster holds the NMOS channel under the bar
+on its p-active layer), those layers are never a source of points, and no
+poly point is taken over diffusion either. Poly is identified by its stream
+layer/datatype, or as an anonymous layer that fits no metal and whose
+complete islands reproduce the source poly mask and no other source mask. A
+layer that merely lies inside the mask without reproducing its islands (a
+derived gate strip, `GatPoly ∧ Activ`) is left unprobed rather than guessed,
+and so is one that a second source layer fits equally. Poly geometry that
+disagrees with the source withholds poly alone, never the metal join.
+Metal identification is untouched: poly is never weighed as a metal
+candidate. Measured on the pinned
+`sg13cmos5l.lvs` (`0d91cb6e…`, KLayout 0.30.12), which stores all 117
+layers anonymously: the bare gate's layer is identified by its islands,
+its cluster matches `X` through poly alone, the substrate cluster is
+unprobed, and the source/drain nets match their own labels with no
+disagreement. One consequence is deliberate: a runset that leaves a gate's
+poly apart from its contact now has that gate reported as a **merge** (the
+poly bar and the gate metal each hit the curated gate net) instead of
+matching through the metal while the runset devices' gates sit on the other
+cluster.
 
 Probe one strictly interior grid point on **every** polygon of each identified
 metal layer. Both the hull and hole edges are excluded. A 16-pad runset net
@@ -180,6 +218,16 @@ choices, and what they rest on:
   share keeps the group's total, is independent of device order, and is
   marked on each leg (`group.resistance_rule`).
 
+**Explaining a refusal (issue #12072).** An `ambiguous_device` row carries
+`ambiguity`: the groups the allowed pairs link to its device, a `cause`
+(`multiple_partner_groups`, `group_size_mismatch`, `group_not_whole`) and the
+`unverified_nets[]` that kept the join from checking them against each other
+(field reference in
+[`../cli/pex.md`](../cli/pex.md#why-a-terminal-is-ambiguous_device)). It adds
+no pairing rule, and the netlist is unchanged by it. In particular, groups that
+differ only in size on the same nets are still refused: pairing them would mean
+comparing parameters across the two extractions, which this join does not do.
+
 The selected subcircuit owns these cards. A cluster ID joins each probe match
 to the curated R/C row even when disconnected islands share a label.
 Coupling rows identify their endpoints by label alone. Ambiguous pairs appear
@@ -192,10 +240,12 @@ node accompany the item-7 citation so a reader can assess the return path.
 
 | Layout | Result |
 |---|---|
-| inverter fixture, controlled runset with Metal1 contacts | 5/8 runset nets matched (VGND, Y, VPWR, Y, A — five distinct curated cluster IDs), 3 body clusters unmatched, 0 disagreements, 11 cards (5 R/C pairs and the substrate tie). Both Y islands carry their own pair. The substrate return has no runset match. This stand-in leaves the gate metal apart from the poly, so the runset devices' gates sit on a cluster the curated `A` never matches: the terminal join refuses every device (`device_mismatch`) and each net keeps the lumped shielding form |
-| inverter fixture, the same stand-in with the gate poly joined through its contact | the same 5 matches; the terminal join maps every source, drain and gate, so each net's `R` is a star over its runset terminals (6 legs, 12 cards); the stand-in's body terminals, on the gate net in the runset and on the supply in the curated deck, are listed as `no_curated_terminal` and stay on the hub |
+| inverter fixture, controlled runset with Metal1 contacts, the gate poly left apart from its contact | 4/8 runset nets matched (VGND, Y, VPWR, Y), 1 disagreement: the gate's poly bar and its metal are two runset clusters, and both hit the curated `A` — the metal on metal0, the bar through the poly fallback — so `A` is reported as a **merge** and gets no cards; 9 cards (the matched nets' stars and the substrate tie), the two channel clusters unmatched. The substrate return has no runset match. Before the poly fallback the gate metal matched `A` alone, the terminal join refused every device (`device_mismatch`) and each net kept the lumped shielding form |
+| inverter fixture, the same stand-in with the gate poly joined through its contact (its default) | 5/8 runset nets matched (VGND, Y, VPWR, Y, A — five distinct curated cluster IDs), 2 channel clusters unmatched, 0 disagreements; the terminal join maps every source, drain and gate, so each net's `R` is a star over its runset terminals (6 legs, 12 cards); the stand-in's body terminals, on the gate net in the runset and on the supply in the curated deck, are listed as `no_curated_terminal` and stay on the hub |
+| inverter fixture with its gate left as bare poly and a text `X` on the deck's poly label layer, stand-in and pinned IHP runset | `--pins X` binds the port: the gate's metal-less cluster is probed on poly and matched to `X` (`declared_ports`, `.SUBCKT TOP X`); 0 disagreements, the source/drain nets match their own labels, and the substrate cluster — which on the pinned runset carries the channel under the bar on a device layer — is never probed |
 | two such inverters in a chain, the first driving the second | the middle net's two driver drains and two receiver gates sit on four distinct leg nodes with 0.72 Ω each between them and the hub — shorting the parasitic `R` cards would merge terminals that were distinct |
 | inverter fixture, IHP PDK runset | 3 of 4 runset nets matched (VGND, Y and A), 0 disagreements, 7 cards |
+| inverter fixture with an `rsil`, sg13cmos5l PDK runset (#12133) | The saved circuit extends 5 DBU beyond the source. Five of seven Metal1 islands survive, including the smallest. They span the full Metal1 bounds. VGND, A and the same Y island keep their R/C values. Both resistor terminals receive an R/C pair, for 11 cards including one substrate tie. Declaring A and VGND writes `.SUBCKT TOP A VGND` in both layouts. |
 | inverter fixture, runset contact-to-metal joins omitted | every labelled curated net reported as a merge over exactly its 2 fragments; 0 matches; no cards — and no stray ground tie |
 | inverter fixture, diffusion bridged to gate (deliberate wrong join) | 2 split disagreements naming the curated nets each bridged cluster spans; the one cluster left whole still matches |
 | `pnpMPA` PDK testcase (the flagship gap) | curated leg extracts **nothing but `vsubs`** — its labels sit on `10/25` (the deck reads `.pin` `10/2`) and its vias are KLayout PCell instances the pip `klayout.db` curated engine cannot resolve — so all four runset nets are reported (PAD/VDD unmatched, `$1`+`VSS` a merge onto `vsubs`), 0 cards, `parasitics_carried: false` |

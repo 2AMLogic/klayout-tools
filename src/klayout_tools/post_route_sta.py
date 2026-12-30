@@ -196,42 +196,19 @@ A caller-supplied ``spef`` is rejected together with ``verilog`` -- there is
 no routed or placement geometry in this mode for a SPEF to annotate real
 parasitics onto.
 
-**Multi-corner characterization (issue #1871).** ``request.pdk.corners`` (a
-list) is the additive, multi-corner alternative to the scalar
-``request.pdk.corner`` documented throughout this module -- the two are
-mutually exclusive (:func:`_validate_corners`). Before this field existed,
-this command's own reason to exist (characterizing *one fixed geometry* at N
-corners) still required a caller to hand-roll an external loop of N separate
-``klt sta`` invocations, each re-reading the same LEF/DEF and re-parsing a
-liberty file from scratch, and none of which could itself assert the one
-invariant the whole exercise depends on: that every run actually
-characterized the *same* geometry. A single-corner response can never prove
-that -- each invocation only ever sees its own run.
+**Multi-corner characterization (issue #1871).** ``request.pdk.corners`` is
+the list alternative to the scalar ``request.pdk.corner`` (mutually exclusive,
+:func:`_validate_corners`). :func:`_run_multi_corner` runs
+:func:`_run_corner_session` once per corner, hashes ``def``/``verilog`` before
+and after the loop to assert that every corner characterized the same
+geometry, and returns one response: the shared fields at the top level and a
+``corners`` array with each corner's own measurements and ``deck`` provenance.
+See ``docs/cli/sta.md``'s "Multi-corner characterization" section.
 
-``pdk.corners`` closes that gap natively: :func:`_run_multi_corner` runs
-:func:`_run_corner_session` once per requested corner name (the same
-complete, fresh-session mechanics the scalar path always has), hashes
-``def``/``verilog`` once before and once after the loop to assert it never
-changed mid-run, and returns a single response with every
-structurally-shared field (``def_path``/``verilog_path``/
-``geometry_source``/``wire_load_model``/``wire_load_mode``/``spef_path``,
-``provenance.pdk``/``.input``) hoisted to the top level and a ``corners``
-array carrying each corner's own name, slack/power/violation fields, and
-``deck`` provenance. See ``docs/cli/sta.md``'s "Multi-corner
-characterization" section for the full request/response shape.
-
-This is deliberately N separate engine sessions, not one shared
-``define_corners``/``read_liberty -corner`` session with the LEF/DEF loaded
-once: ``place_and_route.py``'s own post-route corner sweep
-(``pdk.sweep_corners``, issue #1092) already established, against a real
-OpenROAD session, that ``report_worst_slack_metric`` has no way to scope its
-result back to one corner once more than one is loaded -- so recovering
-distinct per-corner numbers needs one engine invocation per corner either
-way. A deeper optimization (checkpointing the loaded LEF/DEF once via
-``write_db``/``read_db``, the way that same sweep reuses the ``"route"``
-stage's own already-loaded design, so only the liberty deck differs per
-invocation) is tracked as follow-up work, not required for this field's
-initial scope.
+These are deliberately N separate engine sessions:
+``report_worst_slack_metric`` cannot scope its result to one corner once more
+than one is loaded (issue #1092, established against a real OpenROAD session).
+Reusing one loaded design through ``write_db``/``read_db`` is deferred.
 
 Hard macros (issue #2635)
 -------------------------
@@ -258,7 +235,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from dataclasses import field as _dataclass_field
@@ -277,10 +254,11 @@ from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
 from . import post_route_sta_derived_input_delay as _derived
 from . import post_route_sta_multicycle as _multicycle
+from . import post_route_sta_net_electrical as _nets
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
 from . import post_route_sta_worst_paths as _worst_n
-from . import sdf_time_unit as _sdf_unit
+from . import sdf_export as _sdf_export
 from ._digest import canonical_json_sha256
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -290,7 +268,6 @@ from ._openroad_engine import (
     openroad_version,
     run_openroad,
     timing_status,
-    write_sdf_line,
 )
 from ._openroad_io import format_engine_error, read_metrics, script_stem, write_script
 from ._openroad_mount_hint import mount_namespace_hint
@@ -299,8 +276,6 @@ from ._paths import (
     load_request_json,
     validate_request_shape,
 )
-from ._power_activity import power_activity_lines as _power_activity_lines
-from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
@@ -309,6 +284,8 @@ from ._provenance import (
     sha256_file,
 )
 from ._request_fields import check_known_fields
+from ._sta_activity_file import load_power_activity, validate_sta_power_activity
+from ._sta_activity_file import power_activity_lines as _power_activity_lines
 from ._sta_artifact_inputs import StoredInputs
 from ._sta_artifact_inputs import resolve_def as _resolve_def
 from ._sta_artifact_inputs import resolve_verilog as _resolve_verilog
@@ -390,6 +367,7 @@ from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_ne
 from ._sta_request_diag import spef_net_check_lines as _spef_net_check_lines
 from ._sta_request_diag import validate_full_lists as _validate_full_lists
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
+from ._sta_sdf_request import sdf_record as _sdf_record
 from ._sta_sdf_request import validate_sdf_request
 from ._sta_spef_net_names import (  # noqa: F401 -- re-exported names
     _spef_net_names,
@@ -399,6 +377,7 @@ from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
+from .openroad_verilog import EngineNetlist, engine_netlist
 from .output_lock import owns_run
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
@@ -412,6 +391,7 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
     _clock_latency_lines,
     _clock_sink_count_lines,
     _parse_clock_latency,
+    _propagated_clock_lines,
 )
 from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
     _COMPLETENESS_BEGIN,
@@ -456,6 +436,7 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_io_delay_lines,
     _request_io_delay_lines,
 )
+from .post_route_sta_netlist import NetlistStaInput as _NetlistStaInput
 from .post_route_sta_path_classes import (
     _path_class_corner_field,
     _path_class_lines,
@@ -468,6 +449,7 @@ from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _worst_paths,
     _worst_paths_by_group,
 )
+from .post_route_sta_port_check import clock_port_check_lines as _clock_port_check_lines
 from .post_route_sta_port_paths import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
     _PORT_PATHS_END,
@@ -707,6 +689,7 @@ def run_sta(
         false_paths=_exceptions.validate_false_paths(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
+        report_nets=_nets.validate_report_nets(request["constraints"], has_def),
     )
     wire_load_model, wire_load_mode = _sta_wire_load.validate_estimate(
         request["constraints"], has_verilog
@@ -750,7 +733,7 @@ def run_sta(
         else:
             spef_path = _sta_spef_inputs.resolve_spef(spef_field, request_dir)
         geometry_source = _validate_geometry_source(request.get("geometry_source"))
-    write_sdf, sdf_unit = validate_sdf_request(
+    write_sdf, sdf_options = validate_sdf_request(
         request,
         has_verilog=has_verilog,
         has_spef=spef_path is not None,
@@ -768,6 +751,7 @@ def run_sta(
     stored = StoredInputs(output_dir)
     def_path = stored.fetch("def", def_path)
     verilog_path = stored.fetch("verilog", verilog_path)
+    netlist = engine_netlist(verilog_path, output_dir, error_cls=PostRouteStaError)
     spef_path = stored.fetch("spef", spef_path)
     spef_map = stored.fetch_map("spef", spef_map)
 
@@ -783,6 +767,8 @@ def run_sta(
         repo_root=env_provenance.find_checkout_root(request_dir),
         stored=stored,
     )
+    if netlist.removed:
+        report_paths.also_scrub(netlist.path)
     bindings = bind_macro_lefs(
         macros,
         output_dir,
@@ -799,15 +785,17 @@ def run_sta(
         has_def=has_def,
         def_path=def_path,
         verilog_path=verilog_path,
+        netlist=netlist,
         hdl_toplevel=hdl_toplevel,
         geometry_source=geometry_source,
         clock_port=clock_port,
+        clock_port_fields=_domains.checked_clock_port_fields(request["constraints"]),
         constraints=constraints,
         wire_load_model=wire_load_model,
         wire_load_mode=wire_load_mode,
         macros=macros,
         propagated_clock=propagated_clock,
-        power_activity=power_activity,
+        power_activity=load_power_activity(power_activity, request_dir, clock_port),
         clock_uncertainty=clock_uncertainty,
         clock_transition=clock_transition,
         multicycle=multicycle,
@@ -817,7 +805,7 @@ def run_sta(
         input_path=input_path,
         basename=basename,
         write_sdf=write_sdf,
-        sdf_time_unit=sdf_unit,
+        **sdf_options._asdict(),
         spef_full_lists=full_lists,
     )
     with (
@@ -969,6 +957,11 @@ class _ReportPaths:
             repo_root=repo_root,
         )
 
+    def also_scrub(self, engine_path: str) -> None:
+        """Scrub a derived input copy (issue #11854) from engine messages too."""
+        label = env_provenance.render_path_field(self.output_envelope(engine_path))
+        self._replacements.append((engine_path, label))
+
     def scrub(self, text: str) -> str:
         for engine_path, label in self._replacements:
             text = text.replace(engine_path, label)
@@ -1012,6 +1005,7 @@ class _StaConstraints:
     false_paths: list[dict[str, Any]] | None  # `constraints.false_paths` (#11551)
     report_instances: list[str] | None
     selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
+    report_nets: list[dict[str, str]] | None  # `constraints.report_nets`
 
 
 @dataclass(frozen=True)
@@ -1040,9 +1034,11 @@ class _StaRunConfig:
     has_def: bool
     def_path: str | None
     verilog_path: str | None
+    netlist: EngineNetlist  # what a session reads for ``verilog_path`` (#11854)
     hdl_toplevel: str | None
     geometry_source: str
     clock_port: str
+    clock_port_fields: dict[str, str]  # port -> the request field naming it
     constraints: _StaConstraints
     wire_load_model: str | None
     wire_load_mode: str | None
@@ -1059,6 +1055,7 @@ class _StaRunConfig:
     basename: str
     write_sdf: bool
     sdf_time_unit: str | None
+    sdf_preset_clear_arcs: bool
     spef_full_lists: bool
     reference_objects: dict[str, str] = _dataclass_field(default_factory=dict)  # #11037
 
@@ -1091,6 +1088,8 @@ def _response_header(
         # Additive field (issue #1825): `null` unless `request.verilog` was
         # given -- the mutually-exclusive counterpart to `def_path` above.
         "verilog_path": report_paths.verilog_path,
+        # Additive field (issue #11854): present only for a derived netlist copy.
+        **run.netlist.report_fields(report_paths.output_envelope),
         # Additive field (issue #1826): echo of `request.geometry_source`, never `null`
         # (see the module docstring "Pre-route DEFs"); `"routed"` by default,
         # `"netlist_estimate"` whenever `request.verilog` is given (issue #1825).
@@ -1232,6 +1231,7 @@ def _dispatch_sta(
         "port_paths",
         "instance_paths",
         "selected_paths",
+        "net_electrical",
         "reg_to_reg",
         "path_group_stages",
         "path_classes",
@@ -1311,6 +1311,7 @@ def _run_corner_session(
     The default empty list leaves the script byte-identical.
     With ``sdf_stem`` (issue #2886, only in DEF mode with SPEF), the session
     writes ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
+    (after every report with ``run.sdf_preset_clear_arcs``, issue #12089)
     and adds its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
     (``report_paths`` supplies the ``{path, scope}`` resolution). A previous file
     there is removed first: one missing or empty after the run is raised. ``None``
@@ -1361,13 +1362,14 @@ def _run_corner_session(
             spef_net_names=spef_net_names,
             propagated_clock=run.propagated_clock,
             sdf_path=sdf_path,
+            sdf_preset_clear_arcs=run.sdf_preset_clear_arcs,
             spef_full_lists=run.spef_full_lists,
         )
     else:
         spef_net_names = None
-        assert run.verilog_path is not None and run.hdl_toplevel is not None
+        assert run.netlist.path and run.hdl_toplevel is not None
         design = _NetlistStaInput(
-            verilog_path=run.verilog_path,
+            verilog_path=run.netlist.path,
             hdl_toplevel=run.hdl_toplevel,
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
@@ -1402,6 +1404,7 @@ def _run_corner_session(
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
         selected_paths=constraints.selected_paths,
+        report_nets=constraints.report_nets,
         clock_extras=clock_extras,
         false_path_edges=constraints.false_path_edges,
         power_activity=run.power_activity,
@@ -1428,7 +1431,7 @@ def _run_corner_session(
         if port_errors:
             raise PostRouteStaError(
                 _generated.link_error(port_errors)
-                or _port_check_error_message(port_errors)
+                or _port_check_error_message(port_errors, run.clock_port_fields)
             )
         _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
         _selected.check_selected_path_errors(stdout)
@@ -1499,7 +1502,7 @@ def _run_corner_session(
     }
     corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
         _power_report.response_fields(
-            metrics, stdout, run.power_activity, spef_path is not None
+            metrics, stdout, run.power_activity, spef_path is not None, clock_period_ns
         )
     )
     corner_fields.update(
@@ -1515,6 +1518,9 @@ def _run_corner_session(
     )
     corner_fields.update(
         _selected.selected_paths_corner_field(stdout, constraints.selected_paths)
+    )
+    corner_fields.update(
+        _nets.net_electrical_corner_field(stdout, constraints.report_nets)
     )
     corner_fields.update(
         _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
@@ -1560,7 +1566,12 @@ def _run_corner_session(
     else:
         corner_fields["clock_propagation"] = None
     corner_fields["sdf"] = (
-        _sdf_record(sdf_path, run, completed=completed, scrub=scrub)
+        _sdf_record(
+            sdf_path,
+            run.sdf_time_unit,
+            envelope_of=report_paths.output_envelope,
+            diagnostic=lambda: scrub(_engine_error_message(completed)),
+        )
         if sdf_path is not None
         else None
     )
@@ -2100,42 +2111,6 @@ def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, Any] | No
     return validate_sta_power_activity(constraints, PostRouteStaError)
 
 
-def _sdf_record(
-    sdf_path: str,
-    run: _StaRunConfig,
-    *,
-    completed: OpenRoadResult,
-    scrub: Callable[[str], str],
-) -> dict[str, Any]:
-    """The ``sdf`` response record (issue #2886) for one corner session's
-    ``write_sdf`` output: ``{path, scope, content_hash}``, the ``content_hash``
-    being the ``sha256:``-prefixed digest of the delivered bytes. With
-    ``request.sdf_time_unit`` (issue #8332) the file is first rewritten into
-    that unit and ``time_unit``/``converted_from`` are added.
-
-    A missing or empty file is a :class:`PostRouteStaError` -- a reported
-    path a downstream simulator cannot open degrades there to a *silent*
-    zero-delay run (see docs/cli/place-and-route.md "SDF export")."""
-    try:
-        size = os.path.getsize(sdf_path)
-    except OSError:
-        size = None
-    if not size:
-        detail = scrub(_engine_error_message(completed))
-        raise PostRouteStaError(
-            f"write_sdf produced {'no' if size is None else 'an empty'} file "
-            f"'{os.path.basename(sdf_path)}': {detail}"
-        )
-    unit = run.sdf_time_unit
-    units = (
-        {}
-        if unit is None
-        else _sdf_unit.deliver(sdf_path, unit, "request.sdf", PostRouteStaError)
-    )
-    envelope = run.report_paths.output_envelope(sdf_path)
-    return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
-
-
 def _validate_macros(
     macros: Any,
     request_dir: str,
@@ -2216,11 +2191,6 @@ def _clock_lines(
         _UNIT_PIN_LINE,
         f"create_clock {options} [get_ports {_tcl_literal(clock_port)}]",
     ]
-
-
-def _propagated_clock_lines(clock_port: str) -> list[str]:
-    """Quote the clock name so Tcl preserves literal bus brackets and spaces (#5708)."""
-    return [f"set_propagated_clock [get_clocks {_tcl_literal(clock_port)}]"]
 
 
 def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
@@ -2309,6 +2279,7 @@ class _DefStaInput:
     propagated_clock: bool
     sdf_path: str | None
     spef_full_lists: bool = False
+    sdf_preset_clear_arcs: bool = False
 
     def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
         if self.sdf_path is not None and self.spef_path is None:
@@ -2331,41 +2302,19 @@ class _DefStaInput:
             lines.append(f'puts "{_SPEF_READ_BEGIN}"')
             lines.append(f"read_spef {_tcl_literal(self.spef_path)}")  # issue #5708
             lines.append(f'puts "{_SPEF_READ_END}"')
-            if self.sdf_path is not None:
-                lines.append(write_sdf_line(self.sdf_path))
+            if self.sdf_path is not None and not self.sdf_preset_clear_arcs:
+                lines += _sdf_export.export_lines(self.sdf_path)
             lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
             lines += _parasitic_annotation_lines()
         if self.propagated_clock:
             lines += _propagation.evidence_lines(clock_ports)
         return lines
 
-
-@dataclass(frozen=True, kw_only=True)
-class _NetlistStaInput:
-    """Link the structural netlist after loading its cell and macro libraries."""
-
-    verilog_path: str
-    hdl_toplevel: str
-    wire_load_model: str | None
-    wire_load_mode: str | None
-
-    def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
-        return [
-            *liberties,
-            *lefs,
-            f"read_verilog {_tcl_literal(self.verilog_path)}",
-            f"link_design {_tcl_literal(self.hdl_toplevel)}",
-        ]
-
-    def parasitic_lines(self, _clock_ports: list[str]) -> list[str]:
-        """Apply the wire-load estimate and record the engine build."""
-        lines: list[str] = []
-        if self.wire_load_mode is not None:
-            lines.append(f"set_wire_load_mode {self.wire_load_mode}")
-        if self.wire_load_model is not None:
-            lines.append(f"set_wire_load_model -name {{{self.wire_load_model}}}")
-        lines.append(_sta_wire_load.SESSION_MARKER_TCL)
-        return lines
+    def deferred_sdf_lines(self) -> list[str]:
+        """The SDF export that must follow every report (issue #12089)."""
+        if self.sdf_path is None or not self.sdf_preset_clear_arcs:
+            return []
+        return _sdf_export.arcs_enabled(_sdf_export.export_lines(self.sdf_path))
 
 
 def _sta_script_lines(
@@ -2438,6 +2387,7 @@ def _build_sta_session_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     selected_paths: list[dict[str, Any]] | None = None,
+    report_nets: list[dict[str, str]] | None = None,
     clock_extras: dict[str, Any] | None = None,
     power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
@@ -2461,11 +2411,12 @@ def _build_sta_session_lines(
         for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
     lines = design.load_lines(lefs, liberties)
+    ports = _propagation.port_clocks(clock_port, clock_extras)
+    lines += _clock_port_check_lines(ports)  # issue #11853: before create_clock
     lines += _clock_lines(clock_port, clock_period_ns, clock_duty_pct)
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
     # Propagate each clock before applying the I/O delays or reading SPEF.
-    ports = _propagation.port_clocks(clock_port, clock_extras)
     if isinstance(design, _DefStaInput) and design.propagated_clock:
         for name in ports + [
             g["name"] for g in (clock_extras or {}).get("generated_clocks", [])
@@ -2501,7 +2452,7 @@ def _build_sta_session_lines(
         "report_tns_metric -hold",
         "report_fmax_metric",
     ]
-    lines += _power_activity_lines(power_activity)
+    lines += _power_activity_lines(power_activity, clock_period_ns)
     lines += _power_report.report_lines()
     lines += ["report_clock_skew_metric -setup"]
     lines += _violation_count_lines()
@@ -2520,7 +2471,9 @@ def _build_sta_session_lines(
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
     lines += _electrical_check_lines()
+    lines += _nets.net_electrical_lines(report_nets)  # issue #11998
     lines += _generated.evidence_lines(clock_extras)
+    lines += design.deferred_sdf_lines()  # issue #12089: after every report
     lines += _constraint_completeness_lines(
         _generated.session_clock_ports(clock_extras)
     )

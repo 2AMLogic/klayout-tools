@@ -32,7 +32,13 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
 from klayout_tools.cli import main
-from test_sim_batch import FAKE_BUCKET, _batch_request, _sim_report, _status
+from test_sim_batch import (
+    FAKE_BUCKET,
+    _batch_request,
+    _provision_script,
+    _sim_report,
+    _status,
+)
 
 _RECORD_FIELDS = {
     "schema_version",
@@ -184,18 +190,26 @@ def test_the_record_is_on_disk_before_the_first_s3_write(tmp_path, bucket, case)
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_completed_submit_leaves_only_its_receipt(tmp_path, bucket, case):
-    result = _submit(case(tmp_path), tmp_path / "out")
+    prefix = f"archive/{FAKE_BUCKET}/jobs"
+    batch = {
+        "bucket": FAKE_BUCKET,
+        "jobs_prefix": prefix,
+        "provision_script_path": str(_provision_script(tmp_path)),
+    }
+    result = _submit(case(tmp_path, batch=batch), tmp_path / "out")
 
     assert records(tmp_path / "out") == []
     receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
     assert receipt["job_id"] == result["job_id"]
+    assert receipt["jobs_prefix"] == result["jobs_prefix"] == prefix
     expected = {"job_id", "jobs_prefix", "region", "profile", "launched_at", "state"}
     expected |= {"request_sha256"}
     if case is corner_case:
         # Recorded before the paid launch (#10591), as the blocking path's is.
         expected |= {"launch_started_at"}
         expected |= {"netlist_sha256", "netlist_closure", "unit_count", "units_sha256"}
-        expected |= {"attach_request_sha256", "units_request_sha256"}
+        expected |= {"attach_request_sha256", "corner_ids", "units_request_sha256"}
+        assert len(receipt["corner_ids"]) == receipt["unit_count"]
     else:
         expected |= {"deck_inputs", "location"}
     assert set(receipt) == expected

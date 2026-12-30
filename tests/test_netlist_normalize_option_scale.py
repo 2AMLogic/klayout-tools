@@ -315,9 +315,9 @@ def test_resistor_capacitor_and_plain_cards_take_the_declared_scale():
     )
     out = _converted(text)
     assert "R1 a b 0 res_generic_po L=2U W=1U" in out
-    assert "C1 a b 0 sky130_fd_pr__model__cap_mim A=1P P=4U" in out
+    assert "C1 b a 0 sky130_fd_pr__model__cap_mim A=1P P=4U" in out
     assert "R2 a b 0 res_xhigh_po L=2U W=1U" in out
-    assert "C2 a b 0 sky130_fd_pr__model__cap_mim A=1P P=4U" in out
+    assert "C2 b a 0 sky130_fd_pr__model__cap_mim A=1P P=4U" in out
 
 
 # --------------------------------------------------------------------------- #

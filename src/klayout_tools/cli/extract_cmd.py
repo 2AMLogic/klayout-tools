@@ -58,7 +58,7 @@ from ._extract_flag_parsing import (
     _parse_matched_groups,
     _parse_resistance_paths,
 )
-from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request
+from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request, _on_resistance
 from ._parsing import (
     parse_deck_options,
     parse_declared_pins,
@@ -320,20 +320,20 @@ def run(args: argparse.Namespace) -> int:
             parasitics_top_cell_only=args.parasitics_top_cell_only,
             parasitics_delay=args.parasitics_delay,
             parasitics_exclude_mom_cap_metal=args.parasitics_exclude_mom_cap_metal,
+            load_solve=args.load_solve,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # The graph's via resistance (#2983), its build caps (#6964), its
-            # declared ports (#10675) and those ports' deck. `None` when not given.
+            # The graph's via resistance (#2983), caps (#6964), ports (#10675).
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
             resistance_graph_caps=parse_resistance_graph_caps(args),
             resistance_ports=args.resistance_ports,
             resistance_subcircuit=args.resistance_subcircuit,
-            # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
-            # the star/Gamma-shunt R/C model with a distributed ladder for
-            # every `--critical-net`-named net. `False` when the flag was
-            # never given, unchanged from every call site that predates it.
+            on_resistance=_on_resistance(args),
+            # `--distributed-rc` (#977, Epic #709 Phase 2b): replaces the
+            # star/Gamma-shunt R/C model with a distributed ladder for every
+            # `--critical-net`-named net. `False` when the flag was not given.
             distributed_rc=args.distributed_rc,
             # `--substrate-tie-ohms` (issue #3089): `None` when the flag was
             # never given -- the default 1e12 tie.

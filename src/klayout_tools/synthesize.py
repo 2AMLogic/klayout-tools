@@ -267,7 +267,7 @@ from ._verilog_params import (
     validate_defines,
     validate_parameters,
 )
-from ._yosys_error_messages import synthesis_error_message
+from ._yosys_error_messages import discard_abc_log, synthesis_error_message
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
@@ -310,8 +310,9 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_cell_exclusions import (
+    check_exclusions_against_netlist,
     dfflibmap_dont_use_globs,
-    report_sequential_exclusions,
+    synthesis_library_defaults,
     unmappable_register_hint,
 )
 from .synthesize_cell_exclusions import (
@@ -333,7 +334,7 @@ from .synthesize_constrained_timing import (
     _resolve_clocks as _resolve_clocks,
 )
 from .synthesize_driving_cell import (
-    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
+    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,  # noqa: F401 -- re-export
 )
 from .synthesize_driving_cell import (
     LATCH_MAP_PIN_KEYS as _LATCH_MAP_PIN_KEYS,
@@ -351,6 +352,7 @@ from .synthesize_equiv_declarations import build_equiv_request
 # the liberty and writing its rule file -- the single-control keys need the
 # liberty for every entry, so that step moved there under this file's size
 # ratchet. The two `X as X` re-exports keep `synthesize.<name>` importable.
+from .synthesize_genlib_checks import check_mapping
 from .synthesize_latch_map import (
     _prepare_latch_map as _prepare_latch_map,
 )
@@ -962,7 +964,7 @@ def run_synthesize(
     dont_use_validated = _validate_dont_use_against_liberty(
         dont_use_requested, liberty_path
     )
-    library_defaults = _ABC_DONT_USE_GLOBS.get(cell_library, ())
+    library_defaults = synthesis_library_defaults(cell_library)
     resolved_globs = resolve_dont_use_globs(
         library_defaults, dont_use_requested, dont_use_mode
     )
@@ -1095,7 +1097,8 @@ def run_synthesize(
         abc_fast=abc_fast,
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
-        memory_nordff=abc.memory_nordff,
+        state=abc.state,
+        flatten_command=abc.flatten_command(),
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1135,10 +1138,7 @@ def run_synthesize(
 
     # Publish a repo-relative, PDK-tokenized script and run its rehydrated copy.
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        memory_nordff=engine_options.memory_nordff,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1160,7 +1160,6 @@ def run_synthesize(
         parameters=parameters,
         defines=defines,
         stats_capture=stats_capture,
-        genlib_path=genlib_path,
     )
 
     try:
@@ -1170,6 +1169,7 @@ def run_synthesize(
         executed_script_path, yosys_log = abc_stages.run_mapping(
             scripts,
             cwd=output_dir if stats_capture is not None else repo_root,
+            abc_log_path=abc_log_path,
         )
     except AbcTimeout as exc:
         _assert_inputs_unchanged(input_state)
@@ -1209,9 +1209,7 @@ def run_synthesize(
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
     )
-    synthesize_genlib.check_placeholders(
-        genlib_report, instance_counts_by_type, SynthesizeError
-    )
+    check_mapping(genlib_report, instance_counts_by_type, scan, SynthesizeError)
     cell_facts = _read_liberty_cell_facts(liberty_path, instance_counts_by_type)
     leakage_power_nw, leakage_by_type_nw = _compute_leakage(
         cell_facts, instance_counts_by_type
@@ -1230,8 +1228,8 @@ def run_synthesize(
     }
     macro_instance_count = sum(macro_instance_counts_by_type.values())
     cells_without_area = _cells_without_area(cell_facts, instance_counts_by_type)
-    # Issue #11930: corrects `cell_exclusions` against what was written.
-    sequential_exclusion_warning = report_sequential_exclusions(
+    # Issues #11930, #12036: checks `cell_exclusions` against what was written.
+    netlist_exclusion_warnings = check_exclusions_against_netlist(
         cell_exclusions,
         liberty_path=liberty_path,
         instance_counts=instance_counts_by_type,
@@ -1256,7 +1254,8 @@ def run_synthesize(
         liberty_path=liberty_path or None,
         defines=defines,
         macro_inputs=tuple(macro_inputs),
-        memory_nordff=engine_options.memory_nordff,
+        state=engine_options.state,
+        flatten_command=engine_options.flatten_command,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -1295,7 +1294,8 @@ def run_synthesize(
                 else {}
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
-            **sequential_exclusion_warning,
+            **engine_options.state.warnings(memory_mapping),
+            **netlist_exclusion_warnings,
             **_macro_area_warning(
                 cells_without_area,
                 macro_cells,
@@ -2312,10 +2312,9 @@ def _validate_dont_use_against_liberty(
     response discloses as ``cell_exclusions.validated`` rather than passing
     off an unchecked list as a checked one.
 
-    Only *request-supplied* patterns are checked. The built-in
-    :data:`_ABC_DONT_USE_GLOBS` entries deliberately are not: each was already
-    cross-checked against its library's real installed liberty when it was
-    added (see that table's docstring), and they are library-scoped by
+    Only *request-supplied* patterns are checked. The built-in entries (shared
+    and synthesis-only) deliberately are not: each was cross-checked against its
+    library's installed liberty when added, and they are library-scoped by
     construction, so re-deriving them per run would only add a way for a
     partial liberty read to fail a run that is correct.
 
@@ -2368,8 +2367,9 @@ def _write_script(
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
-    memory_nordff: bool = False,
+    state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
+    flatten_command: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2547,10 +2547,8 @@ def _write_script(
     are per source (issue #10756): one list shared by two copies lets one
     resolve the other's same-named include. None emits the identical line.
 
-    ``memory_nordff`` (issue #11130, ``request.synthesis.memory_nordff``)
-    adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
-    flip-flop is merged into a memory or ROM read port. False emits the
-    identical line.
+    ``state`` (:class:`~klayout_tools.synthesize_state.StateOptions`, issues
+    #11130 and #12093) decides which registers survive ``synth``.
 
     ``genlib_path`` (issue #11667) swaps the ``abc`` line's ``-liberty`` for
     ``-genlib <path>`` and drops its ``-constr``/``-D``/``-dont_use``/``tee``
@@ -2594,6 +2592,8 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        flatten_command=flatten_command,
+        state=state,
     )
     frontend, tail = render(repo_root=repo_root)
     run_frontend = run_tail = None
@@ -2611,7 +2611,7 @@ def _write_script(
         run_frontend=run_frontend,
         run_tail=run_tail,
         encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),
-        memory_nordff=memory_nordff,
+        state=state,
     )
 
 
@@ -2623,24 +2623,22 @@ def _run_yosys(
     *,
     timeout_s: float | None = ytimeout.UNSET,
     cwd: str | None = None,
+    abc_log_path: str | None = None,
 ) -> str:
     """Invoke ``yosys -s <script_path>``, raising :class:`SynthesizeError`
     on any failure to run: missing binary, non-zero exit, or exceeding
     ``timeout_s`` (default :data:`DEFAULT_YOSYS_TIMEOUT_S`; ``None`` = none).
     Never raises on a *successful* (exit 0) run; the caller validates that the
-    declared output files appeared. Returns the captured ``stdout`` log text --
-    Yosys's own ``Warning: `` lines land on stdout, never stderr (verified live;
-    matches :func:`synthesis_error_message`'s stream-preference note for
-    ``ERROR:`` lines) -- so ``synthesize_structural._compute_structural`` and
-    :func:`_summarize_warnings` (issue #1588) can parse it without a second
-    Yosys invocation.
+    declared output files appeared. Returns the captured ``stdout`` log, where
+    Yosys's ``Warning: `` lines land (never stderr, verified live), for
+    ``_compute_structural`` and :func:`_summarize_warnings` (issue #1588).
 
-    A timed-out run raises :class:`SynthesizeError` exactly like any other Yosys
-    failure (never a bare ``subprocess.TimeoutExpired``) -- this is what lets
+    A timed-out run raises :class:`SynthesizeError` like any other Yosys failure
+    (never a bare ``subprocess.TimeoutExpired``) -- this is what lets
     :func:`_measure_candidate` (issue #1775) disqualify one hung arithmetic-
-    architecture trial synthesis without killing the rest of the ``"auto"``
-    sweep. The kill takes the child's whole process group (issue #5798), so a
-    ``yosys-abc`` grandchild cannot outlive the watchdog that ended its parent.
+    architecture trial without killing the rest of the ``"auto"`` sweep. The
+    kill takes the child's whole process group (issue #5798), so no
+    ``yosys-abc`` grandchild outlives the watchdog that ended its parent.
 
     ``cwd`` (issue #1844) is passed straight through to the spawn's own ``cwd``;
     ``script_path`` is always given as an absolute path, so ``cwd`` only matters
@@ -2654,6 +2652,7 @@ def _run_yosys(
     ``source`` echo can never wedge the abc handshake (issue #5780; see
     ``docs/cli/synthesize.md``).
     """
+    discard_abc_log(abc_log_path)  # so an error only reads this run's (#12100)
     timeout_s = ytimeout.resolve_timeout(timeout_s, DEFAULT_YOSYS_TIMEOUT_S)
     try:
         completed = run_in_group(
@@ -2675,7 +2674,7 @@ def _run_yosys(
 
     _write_yosys_log(script_path, completed.stdout, completed.stderr)
     if completed.returncode != 0:
-        message = synthesis_error_message(completed)
+        message = synthesis_error_message(completed, abc_log_path)
         raise SynthesizeError(message + unmappable_register_hint(message, script_path))
 
     return completed.stdout or ""

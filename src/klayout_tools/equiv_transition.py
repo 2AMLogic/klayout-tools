@@ -32,19 +32,26 @@ a pair that is equivalent. This stage proves such a pair from the
    members, so a map that needs a join is made on a second export of both
    sides without it, holding the registers as stored. A proof on such a map
    also asserts that no flip-flop input can be ``x``, since its states are
-   taken to be 0 or 1. What is not
-   established, and anything else the map cannot handle, is unsupported and the
-   existing fallback (stage 2) runs unchanged.
-3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
-   and assert case-equality of every primary output bit and every flip-flop
-   input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
-   them equal for *every* state and input. With matching types, equal inputs
-   preserve the correspondence at the next clock edge, so by induction the
-   designs are equivalent from every corresponding initial state -- the claim
+   taken to be 0 or 1. A register no name pairs -- one stored inverted keeps
+   no name on its Q (issue #12065) -- is paired by simulation
+   (:mod:`klayout_tools.equiv_transition_inversion`), also only as a hint.
+   What is not established, and anything else the map cannot handle, is
+   unsupported and the existing fallback (stage 2) runs unchanged.
+3. **Prove.** Remove every flip-flop or latch (:mod:`.equiv_transition_latch`),
+   make each pair's Q one shared input and assert case-equality of every output
+   bit and input bit (D, C, R, E) of each. ``sat -set-def-inputs
+   -prove-asserts`` then proves them equal for *every* state and input. With
+   matching types, equal inputs preserve the correspondence at the next clock
+   edge, so by induction the designs are equivalent from every corresponding
+   initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
+   For a pair differing in reset value alone, gate's Q and D are complemented
+   instead, so the same induction preserves ``gate == ~gold``.
    For an uninitialized group the shared bit can take the initial value of
    its sole reader-visible member. Every unread member can then differ from
    the shared bit without affecting outputs or any flip-flop's inputs.
+   A circuit too hard to prove in one query is asked in groups
+   (:mod:`klayout_tools.equiv_transition_groups`, issue #12078).
 
 Soundness: the map is only a *hint*; the SAT proof is the evidence, and a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -52,8 +59,8 @@ hint: it rests on its own duplicate proof, which quantifies over the
 members' states independently. A found model (a state and input where some
 compared bit differs) is **not** a mismatch verdict -- it is
 reported as ``not_proven`` and the bounded stage-2 search decides as before.
-Unsupported state (latches, memories, formal cells), a timeout or a Yosys
-error all fall back the same way. The proof is two-valued like the rest of
+Unsupported state (set/reset latches, memories, formal cells), a timeout or a
+Yosys error all fall back the same way. The proof is two-valued like the rest of
 ``klt equiv``, except that ``x`` constants are modelled (``-set-def-inputs``
 implies undef modelling), so two sides that resolve an ``x`` differently do
 not prove.
@@ -74,16 +81,19 @@ from .equiv_elaboration import paired_design_lines
 from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
+from .equiv_transition_groups import progress, proof_summary, prove
+from .equiv_transition_inversion import SimulatedPairing
+from .equiv_transition_latch import input_kind, model_latches
 from .equiv_transition_map import duplicate_groups, plan
 from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
-    _block,
     _details,
     _diagnostic,
     _fallback,
     _outcome,
-    classify,
+    proven_block,
+    proven_message,
 )
 from .equiv_transition_startup import (
     require_defined,
@@ -250,8 +260,8 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    if reset:
-        return "unsupported", reset, budget.elapsed
+    if refusal := reset or model_latches(document):
+        return "unsupported", refusal, budget.elapsed
     return "planned", document, budget.elapsed
 
 
@@ -275,20 +285,30 @@ def _map(
     :func:`_prove` charges an established one. Before the first join,
     ``document`` is replaced by ``read_stored``'s: ``opt -noff`` merges
     registers which may start apart, so a map that needs a join is made,
-    proven and checked on the registers as the designs store them."""
+    proven and checked on the registers as the designs store them. A map with
+    no duplicate to prove is last tried with registers paired by simulation."""
 
     sharing = Sharing()
     attempts: Counter[str] = Counter()
     stored = False
     while True:
         mapped = plan(document, sharing)
-        if not isinstance(mapped, str):
-            problem = startup_problem(mapped)
-            if problem is None:
-                return "planned", mapped._replace(as_stored=stored), budget.elapsed
-            mapped, readings = problem, []
-        else:
-            readings = duplicate_groups(document, sharing)
+        readings = (
+            duplicate_groups(document, sharing) if isinstance(mapped, str) else []
+        )
+        if isinstance(mapped, str) and not readings:  # no duplicate proof left
+            pairer = SimulatedPairing(
+                os.path.join(output_dir, STORED_JSON if stored else ANALYSIS_JSON),
+                output_dir=output_dir,
+                yosys_binary=yosys_binary,
+                run_yosys=run_yosys,
+                budget=budget,
+            )
+            mapped = plan(document, sharing, pairer)
+        problem = mapped if isinstance(mapped, str) else startup_problem(mapped)
+        if problem is None and not isinstance(mapped, str):
+            return "planned", mapped._replace(as_stored=stored), budget.elapsed
+        mapped = str(problem)
         expired = budget.spent("mapping the registers")
         if expired:
             return "inconclusive", expired, budget.elapsed
@@ -330,18 +350,20 @@ def _prove(
     budget: Budget,
     paths: dict[str, str | None],
 ) -> TransitionOutcome:
-    """Write the comparison circuit and script, run ``sat`` and classify its
-    verdict. A circuit with nothing to assert proves nothing, so an empty
-    comparison list is ``unsupported`` before any proof artifact is written.
-    Building and writing the circuit are charged against ``budget``, and the
-    proof run gets only what is left: with none left it does not start.
-    Never raises: every failure is an outcome to fall back from. The proven
-    message names the separator normalisation when it mapped (issue #11218)."""
+    """Write the comparison circuit and script and have :func:`prove` ask
+    ``sat``, in groups if the whole circuit is too much (issue #12078). A
+    circuit with nothing to assert proves nothing, so an empty comparison list
+    is ``unsupported`` before any proof artifact is written. Building and
+    writing the circuit are charged against ``budget``, and the proof runs get
+    only what is left: with none left they do not start. Never raises: every
+    failure is an outcome to fall back from. The proven message names the
+    separator normalisation when it mapped (issue #11218)."""
 
     gold, gate, pairs, normalised, as_stored = mapped
     expired = budget.spent("mapping the registers")
     if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
+        details = _details(pairs, None)
+        return _fallback("inconclusive", expired, budget.elapsed, paths, details)
     miter, comparisons = build_miter(gold, gate, pairs)
     if as_stored:
         require_defined(miter, comparisons)
@@ -353,82 +375,52 @@ def _prove(
             budget.elapsed,
             paths,
         )
-    if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
-    miter_path = os.path.join(output_dir, MITER_JSON)
-    script_path = os.path.join(output_dir, PROOF_SCRIPT)
-    paths["miter_path"], paths["script_path"] = miter_path, script_path
-    try:
-        with open(miter_path, "w", encoding="utf-8") as handle:
-            json.dump({"creator": "klt equiv transition", "modules": miter}, handle)
-        _write_proof_script(
-            script_path,
-            miter_path=miter_path,
-            sat_timeout_s=max(1, round(budget.remaining)),
-            merge_cells=as_stored,
-        )
-    except OSError as exc:
-        return _fallback(
-            "inconclusive",
-            f"could not write the proof artifacts ({exc})",
-            budget.elapsed,
-            paths,
-        )
-    expired = budget.spent("writing the proof artifacts")
-    if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
-    proof_timeout = max(round(budget.remaining, 3), 0.001)
-    proof = run_yosys(script_path, proof_timeout, yosys_binary)
-    log_path = os.path.join(output_dir, PROOF_LOG)
-    paths["log_path"] = log_path
-    budget.record_run(proof, log_path)
-    elapsed = budget.elapsed
-    if proof.timed_out:
-        return _fallback(
-            "inconclusive",
-            f"the proof did not complete within {proof_timeout}s (process killed)",
-            elapsed,
-            paths,
-        )
-    if proof.returncode != 0:
-        return _fallback(
-            "inconclusive",
-            yosys_error_message(proof.stdout, proof.stderr, proof.returncode),
-            elapsed,
-            paths,
-        )
-    status, violations, reason = classify(proof.stdout, comparisons)
     compared = {
         "output_bits": sum(c.label.startswith("out.") for c in comparisons),
         "register_input_bits": sum(c.label.startswith("reg.") for c in comparisons),
     }
-    details = _details(pairs, compared)
+    details = _details(pairs, compared) | progress(comparisons, frozenset())
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths, details)
+    miter_path = os.path.join(output_dir, MITER_JSON)
+    script_path = os.path.join(output_dir, PROOF_SCRIPT)
+    paths["miter_path"], paths["script_path"] = miter_path, script_path
+
+    def write_script(path: str, circuit_path: str, sat_timeout_s: int) -> None:
+        _write_proof_script(
+            path,
+            miter_path=circuit_path,
+            sat_timeout_s=sat_timeout_s,
+            merge_cells=as_stored,
+        )
+
+    verdict = prove(
+        miter,
+        comparisons,
+        miter_path=miter_path,
+        script_path=script_path,
+        log_path=os.path.join(output_dir, PROOF_LOG),
+        output_dir=output_dir,
+        yosys_binary=yosys_binary,
+        run_yosys=run_yosys,
+        budget=budget,
+        write_script=write_script,
+    )
+    paths["log_path"], elapsed = verdict.log_path, budget.elapsed
+    status, violations, reason = verdict.status, verdict.violations, verdict.reason
+    details |= progress(comparisons, verdict.proven)
     if status == "equivalent":
-        joined = sum(
-            len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
-        )
-        names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
-        how = (
-            f"mapped one-to-one by {names}"
-            if not joined
-            else f"mapped by {names}, {joined} of them joining flip-flops "
-            f"proven duplicates ({details['registers']['gold']} gold and "
-            f"{details['registers']['gate']} gate flip-flops)"
-        )
-        message = (
-            f"register-transition correspondence proof succeeded: {len(pairs)} "
-            f"register pair(s) {how}; all {compared['output_bits']} primary output "
-            f"bit(s) and {compared['register_input_bits']} flip-flop input bit(s) "
-            "proven equal for every state and input"
-        )
+        message = proven_message(pairs, details, normalised=normalised)
         return _outcome(
             "proven",
             elapsed,
-            _block("proven", details, None, []),
+            proven_block(pairs, details),
             _diagnostic("info", "equiv_transition_proven", message),
             paths,
         )
     reason = undefined_reason(violations) or reason
+    if status == "inconclusive" and verdict.log_path:
+        reason = f"{reason}; {proof_summary(details, input_kind(pairs))}"
     return _fallback(status, reason or "", elapsed, paths, details, violations)
 
 

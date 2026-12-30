@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_batch_pdk, sim_decks_pool_width, sim_errors
+from . import _warn, sim_batch_pdk, sim_corner_keys, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -24,6 +24,7 @@ from .sim_batch import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_capacity import CapacityWait
+from .sim_batch_job_timeout import deck_serial_ceiling_warning
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 
 
@@ -152,21 +153,8 @@ def plan_batch_job(
             and job_ceiling["exceeds_ceiling"]
             and config.job_timeout_s is None
         ):
-            overhead = job_ceiling["overhead_s"]
-            ceiling = config.max_job_seconds
-            remedy = (
-                f"lower the sum of decks[].timeout_s to at most {ceiling - overhead:g}s"
-                if ceiling > overhead
-                else "the startup overhead alone leaves no time for decks[].timeout_s"
-            )
-            job_ceiling["warning"] = (
-                f"batch job bound {job_ceiling['job_bound_s']:g}s "
-                f"(serial upper bound: sum of decks[].timeout_s {timeout_s:g}s "
-                f"+ {overhead:g}s startup) "
-                f"exceeds the fleet's whole-job ceiling of {ceiling:g}s "
-                f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
-                f"running at the ceiling is killed and reported batch_job_timeout. "
-                f"{remedy}"
+            job_ceiling["warning"] = deck_serial_ceiling_warning(
+                job_ceiling, config, timeout_s
             )
         job_ceiling["image_profile"] = config.image_profile or "sim"
         instance_memory = assess_instance_memory(
@@ -371,6 +359,7 @@ def preflight_batch_request(
     *,
     dry_run: bool = False,
     attach_job_id: str | None = None,
+    require_pdk_match: bool | None = None,
     plan_out: dict[str, Any] | None = None,
     **overrides: Any,
 ) -> dict[str, Any]:
@@ -401,9 +390,10 @@ def preflight_batch_request(
 
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
+    notices = sim_corner_keys.plan_remote_key_warnings(request, plan_out)
     for_launch = not dry_run and attach_job_id is None
-    sim_batch_pdk.apply_request_gate(request, None)  # refuses gated `commands`
-    sim_batch_pdk.require_expected_stamp(request, attach_job_id)
+    request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
+    sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
@@ -433,7 +423,7 @@ def preflight_batch_request(
             _resolve_commands_capacity_wait(request)
         commands = request[sim_commands.COMMANDS_FIELD]
         if plan_out is not None and isinstance(commands, list) and commands:
-            plan_out.update(unit_count=len(commands), shard_count=1, warnings=[])
+            plan_out.update(unit_count=len(commands), shard_count=1, warnings=notices)
         return {}
     # Prepare the corner grid from the request already loaded and expanded.
     resolved = _prepare_sim_request(
@@ -480,7 +470,7 @@ def preflight_batch_request(
         plan_out.update(
             unit_count=len(points),
             shard_count=hosts,
-            warnings=([warning] if warning else []) + osdi_notices,
+            warnings=notices + ([warning] if warning else []) + osdi_notices,
         )
     return job_ceiling
 

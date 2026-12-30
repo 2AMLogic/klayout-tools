@@ -41,6 +41,7 @@ from typing import Any
 from . import env_provenance_repo, output_lock
 from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
+from . import place_and_route_checkpoint_run as _checkpoints  # issue #11979
 from . import place_and_route_fence_audit as _fence_audit  # issue #11303
 from . import place_and_route_fence_release as _fence_release
 from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
@@ -55,6 +56,7 @@ from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
 from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
+from . import place_and_route_stage_script as _stage_script  # issue #11979
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
 from ._openroad_io import read_metrics, stage_script_path, write_script
@@ -64,7 +66,9 @@ from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
 from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
+from .openroad_verilog import engine_netlist
 from .pdk_sweep_corners import list_sweep_corners
+from .place_and_route_artifacts import _validate_outputs as _validate_outputs
 from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
@@ -246,7 +250,6 @@ from .place_and_route_request import (
 from .place_and_route_request_checks import (
     _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
 )
-from .place_and_route_request_checks import _validate_outputs as _validate_outputs
 from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
 )
@@ -491,6 +494,7 @@ def run_place_and_route(
     threads: int | str | None = None,
     reuse_outputs_dir: bool = False,
     resume: bool = False,
+    route_checkpoint: int | None = None,
     capacity_wait_s: float | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
@@ -550,6 +554,8 @@ def run_place_and_route(
     stage whose commit record (:mod:`klayout_tools.place_and_route_resume`)
     matches the stage's input hash and whose artifacts are on disk, adding
     ``resume: {"resumed_stages": [...]}`` to the response.
+    ``route_checkpoint`` (``--route-checkpoint <i>``, issue #11979) resumes
+    the ``route`` stage from a pass checkpoint of an earlier run.
 
     **Density-frontier search (issue #11291).** A request carrying
     ``utilization_search`` runs the flow per grid point of requested
@@ -557,6 +563,7 @@ def run_place_and_route(
     publishes the winner's artifacts (:mod:`klayout_tools.place_and_route_search`).
     """
     request = load_request(request_path, threads=threads)
+    _checkpoints.validate_flag(route_checkpoint, resume, request)
     # `resume` (issue #4411) reuses the stage artifacts of an interrupted run
     # in the same directory, so it lifts the populated-`outputs.dir` refusal.
     _own_stage_root(
@@ -596,6 +603,8 @@ def run_place_and_route(
     )
     assert _ownership is not None  # supplied by `owns_run`
     if selected == "batch":
+        if route_checkpoint is not None:
+            raise PlaceAndRouteError(_checkpoints.BATCH_REFUSAL)
         return place_and_route_batch_single.run_batch(
             request_path,
             request,
@@ -626,6 +635,7 @@ def run_place_and_route(
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
         resume=resume,
+        route_checkpoint=route_checkpoint,
     )
 
 
@@ -816,12 +826,12 @@ def _run_single_corner(
     corner_override: str | None = None,
     output_subdir: str | None = None,
     resume: bool = False,
+    route_checkpoint: int | None = None,
 ) -> dict[str, Any]:
     """One full floorplan-through-``target_stage`` flow for an already-loaded
     ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once, or
     once per ``pdk.rebuild_corners`` entry). The caller owns the output lock;
-    each rebuild corner gets its own ``output_subdir`` and ``corner_override``.
-    """
+    each rebuild corner gets its own ``output_subdir`` and ``corner_override``."""
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
     repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
@@ -871,7 +881,7 @@ def _run_single_corner(
         merge_options,
         post_route_sdf,
         multicycle,
-        post_route_sdf_time_unit,
+        post_route_sdf_options,
         timing_margins,
         route_pin_access,
         route_detailed,
@@ -912,20 +922,20 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the same masters that OpenROAD will load.
+        # Size the floorplan using the masters and netlist OpenROAD will load.
+        netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
             tech_lef=tech_lef,
             cell_lefs=cell_lefs,
-            netlist_path=netlist_path,
+            netlist_path=netlist.path,
             hdl_toplevel=hdl_toplevel,
         )
 
         split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
         stage_index = STAGE_ORDER.index(target_stage)
-        stages_to_run = STAGE_ORDER[: stage_index + 1]
 
         _validate_stage_prerequisites(
             stage_index=stage_index,
@@ -965,77 +975,54 @@ def _run_single_corner(
     liberty_warning_lines: list[str] = []
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
-    for stage in stages_to_run:
+    compose = _stage_script.script_composer(
+        _stage_script_lines,
+        checks._replace(netlist_path=netlist.path),
+        tech_lef,
+        cell_lef,
+        liberty_path,
+        macro_liberty_paths,
+        views,
+    )
+    route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
+
+    for stage in STAGE_ORDER[: stage_index + 1]:
         clocks = clocks.timed_after(stages)  # issue #10681
         script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
 
-        lines = _stage_script_lines(
-            stage=stage,
-            instance_groups=groups,
-            checkpoint_in=checkpoint_path,
-            checkpoint_out=next_checkpoint,
-            tech_lef=tech_lef,
-            cell_lef=cell_lef,
-            liberty_path=liberty_path,
-            netlist_path=netlist_path,
-            hdl_toplevel=hdl_toplevel,
-            floorplan=floorplan,
-            io_spec=io_spec,
-            macros=macros,
-            power=power,
-            clocks=clocks,
-            max_transition_ns=max_transition_ns,
-            max_capacitance_pf=max_capacitance_pf,
-            max_fanout=max_fanout,
-            input_delay_ns=input_delay_ns,
-            output_delay_ns=output_delay_ns,
-            multicycle=multicycle,
-            timing_margins=timing_margins,
-            power_activity=power_activity,
-            cell_library=cell_library,
-            seed=seed,
-            output_dir=output_dir,
-            route_critical_nets_percentage=route_critical_nets_percentage,
-            placement_density=placement_density,
-            route_congestion_iterations=route_congestion_iterations,
-            route_allow_congestion=route_allow_congestion,
-            route_layers=route_layers,
-            max_antenna_repair_iterations=max_antenna_repair_iterations,
-            antenna_repair_ratio_margin=antenna_repair_ratio_margin,
-            route_pin_access=route_pin_access,
-            route_detailed=route_detailed,
-            macro_liberty_paths=macro_liberty_paths,
-            library=library,
-        )
-        lines = dont_touch.stage_lines(stage, lines) + views.stage_lines(stage)
-        write_script(
-            script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
-        )
+        lines = compose(stage, clocks, checkpoint_path, None)
 
+        files = _resume.input_files(
+            [netlist_path, tech_lef, cell_lef, liberty_path],
+            macro_liberty_paths,
+            macros,
+            floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
+        )
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
             request=request,
             script_lines=lines,
-            input_files=_resume.input_files(
-                [netlist_path, tech_lef, cell_lef, liberty_path],
-                macro_liberty_paths,
-                macros,
-                floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
-            ),
+            input_files=files,
         )
         stage_artifacts = _resume.stage_artifacts(
             hdl_toplevel, stage, next_checkpoint, metrics_path, groups
         ) + views.stage_artifacts(stage)
+        resumed = route_stage.prepare(stage, checks, previous_hash, request, files)
+        if resumed is not None:
+            lines = compose(stage, clocks, resumed["odb_path"], route_checkpoint)
+        write_script(
+            script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
+        )
         record = _resume.reuse_or_invalidate(
             output_dir,
             hdl_toplevel,
             stage,
             stage_hash,
             stage_artifacts,
-            attempt=can_resume,
+            attempt=can_resume and resumed is None,
         )
         can_resume = record is not None
         if record is not None:
@@ -1058,51 +1045,58 @@ def _run_single_corner(
         report_path = _route_overflow.clear_congestion_report(
             stage, output_dir, hdl_toplevel
         )
+        route_stage.before_launch(stage)
 
-        completed, script_path, lines = _fence_release.run_stage_releasing(
-            run_stage,
-            stage,
-            released,
-            script_path,
-            metrics_path,
-            script_lines=lines,
-            report_path=report_path,
-            threads=threads,
-            timeout_s=request.get("stage_timeout_s"),
-            engine_logs=engine_logs,
-            repo_root=out_root,
-        )
-        _check_request_errors(completed)
-        with completed.diagnostics(PlaceAndRouteError):
-            _check_detailed_placement(stage, completed, tap_gap_risk)
-            if completed.returncode != 0:
-                repair = antenna_repair_failure(stage, lines, script_path, completed)
-                raise _route_overflow.route_stage_failure(
-                    _engine_error_message(
-                        stage,
-                        completed,
-                        pdk_info=pdk_info,
-                        macros=macros,
-                        pin_access=pin_access,
-                        pin_constraints=(io_spec or {}).get("pin_constraints"),
-                        top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
-                        antenna_repair=repair,
-                    )
-                    + fence_failure_context(stage, groups),
-                    _route_overflow.route_failure_congestion(
-                        stage, completed, output_dir, hdl_toplevel, macros, repair
-                    ),
-                )
-
-            actual_threads = observed_threads(completed.stdout, threads)
-            metrics = read_metrics(
+        with _checkpoints.failure_recorded(route_stage, stage):  # issue #11979
+            completed, script_path, lines = _fence_release.run_stage_releasing(
+                run_stage,
+                stage,
+                released,
+                script_path,
                 metrics_path,
-                label=f"'{stage}' stage",
-                error_cls=PlaceAndRouteError,
-                object_pairs_hook=route_metrics_object if stage == "route" else dict,
+                script_lines=lines,
+                report_path=report_path,
+                threads=threads,
+                timeout_s=request.get("stage_timeout_s"),
+                engine_logs=engine_logs,
+                repo_root=out_root,
             )
-            inventory = clocks.stage_inventory(metrics, completed.stdout or "")
-            inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
+            _check_request_errors(completed)
+            with completed.diagnostics(PlaceAndRouteError):
+                _check_detailed_placement(stage, completed, tap_gap_risk)
+                if completed.returncode != 0:
+                    repair = antenna_repair_failure(
+                        stage, lines, script_path, completed
+                    )
+                    raise _route_overflow.route_stage_failure(
+                        _engine_error_message(
+                            stage,
+                            completed,
+                            pdk_info=pdk_info,
+                            macros=macros,
+                            pin_access=pin_access,
+                            pin_constraints=(io_spec or {}).get("pin_constraints"),
+                            top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
+                            antenna_repair=repair,
+                        )
+                        + fence_failure_context(stage, groups),
+                        _route_overflow.route_failure_congestion(
+                            stage, completed, output_dir, hdl_toplevel, macros, repair
+                        ),
+                    )
+
+                actual_threads = observed_threads(completed.stdout, threads)
+                metrics = read_metrics(
+                    metrics_path,
+                    label=f"'{stage}' stage",
+                    error_cls=PlaceAndRouteError,
+                    object_pairs_hook=route_metrics_object
+                    if stage == "route"
+                    else dict,
+                )
+                inventory = clocks.stage_inventory(metrics, completed.stdout or "")
+                inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
+            route_stage.after_stage(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1146,7 +1140,9 @@ def _run_single_corner(
                 global_route=parse_global_route_congestion(completed.stdout),
                 completeness=parse_routing_completeness(completed.stdout),
                 placement=placement_routability,
-                detailed=detailed_route_convergence(metrics),
+                detailed=detailed_route_convergence(  # issue #11979
+                    metrics, first_pass_ran=route_stage.pass_zero_ran(stage)
+                ),
                 overflow=_route_overflow.grt_overflow(output_dir, hdl_toplevel, macros),
             )
             # Issue #10002: a segment through a fully blocked GCell cannot be
@@ -1217,6 +1213,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
+        stages[-1].update(route_stage.stage_fields(stage))  # issue #11979
         stages[-1].update(inventory, **pin_track_fields(stage, completed, macros))
         stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         # Issue #11124: the macro pin gap probe is its own OpenROAD run.
@@ -1328,9 +1325,9 @@ def _run_single_corner(
                     macros=macros,
                     pdk_info=pdk_info,
                     cell_lef=cell_lef,
-                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
+                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
                     write_sdf=post_route_sdf,
-                    sdf_time_unit=post_route_sdf_time_unit,
+                    **post_route_sdf_options._asdict(),
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
@@ -1407,7 +1404,7 @@ def _run_single_corner(
     last_stage = stages[-1]
     warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
-    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages))
+    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages, request))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
@@ -1423,6 +1420,7 @@ def _run_single_corner(
     )
     warnings.extend(_lef_warnings.lef_rule_response_warnings(lef_rule_skips))
     warnings.extend(_fence_release.release_warnings(released))  # issue #11303
+    warnings.extend(_checkpoints.resume_warnings(route_checkpoint))  # issue #11979
     lef_rule_coverage = _lef_warnings.lef_rule_coverage(stages, lef_rule_skips)
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
@@ -1454,9 +1452,8 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
-        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
-        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),  # #3751
+        **netlist.report_fields(lambda p: repo_relative_path(p, repo_root=out_root)),
         "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
@@ -1586,7 +1583,7 @@ def _run_single_corner(
         "warnings": warnings,
         "provenance": {**provenance, **bindings},
     }
-    _resume.annotate_response(response, resume, resumed_stages)
+    _resume.annotate_response(response, resume, resumed_stages, route_checkpoint)
     return _finish_response(
         response,
         portable=portable_paths,

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract import (
+    _BATCH_JOB_OVERHEAD_S,
     _BATCH_LAUNCH_TIMEOUT_S,
     _BATCH_PROVISION_SLACK_S,
     BATCH_MAX_UNITS_CODE,
@@ -213,6 +214,39 @@ def assess_caller_job_timeout(
     return assessment
 
 
+def deck_serial_ceiling_warning(
+    job_ceiling: dict[str, Any], config: BatchConfig, serial_worst_s: float
+) -> str:
+    """The over-ceiling text for a deck list that states no
+    ``batch.job_timeout_s``, replacing the generic one in ``job_ceiling``: the
+    serial bound it assessed, then both remedies -- shorter deck timeouts, or
+    a stated whole-job bound (issue #11898). A ceiling the startup overhead
+    alone exceeds leaves only the second.
+
+    Both maxima are printed in full, never with ``:g``: six significant digits
+    can round a limit up, and a reader who copies it back is refused again."""
+    overhead = job_ceiling["overhead_s"]
+    ceiling = config.max_job_seconds
+    ceiling_text = str(ceiling).removesuffix(".0")
+    deck_sum_text = str(ceiling - overhead).removesuffix(".0")
+    remedy = (
+        f"lower the sum of decks[].timeout_s to at most {deck_sum_text}s, or "
+        if ceiling > overhead
+        else "the startup overhead alone leaves no time for decks[].timeout_s; "
+    )
+    return (
+        f"batch job bound {job_ceiling['job_bound_s']:g}s "
+        f"(serial upper bound: sum of decks[].timeout_s {serial_worst_s:g}s "
+        f"+ {overhead:g}s startup) "
+        f"exceeds the fleet's whole-job ceiling of {ceiling_text}s "
+        f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
+        f"running at the ceiling is killed and reported batch_job_timeout. "
+        f"{remedy}state a realistic whole-job bound, startup included, as "
+        f"batch.job_timeout_s (at most {ceiling_text}s; it does not make the job "
+        "finish sooner, and a job still running at that bound is killed)"
+    )
+
+
 def check_single_unit_job_ceiling(
     config: BatchConfig,
     timeout_s: float,
@@ -263,6 +297,38 @@ def check_single_unit_job_ceiling(
         )
     _warn.warn(f"klt {verb}: warning: {message}")
     return assessment
+
+
+def unit_cap_remedy(per_job: int, job_ceiling_check: str) -> str:
+    """The split-cap alternative to ``remote.hosts`` that a ceiling message
+    offers (issue #12019). ``"enforce"`` refuses the cap
+    (:func:`_resolve_max_units_per_job`), so there it names the mode change."""
+    remedy = (
+        "set request.batch.max_units_per_job (--max-units-per-job) "
+        f"to at most {per_job}"
+    )
+    if job_ceiling_check == "enforce":
+        remedy += ' under job_ceiling_check "warn" or "split"'
+    return remedy
+
+
+def serial_ceiling_remedy(
+    recommended_hosts: int | None, per_job: int, max_job_seconds: float, check: str
+) -> str:
+    """What to change about a serial bound over the ceiling: shard or cap the
+    units, or -- when not even one unit fits, so no split helps -- lower the
+    per-unit timeout."""
+    if recommended_hosts is None:
+        return (
+            "No remote.hosts value fits: a single unit's bound exceeds the "
+            "ceiling -- lower options.timeout_s to at most "
+            f"{max_job_seconds - _BATCH_JOB_OVERHEAD_S:g}s"
+        )
+    return (
+        f"Set request.remote.hosts to at least {recommended_hosts} to run one "
+        f"job per shard of at most {per_job} units, each within the ceiling, or "
+        f"{unit_cap_remedy(per_job, check)}"
+    )
 
 
 def _resolve_job_ceiling_check(batch_spec: dict[str, Any]) -> str:

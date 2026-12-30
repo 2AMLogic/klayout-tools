@@ -23,6 +23,7 @@ from ._provenance import content_hash
 from ._verilog_params import uses_systemverilog
 from .equiv_coverage import source_hashes_by_side
 from .equiv_errors import EquivError
+from .equiv_opaque_parameters import TWO_STATE_ECHO, TWO_STATE_FIELD
 from .equiv_resume_inputs import stage_resume_refusal
 from .equiv_seq_trace import _parse_module_ports
 
@@ -48,7 +49,8 @@ _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 
 # Bump when a change to stage 1 invalidates proofs from the previous recipe.
 # Version 2 requires stable input files before committing the proof.
-_STAGE1_PROOF_VERSION = 2
+# Version 3 imports Liberty clear/preset flip-flops faithfully (issue #12114).
+_STAGE1_PROOF_VERSION = 3
 
 
 def stage_record_path(output_dir: str, stage: int) -> str:
@@ -181,6 +183,10 @@ def _side_fingerprint(
         # artifacts from overlapping runs are discarded.
         fields["opaque_cut_v2"] = side["opaque_cut"].selection
         fields["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
+        # Issue #12039: the same design is prepared with and without the
+        # assumption, so it needs its own key.
+        if side["opaque_cut"].get(TWO_STATE_ECHO):
+            fields[TWO_STATE_FIELD] = True
     return fields
 
 

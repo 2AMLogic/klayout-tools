@@ -68,6 +68,10 @@ def commands(request):
     # Output filenames are rooted at the caller's directory; an empty
     # directory produces a relative filename, not an empty output argument.
     prefix = quoted + "/" if value else ""
+    drc = "top_route_drc.rpt"
+    maze = "top_route_maze.log"
+    odb = "top_route_pass_0.odb"
+    stale = [drc, maze, odb, odb + ".tmp"]
     return [
         (
             floorplan[0],
@@ -83,6 +87,28 @@ def commands(request):
             next(line for line in route if line.startswith("write_verilog ")),
             [os.path.join(value, "top.v"), "-remove_cells", "FILL1 FILL2"],
             f"write_verilog {prefix}top.v -remove_cells {{FILL1 FILL2}}",
+        ),
+        (
+            next(
+                line
+                for line in route
+                if line.startswith("file delete ") and odb in line
+            ),
+            ["delete", "-force", *(os.path.join(value, name) for name in stale)],
+            "file delete -force " + " ".join(prefix + name for name in stale),
+        ),
+        (
+            next(line for line in route if line.startswith("detailed_route ")),
+            [
+                "-output_drc",
+                os.path.join(value, drc),
+                "-output_maze",
+                os.path.join(value, maze),
+                "-or_seed",
+                "1",
+            ],
+            f"detailed_route -output_drc {prefix}{drc} "
+            f"-output_maze {prefix}{maze} -or_seed 1",
         ),
         (corners[0], [value], f"read_db {quoted}"),
         (corners[1], [value, "tt"], f"define_corners {quoted} tt"),
@@ -102,11 +128,13 @@ def commands(request):
 
 
 @pytest.fixture(
-    params=range(9),
+    params=range(11),
     ids=[
         "floorplan-def",
         "route-def",
         "route-verilog",
+        "route-cleanup",
+        "route-reports",
         "corner-db",
         "corner-names",
         "corner-liberty",

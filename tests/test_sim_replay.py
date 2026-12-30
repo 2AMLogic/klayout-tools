@@ -350,7 +350,7 @@ def seeded_ngspice(monkeypatch):
     monkeypatch.setattr(sim.subprocess, "run", fake_run)
 
 
-def _simulate(tmp_path: Path, name: str, seed: int) -> str:
+def _simulate(tmp_path: Path, name: str, seed: int, ngspice_init=None) -> str:
     (tmp_path / "body.spice").write_text("Vdd out 0 DC 1\nR1 out 0 1k\n")
     request = tmp_path / f"{name}.request.json"
     request.write_text(
@@ -359,6 +359,7 @@ def _simulate(tmp_path: Path, name: str, seed: int) -> str:
                 "netlist": "body.spice",
                 "analysis": {"kind": "tran", "args": "1n 1u"},
                 "monte_carlo": {"n": 3, "seed": seed, "vary": "both"},
+                "options": {"ngspice_init": ngspice_init or []},
                 "measurements": [
                     {
                         "name": "vout",
@@ -385,6 +386,7 @@ def test_two_runs_of_one_request_replay_exactly(tmp_path, seeded_ngspice):
 
     assert result["status"] == "pass"
     assert result["sample_count"] == result["compared_count"] == 3
+    assert result["init_settings"]["status"] == "match"
 
 
 @pytest.mark.usefixtures("real_build_identity_git", "bare_name_ngspice_resolution")
@@ -394,3 +396,14 @@ def test_a_run_under_another_base_seed_does_not_replay(tmp_path, seeded_ngspice)
 
     with pytest.raises(SimReplayError, match="different seed list"):
         compare_replay(first, second, tolerance=1.0)
+
+
+@pytest.mark.usefixtures("real_build_identity_git", "bare_name_ngspice_resolution")
+def test_a_run_under_another_init_setting_does_not_replay(tmp_path, seeded_ngspice):
+    first = _simulate(tmp_path, "first", 7, ["set ngbehavior=hsa"])
+    second = _simulate(tmp_path, "second", 7)
+
+    with pytest.raises(SimReplayError, match="different draws") as excinfo:
+        compare_replay(first, second, tolerance=0.0)
+
+    assert excinfo.value.code == "init_settings_differ"

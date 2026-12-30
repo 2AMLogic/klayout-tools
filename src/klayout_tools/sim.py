@@ -100,6 +100,7 @@ from . import (
     sim_batch_launch_fields,
     sim_batch_legacy_resume,
     sim_batch_pdk,
+    sim_batch_record_resume,
     sim_batch_resume,
     sim_batch_reuse,
     sim_commands,
@@ -222,6 +223,7 @@ from .sim_batch import (
 )
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
+from .sim_batch_errored_retry import refuse_misuse as _refuse_retry_misuse
 from .sim_batch_features import (
     apply_worker_engine_build,
     finalize_batch_remote,
@@ -255,6 +257,7 @@ from .sim_convergence_retry import (
     is_retryable_convergence_failure,
     note_not_retried,
 )
+from .sim_convergence_retry import environment as convergence_retry_environment
 
 #: Moved to the ``sim_corner_*`` modules (issue #5428) so this module stays
 #: under its per-file size ratchet; re-exported here -- self-aliased where
@@ -263,7 +266,7 @@ from .sim_corner_axes import CORNER_OPTION_NAMES as CORNER_OPTION_NAMES
 from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS as NGSPICE_SOLVER_OPTIONS
 from .sim_corner_axes import _parse_process_entry as _parse_process_entry
 from .sim_corner_axes import validate_ngspice_options as _validate_ngspice_options
-from .sim_corner_keys import unknown_key_warnings
+from .sim_corner_keys import unknown_key_warnings, warn_unknown_remote_keys
 from .sim_corner_point import (
     CornerPoint,
     _format_param_value,
@@ -636,6 +639,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # An `optional` measurement with no value (issue #2925); info severity.
         "measurement_absent",
         "unknown",
+        sim_homotopy.TRANSIENT_OP_RECOVERY_CODE,
         "op_metastable",  # `analysis.op_check` (issue #5077); a warning
         # Incomplete `noise.mechanism` decomposition (#5553); warning.
         "noise_mechanism_incomplete",
@@ -1194,14 +1198,6 @@ def _resolve_convergence_retry(
     return retry
 
 
-def _convergence_retry_environment(
-    retry: dict[str, Any] | None,
-) -> dict[str, dict[str, Any]]:
-    """The ``environment`` fragment recording a resolved retry policy (empty
-    when the request did not opt in)."""
-    return {} if retry is None else {"retry_on_convergence_error": retry}
-
-
 def _convergence_retry_deck_options(retry: dict[str, Any]) -> str:
     """The ``.options`` card a retried unit's deck carries."""
     return f".options reltol={retry['reltol']} method={retry['method']}"
@@ -1364,18 +1360,15 @@ def run_sim(
     report_out: str | None = None,
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
+    retry_errored: bool = False,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
 
-    ``run_sim`` dispatches over three request forms. ``docs/cli/sim.md``
-    specifies each one's backend policies and report shape; the pointers
-    here name its sections.
+    ``docs/cli/sim.md`` specifies backend policies and reports for three request forms.
 
-    - **Corner requests** (the default): a ``netlist`` plus a
-      ``corners``/``analysis``/``measurements`` matrix -- the PVT corner
-      sweep. Every argument below applies here unless its entry says
-      otherwise.
+    - **Corner requests** (default): a ``netlist`` and a PVT sweep defined by
+      ``corners``, ``analysis`` and ``measurements``. Arguments apply unless noted.
     - **Deck-list requests** (issue #2804): a ``decks`` list of
       caller-composed ngspice decks, transported -- never composed, parsed,
       or graded -- to the selected backend. Same arguments minus the
@@ -1462,10 +1455,9 @@ def run_sim(
       refused on any other form.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
-    - ``adopt_legacy_fingerprint`` (``--adopt-legacy-fingerprint``): recover
-      a Monte Carlo shard map written before #8390 keyed the drawn seeds, on
-      ``--resume`` or ``--attach <shard map> --collect-partial`` (corner
-      requests only; guide: "Adopting a pre-#8390 Monte Carlo shard map").
+    - ``adopt_legacy_fingerprint`` adopts a pre-#8390 Monte Carlo shard map on
+      resume or partial attach. See "Adopting a pre-#8390 Monte Carlo shard map".
+    - ``retry_errored`` re-runs each errored batch unit once on resume (#11689).
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
@@ -1503,9 +1495,15 @@ def run_sim(
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
     refuse_corner_only_flags(
-        request, pdk_root, timeout_s, collect_partial, adopt_legacy_fingerprint
+        request,
+        pdk_root,
+        timeout_s,
+        collect_partial,
+        adopt_legacy_fingerprint=adopt_legacy_fingerprint,
+        retry_errored=retry_errored,
     )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
+    warn_unknown_remote_keys(request)  # issue #12019, every mode, pre-submit
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
             request,
@@ -1579,6 +1577,7 @@ def run_sim(
         timeout_s=timeout_s,
         submit_token=submit_token,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
+        retry_errored=retry_errored,
         _ownership=_ownership,
     )
 
@@ -1714,7 +1713,7 @@ def _dispatch_deck_request(
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
-    sim_batch_pdk.require_expected_stamp(request, submit_only or attach_job_id)
+    sim_batch_pdk.require_expected_stamp(request, submit_only, attach_job_id)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #3625: the `engine_version` pin (issue #3041) applies to decks too
     # -- they run on ngspice just like corners. Local backends are probed
@@ -2608,6 +2607,7 @@ def _run_sim_corners(
     timeout_s: float | None = None,
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
+    retry_errored: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim`, which documents every
@@ -2635,8 +2635,9 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
-    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
+    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only, attach_job_id)
     analysis = resolved.analysis
+    _refuse_retry_misuse(retry_errored, resolved, attach_job_id, submit_only)
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
     lock_hint = sim_outdir.shared_default_hint(
@@ -2706,12 +2707,8 @@ def _run_sim_corners(
     waveform_decimate = resolved.waveform_decimate
     waveform_vectors = resolved.waveform_vectors
 
-    # `pre_completed` holds corner reports a prior, interrupted run of this
-    # *same* request recorded (fingerprint-matched; same executable for local
-    # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
-    # never re-dispatched. The backend persists each newly-completed corner to
-    # `checkpoint`, so an interrupted run loses only the corners completed here.
-    # Lock persistent artifact roots before reading or writing them (#2770).
+    # Lock the output roots before restoring the matched checkpoint (#2770).
+    # Backends checkpoint new results as each corner finishes.
     sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
@@ -2775,7 +2772,7 @@ def _run_sim_corners(
         checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
     )
 
-    harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
+    batch_resume = sim_batch_record_resume.prepare(
         netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
         batch_netlist=netlist_digests,
         resume=resume,
@@ -2794,7 +2791,9 @@ def _run_sim_corners(
         measurements_spec=per_corner_specs,
         request_dir=request_dir,
         pre_completed=pre_completed,
+        retry_errored=retry_errored,
     )
+    harvested_version, harvested_env, carried, retry_report = batch_resume
     # A saved result can outlive its file, or a later run can overwrite that file.
     sim_values_artifact.retain_unchanged(pre_completed.values())
     if loaded_engine_version is None or not pre_completed:
@@ -3272,7 +3271,7 @@ def _run_sim_corners(
         backend=backend,
         request=request,
         checkpoint=checkpoint,
-        resume_subset=resume_subset,
+        resume_subset=resume_subset or (retry_errored and not dispatch_points),
         attach_job_id=attach_job_id,
         outstanding=outstanding,
         remote=remote_environment,
@@ -3450,7 +3449,7 @@ def _run_sim_corners(
     environment.update(sim_env_report.monte_carlo_environment(monte_carlo_info))
     # Additive/optional (issue #2973): the resolved retry policy, only when
     # `options.retry_on_convergence_error` opted in.
-    environment.update(_convergence_retry_environment(convergence_retry))
+    environment.update(convergence_retry_environment(convergence_retry))
     # Issue #6778: the declared tightened-rerun settings (present in both
     # passes) and, for a regrade run itself, the applied selection.
     environment.update(
@@ -3476,6 +3475,7 @@ def _run_sim_corners(
             checkpoint_retained=checkpoint_retained,
             repo_root=repo_root,
             models_lib_reuse=reuse,
+            retry_errored=retry_report,
         )
     )
     _attach_timeout_budget_hint(environment, corners, timeout_s)
@@ -3572,9 +3572,8 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 
 
-#: Top-level request keys ``klt sim`` reads (or documents). A dry run
-#: reports anything else as a warning (issue #3064) -- never an error, so no
-#: existing request starts failing.
+#: Top-level request keys ``klt sim`` reads (or documents). A dry run warns
+#: about anything else (issue #3064), never refuses it.
 _KNOWN_REQUEST_KEYS = frozenset(
     (
         "adapt analysis analysis_steps analysis_overrides backend batch commands"
@@ -5116,14 +5115,13 @@ def _run_corner(
         if aborted_diagnostic is not None:
             diagnostics.append(aborted_diagnostic)
 
-        # Both engines may narrate failed stepping attempts on the path to a
-        # successful solve. Only these two codes are eligible for recovery.
-        # Issue #2492: sampled *before* the downgrade immediately below, on the
-        # diagnostic's `code` rather than its severity. A caller who listed
-        # `singular_matrix` is saying they distrust exactly the case the
-        # downgrade exists to forgive, so reading this after the downgrade (or
-        # reading `severity` instead of `code`) would make the option a no-op
-        # for its single most important use.
+        fallbacks, stepping = sim_homotopy.recovery_diagnostics(
+            engine, log_text, analysis.get("steps", ())
+        )
+        diagnostics.extend(fallbacks)
+
+        # Match codes before downgrading recovered stepping errors (#2492).
+        # The caller may distrust a solve that still produced measurements.
         disqualifying = sorted(
             {d["code"] for d in diagnostics if d["code"] in fail_on_diagnostic}
         )
@@ -5145,7 +5143,7 @@ def _run_corner(
 
         absent = sim_on_absent.unevaluated(measurements_spec, measurement_results)
         status = _grade_corner(diagnostics, measurement_results, disqualifying, absent)
-        diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
+        diagnostics.extend(stepping)
         diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
             sim_waveform_artifact.post_grading_diagnostics(
                 save_vectors, waveform_vectors, raw_path, log_text, engine

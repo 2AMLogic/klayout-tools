@@ -111,9 +111,11 @@ Resistor-network model (MVP, stated plainly):
   are 20 um wide inside a 100x100 um bounding box was modelled as a single
   square of metal, understating resistance (and droop) roughly nine-fold
   while overstating the per-edge EM limit.
-- A merged polygon that cannot be decomposed exactly -- not axis-aligned
-  (45-degree geometry), or so many-vertexed that its grid would exceed
-  the spec's ``max_decomposition_cells`` cap (default
+- A merged polygon with **45-degree edges** (a mitred bus) is modelled as a
+  centreline graph (issue #11992, :mod:`klayout_tools._power_octilinear`).
+- A merged polygon neither model covers -- another angle, an uncovered
+  octilinear shape, or so many-vertexed that it would exceed the spec's
+  ``max_decomposition_cells`` cap (default
   :data:`MAX_DECOMPOSITION_CELLS`) -- makes its island **unsolved**: the
   island is reported with an ``unsolved_reason`` and no nodes/edges at all,
   plus a ``warnings`` entry. Refusing is honest; approximating would move
