@@ -3762,8 +3762,11 @@ The SG13G2 tech LEF's wire RC is far below the PDK's own fit (on `Metal2`,
 sweep, `--eco`, timing models) first declares the `LAYERS_RC`/`VIAS_R` values
 of [IHP-Open-PDK v0.3.0's LibreLane config](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/libs.tech/librelane/config.tcl)
 with `set_layer_rc`. The values are pinned in `klt`, not read from the
-installed PDK. They are in the engine's input units for this library: kΩ (the
-Liberty's `pulling_resistance_unit`) and pF.
+installed PDK. They are physical values, shown below in kΩ and pF. OpenROAD
+reads RC numbers in the session's command units (set by the first Liberty), so
+the generated scripts convert each one with `sta::resistance_sta_ui` /
+`sta::capacitance_sta_ui`, and a corner with a different
+`pulling_resistance_unit` gets the same RC.
 
 | Layer | kΩ/µm | pF/µm | | Via | kΩ per cut |
 |---|---|---|---|---|---|
@@ -3781,9 +3784,10 @@ technology layers, so the run's `.odb` files carry them.
 
 `library.wire_rc` still sets signal and clock wire RC, which changes the
 **placement** estimate only. The global-routing estimate keeps the fit. Pin via
-resistance in the placement estimate comes from the fit either way. Note that
-for this library OpenROAD reads `resistance_ohm_per_um` in **kΩ/µm** (see
-`library` under [Request](#request)): pass `0.00253519`, not `2.53519`.
+resistance in the placement estimate comes from the fit either way. The
+override is not converted: OpenROAD reads `resistance_ohm_per_um` in the
+session's command units (see `library` under [Request](#request)). With the
+PDK's 1 kΩ Liberty that is **kΩ/µm**: pass `0.00253519`, not `2.53519`.
 
 The response names the model behind each estimate. `global_routing` is `null`
 for a run stopping before `route`, and both are `null` at `floorplan`:
@@ -3808,11 +3812,16 @@ for a run stopping before `route`, and both are `null` at `floorplan`:
 }
 ```
 
+`global_routing.estimates` lists `corners` only when the corner sweep returned
+results (`pdk.sweep_corners: []` gives `["route"]`).
+
 `placement.model` is `"request.library.wire_rc"` under an override (with
-`layer: null` and the supplied values), or `"tech_lef"` when `io.layer_v` is a
-layer the fit leaves alone (with `null` values). An `--eco` run reports only
-`global_routing`, for `eco.electrical_checks.before`/`after`. Other libraries
-have no `applied.wire_rc`.
+`layer: null`, and the supplied values converted from command units to kΩ and
+pF; a value is `null` if the Liberty header does not declare the unit needed),
+or `"tech_lef"` when `io.layer_v` is a layer the fit leaves alone (with `null`
+values). An `--eco` run reports only `global_routing`, for
+`eco.electrical_checks.before.global_routing_estimate` and
+`eco.electrical_checks.after`. Other libraries have no `applied.wire_rc`.
 
 **The fit is an average, not an extraction.** Measured on two synthetic
 designs at the `slow_1p08V_125C` corner, each routed once and then timed three

@@ -27,7 +27,7 @@ from typing import Any, NamedTuple
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
-from .place_and_route_clock import ClockConstraints
+from .place_and_route_clock import _UNIT_PIN_LINE, ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_dont_touch import DontTouch, validate_dont_touch
 from .place_and_route_extract_deck import check_extract_deck_family
@@ -189,7 +189,9 @@ class _RequestLevelChecks(NamedTuple):
     macro_views: bool
     dont_touch: DontTouch
 
-    def applied_fields(self) -> dict[str, Any]:
+    def applied_fields(
+        self, liberty_path: str, corners: list[dict[str, Any]] | None
+    ) -> dict[str, Any]:
         """The response's ``applied`` block: the placement, repair,
         global-route and detailed-route knobs these checks resolved, defaults
         included. The signal range is the one ``set_routing_layers -signal``
@@ -205,7 +207,14 @@ class _RequestLevelChecks(NamedTuple):
                 _signal_layer_range(self.cell_library, self.library)
             ),
             **self.dont_touch.applied_fields(),
-            **stage_wire_rc_fields(self.library, self.io_spec, self.target_stage),
+            **stage_wire_rc_fields(
+                self.library,
+                self.io_spec,
+                self.target_stage,
+                liberty_path=liberty_path,
+                capacitance_in_pf=_UNIT_PIN_LINE in self.clocks.declaration_lines(),
+                swept=bool(corners),
+            ),
         }
 
 

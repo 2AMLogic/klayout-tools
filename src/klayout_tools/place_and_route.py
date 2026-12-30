@@ -1463,7 +1463,7 @@ def _run_single_corner(
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage),
-        "applied": checks.applied_fields(),
+        "applied": checks.applied_fields(liberty_path, last_stage.get("corners")),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
         "lef_rule_coverage": lef_rule_coverage,  # issue #10982

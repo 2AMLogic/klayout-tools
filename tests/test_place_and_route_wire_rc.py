@@ -6,6 +6,7 @@ sessions hand OpenROAD, against a stubbed engine."""
 from __future__ import annotations
 
 import glob
+import gzip
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,11 @@ from klayout_tools.place_and_route_eco_request import _wire_rc
 from klayout_tools.place_and_route_macro_models import _script_lines as _model_lines
 from klayout_tools.place_and_route_request import _validate_library
 from klayout_tools.place_and_route_sta import _spef_sta_script_lines
-from klayout_tools.place_and_route_wire_rc import applied_wire_rc
+from klayout_tools.place_and_route_wire_rc import (
+    _layer_rc_lines,
+    _liberty_units,
+    applied_wire_rc,
+)
 from test_place_and_route import (
     _script_lines,
     _setup_sg13g2_success_env,
@@ -35,20 +40,30 @@ from test_place_and_route_eco_run import _stub_engine
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 # IHP-Open-PDK v0.3.0 `ihp-sg13g2/libs.tech/librelane/config.tcl`,
-# `LAYERS_RC`/`VIAS_R`, in the Liberty's kohm and in pF.
+# `LAYERS_RC`/`VIAS_R`, as physical values: ohm and F, per um and per cut.
+_LAYERS = {
+    "Metal1": ("8.54576", "1e-22"),
+    "Metal2": ("2.53519", "1.69121e-16"),
+    "Metal3": ("1.54329", "1.82832e-16"),
+    "Metal4": ("0.631424", "1.66454e-16"),
+    "Metal5": ("0.684051", "8.57431e-17"),
+}
+_VIAS = {
+    "Cont": "2.2",
+    "Via1": "2",
+    "Via2": "2",
+    "Via3": "2",
+    "Via4": "2",
+    "TopVia1": "0.4",
+    "TopVia2": "0.22",
+}
 _FIT = [
-    "set_layer_rc -layer Metal1 -resistance 0.00854576 -capacitance 1e-10",
-    "set_layer_rc -layer Metal2 -resistance 0.00253519 -capacitance 0.000169121",
-    "set_layer_rc -layer Metal3 -resistance 0.00154329 -capacitance 0.000182832",
-    "set_layer_rc -layer Metal4 -resistance 0.000631424 -capacitance 0.000166454",
-    "set_layer_rc -layer Metal5 -resistance 0.000684051 -capacitance 8.57431e-05",
-    "set_layer_rc -via Cont -resistance 0.0022",
-    "set_layer_rc -via Via1 -resistance 0.002",
-    "set_layer_rc -via Via2 -resistance 0.002",
-    "set_layer_rc -via Via3 -resistance 0.002",
-    "set_layer_rc -via Via4 -resistance 0.002",
-    "set_layer_rc -via TopVia1 -resistance 0.0004",
-    "set_layer_rc -via TopVia2 -resistance 0.00022",
+    f"set_layer_rc -layer {name} -resistance [sta::resistance_sta_ui {res}] "
+    f"-capacitance [sta::capacitance_sta_ui {cap}]"
+    for name, (res, cap) in _LAYERS.items()
+] + [
+    f"set_layer_rc -via {name} -resistance [sta::resistance_sta_ui {res}]"
+    for name, res in _VIAS.items()
 ]
 _OVERRIDE = {"resistance_ohm_per_um": 0.0123, "capacitance_pf_per_um": 0.000045}
 _OVERRIDE_LINES = [
@@ -63,11 +78,21 @@ _GLOBAL_ROUTING = {
 }
 
 
-def _run(tmp_path, monkeypatch, *, setup=_setup_sg13g2_success_env, **overrides):
+def _run(
+    tmp_path,
+    monkeypatch,
+    *,
+    setup=_setup_sg13g2_success_env,
+    liberty=None,
+    **overrides,
+):
     """A stubbed full run: its report, and the RC and estimate lines of every
     session that estimates parasitics, keyed ``place``/``cts``/``route``/
     ``corners``."""
     request_path = setup(tmp_path, monkeypatch, **overrides)
+    if liberty is not None:
+        for deck in tmp_path.rglob("*.lib"):
+            deck.write_text(f"library (c) {{\n  {liberty}\n}}\n", encoding="utf-8")
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
     report = place_and_route.run_place_and_route(request_path)
@@ -122,8 +147,85 @@ def test_default_fit_reaches_every_estimator(tmp_path, monkeypatch):
     }
 
 
+@pytest.mark.parametrize("ohm_per_unit", [1.0, 1000.0])
+def test_fit_is_the_same_physical_rc_in_any_command_unit(ohm_per_unit):
+    """The generated lines, run by a real Tcl interpreter against stand-ins
+    for the engine's unit conversions, for a 1 ohm and a 1 kohm Liberty."""
+    tkinter = pytest.importorskip("tkinter")
+    tcl = tkinter.Tcl()
+    tcl.eval(f"set r_unit {ohm_per_unit}; set c_unit 1e-15")
+    tcl.eval("namespace eval sta {}")
+    tcl.eval("proc sta::resistance_sta_ui v {expr {$v / $::r_unit}}")
+    tcl.eval("proc sta::capacitance_sta_ui v {expr {$v / $::c_unit}}")
+    tcl.eval(
+        "proc set_layer_rc {kind name args} {"
+        " dict set ::rc $name ohm [expr {[dict get $args -resistance] * $::r_unit}]\n"
+        " if {[dict exists $args -capacitance]} {"
+        " dict set ::rc $name farad"
+        " [expr {[dict get $args -capacitance] * $::c_unit}] } }"
+    )
+    for line in _layer_rc_lines(_validate_library(None, "sg13g2_stdcell")):
+        tcl.eval(line)
+
+    def applied(name, key):
+        return float(tcl.eval(f"dict get $::rc {name} {key}"))
+
+    assert applied("Metal2", "ohm") == pytest.approx(2.53519)
+    assert applied("Metal2", "farad") == pytest.approx(1.69121e-16)
+    assert applied("Via1", "ohm") == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    ("header", "clock", "kohm", "pf"),
+    [
+        ('pulling_resistance_unit : "1kohm";', True, 1.0, 1.0),
+        ('pulling_resistance_unit : "1ohm";', True, 1e-3, 1.0),
+        ('pulling_resistance_unit : "100ohm";', True, 0.1, 1.0),
+        # Without a clock no `set_cmd_units` runs, so the Liberty's applies.
+        ("capacitive_load_unit (1, ff);", False, None, 1e-3),
+        ('capacitive_load_unit(1.0, "pf");', False, None, 1.0),
+        ("", False, None, None),
+    ],
+)
+def test_override_is_reported_in_kohm_and_pf(tmp_path, header, clock, kohm, pf):
+    deck = tmp_path / "c.lib"
+    deck.write_text(f"library (c) {{\n  {header}\n  cell (a) {{}}\n}}\n")
+    library = _validate_library({"wire_rc": _OVERRIDE}, "sg13g2_stdcell")
+
+    block = applied_wire_rc(
+        library,
+        {"layer_v": "Metal2"},
+        placement=["place"],
+        global_routing=[],
+        liberty_path=str(deck),
+        capacitance_in_pf=clock,
+    )["wire_rc"]["placement"]
+
+    expected = (
+        None if kohm is None else pytest.approx(0.0123 * kohm),
+        None if pf is None else pytest.approx(0.000045 * pf),
+    )
+    assert (
+        block["resistance_kohm_per_um"],
+        block["capacitance_pf_per_um"],
+    ) == expected
+
+
+def test_unreadable_liberty_reports_no_resistance(tmp_path):
+    assert _liberty_units(str(tmp_path / "absent.lib")) == (None, None)
+    packed = tmp_path / "c.lib.gz"
+    with gzip.open(packed, "wt", encoding="utf-8") as deck:
+        deck.write('pulling_resistance_unit : "1kohm";\n')
+    assert _liberty_units(str(packed)) == (1.0, None)
+
+
 def test_override_keeps_signal_and_clock_rc(tmp_path, monkeypatch):
-    report, sessions = _run(tmp_path, monkeypatch, library={"wire_rc": _OVERRIDE})
+    report, sessions = _run(
+        tmp_path,
+        monkeypatch,
+        library={"wire_rc": _OVERRIDE},
+        liberty='pulling_resistance_unit : "1ohm";',
+    )
 
     for name in ("place", "cts", "corners"):
         for lines in sessions[name]:
@@ -139,7 +241,7 @@ def test_override_keeps_signal_and_clock_rc(tmp_path, monkeypatch):
             "estimates": ["place", "cts"],
             "model": "request.library.wire_rc",
             "layer": None,
-            "resistance_kohm_per_um": 0.0123,
+            "resistance_kohm_per_um": pytest.approx(0.0123e-3),
             "capacitance_pf_per_um": 0.000045,
             "via_resistance_model": _MODEL,
         },
@@ -176,6 +278,20 @@ def test_response_names_only_estimates_that_ran(
     assert block["global_routing"] is None
     placement = block["placement"]
     assert (placement and placement["estimates"]) == placement_estimates
+
+
+def test_disabled_sweep_lists_only_the_route_estimate(tmp_path, monkeypatch):
+    request_path = _setup_sg13g2_success_env(tmp_path, monkeypatch)
+    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    request["pdk"]["sweep_corners"] = []
+    Path(request_path).write_text(json.dumps(request), encoding="utf-8")
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+
+    report = place_and_route.run_place_and_route(request_path)
+
+    assert report["stages"][-1]["corners"] == []
+    assert report["applied"]["wire_rc"]["global_routing"]["estimates"] == ["route"]
 
 
 def test_unfitted_io_layer_is_reported_as_tech_lef():
@@ -244,12 +360,18 @@ def test_eco_response_names_the_global_routing_model(tmp_path, monkeypatch):
             "global_routing": {
                 **_GLOBAL_ROUTING,
                 "estimates": [
-                    "eco.electrical_checks.before",
+                    "eco.electrical_checks.before.global_routing_estimate",
                     "eco.electrical_checks.after",
                 ],
             },
         }
     }
+    # Each named path resolves to a measurement in the report.
+    for path in report["applied"]["wire_rc"]["global_routing"]["estimates"]:
+        node = report
+        for key in path.split("."):
+            node = node[key]
+        assert node is not None
     directory = Path(report["odb_path"]).parent
     for name in ("top_eco.tcl", "top_eco_after.tcl"):
         rc = [line for line in _rc(str(directory / name)) if "global_route" not in line]

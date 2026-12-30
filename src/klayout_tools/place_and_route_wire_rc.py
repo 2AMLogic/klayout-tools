@@ -14,10 +14,18 @@ So a scalar ``request.library.wire_rc`` reaches only the first. For
 ``sg13g2_stdcell``, whose tech-LEF wire RC is far below the PDK's own fit,
 both default to that fit: every estimating session declares it with
 ``set_layer_rc``, and ``set_wire_rc -layer`` then reads the fitted layer.
+
+OpenROAD reads RC numbers in the session's command units, which the first
+Liberty sets. The fit is a physical quantity, so each of its values is
+converted in Tcl (``sta::resistance_sta_ui``/``sta::capacitance_sta_ui``). A
+caller's ``wire_rc`` override stays in command units, and only its report is
+converted.
 """
 
 from __future__ import annotations
 
+import gzip
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,12 +35,18 @@ from .place_and_route_base import STAGE_ORDER
 #: :func:`_with_layer_rc`; it is not a request field.
 _LAYER_RC_KEY = "layer_rc"
 
+_RESISTANCE_UNIT_RE = re.compile(
+    r'^\s*pulling_resistance_unit\s*:\s*"?\s*([0-9.]+)\s*([kK]?)ohm\b'
+)
+_CAPACITANCE_UNIT_RE = re.compile(
+    r'^\s*capacitive_load_unit\s*\(\s*([0-9.]+)\s*,\s*"?\s*([fFpP])[fF]\b'
+)
+
 
 @dataclass(frozen=True)
 class LayerRcFit:
-    """A PDK's per-layer and per-via RC fit, in the units OpenROAD reads it
-    in: kohm (the Liberty's ``pulling_resistance_unit``) and pF, per um of
-    wire and per via cut."""
+    """A PDK's per-layer and per-via RC fit: physical values in kohm and pF,
+    per um of wire and per via cut."""
 
     model: str
     layers: tuple[tuple[str, float, float], ...]  # name, kohm/um, pF/um
@@ -76,17 +90,29 @@ def _with_layer_rc(
     return library if fit is None else {**(library or {}), _LAYER_RC_KEY: fit}
 
 
+def _ui_resistance(kohm: float) -> str:
+    """``kohm`` as Tcl yielding it in the session's resistance unit."""
+    return f"[sta::resistance_sta_ui {kohm * 1e3:g}]"
+
+
+def _ui_capacitance(pf: float) -> str:
+    """``pf`` as Tcl yielding it in the session's capacitance unit."""
+    return f"[sta::capacitance_sta_ui {pf * 1e-12:g}]"
+
+
 def _layer_rc_lines(library: dict[str, Any] | None) -> list[str]:
     """``set_layer_rc`` for every fitted layer and via; ``[]`` without a fit."""
     fit = (library or {}).get(_LAYER_RC_KEY)
     if fit is None:
         return []
     layers = [
-        f"set_layer_rc -layer {name} -resistance {res:g} -capacitance {cap:g}"
+        f"set_layer_rc -layer {name} -resistance {_ui_resistance(res)} "
+        f"-capacitance {_ui_capacitance(cap)}"
         for name, res, cap in fit.layers
     ]
     return layers + [
-        f"set_layer_rc -via {name} -resistance {res:g}" for name, res in fit.vias
+        f"set_layer_rc -via {name} -resistance {_ui_resistance(res)}"
+        for name, res in fit.vias
     ]
 
 
@@ -107,15 +133,59 @@ def _wire_rc_lines(
     return [*lines, f"set_wire_rc -layer {io_spec['layer_v']}"]
 
 
+def _liberty_units(liberty_path: str | None) -> tuple[float | None, float | None]:
+    """``(kohm, pF)`` in one resistance and one capacitance unit of the Liberty
+    at ``liberty_path``; ``None`` for one its header does not declare."""
+    kohm: float | None = None
+    pf: float | None = None
+    if liberty_path is None:
+        return kohm, pf
+    opener = gzip.open if liberty_path.endswith(".gz") else open
+    try:
+        with opener(liberty_path, "rt", encoding="utf-8", errors="replace") as deck:
+            for line in deck:
+                if match := _RESISTANCE_UNIT_RE.match(line):
+                    scale = 1.0 if match[2] else 1e-3
+                    kohm = float(match[1]) * scale
+                elif match := _CAPACITANCE_UNIT_RE.match(line):
+                    scale = 1.0 if match[2].lower() == "p" else 1e-3
+                    pf = float(match[1]) * scale
+                elif line.lstrip().startswith("cell"):
+                    break  # the unit declarations precede the first cell
+    except OSError:
+        pass
+    return kohm, pf
+
+
+def _override_rc(
+    wire_rc: tuple[float, float], liberty_path: str | None, capacitance_in_pf: bool
+) -> tuple[float | None, float | None]:
+    """The override's values, given to OpenROAD in command units, as kohm/um
+    and pF/um; ``None`` for a unit that is not known."""
+    kohm, pf = _liberty_units(liberty_path)
+    if capacitance_in_pf:
+        pf = 1.0  # the session's `set_cmd_units -capacitance pF`
+    resistance, capacitance = wire_rc
+    return (
+        None if kohm is None else resistance * kohm,
+        None if pf is None else capacitance * pf,
+    )
+
+
 def _placement_model(
-    fit: LayerRcFit, io_spec: dict[str, Any], library: dict[str, Any]
+    fit: LayerRcFit,
+    io_spec: dict[str, Any],
+    library: dict[str, Any],
+    liberty_path: str | None,
+    capacitance_in_pf: bool,
 ) -> dict[str, Any]:
     """What ``set_wire_rc`` gave the placement estimate. The values are
     ``None`` when they come from the tech LEF, which is not read here."""
     layer: str | None = None
     rc: tuple[float | None, float | None] = (None, None)
     if "wire_rc" in library:
-        model, rc = "request.library.wire_rc", library["wire_rc"]
+        model = "request.library.wire_rc"
+        rc = _override_rc(library["wire_rc"], liberty_path, capacitance_in_pf)
     else:
         layer = io_spec["layer_v"]
         fitted = {name: (res, cap) for name, res, cap in fit.layers}
@@ -136,10 +206,14 @@ def applied_wire_rc(
     *,
     placement: list[str],
     global_routing: list[str],
+    liberty_path: str | None = None,
+    capacitance_in_pf: bool = True,
 ) -> dict[str, Any]:
     """The response's ``applied.wire_rc`` for a library with a built-in fit,
     else ``{}``. ``placement``/``global_routing`` name the reported estimates
-    each OpenROAD estimator produced; one that produced none is ``None``."""
+    each OpenROAD estimator produced; one that produced none is ``None``.
+    ``liberty_path`` and ``capacitance_in_pf`` give the command units an
+    override was read in."""
     fit = (library or {}).get(_LAYER_RC_KEY)
     if library is None or fit is None:
         return {}
@@ -147,7 +221,7 @@ def applied_wire_rc(
     if placement and io_spec is not None:
         block["placement"] = {
             "estimates": placement,
-            **_placement_model(fit, io_spec, library),
+            **_placement_model(fit, io_spec, library, liberty_path, capacitance_in_pf),
         }
     if global_routing:
         block["global_routing"] = {
@@ -162,14 +236,22 @@ def stage_wire_rc_fields(
     library: dict[str, Any] | None,
     io_spec: dict[str, Any] | None,
     target_stage: str,
+    *,
+    liberty_path: str,
+    capacitance_in_pf: bool,
+    swept: bool,
 ) -> dict[str, Any]:
-    """:func:`applied_wire_rc` for a stage run that stops at ``target_stage``."""
+    """:func:`applied_wire_rc` for a stage run that stops at ``target_stage``.
+    ``swept``: the corner sweep returned results."""
     reached = STAGE_ORDER[: STAGE_ORDER.index(target_stage) + 1]
+    routed = ["route", "corners"] if swept else ["route"]
     return applied_wire_rc(
         library,
         io_spec,
         placement=[stage for stage in ("place", "cts") if stage in reached],
-        global_routing=["route", "corners"] if "route" in reached else [],
+        global_routing=routed if "route" in reached else [],
+        liberty_path=liberty_path,
+        capacitance_in_pf=capacitance_in_pf,
     )
 
 
@@ -180,6 +262,9 @@ def eco_wire_rc_fields(library: dict[str, Any] | None) -> dict[str, Any]:
         library,
         None,
         placement=[],
-        global_routing=["eco.electrical_checks.before", "eco.electrical_checks.after"],
+        global_routing=[
+            "eco.electrical_checks.before.global_routing_estimate",
+            "eco.electrical_checks.after",
+        ],
     )
     return {"applied": fields} if fields else {}
