@@ -140,7 +140,14 @@ def _accumulate_role_pair(
                 continue
             if legacy_grid:
                 facing_length_um = _lateral_facing_length_um(
-                    net_a, region_a, net_b, region_b, halo_bbox, grid_limit, dbu
+                    net_a,
+                    region_a,
+                    net_b,
+                    region_b,
+                    halo_bbox,
+                    grid_limit,
+                    dbu,
+                    first_side_only=True,
                 )
             else:
                 facing_length_um = _facing_length_um(source, region_b, lookback, dbu)
@@ -253,8 +260,9 @@ def compute_cross_layer_coupling(
     pass measured, and each pair of *distinct* nets with geometry on those
     two roles where at least one side is in ``critical_nets``,
     ``net_a``'s region and ``net_b``'s region are checked with
-    ``Region.separation_check`` at the row's lookback distance, exactly as
-    the same-layer pass does within one level. The summed facing-edge length
+    ``Region.separation_check`` at the row's lookback distance, as the
+    same-layer pass does within one level (a row of only poly and metal
+    indices measures its first role's side alone). The summed facing-edge length
     becomes ``facing_length_um * row.cap_ff_um`` between the two nets -- not
     deducted from either net's ground term, the same known simplification as
     the same-layer pass. Same-net pairs are skipped (ordinary connectivity,

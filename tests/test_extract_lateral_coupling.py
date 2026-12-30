@@ -11,6 +11,7 @@ are imported from there."""
 from __future__ import annotations
 
 import dataclasses
+import itertools
 
 import klayout.db as kdb
 import pytest
@@ -313,3 +314,86 @@ def test_lateral_coupling_unmodelled_on_deck_without_sidewalls(tmp_path, monkeyp
     assert para["cc_count"] == 0
     assert para["total_coupling_capacitance_ff"] == 0.0
     assert any("PARASITICS.metal_sidewalls" in w for w in report["warnings"])
+
+
+# Issue #12311's Metal1 rectangles (um). `a` is net A; `left` and `right` sit
+# 0.18 um either side of it and are strapped into net B on Metal2 through Via1.
+# A's two facing edges are 0.6 um long and B's are 0.3 um.
+_UNEQUAL_EDGE_M1_BOXES = {
+    "a": (0.07, 0.30, 0.37, 0.90),
+    "left": (-0.47, 0.46, -0.11, 0.76),
+    "right": (0.55, 0.46, 0.91, 0.76),
+}
+_UNEQUAL_EDGE_VIA1_X = {"left": -0.385, "right": 0.635}
+
+
+def _unequal_edge_run(tmp_path, order, *, critical):
+    """Extract the Metal1 rectangles inserted in ``order`` and return A-B's
+    ``(capacitance_ff, lateral_coupling, levels, lateral_levels, spice_value)``,
+    having checked both nets' entries and the single SPICE card against it."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+
+    def draw(layer, datatype, shape):
+        top.shapes(layout.layer(layer, datatype)).insert(shape)
+
+    for name in order:
+        draw(8, 0, kdb.DBox(*_UNEQUAL_EDGE_M1_BOXES[name]))
+        if name in _UNEQUAL_EDGE_VIA1_X:
+            x = _UNEQUAL_EDGE_VIA1_X[name]
+            draw(19, 0, kdb.DBox(x, 0.515, x + 0.19, 0.705))
+    draw(10, 0, kdb.DBox(-0.6, 0.51, 1.1, 0.71))  # the same strap in every case
+    draw(8, 25, kdb.DText("A", kdb.DTrans(0.2, 0.4)))
+    draw(10, 25, kdb.DText("B", kdb.DTrans(1.05, 0.61)))
+
+    path = _write_gds(layout, tmp_path / "order.gds")
+    spice = tmp_path / "order.spice"
+    para = run_extract(
+        path,
+        "sg13g2",
+        output=str(spice),
+        parasitics=True,
+        critical_net_all=critical,
+    )["parasitics"]
+    by_net = {entry["net"]: entry for entry in para["nets"]}
+    (to_b,) = by_net["A"]["coupled"]
+    (to_a,) = by_net["B"]["coupled"]
+    assert (to_b["net"], to_a["net"]) == ("B", "A")
+    for key in ("capacitance_ff", "levels", "lateral_levels"):
+        assert to_a[key] == to_b[key]
+    (card,) = [ln for ln in spice.read_text().splitlines() if ln.startswith("Ccc_")]
+    spice_value = card.split()[3]
+    assert float(spice_value) == pytest.approx(
+        to_b["capacitance_ff"] * 1e-15, abs=1e-21
+    )
+    return (
+        to_b["capacitance_ff"],
+        para["lateral_coupling"],
+        tuple(map(tuple, to_b["levels"])),
+        tuple(to_b["lateral_levels"]),
+        spice_value,
+    )
+
+
+def test_sg13g2_lateral_coupling_ignores_polygon_insertion_order(tmp_path):
+    """Issue #12311: with unequal facing edges the pass measured one side only,
+    and which side followed the Metal1 insertion order. Both nets' facing
+    lengths now count (their mean), for each of B's rectangles."""
+    vertical_ff = 0.004033
+    per_side_ff = (0.6 + 0.3) / 2 * 0.028735
+    lateral_ff = {}
+    for sides in (("left",), ("right",), ("left", "right")):
+        results = set()
+        for order in itertools.permutations(("a", *sides)):
+            baseline = _unequal_edge_run(tmp_path, order, critical=False)
+            assert baseline[:4] == (vertical_ff, None, ((0, 1),), ())
+            results.add(_unequal_edge_run(tmp_path, order, critical=True))
+        ((total_ff, capability, levels, lateral_levels, _spice),) = results
+        assert (capability, levels, lateral_levels) == ("computed", ((0, 1),), (0,))
+        lateral_ff[sides] = total_ff - vertical_ff
+        assert lateral_ff[sides] == pytest.approx(len(sides) * per_side_ff, abs=2e-6)
+
+    assert lateral_ff["left", "right"] == pytest.approx(
+        lateral_ff[("left",)] + lateral_ff[("right",)], abs=2e-6
+    )
