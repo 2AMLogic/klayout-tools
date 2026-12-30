@@ -4,4 +4,5 @@
   message and in `error.last_progress`, and leaves the lines out of
   `deck_output`. `docs/design/asap7-drc-runtime-profile.md` attributes the
   deck's slowdown on large flat routed blocks to four via enclosure rules; it
-  does not speed them up.
+  does not speed them up. A failed
+  `--list-rule-categories` run keeps the underlying error's JSON fields.
