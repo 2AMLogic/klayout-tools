@@ -8298,11 +8298,9 @@ def test_merge_def_to_gds_success(tmp_path):
         "resolution": "none",
         # This DEF declares no `NETS` section, so the #1488 marker pass is idle.
         "def_net_names": {"single_pin_markers": 0, "unresolved_single_pin_nets": []},
-        # Issue #2139: no layer map resolved here either, so the merged
-        # GDS's routed-net layers cannot be matched against the deck's own
-        # `*.area.*` rules -- a named skip, never a silent clean (see
-        # `tests/test_place_and_route_min_area.py` for the pass against a
-        # fixture that *does* carry a layer map).
+        # Issue #2139: no layer map here, so routed-net layers cannot be matched
+        # to the deck's `*.area.*` rules -- a named skip, never a silent clean
+        # (`test_place_and_route_min_area.py` covers a fixture with a map).
         "min_area_repair": {
             "status": "skipped",
             "reason": (
