@@ -113,7 +113,6 @@ from . import (
     sim_derive,
     sim_energy,
     sim_eye,
-    sim_form_signals,
     sim_homotopy,
     sim_injected,
     sim_list_report,
@@ -145,6 +144,7 @@ from . import (
     sim_stress,
     sim_subckt_override,
     sim_supply_relative,
+    sim_terminal_voltage,
     sim_tian,
     sim_transfer_meas,
     sim_transition,
@@ -545,6 +545,7 @@ from .sim_request_overrides import (
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
+from .sim_save_lines import save_control_lines as _save_control_lines
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
@@ -1282,42 +1283,6 @@ def _validate_save_vectors(
     return tuple(vectors), True
 
 
-def _required_save_vectors(
-    save_vectors: tuple[str, ...], measurements_spec: list[dict[str, Any]]
-) -> list[str]:
-    """``options.save_vectors`` plus every ``v(x)``/``i(x)`` vector the
-    declared measurements reference, de-duplicated, in first-seen order.
-
-    Every form that names a signal contributes its texts -- free-text fields
-    verbatim, structured-form fields via :mod:`sim_form_signals`.
-
-    Only the parenthesized forms are detected; a measurement that names a
-    vector bare (``out`` rather than ``v(out)``) must list it in
-    ``save_vectors`` itself.
-    """
-    vectors = list(save_vectors)
-    for spec in measurements_spec:
-        texts = [spec.get("spice"), spec.get("expr")]
-        for form in ("crossings", "step_resolution", "transition"):
-            body = spec.get(form)
-            if isinstance(body, dict):
-                texts.append(body.get("signal"))
-        texts.extend(sim_settled.signal_texts(spec))
-        texts.extend(sim_form_signals.signal_texts(spec))
-        for text in texts:
-            if not isinstance(text, str):
-                continue
-            for prefix, args in sim_form_signals.SAVE_TOKEN_RE.findall(text):
-                kind = prefix[0].lower()
-                for arg in args.split(","):
-                    arg = arg.strip().lower()
-                    if arg:
-                        vector = f"{kind}({arg})"
-                        if vector not in vectors:
-                            vectors.append(vector)
-    return vectors
-
-
 def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
     """Render the ``.options`` card for ``options.ngspice_options`` (issue
     #3111), or ``None`` when it would be empty. ``true`` renders as the bare
@@ -1843,6 +1808,7 @@ class _ResolvedSimRequest:
     waveform_max_bytes: Any
     waveform_decimate: Any
     waveform_vectors: Any
+    terminal_voltage: sim_terminal_voltage.Config | None
 
 
 @sim_include_reader.scoped_deck_env
@@ -1978,6 +1944,7 @@ def _prepare_sim_request(
     # `analysis_steps[]` sequence, resolved -- every structural error raised
     # -- here, before any corner is dispatched.
     analysis, measurements_spec = _resolve_analysis_and_measurements(request)
+    terminal_voltage = sim_terminal_voltage.resolve(request, analysis, engine)
     _reject_param_braces(analysis, engine)
     for spec in measurements_spec:
         if spec.get("spice") is not None:
@@ -2581,6 +2548,7 @@ def _prepare_sim_request(
         waveform_max_bytes=waveform_max_bytes,
         waveform_decimate=waveform_decimate,
         waveform_vectors=waveform_vectors,
+        terminal_voltage=terminal_voltage,
     )
 
 
@@ -2938,6 +2906,7 @@ def _run_sim_corners(
             "ngspice_options": ngspice_options,
             "transient_noise_seed": transient_noise_seed,
             "stimulus_lines": stimulus_lines,
+            "terminal_voltage": resolved.terminal_voltage,
             "convergence_retry": convergence_retry,
             "section_lib_digests": {
                 models_lib: model_digests.models_lib_sha256,
@@ -3180,6 +3149,7 @@ def _run_sim_corners(
         bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
     require_on_absent_grade(per_corner_specs, corners, backend)
+    sim_terminal_voltage.finalize(corners, resolved.terminal_voltage)
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
         backend_engine_version
@@ -3564,7 +3534,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         "adapt analysis analysis_steps analysis_overrides backend batch commands"
         " confidence corners decks engine engine_version exclude"
         " expect_netlist_identity measurements models monte_carlo netlist"
-        " netlist_overrides netlist_source options remote schema"
+        " netlist_overrides netlist_source options remote schema checks"
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
@@ -4169,6 +4139,7 @@ def _run_local(
     stimulus_lines: tuple[str, ...] = (),
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
+    terminal_voltage: sim_terminal_voltage.Config | None = None,
     parallel: bool = False,
     concurrent_shards: bool = False,
     section_lib_digests: dict[str | None, str | None] | None = None,
@@ -4231,6 +4202,7 @@ def _run_local(
             stimulus_lines=stimulus_lines,
             threads_per_worker=threads_per_worker,
             pdk_root=pdk_root,
+            terminal_voltage=terminal_voltage,
         )
         if section_lib_digests is not None:
             result.update(
@@ -4529,6 +4501,7 @@ def _prepare_corner_run(
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
     extra_options_card: str | None = None,
+    terminal_voltage: sim_terminal_voltage.Config | None = None,
 ) -> tuple[list[str], str, str | None, str]:
     """Write the engine's per-corner deck and build its command line.
 
@@ -4590,6 +4563,7 @@ def _prepare_corner_run(
             transient_noise_seed=transient_noise_seed,
             stimulus_lines=stimulus_lines,
             extra_options_card=extra_options_card,
+            terminal_voltage=terminal_voltage,
         )
         _write_spiceinit(corner_dir, ngspice_init)
         command = [ngspice_binary or "ngspice", "-b", deck_path, "-o", log_path]
@@ -4786,6 +4760,7 @@ def _run_corner(
     pdk_root: str | None = None,
     memory_kill_context: sim_memory_kill.Context | None = None,
     data_links: Sequence[DataFileLink] | None = None,
+    terminal_voltage: sim_terminal_voltage.Config | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Run one corner point through the selected engine's batch binary, classify
     the result, and return ``(corner_report, engine_version_or_none)``. A missing
@@ -4849,7 +4824,9 @@ def _run_corner(
             transient_noise_seed=transient_noise_seed,
             stimulus_lines=stimulus_lines,
             extra_options_card=extra_options_card,
+            terminal_voltage=terminal_voltage,
         )
+        sim_terminal_voltage.clear_stale(terminal_voltage, corner_dir)
 
         diagnostics: list[dict[str, str]] = list(include_diagnostics)
         diagnostics.extend(_par_call_cap_preflight(deck_path, is_xyce))
@@ -4994,6 +4971,12 @@ def _run_corner(
             measurements_spec, corner_dir
         )
         eyes = sim_eye.extract_corner_eyes(measurements_spec, corner_dir)
+        terminal_voltage_block = sim_terminal_voltage.extract_corner(
+            terminal_voltage,
+            netlist_path,
+            corner_dir,
+            _sao.effective_analysis_args(point, analysis),
+        )
         step_resolutions = sim_step_resolution.extract_corner_step_resolutions(
             measurements_spec, corner_dir
         )
@@ -5294,6 +5277,9 @@ def _run_corner(
             else {}
         ),
     }
+    # Additive/optional (issue #12146): the opt-in terminal-voltage check,
+    # which may escalate this corner's status.
+    sim_terminal_voltage.attach(corner, terminal_voltage_block)
     return corner, engine_version
 
 
@@ -5719,6 +5705,7 @@ def _write_corner_deck(
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
     extra_options_card: str | None = None,
+    terminal_voltage: sim_terminal_voltage.Config | None = None,
 ) -> None:
     """Generate the corner-specific ngspice deck: the seed cards (Monte Carlo
     and swept ``seed``), ``.lib``/``.include``/``.temp``, the request's
@@ -5819,6 +5806,7 @@ def _write_corner_deck(
             transient_noise_seed=transient_noise_seed,
             corner_dir=os.path.dirname(os.path.abspath(deck_path)),
             tline=tline,
+            terminal_voltage=terminal_voltage,
         )
     )
     lines.append(".end")
@@ -5846,28 +5834,6 @@ def _param_reset_lines(point: CornerPoint) -> list[str]:
     ]
 
 
-def _save_control_lines(
-    measurements_spec: list[dict[str, Any]],
-    raw_path: str | None,
-    save_mode: str,
-    save_vectors: tuple[str, ...],
-    force: bool = False,
-) -> list[str]:
-    """The ``save`` card :func:`_corner_deck_control_lines` emits (step 2 of
-    its ordering contract), or no lines when the corner has nothing to save
-    or ``save_mode`` opts out. ``force`` (``analysis.op_check``, issue #5077)
-    counts as something to save."""
-    if save_mode != DEFAULT_SAVE_MODE or not (
-        measurements_spec or raw_path is not None or force
-    ):
-        return []
-    if save_vectors:
-        return [
-            "save " + " ".join(_required_save_vectors(save_vectors, measurements_spec))
-        ]
-    return ["save all"]
-
-
 def supply_alter_lines(point: CornerPoint) -> list[str]:
     """One ``alter`` per swept supply rail, skipping the sources rescaled in
     the corner's netlist copy instead (issue #2902)."""
@@ -5892,6 +5858,7 @@ def _corner_deck_control_lines(
     waveform_vectors: tuple[str, ...] = (),
     corner_dir: str = ".",
     tline: list[str] | None = None,
+    terminal_voltage: sim_terminal_voltage.Config | None = None,
 ) -> list[str]:
     """The ``.control``/``.endc`` block of :func:`_write_corner_deck`'s
     generated deck, in emission order -- this function owns the ordering
@@ -5985,6 +5952,9 @@ def _corner_deck_control_lines(
        lines; same ``set filetype=ascii`` rule. None of this appears without
        an snm entry.
     10. The ``mechanism`` noise-spectra dump (#5553): order-free, restores $curplot.
+    11. ``checks.terminal_voltage`` (#12146) writes its rawfile and expanded
+        listing right after the analysis, ahead of ``linearize``, so it sees
+        the solver's own samples (:mod:`klayout_tools.sim_terminal_voltage`).
 
     An ``analysis_steps[]`` request (issue #2482) replaces step 3's analysis
     and 4's ``expr`` lines with the ordered step sequence
@@ -6005,7 +5975,7 @@ def _corner_deck_control_lines(
             raw_path,
             save_mode,
             save_vectors,
-            force=sim_op_check.is_declared(analysis),
+            force=sim_op_check.is_declared(analysis) or terminal_voltage is not None,
         )
     )
     prefix.extend(supply_alter_lines(point))
@@ -6055,6 +6025,7 @@ def _corner_deck_control_lines(
         if analysis["kind"] == "ac" and not measurements_spec:
             # An aborted sweep has no frequency vector to count (#7293).
             lines.extend(["if length(frequency) > 0", "display frequency", "end"])
+    lines.extend(sim_terminal_voltage.control_lines(terminal_voltage))  # #12146
     if analysis.get("linearize") is True:
         # Resample after saving the solver's points and before expression measurements
         # so adaptive timesteps do not bias time-weighted sums (#4014).

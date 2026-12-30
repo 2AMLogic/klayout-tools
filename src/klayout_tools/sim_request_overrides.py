@@ -196,6 +196,12 @@ def refuse_corner_only_flags(
             "command-list or deck-list report records no "
             "environment.netlist_closure"
         )
+    # The forms that leave the check off are as good as omitting the field.
+    if request.get("checks") not in (None, {}, {"terminal_voltage": None}):
+        raise SimError(
+            "request.checks only applies to corner requests: klt sim neither "
+            "composes nor reads a command-list or deck-list's circuit"
+        )
     if pdk_root is not None:
         raise SimError("--pdk-root only applies to corner requests (with `models`)")
     if timeout_s is not None:

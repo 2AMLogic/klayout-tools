@@ -5698,9 +5698,10 @@ one request over the same grid would.
 
 Sibling requests may use different model libraries for the same netlist.
 Each shard must agree on the measurement names, units, limits, and any
-`spec_row`, `case`, or `on_absent` settings carried in the rollup. A disagreement
-returns `inconsistent_shards` (exit 10). The merged rollup keeps these settings
-and grades the union of the corners.
+`spec_row`, `case`, or `on_absent` settings carried in the rollup. They must
+also agree on whether `checks.terminal_voltage` is enabled and on its limits. A
+disagreement returns `inconsistent_shards` (exit 10). The merged rollup keeps
+these settings and grades the union of the corners.
 
 You can cite the merged report for item 5 of a `klt signoff` manifest.
 List the intended rows on the citation. Passing tagged measurements with
@@ -5742,7 +5743,7 @@ stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",
 | `7` | `unexpected_shard` | a report shares no corner with the plan |
 | `8` | `corner_mismatch` | a report overlaps the plan but is not exactly one shard's corners |
 | `9` | `request_mismatch` | a planned request file is unreadable or not the one the plan pinned |
-| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, the simulated netlist, `schema_version` or `coverage.capture_only` |
+| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, `checks.terminal_voltage` enablement or limits, the simulated netlist, `schema_version` or `coverage.capture_only` |
 
 When several classes apply the exit code is the first in the order `9, 8, 7, 6,
 5, 10`; the message lists every problem. Other exits: `1` could not run, with the usual error envelope on stderr
@@ -7093,6 +7094,7 @@ release segment:
 | `options.osdi_preload` | `options.osdi_preload` is set and non-empty | `0.7.0` |
 | `osdi_pdk_relative` | The worker receives a PDK-relative preload object. The mandatory preflight checks the installed CLI. | `0.9.3` release segment |
 | `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
+| `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `options.stage_model_inputs` | `options.stage_model_inputs` is set | `0.7.0` |
 
 The rows from `measurements[].expr` down are the released entries of
@@ -14873,6 +14875,192 @@ only a rawfile whose extraction failed stays, as the evidence behind its
 - `engine: "xyce"` (exit 1): the dump is ngspice `.control` commands.
 - Inside `analysis_steps[]` (exit 1): no per-step stress is implemented.
 - AC/noise/DC analyses; one window per entry.
+
+## Peak MOS terminal voltages against model ratings (`checks.terminal_voltage`)
+
+Issue [#12146](https://github.com/2AMLogic/klayout-tools/issues/12146).
+`measurements[].stress` watches one node pair that you name. This check finds
+the MOS devices itself and reports the worst voltage across each of the six
+terminal pairs of every device over a transient. You supply only the ratings,
+in volts, keyed by model and terminal pair:
+
+```json
+{
+  "netlist": "dut.cir",
+  "analysis": {"kind": "tran", "args": "0.1n 100n"},
+  "checks": {
+    "terminal_voltage": {
+      "limits": {
+        "nfet_thick": {"vgs": 5.5, "vgd": 5.5, "vds": 5.5, "vgb": 5.5, "vdb": 5.5, "vsb": 5.5},
+        "nfet_thin": {"vgs": 1.95, "vds": 1.95}
+      }
+    }
+  }
+}
+```
+
+No `.meas` card, probe source, node list or device list is needed, and the
+request's ordinary `measurements[]` run alongside (it may also declare none).
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `checks.terminal_voltage.limits` | yes | Object keyed by model name, compared without case. Each entry rates at least one of `vgs`, `vgd`, `vds`, `vgb`, `vdb`, `vsb` with a finite number of volts `>= 0`. |
+
+The model is the one named on the device's instance card: the `.model` name of
+an `M` element, or the cell name of a four-terminal PDK-style wrapper call
+(`X1 d g s b <cell>`, terminals in drain, gate, source, bulk order) whose cell
+comes from a PDK library or an `.include`d file. A subcircuit you define in the
+netlist body is your own hierarchy and is expanded, so rate the model of each
+device inside it. Ratings are never read from the model cards, and there are no
+defaults.
+
+`checks: {}`, `checks: null` and `terminal_voltage: null` leave the check off:
+the deck and the report are unchanged, and `decks[]`/`commands[]` requests
+accept them. An unknown key, an empty table, a model
+named twice (ignoring case), a model with no pair or a bad limit is refused
+(`SimError`, exit 1).
+
+### Supported combinations
+
+- `engine: "ngspice"` with one `analysis.kind: "tran"` analysis.
+- Backends `local`, `local-parallel`, `remote` and `batch`. The check runs
+  where the corner runs, so `options.keep_artifacts: false` is fine. A `batch`
+  job needs a runner `klt >= 0.10.17`; see "Request features and minimum
+  runner version".
+- Refused when enabled (`SimError`, exit 1): another engine, another analysis
+  kind, `analysis_steps`, `options.save_vectors` (it would drop node
+  voltages), and `decks[]`/`commands[]` requests (which also refuse a malformed
+  `checks`).
+- `options.save_mode: "netlist"` is accepted. A terminal node that your own
+  `.save` cards leave out reads `unavailable`.
+
+### Result
+
+Each entry of `corners[]` gains `terminal_voltage`. There is no top-level
+block and no `schema_version` bump:
+
+```json
+"terminal_voltage": {
+  "limits": {"nfet_thin": {"vgs": 1.95, "vds": 1.95}},
+  "status": "fail",
+  "simulation_status": "pass",
+  "window": {"from": 0.0, "to": 1e-07},
+  "devices": [
+    {
+      "instance": "x1.m1",
+      "model": "nfet_thin",
+      "nodes": {"drain": "out", "gate": "in", "source": "0", "bulk": "0"},
+      "status": "fail",
+      "pairs": {
+        "vgs": {"peak_v": 2.4, "peak_time_s": 5e-09, "limit_v": 1.95, "margin_v": -0.45, "status": "exceeds"},
+        "vds": {"peak_v": 1.8, "peak_time_s": 0.0, "limit_v": 1.95, "margin_v": 0.15, "status": "pass"},
+        "vgd": {"peak_v": 2.1, "peak_time_s": 5e-09, "limit_v": null, "margin_v": null, "status": "unrated"}
+      }
+    }
+  ],
+  "unresolved": [],
+  "reasons": ["unrated_pairs"]
+}
+```
+
+(`pairs` always holds all six; three are shown.)
+
+- `limits` is the rating table the corner was held to, keyed by lower-case
+  model name. `klt sim-merge` compares it across shards.
+
+- `instance` is the hierarchical path, so two calls of one subcircuit report
+  separately. Devices that share a node pair still get their own entry and
+  their own model's limit. `nodes` are the four external nodes. Only the whole
+  name `gnd`, or one a `.global` card declares, is shared between instances;
+  `bias.gnd` is an ordinary net. When the simulated circuit keeps `gnd` as a
+  name (`set no_auto_gnd`), it is read as an ordinary net, not as node `0`.
+- `devices[]` holds only the netlist devices matched to an instance ngspice
+  simulated; the others are in `unresolved[]` and are held to no rating.
+- `peak_v` is `max |V(first) - V(second)|`, where `vgs` means gate and source,
+  `vdb` drain and bulk, and so on. `peak_time_s` is the first time it occurs.
+  A negative excursion counts by its magnitude; a pair on one node reads `0`.
+- `window` gives the first and last recorded timepoints. The check uses every
+  sample in that window. A positive `tran` start time (`tstart`) can hide a
+  startup peak. When the first sample is after zero, the check reports
+  `late_start` and grades the window as `incomplete` unless a recorded
+  voltage exceeds its rating, in which case the check fails.
+- Pair `status` is `pass`, `exceeds`, `unrated` (no limit) or `unavailable`
+  (no waveform). `margin_v` is `limit_v - peak_v`, negative when exceeded.
+  Equality passes (within 1 nV).
+- Device `status` is `fail` if any pair exceeds, `pass` only if all six pass,
+  otherwise `incomplete`. So a `pass` needs all six pairs of every model in the
+  circuit rated.
+
+### How it relates to the corner status
+
+| Block `status` | When | Corner status | Exit |
+| --- | --- | --- | --- |
+| `pass` | every pair of every device rated, sampled and within its limit, with no `reasons` | unchanged | unchanged |
+| `fail` | any pair exceeds, even if other things are incomplete | at least `fail` | 3 |
+| `incomplete` | nothing exceeds, but `reasons` is not empty | at least `inconclusive` | 4 |
+
+The check only ever raises a corner's status (`pass` < `fail` <
+`inconclusive` < `error`), and `simulation_status` keeps the status the corner
+had without it. A corner already graded `error` or `inconclusive` adds the
+reason `untrusted_simulation`, so its check never reads `pass`. A corner that is
+`inconclusive` only because of this check still lends its measurements their
+own grade. Diagnostics `terminal_voltage_exceeded` and
+`terminal_voltage_incomplete` (severity `warning`) go on the corner, and
+`coverage` has one row per corner ending `/terminal_voltage`. A skipped corner
+that still held some pair to a rating also has a checked row ending
+`/terminal_voltage/rated_pairs`. Monte Carlo
+per-measurement statistics and yield do not include this verdict; it counts in
+the corner totals and the report status.
+
+`reasons` holds one or more of:
+
+| Reason | Meaning |
+| --- | --- |
+| `unrated_pairs` | Some device has a pair with no limit. |
+| `unavailable_waveform` | A terminal node is not in the saved output. |
+| `unresolved_devices` | See `unresolved`. |
+| `no_mos_devices` | No MOS device was found in the netlist. |
+| `no_data` | No transient samples: the simulation failed, or the worker did not run the check. |
+| `late_start` | The first recorded sample is after zero. |
+| `truncated_window` | The samples end before `tstop`. |
+| `listing_unavailable` | ngspice's flattened circuit was not written, so no device could be matched to it and none is listed. |
+| `netlist_unreadable` | The netlist could not be parsed for devices. |
+| `untrusted_simulation` | The corner's own run is not trusted. |
+
+`unresolved[]` entries are `{instance, model, reason}`. The netlist's devices
+are compared with the circuit ngspice actually simulated:
+`undiscovered_device` is a simulated MOS transistor that no listed device
+covers (for example one inside a two-terminal MOS capacitor cell from a PDK
+library),
+`not_instantiated` is a netlist device that was not simulated,
+`ambiguous_instance` is a simulated instance that cannot be matched to one
+netlist card (the netlist reader does not evaluate `.if`, so two branches can
+name one instance; an `M` element is settled by its own nodes and model, a
+wrapper call is not. A conditional wrapper call in a netlist that loads a `.lib`
+section is also ambiguous, since the section may hold the simulated call),
+`uncertain_binding` is a device whose simulated transistors are not on the nodes
+the netlist card reads (a wrapper's transistors must each sit on the call's own
+nodes, or on nodes private to the call that it connects to them; a `.global`
+declared in a `.lib` section, for example, binds them elsewhere), and
+`wraps_multiple_devices` is a cell holding several transistors, whose internal
+nodes are not checked. Only the last of these leaves the device graded.
+
+### What `klt sim` generates
+
+When enabled, the `.control` block forces `save all` and, right after the
+analysis (before any `linearize`), writes every saved vector and ngspice's
+expanded circuit listing:
+
+```
+set filetype=ascii
+write terminal_voltage.raw all
+listing expand > terminal_voltage.listing
+```
+
+The peaks are reduced from these inside the corner run. No `par()` expression or
+behavioral source is added, so ngspice's limit on probe expressions does not
+apply however many devices there are. Both files are removed once read,
+whatever `options.keep_artifacts` is.
 
 ## Several solves per corner (`analysis_steps[]`)
 

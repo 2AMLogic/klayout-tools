@@ -283,6 +283,10 @@ def _open_ascii_rawfile(
         yield plotname, variables, points
 
 
+#: The streaming reader, for reductions that must not hold every point.
+open_ascii_rawfile = _open_ascii_rawfile
+
+
 #: How ngspice flags a zero-length placeholder on a ``Variables:`` line: a
 #: device-parameter ``save`` operand (``@dev[param]``) whose device or
 #: parameter did not resolve is still listed, with ``dims=0`` after its

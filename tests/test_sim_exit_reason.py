@@ -50,6 +50,18 @@ def test_exit_3_with_collected_report_names_the_reason(tmp_path, monkeypatch):
     assert "exited 3" in reason["message"]
 
 
+def test_terminal_voltage_only_report_is_not_called_unchecked():
+    """A check-only request declares no measurements yet did check (#12146)."""
+    report = {
+        "status": "fail",
+        "coverage": {"measurements_declared": 0, "nothing_checked": False},
+        "corners": [{"status": "fail", "terminal_voltage": {"status": "fail"}}],
+    }
+    reason = exit_reason_env({"exit_code": "3"}, report)["exit_reason"]
+    assert "aggregate status 'fail'" in reason["message"]
+    assert "nothing was checked" not in reason["message"]
+
+
 def test_other_exit_codes_have_no_exit_reason():
     assert exit_reason_env({"exit_code": "0"}, {}) == {}
     assert exit_reason_env({"exit_code": ""}, {}) == {}

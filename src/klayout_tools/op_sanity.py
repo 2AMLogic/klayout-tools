@@ -97,7 +97,7 @@ import re
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import _spice_number as spice_number
@@ -120,6 +120,7 @@ from .op_sanity_diagnostics import (
     _wiring_findings,
 )
 from .op_sanity_includes import IncludedLine, IncludeState, expand_includes
+from .op_sanity_nodes import bind_ports, map_node
 from .op_sanity_pdk import resolve_lint_pdk
 from .op_sanity_rails import _classify_rails, _rail_supply_v
 from .sim_case_names import validate_request_measurements
@@ -265,6 +266,7 @@ class ParsedNetlist:
         "unexpanded",
         "expanded_instances",
         "expansion_truncated",
+        "shared_nodes",
     )
 
     def __init__(self) -> None:
@@ -288,6 +290,7 @@ class ParsedNetlist:
         self.expanded_instances = 0
         #: set once the expansion cap was hit; later subckt calls are skipped
         self.expansion_truncated = False
+        self.shared_nodes: Mapping[str, str] = {}
 
 
 #: ``--op-lint-corner`` sentinel: bias every expanded corner (issue #4650).
@@ -406,7 +409,10 @@ def _split_subckts(
 
 
 def parse_netlist(
-    text: str, model_overrides: dict[str, Any], base_dir: str | None = None
+    text: str,
+    model_overrides: dict[str, Any],
+    base_dir: str | None = None,
+    shared_nodes: Mapping[str, str] | None = None,
 ) -> ParsedNetlist:
     """Parse a ``klt sim``-convention netlist *body* into the structural
     facts the lint needs: MOS instances with their four terminals, every
@@ -425,6 +431,7 @@ def parse_netlist(
     "Netlist convention").
     """
     parsed = ParsedNetlist()
+    parsed.shared_nodes = shared_nodes or {}
     state = IncludeState(base_dir)
 
     body_lines = _logical_lines(text)
@@ -481,13 +488,6 @@ def _collect_params_and_models(
     return model_kinds
 
 
-def _map_node(token: str, prefix: str, node_map: dict[str, str]) -> str:
-    node = token.lower()
-    if not prefix or node == "0":
-        return node
-    return node_map.get(node, f"{prefix.lower()}{node}")
-
-
 def _walk_lines(
     parsed: ParsedNetlist,
     lines: list[str],
@@ -511,7 +511,7 @@ def _walk_lines(
         element = leaf[0].upper()
 
         def mapped(items: list[str]) -> list[str]:
-            return [_map_node(tok, prefix, node_map) for tok in items]
+            return [map_node(tok, prefix, node_map) for tok in items]
 
         if element == "M" and len(tokens) >= 6:
             nodes = mapped(tokens[1:5])
@@ -584,7 +584,7 @@ def _walk_instance(
             model_kinds,
             model_overrides,
             prefix=f"{name}.",
-            node_map=dict(zip(definition.ports, nodes, strict=True)),
+            node_map=bind_ports(definition.ports, nodes, parsed.shared_nodes),
             stack=(*stack, model.lower()),
         )
     elif pdk_style:
