@@ -38,6 +38,9 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 _BUF_CALL = "X2 mid out VGND VPWR mylib__buf_1\n"
 _BUF_BLOCK = ".subckt mylib__buf_1 A Y VGND VPWR\n.ends\n"
 _NO_BUF = _LAYOUT.replace(_BUF_CALL, "").replace(_BUF_BLOCK, "")
+_UNUSED_BUF = (
+    ".subckt mylib__buf_1 A Y VGND VPWR\nM1 Y A VGND VGND nfet W=1U L=0.15U\n.ends\n"
+)
 _NO_CELLS = ".subckt top in mid out VPWR VGND\n.ends\n"
 
 _ABSENT = pytest.mark.parametrize(
@@ -80,8 +83,12 @@ def test_with_the_layout_flattened_too(tmp_path, layout, status):
 @pytest.mark.parametrize("flatten_layout", [False, True])
 @pytest.mark.parametrize(
     ("layout", "kept"),
-    [(_NO_BUF, {"MYLIB__BUF_1"}), (_NO_CELLS, _STUBS)],
-    ids=["one-cell-type", "every-cell"],
+    [
+        (_NO_BUF, {"MYLIB__BUF_1"}),
+        (_NO_CELLS, _STUBS),
+        (_NO_BUF + _UNUSED_BUF, {"MYLIB__BUF_1"}),
+    ],
+    ids=["one-cell-type", "every-cell", "unused-implementation"],
 )
 def test_normalize_stacks_keeps_the_absent_stubs(
     tmp_path, layout, kept, flatten_layout
@@ -177,3 +184,133 @@ def test_composite_reference_beside_analog_devices(tmp_path, verilog, status):
     (tmp_path / "request.json").write_text(json.dumps(request))
     report = run_lvs(str(tmp_path / "request.json"))
     assert report["status"] == status, report["mismatches"]
+
+
+@pytest.mark.parametrize("connections", ["", ".A(), .Y()"])
+def test_absent_spare_with_open_signal_pins_is_reported(tmp_path, connections):
+    verilog = _BLOCK.replace(".A(mid), .Y(out)", connections)
+    report = _lvs(tmp_path, verilog, "top", layout=_NO_BUF, flatten_reference=True)
+    assert report["status"] == "mismatch", report["mismatches"]
+    assert any(
+        entry.get("subcircuit") == {"layout": None, "reference": "MYLIB__BUF_1"}
+        for entry in report["mismatches"]
+    )
+
+
+def test_absent_connectionless_physical_master_still_matches(tmp_path):
+    verilog = _BLOCK.replace("mylib__buf_1 u2 (.A(mid), .Y(out))", "mylib__tap_1 t0 ()")
+    report = _lvs(
+        tmp_path,
+        verilog,
+        "top",
+        layout=_NO_BUF,
+        cells=_LIBRARY + _PHYSICAL,
+        flatten_reference=True,
+    )
+    assert report["status"] == "match", report["mismatches"]
+
+
+def test_pinless_design_module_shadows_a_signal_bearing_library_master(tmp_path):
+    verilog = "module mylib__buf_1();\nendmodule\n" + _BLOCK.replace(
+        ".A(mid), .Y(out)", ""
+    )
+    report = _lvs(tmp_path, verilog, "top", layout=_NO_BUF, flatten_reference=True)
+    assert report["status"] == "match", report["mismatches"]
+
+
+@pytest.mark.parametrize("flatten_layout", [False, True])
+def test_unused_layout_implementation_cannot_hide_a_missing_cell(
+    tmp_path, flatten_layout
+):
+    report = _lvs(
+        tmp_path,
+        _BLOCK,
+        "top",
+        layout=_NO_BUF + _UNUSED_BUF,
+        flatten_layout=flatten_layout,
+        flatten_reference=True,
+    )
+    assert report["status"] == "mismatch", report["mismatches"]
+    assert any(
+        entry.get("circuit") == {"layout": None, "reference": "MYLIB__BUF_1"}
+        for entry in report["mismatches"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("flatten", "status"),
+    [
+        (True, "mismatch"),
+        (["mylib__inv_1", "logic[1]"], "match"),
+        (["mylib__inv_1", "logic[[]1]"], "mismatch"),
+    ],
+    ids=["automatic", "user-character-class", "user-literal"],
+)
+def test_inferred_cell_name_with_brackets_is_literal(tmp_path, flatten, status):
+    report = _lvs(
+        tmp_path,
+        _BLOCK.replace("mylib__buf_1", r"\logic[1]"),
+        "top",
+        layout=_NO_BUF,
+        cells=_LIBRARY.replace("mylib__buf_1", "logic[1]"),
+        flatten_reference=flatten,
+    )
+    assert report["status"] == status, report["mismatches"]
+
+
+def test_literal_keep_does_not_also_keep_a_feedthrough_named_logic1(tmp_path):
+    verilog = _FEEDTHROUGH.replace("feed", "logic1").replace(
+        "mylib__buf_1", r"\logic[1]"
+    )
+    report = _lvs(
+        tmp_path,
+        verilog,
+        "top",
+        layout=_LAYOUT.replace("mylib__buf_1", "logic[1]"),
+        cells=_LIBRARY.replace("mylib__buf_1", "logic[1]"),
+        flatten_reference=True,
+    )
+    assert report["status"] == "match", report["mismatches"]
+
+
+def test_distinct_spice_cell_names_survive_automatic_flatten(tmp_path):
+    # KLayout keeps ß distinct from SS, including in uppercase circuit names.
+    verilog = _BLOCK.replace("mylib__inv_1", r"\logicß").replace(
+        "mylib__buf_1", "logicss"
+    )
+    layout = _LAYOUT.replace("mylib__inv_1", "logicß").replace(
+        "mylib__buf_1", "logicss"
+    )
+    cells = _LIBRARY.replace("mylib__inv_1", "logicß").replace(
+        "mylib__buf_1", "logicss"
+    )
+    report = _lvs(
+        tmp_path, verilog, "top", layout=layout, cells=cells, flatten_reference=True
+    )
+    assert report["status"] == "match", report["mismatches"]
+
+
+def test_composite_spice_cell_emptied_by_an_open_source_flattens(tmp_path):
+    spice = """\
+.subckt top in mid out VPWR VGND
+Xdig in mid out digital
+Xprobe in out probe
+.ends
+.subckt probe A Y
+I1 A Y dc 1m
+.ends
+"""
+    request = write_inputs(
+        tmp_path,
+        spice=spice,
+        verilog=_BLOCK.replace("module top", "module digital"),
+        library=_LIBRARY,
+    )
+    layout = tmp_path / "layout.spice"
+    layout.write_text(_LAYOUT)
+    request["layout"] = {"netlist": str(layout), "top": "top"}
+    request["reference"].update(top="top", source_cards={"I": "open"})
+    request["options"] = {"flatten_reference": True}
+    report = run_lvs(json.dumps(request))
+    assert report["category_counts"]["reference.source_card_applied"] == 1
+    assert report["status"] == "match", report["mismatches"]
