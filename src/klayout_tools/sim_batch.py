@@ -109,6 +109,7 @@ from . import (
     sim_batch_image,
     sim_batch_ledger,
     sim_batch_observer,
+    sim_batch_owner,
     sim_batch_pdk,
     sim_batch_receipt,
     sim_batch_transport,
@@ -372,6 +373,7 @@ from .sim_batch_job_timeout import (
     resolve_launch_timeout_s,
     resolve_poll_interval_s,
     resolve_poll_timeout_s,
+    serial_ceiling_remedy,
 )
 from .sim_batch_knobs import (
     DEFAULT_CAPACITY_RETRIES,
@@ -605,27 +607,26 @@ def batch_pdk_key(pdk: str) -> str:
     )
 
 
-def _validate_batch_pdk(request: dict[str, Any]) -> None:
+def _validate_batch_pdk(request: dict[str, Any], submitting: bool) -> None:
     """Refuse a ``models.pdk`` the batch fleet has no image for, **before**
     :func:`resolve_batch_config`'s caller writes anything to S3 (issue
-    #2523).
+    #2523), and, when ``submitting`` (not collecting), one the selected image
+    profile cannot run (issue #12105).
 
-    The accepted set is :data:`BATCH_PUBLISHED_PDKS`, the PDKs the batch
-    runner image bakes (issue #2727) -- independent of the ``remote`` AMI
-    manifest, which gates only the ``remote`` backend. A variant reducible to
-    a published family is accepted (``"gf180mcuC"`` -> ``"gf180mcu"``); the
+    The accepted set is :data:`BATCH_PUBLISHED_PDKS` (issue #2727),
+    independent of the ``remote`` AMI manifest. A variant reducible to a
+    published family is accepted (``"gf180mcuC"`` -> ``"gf180mcu"``); the
     *variant* keeps flowing into ``job.json``'s ``pdk_variant`` (see
     :func:`_build_batch_job_spec`), because the job instance resolves the PDK
-    locally exactly as the ``local`` backend does.
-
-    A request that names **no** PDK at all is untouched: without a
-    ``corners.process`` axis there is no model library to resolve, so there
-    is nothing to validate and nothing to refuse.
+    locally exactly as the ``local`` backend does. A request that names no
+    PDK is untouched: there is nothing to validate.
     """
     pdk = (request.get("models") or {}).get("pdk")
     if not pdk:
         return
     batch_pdk_key(str(pdk))
+    if submitting:
+        sim_batch_image.require_profile_carries_pdk(request, SUBMISSION.outcome)
 
 
 def _validate_batch_pdk_variant(
@@ -677,12 +678,12 @@ def resolve_batch_config(
     preserves the CLI source (#9729). With no explicit budget, ``for_launch`` lets ``klt
     sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
-    _validate_batch_pdk(request)
+    # Only `klt sim` has `simlong`, `max_launch_attempts` (#7950) and capacity.
+    sim_set = image_profiles == SIM_IMAGE_PROFILES
+    _validate_batch_pdk(request, sim_set and check_budget_ceiling)
     _validate_batch_models_lib(request)
     _validate_batch_pdk_root(request)
     batch_spec = request.get("batch") or {}
-    # Only `klt sim` honors `max_launch_attempts` (#7950) and selects a capacity.
-    sim_set = image_profiles == SIM_IMAGE_PROFILES
     max_launch_attempts = _resolve_max_launch_attempts(batch_spec) if sim_set else None
     capacity = _resolve_capacity(batch_spec) if sim_set else None
     provision_script = _resolve_provision_script(batch_spec)
@@ -1032,19 +1033,9 @@ def assess_job_ceiling(
             "ceiling is killed and units without completion records are reported "
             "batch_job_timeout. "
         )
-        if recommended is not None:
-            message += (
-                f"Set request.remote.hosts to at least {recommended} to run one "
-                f"job per shard of at most {per_job} units, each within the "
-                "ceiling"
-            )
-        else:
-            message += (
-                "No remote.hosts value fits: a single unit's bound exceeds the "
-                "ceiling -- lower options.timeout_s to at most "
-                f"{ceiling - _BATCH_JOB_OVERHEAD_S:g}s"
-            )
-        assessment["warning"] = message
+        assessment["warning"] = message + serial_ceiling_remedy(
+            recommended, per_job, ceiling, config.job_ceiling_check
+        )
     return assessment
 
 
@@ -1072,8 +1063,7 @@ def _enforce_job_ceiling(assessment: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- #
 
 
-# One slot per concurrent CLI spawn across shard threads, held around the spawn
-# only, never poll sleeps. Launchers never take every slot (``launch_limit``).
+# Shard threads share these CLI spawn slots, never across a sleep (``launch_limit``).
 _SPAWN_SEMAPHORE = threading.BoundedSemaphore(SPAWN_SLOTS)
 
 
@@ -1081,7 +1071,7 @@ def _run_subprocess(
     argv: list[str], timeout_s: float
 ) -> subprocess.CompletedProcess[str]:
     env = sim_batch_transport.subprocess_env()
-    with _SPAWN_SEMAPHORE:
+    with sim_batch_owner.spawn_slot(argv, _SPAWN_SEMAPHORE):
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
             sim_batch_observer.admit_launch()
         return launch_process.run(argv, timeout_s, env)
@@ -1321,7 +1311,7 @@ def poll_status(
             reported=unstarted_reported,
             last_state=last_state,
             status=status,
-            job_id=job_id,
+            job=(config, job_id),
             elapsed=now - started,
         )
         if status is not None:

@@ -43,6 +43,8 @@ def error_envelope(
         error["code"] = code
     for key, value in (details or {}).items():
         error.setdefault(key, value)
+    if kept := _warn.retained():  # issue #12019: the ones discard must not lose
+        error.setdefault("warnings", kept)
     return {"schema_version": 1, "error": error}
 
 
@@ -81,10 +83,10 @@ def write_error(
         if format == "json":
             # Issue #6935: stderr belongs to this one document -- warnings
             # deferred for the invocation are dropped, never prefixed to it.
+            # Composed first: discarding also forgets the retained ones.
+            envelope = error_envelope(command, message, code, details)
             _warn.discard()
-            json.dump(
-                error_envelope(command, message, code, details), sys.stderr, indent=2
-            )
+            json.dump(envelope, sys.stderr, indent=2)
             print(file=sys.stderr)
         else:
             # Text is not the contract, but the advisory stays visible ahead of

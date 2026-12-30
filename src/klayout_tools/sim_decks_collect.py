@@ -64,6 +64,7 @@ from typing import Any
 
 from . import (
     sim_batch,
+    sim_batch_owner,
     sim_batch_pdk,
     sim_batch_transport,
     sim_decks,
@@ -143,6 +144,12 @@ def grade(report: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
         )
     sim_decks_resume._recount(report)
     return report
+
+
+def with_submitter(remote: dict[str, Any] | None) -> dict[str, Any]:
+    """``remote`` plus the ``submitter`` a run found in its shard map (#12049),
+    for a split report's ``environment.remote``."""
+    return {**(remote or {}), **sim_batch_owner.report_fields()}
 
 
 def attach_shard_stamps(

@@ -480,3 +480,16 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "--batch-include)"
         ),
     )
+    extract_parser.add_argument(
+        "--load-solve",
+        dest="load_solve",
+        default=None,
+        metavar="CASE.json",
+        help=(
+            "DC node voltages of one net under a known current at each of its "
+            "terminals: CASE.json names the net, the reference ports and their "
+            "voltages, and each load's current into the net. One solve, no "
+            "N x N matrix. Adds `load_solve` to the report. Requires "
+            "--parasitics. See docs/cli/extract.md's '--load-solve' section."
+        ),
+    )

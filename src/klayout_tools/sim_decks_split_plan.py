@@ -11,6 +11,7 @@ from . import (
     sim_batch,
     sim_batch_async,
     sim_batch_observer,
+    sim_batch_owner,
     sim_batch_plan,
     sim_batch_receipt,
     sim_batch_shard_map,
@@ -350,6 +351,13 @@ def prepare(
         prior=prior,
         location={
             **sim_decks_shard_map.job_location(prepared[0].config),
+            **sim_decks_shard_map.admit(
+                path,
+                request,
+                recorded.document if recorded else {},
+                prepared[0].config,
+                "--resume" if recorded else "run",
+            ),
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": sim_decks.DECK_MODE,
             SLICES_KEY: map_groups,
@@ -396,6 +404,10 @@ def run_pending(
     # resume. A partial-report retry already withdrew its unfinished shards.
     if resume and sim_batch_observer.capacity_retry_report() is None:
         recorded = RecordedJobs.read(request, outdir)
+    if recorded and pending and sim_batch_owner.RECORD_KEY in recorded.document:
+        # Refuse beside a live submitter before anything is probed or launched.
+        path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
+        sim_decks_shard_map.admit(path, request, recorded.document)
     if resume and pending:
         follow, pending = sim_decks_reattach.plan(
             request, pending, request_dir=request_dir, outdir=outdir

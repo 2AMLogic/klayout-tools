@@ -229,6 +229,7 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
+        tracker.settle()  # before the manifest records it (#12160)
         jobs = tracker.outstanding_jobs
         entry.update(raised_fields(exc, jobs, directory, path, run_kwargs))
         entry["shards"] = tracker.summary(None)
@@ -236,6 +237,7 @@ def _run_one(
             manifest.record_error(index, entry)
         return entry
 
+    tracker.settle()
     report_path = os.path.join(directory, REPORT_FILENAME)
     write_member_report(
         report_path, report, request=path, portable=portable_base is not None

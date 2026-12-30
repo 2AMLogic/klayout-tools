@@ -50,7 +50,7 @@ _CLASSES = {
 }
 
 
-def _census_block(key, summary, *sample, ok=True):
+def _census_block(key, summary, *sample, margin=None, ok=True):
     """One census block as the session prints it: the summary row, the
     sample rows, then the sentinel (or the unsupported line)."""
     begin, end, _ = _CLASSES[key]
@@ -67,6 +67,9 @@ def _census_block(key, summary, *sample, ok=True):
             f"KLT_LIMIT_UNLIMITED {name}"
             for name in sample[: census._UNLIMITED_SAMPLE_SIZE]
         ]
+        if margin is not None:
+            slack, pin = margin
+            lines.append(f"KLT_LIMIT_MIN_SLACK {slack} {pin}")
         lines.append("KLT_LIMIT_CENSUS_OK" if ok else "KLT_LIMIT_CENSUS_UNSUPPORTED")
     else:
         lines.append("KLT_LIMIT_CENSUS_UNSUPPORTED")
@@ -86,7 +89,7 @@ def _census(unit, population, limited, unlimited, sample, skipped):
 
 def _parse(key, text):
     begin, end, unit = _CLASSES[key]
-    return census._parse_limit_census(text, begin, end, unit)
+    return census._limit_report_fields(text, begin, end, unit)["limit_census"]
 
 
 @pytest.mark.parametrize("key", _CLASSES)
@@ -308,6 +311,25 @@ def test_a_pin_name_holding_the_unsupported_sentinel_is_data(key):
     assert result["unlimited_sample"] == [name]
 
 
+@pytest.mark.parametrize("key", ["min_pulse_width", "min_period"])
+def test_marker_text_in_a_pin_keeps_the_passing_margin_and_census(key):
+    begin, end, unit = _CLASSES[key]
+    pin = f"ff{end}/CLK"
+    # A pin in an earlier class also contains the upcoming class's begin marker.
+    stdout = _session_stdout(
+        {
+            "max_transition": _census_block(
+                "max_transition", (1, 0, 1, 0), f"ff{begin}/Y"
+            ),
+            key: _census_block(key, (2, 2, 0, 0), margin=(0.80452, pin)),
+        }
+    )
+    check = electrical._electrical_checks_block(stdout, has_spef=False)[key]
+    assert (check["coverage"], check["violation_count"]) == ("checked", 0)
+    assert check["limit_census"] == _census(unit, 2, 2, 0, [], 0)
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (0.80452, pin)
+
+
 @pytest.mark.parametrize("key", _CLASSES)
 def test_an_oversized_count_is_unknown_not_an_error(key):
     """Past Python's integer-string limit ``int`` raises; the rest of the
@@ -409,7 +431,9 @@ def test_each_corner_carries_its_own_census_and_keeps_its_timing(tmp_path, monke
         {
             typical: _session_stdout(
                 {
-                    "min_period": _census_block("min_period", (2, 2, 0, 0)),
+                    "min_period": _census_block(
+                        "min_period", (2, 2, 0, 0), margin=(0.625, "ff2/CLK")
+                    ),
                     "max_transition": _census_block("max_transition", (9, 9, 0, 0)),
                 }
             ),
@@ -442,6 +466,10 @@ def test_each_corner_carries_its_own_census_and_keeps_its_timing(tmp_path, monke
         0,
     )
     assert typical_period["limit_census"] == _census("pins", 2, 2, 0, [], 0)
+    assert (typical_period["min_slack_ns"], typical_period["min_slack_pin"]) == (
+        0.625,
+        "ff2/CLK",
+    )
     assert first["electrical_checks"]["max_transition"]["limit_census"] == _census(
         "pins", 9, 9, 0, [], 0
     )
@@ -452,6 +480,7 @@ def test_each_corner_carries_its_own_census_and_keeps_its_timing(tmp_path, monke
     )
     slow_period = second["electrical_checks"]["min_period"]
     assert (slow_period["coverage"], slow_period["violation_count"]) == ("checked", 0)
+    assert (slow_period["min_slack_ns"], slow_period["min_slack_pin"]) == (None, None)
     assert slow_period["limit_census"] == _census(
         "pins", 2, 0, 2, ["ff1/CLK", "ff2/CLK"], 0
     )

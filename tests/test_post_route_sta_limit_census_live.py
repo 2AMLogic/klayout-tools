@@ -210,6 +210,41 @@ def _add_reset_min_period(liberty_text: str) -> str:
 
 
 @_LIVE_ONLY
+def test_live_engine_passing_min_period_matches_direct_report(tmp_path, monkeypatch):
+    _rewrite_liberty(tmp_path, monkeypatch, _add_reset_min_period)
+    request_path = _census_request(tmp_path, corner="tt_025C_1v80")
+    _write(
+        tmp_path / "top.v", _CENSUS_NETLIST.replace(".RESET_B(rst_n)", ".RESET_B(clk)")
+    )
+    period = run_sta(request_path, pdk_variant="sky130A")["electrical_checks"][
+        "min_period"
+    ]
+    assert (period["coverage"], period["violation_count"]) == ("checked", 0)
+
+    # Replay the same setup, then read the engine's row at the clocked reset.
+    script = tmp_path / ".klt" / "sta" / "sta_top.tcl"
+    prefix = script.read_text().split("report_worst_slack_metric -setup", 1)[0]
+    direct = tmp_path / "direct.tcl"
+    direct.write_text(
+        prefix
+        + "set_cmd_units -time ns\n"
+        + "report_check_types -min_period -max_count 20 -digits 5\n"
+    )
+    result = post_route_sta.run_openroad(
+        str(direct),
+        str(tmp_path / "direct.json"),
+        error_cls=post_route_sta.PostRouteStaError,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    [row] = [
+        line.split() for line in result.stdout.splitlines() if line.endswith("(MET)")
+    ]
+    pin, _required, _actual, slack, _status = row
+    assert (float(slack), pin) == (1.0, "ff1/RESET_B")
+    assert (period["min_slack_ns"], period["min_slack_pin"]) == (float(slack), pin)
+
+
+@_LIVE_ONLY
 def test_live_engine_limit_census_clocked_reset_and_tie_cell(tmp_path, monkeypatch):
     """A clock on ``rst_n`` makes ``ff1/RESET_B`` a clock end the engine
     checks for pulse width and period, and a tie cell's constant outputs are

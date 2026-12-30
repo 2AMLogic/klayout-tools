@@ -11,6 +11,7 @@ from threading import Event
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.batch_owner_fakes import answers_heartbeats
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_observer
@@ -35,8 +36,7 @@ _NO_WAIT = "no capacity wait budget (one attempt)"
 
 
 class _Launcher(_FakeRunner):
-    """Answers each provisioner launch command as ``refuse(job id, attempt)``
-    says: a refusal's stderr, or ``None`` to launch."""
+    """Answers a launch as ``refuse(job id, attempt)`` says: stderr, or ``None``."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +66,7 @@ class _Fleet(_MultiFleet):
         self.reported: dict[int, Event] = defaultdict(Event)
         self.settled: dict[int, Event] = defaultdict(Event)
 
+    @answers_heartbeats
     def read(self, argv, timeout_s):
         if argv[1] == "status":
             return fake_completed(json.dumps(inventory()))
@@ -80,8 +81,7 @@ class _Fleet(_MultiFleet):
 
 
 def _fleet(monkeypatch, status: dict | None = None):
-    """A deck fleet that launches for real, on a fake clock; the split path's
-    watch is on that clock. Returns the fleet and the clock."""
+    """A real-launch deck fleet, and the fake clock it and the split watch use."""
     clock = _FakeClock()
     fleet = _Fleet(status)
     install_fake_batch(monkeypatch, fleet)
@@ -357,19 +357,18 @@ def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
 ):
     """Only slice 1 is waiting when the refusal blocks its next launch."""
     fleet, clock = _fleet(monkeypatch, status={"state": "failed", "exit_code": "87"})
+    launching, ordered = Event(), []
 
     def collect(config, job_id, local_dir, **kwargs):
-        envelope = {
-            "command": "sim",
-            "code": sb.BATCH_RUNNER_MISMATCH_CODE,
-            "message": "runner too old",
-        }
-        (Path(local_dir) / sb.BATCH_REPORT_FILENAME).write_text(
-            json.dumps({"schema_version": 1, "error": envelope})
-        )
+        # Shard 0's refusal must not land before shard 1 is in its launch.
+        ordered.append(launching.wait(timeout=10))
+        error = dict(command="sim", code=sb.BATCH_RUNNER_MISMATCH_CODE, message="old")
+        report = Path(local_dir) / sb.BATCH_REPORT_FILENAME
+        report.write_text(json.dumps({"schema_version": 1, "error": error}))
 
     def refuse(job, attempt):
         if _staged_ids(fleet.specs[job]) == ["d1"]:
+            launching.set()
             for index in (0, 2, 3):
                 fleet.settled[index].wait(timeout=10)
             return _NO_CAPACITY
@@ -381,6 +380,7 @@ def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
 
     report = _run(tmp_path, request, max_units_per_job=1, capacity_retries=0)
 
+    assert ordered == [True], "shard 0 was refused before shard 1 launched"
     assert [shard["state"] for shard in _shards(report)] == ["failed"] * 4
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("1 of 4", _waiter(1, _jobs(report)[1])),

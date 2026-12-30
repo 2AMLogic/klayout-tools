@@ -50,7 +50,7 @@ from .lvs_runset_layout_ties import (
     COMPARISON_MODE_OVERLAY,
     hints_echo,
     layout_tie_section,
-    parse_layout_ties,
+    parse_tie_request,
     read_layout_ties,
 )
 from .lvs_runset_name_binding import (
@@ -272,7 +272,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     binary = runset_launch.resolve_klayout_binary(
         options, request_dir, error_cls=LvsError
     )
-    ties = parse_layout_ties(request.get("hints"), RUNSET_ENGINE)  # issue #11557
+    ties, taps = parse_tie_request(request.get("hints"), RUNSET_ENGINE)  # #11557
 
     from .lvs import layout_str_list
     from .lvs_passive_pairing import runset_report_field
@@ -304,7 +304,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             deck_file,
             abstract_echo,
             options,
-            pre_compare=layout_tie_section(work_dir, ties)
+            pre_compare=layout_tie_section(work_dir, ties, taps)
             + pin_anchor_section(anchor_pins),
         )
         lvsdb_path, completed = runset_launch.run_runset(
@@ -320,7 +320,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         )
         # Issue #11557: grade the asserted ties before the database -- an
         # unresolved net or a pair no tap bridges is the run's answer.
-        layout_ties = read_layout_ties(work_dir, ties)
+        layout_ties = read_layout_ties(work_dir, ties, taps)
         try:
             diagnose_passives = (
                 request["reference"].get("deck") == "sg13g2"
@@ -429,7 +429,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             deck_file,
             net_ties,
         ),
-        **hints_echo(net_ties.echo, ties),
+        **hints_echo(net_ties.echo, ties, taps),
         **module_names_echo(gate),
         "layout": repo_relative_path(layout, repo_root=repo_root),
         "reference": request["reference"]["netlist"],

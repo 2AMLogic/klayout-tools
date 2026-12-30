@@ -109,23 +109,40 @@ def test_every_gate_of_the_input_net_sits_behind_its_own_leg(tmp_path, fake_klay
     assert "cut_landings" not in model
 
 
-def test_a_runset_that_leaves_the_gate_cluster_apart_maps_nothing_and_reports_why(
+def test_a_runset_that_leaves_the_gate_poly_apart_has_its_gate_reported_as_a_merge(
     tmp_path, fake_klayout
 ):
-    """The default fake keeps the gate metal apart from the poly, so the
-    runset devices' gates sit on a cluster the curated ``A`` never matched:
-    every device disagrees on a matched net, every net keeps the shielding
-    form, and the report names the reason per terminal."""
+    """``join_poly=False``: the runset never connects the gate poly to its
+    contact, so the gate is two clusters there and one net in the curated
+    deck. The correspondence probes the metal-less poly bar on poly
+    (issue #11841): it and the gate metal both hit ``A``, so ``A`` is
+    reported as a merge and gets no cards -- rather than half the gate
+    matching while its devices' gates sit on the other half. The nets whose
+    devices do agree keep their star."""
+    fake_klayout["join_poly"] = False
     report = _merged(tmp_path, fake_klayout)
     corr = report["net_correspondence"]
+    assert corr["disagreements"] == [
+        {
+            "kind": "merge",
+            "curated_net": "A",
+            "cluster_id": 3,
+            "runset_nets": ["\\$5", "\\$6"],
+        }
+    ]
+    assert sorted(row["curated"] for row in corr["series_resistance"]) == [
+        "VGND",
+        "VPWR",
+        "Y",
+        "Y",
+    ]
+    assert {row["topology"] for row in corr["series_resistance"]} == {"star"}
     text = (tmp_path / "leg.spice").read_text()
-    assert {row["topology"] for row in corr["series_resistance"]} == {"shielding"}
-    assert (
-        corr["series_resistance"][0]["unmapped_terminals"][0]["reason"]
-        == "device_mismatch"
+    assert "RA_plt" not in text and "CA_plc" not in text
+    # The device cards still name the cluster the runset put their gates on.
+    assert any(
+        line.startswith("X") and "\\$6" in line.split() for line in text.splitlines()
     )
-    assert "RVGND_plr VGND VGND__kltph" in text
-    assert "X$2 VGND" in text and "_kltt" not in text
 
 
 @pytest.mark.parametrize("pins", [None, frozenset({"Y", "A"})])

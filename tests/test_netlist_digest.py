@@ -109,6 +109,7 @@ def test_subckt_call_mixed_device_family_digest(tmp_path):
         for d in digest["devices"]
         if d["device_class"] == "SKY130_FD_PR__MODEL__CAP_MIM"
     )
+    assert capacitor["terminals"] == {"A": "GND", "B": "Y"}
     assert capacitor["params"]["A"] == pytest.approx(25.0)
     assert capacitor["params"]["P"] == pytest.approx(20.0)
 

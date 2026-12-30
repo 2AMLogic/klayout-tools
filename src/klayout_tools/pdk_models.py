@@ -866,9 +866,9 @@ class DeviceBinding:
     - ``"resistor"`` -- terminals ``A B`` (plus ``W`` bulk tie for a
       ``DeviceExtractorResistorWithBulk`` device), ``L``/``W`` read off the
       device (KLayout's resistor extractor natively carries them).
-    - ``"capacitor"`` -- terminals ``A B``, plate ``L``/``W`` derived from the
-      device's ``A``/``P`` via :func:`equivalent_rectangle_um` (the extractor
-      exposes area/perimeter, not ``L``/``W``).
+    - ``"capacitor"`` -- :func:`capacitor_terminals` gives the plate order.
+      :func:`equivalent_rectangle_um` derives plate ``L``/``W`` from measured
+      area and perimeter.
     - ``"diode"`` -- terminals ``A C`` (anode, cathode -- ``DeviceClassDiode``'s
       own two terminals, in the order every PDK diode subcircuit declares
       them), junction ``l``/``w`` derived from the device's measured ``A``/``P``
@@ -1098,12 +1098,22 @@ _RESISTOR_FIXED_WIDTH_TABLE: dict[
     },
 }
 
+_SKY130_MIM_SUBCKTS = {
+    "sky130_fd_pr__model__cap_mim": "sky130_fd_pr__cap_mim_m3_1",
+    "sky130_fd_pr__model__cap_mim_m4": "sky130_fd_pr__cap_mim_m3_2",
+}
+
+
+def capacitor_terminals(subckt: str) -> tuple[str, str]:
+    """Extraction terminals in the PDK capacitor subcircuit's pin order."""
+    # open_pdks sky130A.tech (1689ac3f) pairs *mimcap *m3 and *mimcap2 *m4.
+    # Magic ext2spice writes capm/capm2 (B) as c0, then met3/met4 (A) as c1.
+    return ("B", "A") if subckt in _SKY130_MIM_SUBCKTS.values() else ("A", "B")
+
+
 #: (deck_name, pdk_variant_family) -> {deck CapacitorDevice.name -> subckt name}.
 _CAPACITOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
-    ("sky130", "sky130"): {
-        "sky130_fd_pr__model__cap_mim": "sky130_fd_pr__cap_mim_m3_1",
-        "sky130_fd_pr__model__cap_mim_m4": "sky130_fd_pr__cap_mim_m3_2",
-    },
+    ("sky130", "sky130"): _SKY130_MIM_SUBCKTS,
     # The `1f0`/`1f5` densities (selectable via `--deck-option mim_cap=`,
     # issue #1151) are bound too (issue #3090): the PDK ships
     # `.subckt cap_mim_1f0_m4m5_noshield` / `cap_mim_1f5_m4m5_noshield`
@@ -1129,24 +1139,10 @@ _CAPACITOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
         "cap_nmos_06v0_b": "cap_nmos_06v0_b",
         "cap_pmos_06v0_b": "cap_pmos_06v0_b",
     },
-    # sg13g2's two declared MIM capacitor classes (issue #1470; classes
-    # recognised by issue #1456). Confirmed against a real fetched
-    # IHP-Open-PDK v0.3.0 install (`scripts/fetch-ihp-sg13g2.sh`):
-    # `libs.tech/ngspice/models/capacitors_mod.lib` declares `.subckt
-    # cap_cmim PLUS MINUS` and `.subckt cap_rfcmim PLUS MINUS bn` -- the
-    # latter is IHP's real upstream name for `rfcmim`, not `rfcmim` itself,
-    # so the assumed-identity fallback in `build_device_binding_map` never
-    # reached it (that derived `rfcmim` key was inert -- present but never
-    # matched by a genuine IHP-fetched reference netlist). Both subcircuits
-    # take plain `l`/`w` in raw metres (e.g. `.param l=7u w=7u`), the same
-    # convention already established for this family's MOS/resistor
-    # bindings -- see `_CAPACITOR_PARAM_STYLE` below. `cap_cmim` is listed
-    # here too, even though it is its own subcircuit name and was
-    # previously covered by the derived fallback: the fallback is gated on
-    # the whole `(deck_name, family)` pair being absent from this table, so
-    # adding a curated `sg13g2` entry at all disables derivation for the
-    # rest of the family and `cap_cmim` must be listed explicitly or it
-    # would silently regress to unbound.
+    # IHP-Open-PDK v0.3.0 libs.tech/ngspice/models/capacitors_mod.lib declares
+    # `cap_cmim PLUS MINUS` and `cap_rfcmim PLUS MINUS bn`, both with l/w
+    # in metres (#1470). Both are listed because a curated family replaces the
+    # identity-name fallback, which also cannot resolve rfcmim to cap_rfcmim.
     ("sg13g2", "sg13g2"): {
         "cap_cmim": "cap_cmim",
         "rfcmim": "cap_rfcmim",
@@ -1314,7 +1310,7 @@ def resolve_device_bindings(
         bindings[capacitor.name] = DeviceBinding(
             "capacitor",
             subckt,
-            ("A", "B"),
+            capacitor_terminals(subckt),
             cap_len,
             cap_wid,
             geometry_style=geometry_style,
