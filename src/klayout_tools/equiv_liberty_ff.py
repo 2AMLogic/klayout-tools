@@ -11,9 +11,10 @@ Writing a condition ``E`` as ``(E) & (E)`` keeps its meaning and leaves Yosys no
 top-level inversion to strip, so the gating applies to the conditions
 themselves. That stays correct on a Yosys that handles the polarity.
 
-Only the simultaneous values ``L`` and ``H`` are modelled: Yosys reads ``X``
-as "clear wins". A cell declaring any other value becomes a stub which fails
-elaboration, naming the cell and the Liberty file, where a design uses it.
+Only the simultaneous values ``L`` and ``H`` are modelled. Yosys refuses
+``N`` and ``T`` itself but reads ``X`` as "clear wins", so a cell declaring
+``X`` becomes a stub which fails elaboration, naming the cell and the Liberty
+file, where a design uses it.
 
 The Liberty file is not edited. :func:`liberty_logic_reads` has the script
 read the affected cells alone, rewritten, from a here-document first; the
