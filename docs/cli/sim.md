@@ -7769,7 +7769,7 @@ exactly the shape that has no all-device library to point `models.lib` at.
 A third sibling covers the OSDI objects the runner loaded (issue #5562):
 
 - `runner_osdi_preload`: the runner's own `environment.osdi_preload` lifted to
-  `[{name, sha256}]` in declared order -- the digests of the `.osdi` files the
+  `[{name, sha256, build}]` in declared order -- the digests of the `.osdi` files the
   worker actually opened, which for a runner-resolved, image-baked object the
   submitting host never sees. `null` when the runner does not report it
   (older runner, error envelope, malformed report), so "unknown" is
@@ -7837,7 +7837,7 @@ comparison's status, so a divergence can be attributed from the report alone:
 | Runner | `environment.remote.worker_environment.pdk.stamp_text` (plus `stamp_scheme` / `stamp_sha256`, and under sharding the same block on each `fleet[]` member). |
 | Submitter's model library | `environment.models_lib_sha256` -- a content hash of the top model library file actually loaded. |
 | Runner's model library | `environment.remote.runner_models_lib_sha256`, compared in `models_lib_comparison`. |
-| Runner's OSDI objects | `environment.remote.runner_osdi_preload` (`[{name, sha256}]`), joined onto `environment.osdi_preload_runner_resolved[].sha256`. |
+| Runner's OSDI objects | `environment.remote.runner_osdi_preload` (`[{name, sha256, build}]`), joined onto `environment.osdi_preload_runner_resolved[].sha256` and `.build` (see [OSDI build manifests](#osdi-build-manifests)). |
 | Runner's own includes | `environment.remote.runner_netlist_closure[].runner_sha256`, joined onto `environment.netlist_closure[].runner_sha256` (issue #10544). |
 
 On a new run, the submitter hashes the top model library, `osdi_preload`
@@ -16379,7 +16379,8 @@ them with the job
 - **Provenance.** The submitter's report carries an additive
   `environment.staged_model_inputs` array — one
   `{name, field, kind, sha256, source_sha256, rewritten[, transform]}` per staged model file, where
-  `kind` is `"library"`, `"osdi"` or `"dependency"`, and `sha256` hashes the
+  `kind` is `"library"`, `"osdi"`, `"dependency"` or `"osdi_manifest"` (an
+  [OSDI build manifest](#osdi-build-manifests)), and `sha256` hashes the
   bytes the worker actually received (a library whose directives were
   rewritten hashes differently from its source; `rewritten` says so; an
   `.osdi` never does). `source_sha256` hashes the *original* source bytes
@@ -16675,8 +16676,9 @@ loads the staged filename. Lists preserve order and repeated entries.
   exactly like `environment.models_lib` (an out-of-repo PDK file reports
   `{"path": null, "scope": "external"}`), `sha256` pinning the binary's
   content. An `.osdi` is as much a part of "which models produced this
-  result" as the `.lib` is. The field is present only when the request
-  declares the option. A resumable sweep's checkpoint fingerprint also keys
+  result" as the `.lib` is. Each entry also carries a `build` block (see
+  [OSDI build manifests](#osdi-build-manifests)). The field is present only
+  when the request declares the option. A resumable sweep's checkpoint fingerprint also keys
   on these hashes, so a rebuilt `.osdi` invalidates the checkpoint like an
   edited model library does.
 - **Off-host backends refuse it by default.** `remote`/`batch` fail the
@@ -16723,8 +16725,8 @@ loads the staged filename. Lists preserve order and repeated entries.
   mismatch there still surfaces as the per-corner `osdi_abi_mismatch`
   diagnostic (no client-side check is possible for an image-baked file).
   `environment.osdi_preload_runner_resolved`
-  lists them as `{entry, index, reason, sha256}` (additive, present only when
-  such entries ran off-host). `index` is the entry's position in the declared
+  lists them as `{entry, index, reason, sha256, build}` (additive, present
+  only when such entries ran off-host). `index` is the entry's position in the declared
   `options.osdi_preload`, so an entry can be related back to the request even
   when a list names the same entry twice. `sha256` is the digest the *runner*
   computed over the bytes it opened, lifted from its own report (issue #5562
@@ -16774,6 +16776,125 @@ loads the staged filename. Lists preserve order and repeated entries.
 
 `klt characterize` forwards its own `options.osdi_preload` to this option
 (see [`characterize.md`](characterize.md)).
+
+### OSDI build manifests
+
+An `.osdi` digest says which binary ran. It does not say which Verilog-A
+sources or compiler settings produced it: two builds of one source can have
+different digests. A model producer or installer can record that in a
+**build manifest**, and `klt sim` reports it next to the digest
+([#12279](https://github.com/2AMLogic/klayout-tools/issues/12279)). Manifests
+are optional. A preload without one runs exactly as before.
+
+#### Supplying a manifest
+
+Write a JSON file beside the object, named after it with `.build.json`
+appended (`psp103.osdi` takes `psp103.osdi.build.json`):
+
+```json
+{
+  "schema_version": 1,
+  "object_sha256": "<sha256 of the .osdi file>",
+  "source": {
+    "revision": "dwarning/VA-Models@6099b4e12e6f66ff530f59b8d01fb909094be85a",
+    "inputs": [{"name": "vacode111/bsimcmg.va", "sha256": "<sha256>"}]
+  },
+  "compiler": {
+    "name": "openvaf-r",
+    "version": "osdi_0.4-153-g2e066436",
+    "build_id": "sha256:<sha256 of the compiler executable>"
+  },
+  "target": "x86_64-unknown-linux-gnu",
+  "flags": [],
+  "pdk_bundle": null
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Required. The integer `1`. |
+| `object_sha256` | Required. 64 hex digits: the SHA-256 of the object this manifest describes. |
+| `source.revision` | The Verilog-A source revision, such as a repository and commit. |
+| `source.inputs` | The Verilog-A input files, `{name, sha256}` each. `name` is a relative name; `sha256` may be `null`. |
+| `compiler.name`, `.version` | The compiler and its release. |
+| `compiler.build_id` | What tells two compiler builds of one release apart, such as the executable's digest. |
+| `target` | The platform the object was built for. |
+| `flags` | The build flags that affect the object, in command-line order. |
+| `pdk_bundle` | The PDK store bundle the sources came from (the `sha256` or `version` in its `.pdk-store.json`), or `null` when they did not come from one. |
+
+**Unknown values** are `null` or an omitted key, and are always reported as
+`null`. `"flags": []` says the object was built with no flags; `null` says the
+flags are unknown. Do not guess a value.
+
+**Portability.** No string may state a host-local absolute path, including one
+inside a flag (`-I/opt/models`), a `~` path or a `file:` URL. Write relative
+names, or leave the value `null`. A manifest that states such a path is refused
+whole (`host_path`). Strings are non-empty, printable and at most 512
+characters, lists hold at most 256 items and the file at most 64 KiB. Keys
+not listed above are ignored and never reported.
+
+Write the manifest after every compile, from the object the compile produced:
+
+```bash
+openvaf-r -o bsimcmg.osdi bsimcmg.va
+printf '{"schema_version":1,"object_sha256":"%s","compiler":{"name":"openvaf-r","version":"%s"}}\n' \
+  "$(sha256sum bsimcmg.osdi | cut -d' ' -f1)" "osdi_0.4-153-g2e066436" \
+  > bsimcmg.osdi.build.json
+```
+
+The `scripts/fetch-*-sim-toolchain.sh` installers do not write manifests.
+
+#### Reading the metadata
+
+Every report entry that names a loaded object has a `build` block:
+
+| Report entry | Whose manifest |
+| --- | --- |
+| `environment.osdi_preload[].build` | The submitting host's, beside the file it hashed. |
+| `environment.remote.runner_osdi_preload[].build` (each `fleet[]` member under sharding) | The batch worker's, beside the object it loaded. |
+| `environment.osdi_preload_runner_resolved[].build` | The worker's, joined on with the digest. |
+
+```json
+"build": {
+  "status": "available",
+  "source": {"revision": "...", "inputs": null},
+  "compiler": {"name": "openvaf-r", "version": "...", "build_id": null},
+  "target": null,
+  "flags": null,
+  "pdk_bundle": null
+}
+```
+
+```json
+"build": {"status": "unavailable", "reason": "no_manifest"}
+```
+
+Read `status` first. An `available` block has every key shown. The `reason`
+of an `unavailable` one says why; treat the set as open:
+
+| `reason` | Meaning |
+| --- | --- |
+| `no_manifest` | No `.build.json` beside the object. |
+| `unreadable` | The sidecar is not a readable regular file. |
+| `malformed` | Not the JSON shape above, or over a limit. |
+| `unsupported_schema` | `schema_version` is not `1`. |
+| `digest_mismatch` | The manifest is for other bytes, typically left over from a rebuild. |
+| `host_path` | It states a host-local absolute path. |
+| `object_unhashed` | The object has no digest to check the manifest against. |
+| `not_reported` | The batch worker's `klt` predates build manifests. |
+| `not_established` | No runner digest could be established for a runner-resolved entry, so no metadata can be attributed to it. The SSH `remote` backend collects neither, so its runner-resolved entries always read this. |
+| `shards_disagree` | Shards loaded the same object but report different metadata; read each `fleet[]` member's. |
+
+The metadata never changes a run's status, exit code or digests.
+
+**Off-host.** With `options.stage_model_inputs`, each staged object's sidecar
+is uploaded under the object's *staged* name, so metadata follows its object
+when a basename clash renames it. It appears in
+`environment.staged_model_inputs` with `kind: "osdi_manifest"`. A sidecar
+over 64 KiB, or one that would exceed the staging limits, is not uploaded. An
+image-baked object's manifest must be baked into the image beside it: the
+submitting host's manifest is never used for it, even for a file of the same
+name.
 
 ## ASAP7 FinFET (BSIM-CMG) simulation
 

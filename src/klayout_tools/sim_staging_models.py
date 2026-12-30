@@ -16,6 +16,7 @@ from typing import Any
 from ._provenance import sha256_file_required
 from .sim_include_search import IncludeSearchPath
 from .sim_netlist_includes import _split_include_target
+from .sim_osdi_manifest import stage_manifests
 from .sim_param_file import model_selections, refuse_shadowed_targets
 from .sim_staging import (
     _LIB_RE,
@@ -96,6 +97,7 @@ def stage_model_closure(
                 source_sha256=sha256_file_required(item.local_path),
             )
         )
+    stage_manifests(stager, model_files, assets)
     osdi_names = _osdi_forward_order(request, request_dir, staged_osdi)
     worker = _rewrite_worker_request(request, lib_names, osdi_names)
     return StagedSimJob(

@@ -236,3 +236,24 @@ def test_changed_osdi_contents_are_refused(tmp_path):
     model.write_bytes(b"compiled again")
     with pytest.raises(SimError, match="osdi_preload does not match"):
         identity_checks.check_netlist(request, where, environment)
+
+
+def test_osdi_build_source_digests_are_not_loaded_files(tmp_path):
+    """Issue #12279: an entry's `build` block can list Verilog-A input
+    digests. They name sources, not preloaded binaries."""
+    (tmp_path / "body.spice").write_text(_BODY)
+    model = tmp_path / "model.osdi"
+    model.write_bytes(b"compiled once")
+    request = {"netlist": "body.spice", "options": {"osdi_preload": ["model.osdi"]}}
+    where = str(tmp_path / "request.json")
+    inputs = [{"name": "model.va", "sha256": "a" * 64}]
+    entry = {
+        "name": "model.osdi",
+        "sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+        "build": {"status": "available", "source": {"inputs": inputs}},
+    }
+
+    identity_checks.check_netlist(request, where, {"osdi_preload": [entry]})
+    # `klt sim-merge` nests one array per shard where shards differ.
+    merged = {"osdi_preload": [[entry], [entry]]}
+    identity_checks.check_netlist(request, where, merged)

@@ -20,6 +20,8 @@ from klayout_tools import sim_batch_features as sbf
 
 _SHA_A = "a" * 64
 _SHA_B = "b" * 64
+#: These inner reports predate build manifests (issue #12279).
+_NO_BUILD = {"build": {"status": "unavailable", "reason": "not_reported"}}
 
 
 def _inner(entries):
@@ -40,8 +42,8 @@ def test_runner_osdi_preload_lifts_name_and_sha256_in_declared_order():
         _inner([_entry("a.osdi", _SHA_A.upper()), _entry("b.osdi", _SHA_B)])
     )
     assert lifted == [
-        {"name": "a.osdi", "sha256": _SHA_A},
-        {"name": "b.osdi", "sha256": _SHA_B},
+        {"name": "a.osdi", "sha256": _SHA_A, **_NO_BUILD},
+        {"name": "b.osdi", "sha256": _SHA_B, **_NO_BUILD},
     ]
 
 
@@ -71,16 +73,18 @@ def test_runner_osdi_preload_keeps_the_slot_of_a_malformed_entry():
         )
     )
     assert lifted == [
-        {"name": "a.osdi", "sha256": None},
-        {"name": None, "sha256": None},
-        {"name": None, "sha256": _SHA_B},
-        {"name": "d.osdi", "sha256": _SHA_A},
+        {"name": "a.osdi", "sha256": None, **_NO_BUILD},
+        {"name": None, "sha256": None, **_NO_BUILD},
+        {"name": None, "sha256": _SHA_B, **_NO_BUILD},
+        {"name": "d.osdi", "sha256": _SHA_A, **_NO_BUILD},
     ]
 
 
 def test_collected_report_env_surfaces_the_lift_beside_the_models_lib_hash():
     env = sbf.collected_report_env({}, _inner([_entry("a.osdi", _SHA_A)]))
-    assert env["runner_osdi_preload"] == [{"name": "a.osdi", "sha256": _SHA_A}]
+    assert env["runner_osdi_preload"] == [
+        {"name": "a.osdi", "sha256": _SHA_A, **_NO_BUILD}
+    ]
     assert "runner_models_lib_sha256" in env
     # A request declaring no `osdi_preload` gains exactly one new key, `null`.
     assert (
