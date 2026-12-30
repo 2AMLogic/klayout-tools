@@ -1855,6 +1855,7 @@ def _accumulate_gates(
     *,
     pdk: str | None,
     findings_only: bool,
+    antenna_only: bool,
     gate_antenna: bool,
     antenna_limits: dict[str, tuple[float, str]] | None,
     supply_nets: dict[str, tuple[str, ...]],
@@ -1863,7 +1864,9 @@ def _accumulate_gates(
     geometry on the gate role, in ``cluster_id`` order, each with a ``bbox``
     (issue #11326) over its whole gate-role region. Returns ``(gates,
     gate_regions, gate_floating)`` -- parallel lists, the last two read only
-    by the ``erc.floating_gate`` rule.
+    by the ``erc.floating_gate`` rule. Under ``antenna_only`` (issue #12120)
+    that rule does not run: its predicate is never evaluated and
+    ``gate_floating`` is empty.
 
     ``supply_nets`` (issue #9453, see
     :func:`~klayout_tools.erc_antenna_supply._supply_nets`) names the declared
@@ -1932,9 +1935,9 @@ def _accumulate_gates(
             if findings_only
             else _supply_net_exemption(net.expanded_name(), supply_nets)
         )
-        if findings_only or exemption is not None:
+        skip_accumulation = findings_only or exemption is not None
+        if skip_accumulation:
             levels = _skipped_accumulation_levels(stackup)
-            is_floating = _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
         else:
             levels = _accumulated_levels(
                 l2n,
@@ -1946,7 +1949,13 @@ def _accumulate_gates(
                 dbu2_um2,
                 antenna_limits,
             )
-            is_floating = _levels_report_floating(levels)
+        # (issue #12120) `--antenna-only` runs no `erc.floating_gate` rule.
+        if not antenna_only:
+            gate_floating.append(
+                _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
+                if skip_accumulation
+                else _levels_report_floating(levels)
+            )
 
         gate = {
             "gate_id": f"gate{len(gates)}",
@@ -1960,7 +1969,6 @@ def _accumulate_gates(
             gate["antenna_exemption"] = exemption
         gates.append(gate)
         gate_regions.append(gate_poly_region)
-        gate_floating.append(is_floating)
         if exemption is None and not findings_only:
             graded.append((gate, net))
 
@@ -2346,6 +2354,7 @@ def run_erc(
         dbu,
         pdk=pdk,
         findings_only=findings_only,
+        antenna_only=antenna_only,
         gate_antenna=gate_config is not None,
         antenna_limits=antenna_limits,
         supply_nets=supply_nets,
@@ -2372,7 +2381,7 @@ def run_erc(
 
     # ERC finding checks (issue #861, Phase 1c) -- see this module's
     # docstring, "ERC finding checks", for what each rule detects.
-    floating = list(zip(gates, gate_regions, gate_floating, strict=True))
+    floating = list(zip(gates, gate_regions, gate_floating, strict=not antenna_only))
     # (issue #12120) `--antenna-only` hands this half nothing to grade.
     declared = FindingsInputs(floating, fg_allowed, ties, keepouts, rail_bindings)
     graded = findings_inputs(antenna_only, declared)

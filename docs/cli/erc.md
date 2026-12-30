@@ -4517,8 +4517,11 @@ in full.
   `erc.net_connectivity` record per declared net, one `erc.missing_tie` record
   per declared tie, `erc.supply_short.substrate` when ties are declared, and
   one counted record each for the floating-gate, keepout and supply-domain
-  rules. Work that was never declared, or that `ties_disclosure` names as
-  inexpressible, stays in `inapplicable` with its usual reason.
+  rules. Its `count` is the number of gates, of selected keepout roles (one
+  for a role-less entry or an empty `keepouts` list), and of bound
+  `rail_bindings` rows. Work that was never declared, or that
+  `ties_disclosure` names as inexpressible, stays in `inapplicable` with its
+  usual reason.
 - `erc_status` is `not_checked`, never `clean`.
 - `status` and the exit code report the antenna verdict alone. A tie or net
   defect that a full run would report does not change them.
@@ -4527,6 +4530,9 @@ in full.
 `status`: not in envelope aggregation, not as a tier-item citation, and not
 for T1 item 11. A report with a clean antenna result grades
 `partial_coverage`. Re-run without the flag to produce signoff evidence.
+It recognises the report by its `antenna_only` field or by any
+`erc_coverage.skipped` record with reason `antenna_only`, so a missing or
+`false` field does not turn such a report into a pass.
 `klt signoff` builds that predate this option do not know the `antenna_only`
 field and read `status` alone in envelope aggregation.
 

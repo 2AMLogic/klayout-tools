@@ -2,9 +2,9 @@
 
 The run grades the antenna half and runs no connectivity rule, so no tie
 extraction, substrate pass or net-connectivity findings. What it skipped is
-never reported as checked or clean, and ``klt signoff`` does not count such a
-report as a passing ``erc`` run. New file rather than a ``tests/test_erc.py``
-addition: that file sits at its file-size ceiling.
+never reported as checked or clean. How ``klt signoff`` reads such a report is
+in ``test_erc_antenna_only_signoff.py``. New file rather than a
+``tests/test_erc.py`` addition: that file sits at its file-size ceiling.
 """
 
 from __future__ import annotations
@@ -19,11 +19,11 @@ import pytest
 import klayout_tools.erc as erc
 from _erc_antenna_sg13g2_support import _layout as _sg13g2_layout
 from _erc_antenna_sg13g2_support import _spec_dict as _sg13g2_spec
+from helpers.erc_supply_domain_fixtures import RAILS, both_predicates, write_layout
+from helpers.erc_supply_domain_fixtures import spec as _gf180_spec
 from klayout_tools.cli import main
 from klayout_tools.coverage import coverage_validation_error
 from klayout_tools.erc import ErcError, run_erc
-from klayout_tools.signoff import build_signoff, build_tier_report
-from test_signoff import LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE
 
 DBU = 0.001
 
@@ -123,6 +123,7 @@ def _refuse(*args, **kwargs):
 
 def test_no_tie_extraction_substrate_pass_or_net_findings(tmp_path, monkeypatch):
     gds, spec = _inputs(tmp_path)
+    full = run_erc(gds, spec, pdk="sky130")
     extracted: list[list] = []
     extract = erc._extract_connectivity
 
@@ -136,12 +137,17 @@ def test_no_tie_extraction_substrate_pass_or_net_findings(tmp_path, monkeypatch)
         "_tie_findings",
         "_tap_class_coverage",
         "run_substrate_pass",
+        # The floating-gate predicate, on the exempt and the graded path.
+        "_gate_is_floating",
+        "_levels_report_floating",
     ):
         monkeypatch.setattr(erc, name, _refuse)
 
     report = run_erc(gds, spec, pdk="sky130", antenna_only=True)
 
     assert extracted == [[]]
+    assert report["gates"] == full["gates"]
+    assert report["coverage"] == full["coverage"]
     assert report["erc_findings"] == []
     assert report["erc_finding_count"] == 0
     assert report["nets"] == []
@@ -178,6 +184,56 @@ def test_no_geometry_rule_runs_either(tmp_path):
     skipped = _records(report["erc_coverage"], "skipped")
     assert skipped["erc.role_keepout:[]"] == "antenna_only"
     assert skipped["erc.supply_domain:[]"] == "antenna_only"
+
+
+def _skip_counts(report) -> dict[str, int]:
+    skipped = report["erc_coverage"]["skipped"]
+    return {r["id"]: r["count"] for r in skipped if "count" in r}
+
+
+def _full_run_units(report, rule: str) -> int:
+    block = report["erc_coverage"]
+    ids = [*block["checked"], *(r["id"] for r in block["skipped"])]
+    return sum(identity.startswith(rule) for identity in ids)
+
+
+_BOX = [0, 0, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "keepouts, units",
+    [
+        (
+            [
+                {"box": _BOX, "below": "met1", "roles": ["poly", "li1"]},
+                {"box": _BOX, "below": "poly", "roles": []},
+            ],
+            3,
+        ),
+        ([], 1),
+    ],
+    ids=["multi-role-and-role-less", "empty"],
+)
+def test_keepout_skip_total_counts_each_selected_role(tmp_path, keepouts, units):
+    stackup = [*SPEC["stackup"], {"name": "met1", "layer": "68/20"}]
+    gds, spec = _inputs(tmp_path, stackup=stackup, keepouts=keepouts)
+
+    full = run_erc(gds, spec)
+    only = run_erc(gds, spec, antenna_only=True)
+
+    assert _full_run_units(full, "erc.role_keepout") == units
+    assert _skip_counts(only)["erc.role_keepout:[]"] == units
+
+
+def test_supply_domain_skip_total_counts_each_bound_row(tmp_path):
+    gds = write_layout(tmp_path, both_predicates())
+    spec = _gf180_spec(tmp_path, bindings=RAILS)
+
+    full = run_erc(gds, spec, deck="gf180mcu")
+    only = run_erc(gds, spec, antenna_only=True)
+
+    assert _full_run_units(full, "erc.supply_domain") == 2
+    assert _skip_counts(only)["erc.supply_domain:[]"] == 2
 
 
 # --- the antenna half is the full run's --------------------------------------
@@ -377,94 +433,3 @@ def test_check_rerun_replays_the_mode(tmp_path, capsys):
 
     assert main(["erc", "--check", str(report), "--rerun", "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "match"
-
-
-# --- klt signoff -------------------------------------------------------------
-
-
-def _write(tmp_path, name: str, payload: dict) -> str:
-    path = tmp_path / name
-    path.write_text(json.dumps(payload))
-    return str(path)
-
-
-def _antenna_clean_report(tmp_path, *, pdk="sky130", **extra) -> str:
-    """A real antenna-clean ``--antenna-only`` report over the layout with a
-    missing tie, an absent supply and a floating gate."""
-    gds, spec = _inputs(tmp_path, signal_um=3.0, **extra)
-    report = run_erc(gds, spec, pdk=pdk, antenna_only=True)
-    assert report["erc_finding_count"] == 0
-    return _write(tmp_path, "erc.json", report)
-
-
-def test_envelope_aggregation_does_not_pass_it(tmp_path):
-    path = _antenna_clean_report(tmp_path)
-
-    result = build_signoff([path])
-
-    (check,) = result["checks"]
-    assert result["status"] == "fail"
-    assert check["kind"] == "erc" and check["status"] == "clean"
-    assert check["passed"] is False
-    assert check["detail"]["erc_antenna_only"] is True
-    assert check["detail"]["erc_status"] == "not_checked"
-
-    # The same envelope without the echo is what an ordinary report grades as.
-    plain = json.loads(Path(path).read_text())
-    del plain["antenna_only"]
-    (check,) = build_signoff([_write(tmp_path, "plain.json", plain)])["checks"]
-    assert check["passed"] is True
-    assert "erc_antenna_only" not in check["detail"]
-
-
-def _item(result: dict, item_id: int) -> dict:
-    return next(i for i in result["items"] if i["id"] == item_id)
-
-
-def _graded(tmp_path, evidence: dict) -> dict:
-    manifest = {"block": "demo", "kind": "analog", "evidence": evidence}
-    return build_tier_report(manifest, repo_root=tmp_path)
-
-
-def test_numbered_citation_does_not_pass_it(tmp_path):
-    path = _antenna_clean_report(tmp_path)
-
-    item = _item(_graded(tmp_path, {"5": path}), 5)
-
-    assert item["status"] == "unmet"
-    assert item["reason"] == "partial_coverage"
-    assert item["detail"]["erc_antenna_only"] is True
-
-
-@pytest.mark.parametrize("with_lvs", [True, False], ids=["erc+lvs", "erc-alone"])
-def test_item_11_does_not_pass_it(tmp_path, with_lvs):
-    parts = [_antenna_clean_report(tmp_path)]
-    if with_lvs:
-        lvs = LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE
-        parts.append(_write(tmp_path, "lvs.json", lvs))
-
-    item = _item(_graded(tmp_path, {"11": parts}), 11)
-
-    assert item["status"] == "unmet"
-    assert item["reason"] == "partial_coverage"
-    assert item["detail"] == {"erc_antenna_only": True}
-
-
-def test_ungraded_antenna_only_report_does_not_pass(tmp_path):
-    """With nothing graded on either half there is no verdict to lean on."""
-    path = _antenna_clean_report(tmp_path, pdk=None)
-
-    (check,) = build_signoff([path])["checks"]
-    item = _item(_graded(tmp_path, {"11": path}), 11)
-
-    assert check["status"] == "not_checked" and check["passed"] is False
-    assert item["status"] == "unmet" and item["reason"] == "partial_coverage"
-
-
-def test_antenna_violation_stays_a_check_failure(tmp_path):
-    gds, spec = _inputs(tmp_path)
-    report = run_erc(gds, spec, pdk="sky130", antenna_only=True)
-
-    item = _item(_graded(tmp_path, {"5": _write(tmp_path, "erc.json", report)}), 5)
-
-    assert item["reason"] == "check_failed"

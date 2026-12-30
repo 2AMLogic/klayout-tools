@@ -10,16 +10,26 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .coverage import coverage_state
+from .coverage import REASON_ANTENNA_ONLY, coverage_state
 from .signoff_unmet_reasons import _REASON_CHECK_FAILED, _REASON_PARTIAL_COVERAGE
 
 
 def _erc_antenna_only(envelope: Mapping[str, Any]) -> bool:
     """Whether ``envelope`` is a ``klt erc --antenna-only`` report (issue
     #12120). No connectivity rule ran, so it is not an ``erc`` pass whatever
-    its antenna ``status`` says. Only an absent or literal ``false`` echo says
-    otherwise."""
-    return envelope.get("antenna_only", False) is not False
+    its antenna ``status`` says.
+
+    Either piece of evidence is enough: a top-level echo that is present and
+    not literal ``false``, or an ``erc_coverage.skipped[]`` record naming this
+    mode. The second holds even when the echo is missing or contradicts it."""
+    if envelope.get("antenna_only", False) is not False:
+        return True
+    block = envelope.get("erc_coverage")
+    skipped = block.get("skipped") if isinstance(block, dict) else None
+    return isinstance(skipped, list) and any(
+        isinstance(record, dict) and record.get("reason") == REASON_ANTENNA_ONLY
+        for record in skipped
+    )
 
 
 def _erc_antenna_only_detail(kind: str, envelope: Mapping[str, Any]) -> dict[str, Any]:

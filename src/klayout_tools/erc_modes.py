@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
-from .coverage import build_check_coverage, work_id
+from .coverage import REASON_ANTENNA_ONLY, build_check_coverage, work_id
 from .erc_disclosure import _disclosed_undeclared_classes, _ties_disclosure_reason
 from .erc_spec import ErcError
 from .erc_substrate import (
@@ -21,10 +21,6 @@ from .erc_substrate import (
     SubstrateOutcome,
     substrate_coverage_work,
 )
-
-#: ``erc_coverage.skipped[].reason`` for requested connectivity work an
-#: ``antenna_only`` run did not perform (issue #12120).
-REASON_ANTENNA_ONLY = "antenna_only"
 
 #: ``erc_coverage.inapplicable[].reason`` (issue #3745) for a ``nets[]`` entry
 #: declared ``extractor_global``: named by the extractor, not label text, so
@@ -125,10 +121,17 @@ def antenna_only_coverage(
         {"id": identity, "reason": REASON_ANTENNA_ONLY}
         for identity in net_ids + tie_ids
     ]
+    # One unit per identity a full run would record: each keepout's selected
+    # roles (one for a role-less entry, or for an empty list) and each bound row.
+    keepout_units = (
+        0
+        if keepouts is None
+        else sum(max(len(keepout.roles), 1) for keepout in keepouts) or 1
+    )
     counted = (
         ("erc.floating_gate", gate_count),
-        ("erc.role_keepout", 0 if keepouts is None else max(len(keepouts), 1)),
-        ("erc.supply_domain", 1 if rail_bindings else 0),
+        ("erc.role_keepout", keepout_units),
+        ("erc.supply_domain", len(rail_bindings)),
     )
     skipped.extend(
         {"id": work_id(rule), "reason": REASON_ANTENNA_ONLY, "count": count}

@@ -10006,7 +10006,9 @@ pass actually rests on.
 neither envelope aggregation, a tier-item citation nor item 11 counts it,
 and an antenna-clean one over a layout with a tie or supply defect cannot
 back a claim. An antenna-clean report grades `partial_coverage`, with
-`erc_antenna_only: true` in the detail. See
+`erc_antenna_only: true` in the detail. The `antenna_only` field or an
+`erc_coverage.skipped` record with reason `antenna_only` is enough on its
+own. See
 [`docs/cli/erc.md`](erc.md#antenna-only-runs---antenna-only-issue-12120).
 
 **`klt signoff` reads the ERC spec document off disk.** `klt erc`'s envelope
