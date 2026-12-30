@@ -3457,8 +3457,9 @@ with several corners loaded the power report names `pdk.corner`.
 | No clock | Request error. |
 | `--eco` | Not read: that session repairs no timing. |
 
-- An unknown corner name, or a macro `lib` with no entry (and no `"default"`)
-  for a repair corner, is a request error before any stage runs.
+- An unknown corner name is a request error before any stage runs. Every
+  signal macro needs a `lib` entry for each loaded corner or a `"default"`
+  model. A macro with only power, ground or no-connect pins can omit `lib`.
 - **The response records the corners** as `timing_repair.corners`,
   `pdk.corner` first. It is `null` when the run stopped before `place`, and
   absent when the field was omitted, in which case the generated Tcl and the
@@ -3474,6 +3475,9 @@ with several corners loaded the power report names `pdk.corner`.
   ([issue #10681](#clock-mode-clock_mode-issue-10681)), so the `cts` slacks
   can be pessimistic.
 - `--resume` re-runs from `place` when a repair corner's Liberty file changes.
+- Batch runs, including `--attach`, require the runner's timing-repair
+  inventory to match the request before installing artifacts. A runner that
+  omits the inventory fails collection with `batch_deck_mismatch`.
 
 ### Clock duty cycle (`clock_duty_pct`, `duty_pct`, issue #11014)
 
@@ -10278,6 +10282,12 @@ re-hashes both, and compares against
 documented under [`klt drc`](drc.md#cheap-mode-default). A recorded hash that
 is itself `null` always renders `match: false` — a missing baseline is never
 a pass.
+
+After `place` or later, `provenance.repair_decks` records each additional
+standard-cell repair corner's digest by corner name. Cheap mode re-resolves
+and hashes those decks even when the post-route sweep is disabled. A missing
+or changed deck, a different set of additional decks, or a missing digest
+is drift.
 
 A report that records [`macro_views`](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141)
 also has every view re-hashed: `macro_views.lef.content_hash`,

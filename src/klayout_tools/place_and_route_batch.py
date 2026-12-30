@@ -492,13 +492,10 @@ def _finish_unit(
     *,
     runner: remote_transport.CommandRunner | None,
     sleep: Callable[[float], None],
+    validate_report: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Poll ``job_id`` to a terminal state, collect it, install its artifacts
-    into ``unit_dir`` and return ``(report, environment.remote block)``.
-
-    A job with no usable report raises :func:`_job_failure` instead, after
-    installing what the runner had written under ``unit_dir``
-    (:func:`klayout_tools.place_and_route_batch_failure.failed_artifacts_dir`)."""
+    """Collect the report and remote metadata, validating before artifact install.
+    Without a usable report, :func:`_job_failure` retains partial artifacts."""
     try:
         status = sim_batch.poll_status(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
@@ -521,6 +518,8 @@ def _finish_unit(
     )
     if report is None:
         raise _job_failure(config, job_id, status, collected, remote, note, unit_dir)
+    if validate_report is not None:
+        validate_report(report)
     # A worker predating --threads ran at one thread. Explicit requests use
     # the flag, so an older CLI would have failed before producing this report.
     report.setdefault("environment", {}).setdefault("threads", 1)

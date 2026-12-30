@@ -48,7 +48,14 @@ from typing import Any
 
 from . import place_and_route_batch as _par_batch
 from . import remote_transport, sim_batch
+from ._report_verify import get_path
 from .place_and_route import PlaceAndRouteError
+from .place_and_route_corner_decks import (
+    reaches_repair_stage,
+    repair_corner_names,
+    requested_repair_corners,
+)
+from .place_and_route_request import _validate_target_stage
 
 
 def _refuse_search(request: dict[str, Any]) -> None:
@@ -83,6 +90,45 @@ def _check_deck(
             code=_par_batch.BATCH_DECK_MISMATCH_CODE,
             job_id=job_id,
         )
+
+
+def _reported_nominal_corner(report: dict[str, Any], cell_library: str) -> str:
+    name = get_path(report, ("provenance", "deck", "name"))
+    prefix = f"{cell_library}__"
+    return (
+        name[len(prefix) :] if isinstance(name, str) and name.startswith(prefix) else ""
+    )
+
+
+def _check_repair_corners(
+    report: dict[str, Any], job_id: str, unit: dict[str, Any]
+) -> None:
+    """Require the runner to have honored the request before accepting its output."""
+    pdk = unit["pdk"]
+    names = requested_repair_corners(pdk)
+    if names is None:
+        return
+    target = _validate_target_stage(unit.get("target_stage", "route"))
+    nominal = pdk.get("corner") or _reported_nominal_corner(report, pdk["cell_library"])
+    expected = (
+        repair_corner_names(names, nominal) if reaches_repair_stage(target) else None
+    )
+    repair = report.get("timing_repair")
+    actual = (
+        repair.get("corners", "<missing>") if isinstance(repair, dict) else "<missing>"
+    )
+    stage = report.get("stage_reached")
+    if stage == target and actual == expected and (nominal or expected is None):
+        return
+    raise _par_batch._UnitFailed(
+        f"batch job {job_id}: the runner did not confirm request.pdk.repair_corners "
+        f"{list(names)!r} for target stage '{target}'. The runner reached {stage!r} "
+        f"with timing_repair.corners {actual!r}, expected {expected!r}. "
+        f"Use a fleet image that supports multi-corner timing repair "
+        f"{_par_batch._NO_FALLBACK}",
+        code=_par_batch.BATCH_DECK_MISMATCH_CODE,
+        job_id=job_id,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -165,6 +211,7 @@ def collect_single(
     *,
     request_dir: str,
     deck_content_hash: str | None,
+    unit: dict[str, Any],
     scratch: str,
     runner: remote_transport.CommandRunner | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -172,6 +219,11 @@ def collect_single(
     """Poll ``job_id`` to a terminal state, install its artifacts into this
     host's ``.klt/place-and-route/`` and return the runner's single-run report
     (``environment.backend`` and ``environment.remote`` added)."""
+
+    def validate_report(report: dict[str, Any]) -> None:
+        _check_deck(report, job_id, deck_content_hash)
+        _check_repair_corners(report, job_id, unit)
+
     try:
         report, remote = _par_batch._finish_unit(
             config,
@@ -180,8 +232,8 @@ def collect_single(
             stage_dir(request_dir),
             runner=runner,
             sleep=sleep,
+            validate_report=validate_report,
         )
-        _check_deck(report, job_id, deck_content_hash)
     except _par_batch._UnitFailed as exc:
         raise _failure_error(exc) from exc
     report.setdefault("environment", {}).update(backend="batch", remote=remote)
@@ -223,6 +275,7 @@ def run_single_batch(
             submitted.job_id,
             request_dir=submitted.request_dir,
             deck_content_hash=submitted.deck_content_hash,
+            unit=submitted.unit,
             scratch=scratch,
             runner=runner,
             sleep=sleep,

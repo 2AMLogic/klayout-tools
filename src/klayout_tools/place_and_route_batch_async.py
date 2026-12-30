@@ -2,9 +2,8 @@
 (issue #9761): ``--submit-only``, ``--job-status`` and ``--attach``.
 
 Submit a single unit and write ``.klt/place-and-route/par-submit.json``.
-Read its status by job ID, or attach with the manifest to poll and collect
-the report and artifacts. The manifest records the job identity, profile,
-timeout, flow-defining request digest and submitter's Liberty deck hash.
+Attach with the manifest to collect outputs. It records the job identity,
+profile, timeout, flow-defining request digest and submitter's Liberty deck hash.
 
 Refused with ``par_async_unsupported``, before anything is uploaded: a
 multi-corner ``pdk.rebuild_corners``, ``--resume``, ``request.outputs.dir``,
@@ -359,6 +358,7 @@ def attach(
             manifest["job_id"],
             request_dir=request_dir,
             deck_content_hash=deck_hash,
+            unit=unit,
             scratch=scratch,
             runner=runner,
             sleep=sleep,

@@ -1576,7 +1576,11 @@ def _run_single_corner(
         # and `status`/exit codes are unchanged unless its `require_connected_supplies`
         # opt-in (issue #10923) fails the floorplan stage.
         "warnings": warnings,
-        "provenance": {**provenance, **bindings},
+        "provenance": {
+            **provenance,
+            **bindings,
+            **repair_corners.provenance_fields(target_stage),
+        },
     }
     _resume.annotate_response(response, resume, resumed_stages, route_checkpoint)
     return _finish_response(

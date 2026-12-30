@@ -10,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools._provenance import content_hash
+from klayout_tools.place_and_route import (
+    PlaceAndRouteError,
+    check_place_and_route_report,
+    run_place_and_route,
+)
 from klayout_tools.place_and_route_timing_repair import validate_margins
 from test_place_and_route import (
     _make_pdk_install,
@@ -149,6 +154,46 @@ def test_macro_without_a_corner_liberty_fails_before_any_stage(tmp_path, monkeyp
     assert ran == []
 
 
+def test_signal_macro_without_any_liberty_fails_before_any_stage(tmp_path, monkeypatch):
+    (tmp_path / "analog_block.lef").write_text(
+        "VERSION 5.7 ;\n"
+        "MACRO analog_block\n  CLASS BLOCK ;\n  SIZE 5 BY 5 ;\n"
+        "  PIN A\n    DIRECTION INPUT ;\n    PORT\n"
+        "      LAYER met2 ;\n      RECT 0 0 1 1 ;\n    END\n  END A\n"
+        "  PIN Y\n    DIRECTION OUTPUT ;\n    PORT\n"
+        "      LAYER met2 ;\n      RECT 4 4 5 5 ;\n    END\n  END Y\n"
+        "END analog_block\nEND LIBRARY\n"
+    )
+    macro = _macro({})
+    del macro["lib"]
+    request_path = _env(
+        tmp_path,
+        monkeypatch,
+        macros=[macro],
+        pdk=_pdk(repair_corners=[SS], sweep_corners=[]),
+        target_stage="place",
+    )
+    (tmp_path / "gcd_synth.v").write_text(
+        "module gcd(input clk, input a, output y);\n"
+        "  analog_block u_analog (.A(a), .Y(y));\n"
+        "endmodule\n"
+    )
+    ran = _record_stage_runs(monkeypatch)
+    with pytest.raises(PlaceAndRouteError, match=r"macros\[\]\.lib.*u_analog"):
+        run_place_and_route(request_path)
+    assert ran == []
+
+
+def test_power_only_macro_does_not_need_liberty_for_repair(tmp_path, monkeypatch):
+    lef = tmp_path / "analog_block.lef"
+    _write_macro_lef(lef)
+    lef.write_text(lef.read_text().replace("USE ANALOG", "USE POWER"))
+    macro = _macro({})
+    del macro["lib"]
+    request_path = _env(tmp_path, monkeypatch, macros=[macro], target_stage="place")
+    assert run_place_and_route(request_path)["timing_repair"]["corners"] == [TT, SS, FF]
+
+
 def test_rebuild_corners_combination_fails_once(tmp_path, monkeypatch):
     request_path = _setup_rebuild(tmp_path, monkeypatch, {"repair_corners": [SS]})
     path = Path(request_path)
@@ -263,6 +308,51 @@ def test_response_records_the_corners_repair_used(
     request_path = _env(tmp_path, monkeypatch, target_stage=target_stage)
     report = run_place_and_route(request_path)
     assert report["timing_repair"]["corners"] == corners
+    if corners is None:
+        assert "repair_decks" not in report["provenance"]
+    else:
+        assert report["provenance"]["repair_decks"] == {
+            name: content_hash(_lib(tmp_path, name)) for name in (SS, FF)
+        }
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "unrecorded", "unrequested"])
+def test_check_verifies_unswept_repair_decks(tmp_path, monkeypatch, change):
+    request_path = _env(
+        tmp_path,
+        monkeypatch,
+        pdk=_pdk(repair_corners=[SS, FF], sweep_corners=[]),
+        target_stage="place",
+    )
+    report = run_place_and_route(request_path)
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report))
+    assert (
+        check_place_and_route_report(str(report_path), request_path)["status"]
+        == "match"
+    )
+
+    deck = Path(_lib(tmp_path, SS))
+    if change == "edit":
+        deck.write_text(deck.read_text() + "    /* re-characterised */\n")
+    elif change == "delete":
+        deck.unlink()
+    elif change == "unrecorded":
+        del report["provenance"]["repair_decks"]
+        report_path.write_text(json.dumps(report))
+    else:
+        path = Path(request_path)
+        request = json.loads(path.read_text())
+        request["pdk"]["repair_corners"] = [FF]
+        path.write_text(json.dumps(request))
+
+    result = check_place_and_route_report(str(report_path), request_path)
+    assert result["status"] == "drifted"
+    failures = [check["field"] for check in result["checks"] if not check["match"]]
+    assert failures == [
+        f"provenance.repair_decks[{name}]"
+        for name in ([FF, SS] if change == "unrecorded" else [SS])
+    ]
 
 
 def test_changed_repair_corner_liberty_invalidates_resume(tmp_path, monkeypatch):

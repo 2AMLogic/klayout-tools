@@ -463,8 +463,7 @@ def _validate_macro_entry(
     *,
     pdk_root: PdkRootSource = None,
 ) -> dict[str, Any]:
-    """Validate one ``request.macros[i]`` entry and return its validated
-    record; see :func:`_validate_macros` for the entry shape."""
+    """Validate and normalize one ``request.macros[i]`` entry."""
     label = f"request.macros[{i}]"
     if not isinstance(macro, dict):
         raise PlaceAndRouteError(f"{label} must be an object")
@@ -531,7 +530,6 @@ def _validate_macro_entry(
             error_cls=PlaceAndRouteError,
             pdk_root=pdk_root,
         ),
-        # Issue #2635.
         "lib": macro_spec.resolve_macro_lib(
             macro,
             label=label,
@@ -542,7 +540,6 @@ def _validate_macro_entry(
         "halo": validate_macro_margin(
             macro.get("halo"), label=label, error_cls=PlaceAndRouteError
         ),
-        # Issue #5313: placement-only keep-out, independent of `halo`.
         "keepout": validate_macro_margin(
             macro.get("keepout"),
             label=label,
@@ -551,6 +548,9 @@ def _validate_macro_entry(
         ),
         "width_um": macro_record.get("width_um"),
         "height_um": macro_record.get("height_um"),
+        "has_signal_pins": any(
+            pin["use"] not in {"POWER", "GROUND", "NC"} for pin in macro_record["pins"]
+        ),
         # Issues #2635, #11122: supply pins, their layers, `pg_pin_stubs`.
         **macro_pg_record(
             lef_path,

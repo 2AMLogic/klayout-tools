@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import macros as macro_spec
+from ._digest import content_hash
 from ._tcl import tcl_literal
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
@@ -34,7 +35,12 @@ _FIELD = "request.pdk.repair_corners"
 REPAIR_STAGES = ("place", "cts")
 
 
-def _sweep_macro_libs(macros: list[dict[str, Any]] | None, corner: str) -> list[str]:
+def _sweep_macro_libs(
+    macros: list[dict[str, Any]] | None,
+    corner: str,
+    *,
+    require_signal_models: bool = False,
+) -> list[str]:
     """The ``request.macros[].lib`` paths to read at corner ``corner``, in
     request order (issue #9340) -- ``macro_lib_for_corner``'s own resolution, so a
     ``lib`` with no entry for it (and no ``default``) is that helper's hard error."""
@@ -45,18 +51,17 @@ def _sweep_macro_libs(macros: list[dict[str, Any]] | None, corner: str) -> list[
         )
         if lib is not None:
             paths.append(lib)
+        elif require_signal_models and macro["has_signal_pins"]:
+            raise PlaceAndRouteError(
+                f"{_FIELD} requires request.macros[].lib for signal macro "
+                f"'{macro['instance']}' ({macro['cell_name']}) at corner '{corner}' "
+                "-- add that corner's macro liberty or a 'default' entry"
+            )
     return paths
 
 
-def validate_repair_corners(
-    pdk_spec: Any, *, clock_period_ns: float | None, resizer_repair: bool
-) -> tuple[str, ...] | None:
-    """``request.pdk.repair_corners``: ``None`` when omitted or ``null``, else
-    a non-empty array of distinct corner names. A request that could never
-    repair at them is refused: one with no clock, with ``resizer_repair:
-    false``, or with ``pdk.rebuild_corners`` (one layout per corner, each
-    optimised at its own). Membership is checked once the cell library's
-    corners are resolved (:func:`resolve_repair_corners`)."""
+def requested_repair_corners(pdk_spec: Any) -> tuple[str, ...] | None:
+    """Read the optional list of distinct repair corner names."""
     value = pdk_spec.get("repair_corners") if isinstance(pdk_spec, dict) else None
     if value is None:
         return None
@@ -70,6 +75,16 @@ def validate_repair_corners(
         raise PlaceAndRouteError(
             f"{_FIELD} names corner(s) more than once: {', '.join(duplicates)}"
         )
+    return tuple(value)
+
+
+def validate_repair_corners(
+    pdk_spec: Any, *, clock_period_ns: float | None, resizer_repair: bool
+) -> tuple[str, ...] | None:
+    """Reject a repair-corner list when the request cannot use it."""
+    names = requested_repair_corners(pdk_spec)
+    if names is None:
+        return None
     if "rebuild_corners" in pdk_spec:
         raise PlaceAndRouteError(
             f"{_FIELD} and request.pdk.rebuild_corners are mutually exclusive -- "
@@ -86,7 +101,32 @@ def validate_repair_corners(
             f"{_FIELD} requires repair_timing, which request.resizer_repair: false "
             "turns off -- drop the corners or the switch"
         )
-    return tuple(value)
+    return names
+
+
+def repair_corner_names(names: tuple[str, ...], corner: str) -> list[str]:
+    """Put the nominal corner first and load it only once."""
+    return [corner, *(name for name in names if name != corner)]
+
+
+def reaches_repair_stage(target_stage: str) -> bool:
+    return STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index(REPAIR_STAGES[0])
+
+
+def repair_stdcell_decks(
+    names: list[str], cell_library: str, pdk_info: dict[str, Any]
+) -> dict[str, str]:
+    return {
+        entry["name"]: entry["path"]
+        for entry in list_sweep_corners(
+            cell_library,
+            pdk_info,
+            PlaceAndRouteError,
+            names,
+            field=_FIELD,
+            merge_hint="; drop request.pdk.repair_corners",
+        )
+    }
 
 
 @dataclass(frozen=True)
@@ -150,8 +190,17 @@ class RepairCorners:
         ``null`` when the run stopped before the first repair."""
         if not self.decks:
             return {}
-        reached = STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
-        return {"corners": self.names if reached else None}
+        return {"corners": self.names if reaches_repair_stage(target_stage) else None}
+
+    def provenance_fields(self, target_stage: str) -> dict[str, dict[str, str | None]]:
+        """Hash the extra standard-cell decks in the completed repair stages."""
+        if len(self.decks) < 2 or not reaches_repair_stage(target_stage):
+            return {}
+        return {
+            "repair_decks": {
+                name: content_hash(paths[0]) for name, paths in self.decks[1:]
+            }
+        }
 
 
 NO_REPAIR_CORNERS = RepairCorners()
@@ -167,26 +216,22 @@ def resolve_repair_corners(
     macros: list[dict[str, Any]],
 ) -> RepairCorners:
     """The decks for ``names`` plus the run's own ``corner``. A name the cell
-    library does not ship, or a macro ``lib`` with no entry (and no
-    ``default``) for a corner, is a request error."""
+    library does not ship or a missing signal macro model is a request error."""
     if names is None:
         return NO_REPAIR_CORNERS
-    others = [name for name in names if name != corner]
-    decks = {
-        entry["name"]: entry["path"]
-        for entry in list_sweep_corners(
-            cell_library,
-            pdk_info,
-            PlaceAndRouteError,
-            others,
-            field=_FIELD,
-            merge_hint="; drop request.pdk.repair_corners",
-        )
-    }
-    ordered = [(corner, liberty_path), *((name, decks[name]) for name in others)]
+    ordered = repair_corner_names(names, corner)
+    decks = repair_stdcell_decks(ordered[1:], cell_library, pdk_info)
+    decks[corner] = liberty_path
     return RepairCorners(
         tuple(
-            (name, (path, *_sweep_macro_libs(macros, name))) for name, path in ordered
+            (
+                name,
+                (
+                    decks[name],
+                    *_sweep_macro_libs(macros, name, require_signal_models=True),
+                ),
+            )
+            for name in ordered
         )
     )
 
