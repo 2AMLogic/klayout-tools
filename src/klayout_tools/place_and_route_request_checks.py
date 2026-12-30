@@ -67,6 +67,7 @@ from .place_and_route_request import (
 from .place_and_route_script import _antenna_diode_absent
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
+from .place_and_route_wire_rc import stage_wire_rc_fields
 from .sdf_time_unit import validate_unit as _validate_sdf_unit
 
 # All top-level keys accepted by the local and batch paths (#4230). Lives
@@ -204,6 +205,7 @@ class _RequestLevelChecks(NamedTuple):
                 _signal_layer_range(self.cell_library, self.library)
             ),
             **self.dont_touch.applied_fields(),
+            **stage_wire_rc_fields(self.library, self.io_spec, self.target_stage),
         }
 
 
