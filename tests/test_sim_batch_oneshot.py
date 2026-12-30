@@ -271,3 +271,60 @@ def test_a_sets_queued_withdrawal_keeps_its_own_limit(tmp_path, monkeypatch):
     sbc.withdraw_queued_job(_batch_request(tmp_path), JOB)
 
     assert seen == [sbc._CANCEL_TIMEOUT_S]
+
+
+def _status_answer(tmp_path, *answers):
+    """``--job-status`` of a submitted job whose ``status.json`` reads answer
+    ``answers``, and its ``job.json`` reads a descriptor."""
+    runner = _FakeRunner()
+    for answer in answers:
+        runner.queue("status.json", answer)
+    runner.queue("job.json", fake_completed(stdout=json.dumps({"job_id": JOB})))
+    return runner, lambda: _status_of(tmp_path, runner)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{}, {"state": None}, {"state": ""}, {"state": 3}],
+    ids=["empty", "null", "blank", "number"],
+)
+def test_a_status_record_naming_no_state_is_no_answer(tmp_path, record):
+    answer = fake_completed(stdout=json.dumps(record))
+    runner, read = _status_answer(tmp_path, answer, answer)
+
+    with pytest.raises(sim.SimError) as err:
+        read()
+
+    assert err.value.code == "batch_status_unreadable"
+    assert "names no state" in str(err.value)
+    assert len(runner.argvs_matching("status.json")) == 2
+
+
+def test_a_state_this_client_does_not_know_is_still_an_answer(tmp_path):
+    _, read = _status_answer(tmp_path, fake_completed(stdout='{"state": "a-new-one"}'))
+
+    assert read()["state"] == "a-new-one"
+
+
+_MISSING = "fatal error: An error occurred (404) when calling the HeadObject operation"
+_DENIED = "fatal error: An error occurred (AccessDenied) when calling GetObject"
+
+
+@pytest.mark.parametrize(
+    "stderr", [f"{_MISSING}\n{_DENIED}", f"{_DENIED}\n{_MISSING}"], ids=["after", "1st"]
+)
+def test_a_404_beside_another_error_does_not_show_the_job_is_pending(tmp_path, stderr):
+    answer = fake_completed(returncode=1, stderr=stderr)
+    _, read = _status_answer(tmp_path, answer, answer)
+
+    with pytest.raises(sim.SimError) as err:
+        read()
+
+    assert err.value.code == "batch_status_unreadable"
+
+
+def test_a_404_beside_a_warning_still_shows_the_job_is_pending(tmp_path):
+    stderr = f"urllib3 warning: something\n{_MISSING}: Not Found"
+    _, read = _status_answer(tmp_path, fake_completed(returncode=1, stderr=stderr))
+
+    assert read()["state"] == "pending"

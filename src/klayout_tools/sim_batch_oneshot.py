@@ -10,6 +10,7 @@ budgets.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from typing import TYPE_CHECKING, Any
@@ -76,9 +77,17 @@ _READ_ERROR_CODES = frozenset(
 )
 
 
+# The AWS CLI's whole report when it cannot use a role cache entry (#12289). A
+# cache key is a SHA-1 digest, so it may be repeated.
+_BARE_CACHE_KEY = re.compile(r"(?:aws: \[ERROR\]: )?'([0-9a-f]{40})'")
+
+
 def read_failure(result: subprocess.CompletedProcess[str]) -> str:
-    """Only a service error code and exit status are safe to repeat."""
+    """Only the exit status and a recognized error code or role cache key are
+    safe to repeat."""
     stderr = (result.stderr or "").strip()
+    if key := _BARE_CACHE_KEY.fullmatch(stderr):
+        return f"failed (exit {result.returncode}, the AWS CLI reported '{key[1]}')"
     error = _SERVICE_ERROR.search(stderr)
     code = error["code"] if error else stderr
     cause = f", AWS error {code}" if code in _READ_ERROR_CODES else ""
@@ -141,7 +150,7 @@ def read_core_status(
     confirms there is no such object, or ``(None, why)`` when the read failed.
     A credential failure raises."""
     from . import sim_batch  # imports this module's callers at load time
-    from .sim_batch_cancel import _status_object_missing
+    from .sim_batch_cancel import _status_object_confirmed_missing
 
     uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
     argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
@@ -152,8 +161,7 @@ def read_core_status(
     except (OSError, UnicodeDecodeError) as exc:
         return None, f"the status.json read could not run ({type(exc).__name__})"
     if result.returncode != 0:
-        lines = (result.stderr or "").strip().splitlines()
-        if any(_status_object_missing(line, uri) for line in lines):
+        if _status_object_confirmed_missing(result.stderr or "", uri):
             return None, None
         return None, f"the status.json read {read_failure(result)}"
     try:
@@ -165,6 +173,19 @@ def read_core_status(
     return record, None
 
 
+def _read_stated_status(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> tuple[dict[str, Any] | None, str | None]:
+    """:func:`read_core_status`, where a record naming no state is no answer. A
+    state this client does not know still is one."""
+    status, why = read_core_status(config, job_id, run)
+    if status is not None:
+        state = status.get("state")
+        if not (isinstance(state, str) and state):
+            return None, "status.json names no state"
+    return status, why
+
+
 def read_status_and_head(
     config: BatchConfig, job_id: str, run: CommandRunner
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -174,9 +195,9 @@ def read_status_and_head(
     is unknown: an existing ``job.json`` does not show the job is pending."""
     from .sim_batch_async import BATCH_JOB_NOT_FOUND_CODE, _job_head
 
-    status, why = read_core_status(config, job_id, run)
+    status, why = _read_stated_status(config, job_id, run)
     if why is not None:
-        status, why = read_core_status(config, job_id, run)
+        status, why = _read_stated_status(config, job_id, run)
     if status is not None:
         return status, None
     try:

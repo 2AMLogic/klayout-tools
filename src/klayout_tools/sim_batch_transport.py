@@ -134,8 +134,7 @@ def subprocess_env(base: Mapping[str, str] | None = None) -> dict[str, str] | No
     Returns ``None`` (inherit parent environment unchanged) unless a scoped
     default policy is active. When active, returns a copy of ``os.environ``
     (or ``base``) filling in only unset or blank policy keys so explicit caller
-    overrides and AWS profile settings take precedence.
-    """
+    overrides and AWS profile settings take precedence."""
     defaults = _SUBPROCESS_ENV_DEFAULTS.get()
     if not defaults:
         return None
@@ -330,13 +329,17 @@ class BatchCredentialError(BatchError):
     transient = False
 
 
+def _credential_detail(category: str) -> str:
+    """Fixed wording for a classifier answer; a role cache diagnosis is its own."""
+    return _CREDENTIAL_FAILURE_DETAILS.get(category, category)
+
+
 def _credential_error(
     label: str, returncode: int, category: str
 ) -> BatchCredentialError:
-    detail = _CREDENTIAL_FAILURE_DETAILS.get(category, category)
     error = BatchCredentialError(
         f"AWS credential resolution failed during {label} "
-        f"(exit {returncode}): {detail}.",
+        f"(exit {returncode}): {_credential_detail(category)}.",
         code=BATCH_LAUNCH_CREDENTIALS_CODE,
     )
     error.transient = category in _TRANSIENT_CREDENTIAL_REASONS
@@ -376,11 +379,9 @@ def _read_status(
     *,
     retry_delays: tuple[float, ...] = (),
 ) -> dict[str, Any] | None:
-    """One ``aws s3 cp <prefix>/status.json -`` read.
-
-    Credential failures raise so a one-shot probe cannot infer absence.
-    During polling, a credential failure leaves the status unreadable for this tick:
-    the poll clock owns that wait, so only a one-shot caller passes ``retry_delays``."""
+    """One ``aws s3 cp <prefix>/status.json -`` read. Credential failures raise, so
+    a one-shot probe cannot infer absence. In a poll the status stays unreadable for
+    the tick: the poll clock owns that wait, so only a one-shot passes delays."""
     from .sim_batch import _aws_argv, job_uri
 
     argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")

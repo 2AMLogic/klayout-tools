@@ -238,9 +238,7 @@ def _launch_attached_if_unlaunched(
         client_abort=kwargs.pop("abort", None),
     )
     try:
-        job.confirm_unstarted()
-        if admit_dispatch is not None:
-            admit_dispatch(job.confirm_unstarted)
+        job.admit(admit_dispatch, kwargs)
         with sim_batch_observer.guard_attached_launch(job.check_allocation):
             observed = launch_single_job(
                 config,

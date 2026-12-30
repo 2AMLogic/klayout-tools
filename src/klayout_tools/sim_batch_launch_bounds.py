@@ -36,9 +36,9 @@ from .sim_batch_refusal import (
     reported_limit,
 )
 from .sim_batch_transport import (
-    _CREDENTIAL_FAILURE_DETAILS,
     _SERVICE_ERROR,
     _classify_credential_reason,
+    _credential_detail,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -139,7 +139,7 @@ def safe_diagnostics(stdout: str, stderr: str) -> list[str]:
         suffix = f" ({operation})" if operation in _OPERATIONS else ""
         found.append(f"AWS API error {code}{suffix}")
     if credential := _classify_credential_reason(stderr):
-        found.append(_CREDENTIAL_FAILURE_DETAILS[credential])
+        found.append(_credential_detail(credential))
     if "cannot confirm this launch's" in text:
         found.append("the launch's vCPU reservation could not be confirmed")
     return list(dict.fromkeys(found))[:_MAX_DIAGNOSTICS]
@@ -415,7 +415,9 @@ def communicate(process: subprocess.Popen[str], timeout_s: float) -> tuple[str, 
         except subprocess.TimeoutExpired as exc:
             if time.monotonic() >= end:
                 raise
-            command.tick(exc.output, exc.stderr)
+            # A progress line must never end the supervision of a paid command.
+            with contextlib.suppress(Exception):
+                command.tick(exc.output, exc.stderr)
 
 
 def stopping() -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_cancel as sbc
 from klayout_tools import sim_batch_launch_bounds as bounds
-from klayout_tools import sim_batch_launch_record
+from klayout_tools import sim_batch_launch_record, sim_batch_reattach
 from klayout_tools import sim_batch_oneshot as oneshot
 from klayout_tools.sim_batch_attach_probe import UnlaunchedJob
 from klayout_tools.sim_errors import SimError
@@ -200,3 +201,124 @@ def test_an_undecodable_cancel_answer_is_unconfirmed_and_not_resent(tmp_path):
     assert "klt-sim-deadbeef" in str(err.value) and "PRIVATE" not in str(err.value)
     assert err.value.__cause__ is None and err.value.__suppress_context__
     assert len(sent) == 1
+
+
+_NOT_FOUND = (
+    "fatal error: An error occurred (404) when calling the HeadObject operation"
+)
+_DENIED = "fatal error: An error occurred (AccessDenied) when calling GetObject"
+
+
+def _resume(tmp_path, config, runner, clock, *, sharded):
+    """The ``--resume`` entry point for a retained, never-launched job."""
+    shard = None
+    if sharded:
+        shard = (sb._ShardManifest(str(tmp_path / "shards.json"), "digest", 1), 0)
+    return sim_batch_reattach._launch_attached_if_unlaunched(
+        config,
+        "job-a",
+        runner=runner,
+        now=lambda: "now",
+        notify=lambda state: None,
+        record=(str(tmp_path / "receipt.json"), shard),
+        launch_kwargs={
+            "sleep": clock.sleep,
+            "monotonic": clock.monotonic,
+            "jitter": lambda: 1.0,
+        },
+    )
+
+
+@pytest.mark.parametrize("sharded", [False, True], ids=["job", "shard"])
+@pytest.mark.parametrize("answers", [True, False], ids=["late-404", "no-answer"])
+def test_the_first_admission_read_of_a_resumed_job_is_held_to_the_deadline(
+    tmp_path, answers, sharded
+):
+    clock = _FakeClock()
+    paid: list[float] = []
+    reads: list[float] = []
+
+    def runner(argv, timeout_s):
+        if "--apply" in argv:
+            paid.append(clock.now)
+            return fake_completed()
+        reads.append(timeout_s)
+        if answers:  # a 404 that arrives after the wait has run out
+            clock.sleep(80)
+            return fake_completed(returncode=1, stderr=_NOT_FOUND)
+        clock.sleep(timeout_s)
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+
+    config = _config(tmp_path, capacity_wait_s=60.0)
+
+    with pytest.raises(sb.BatchError) as err:
+        _resume(tmp_path, config, runner, clock, sharded=sharded)
+
+    assert err.value.code == (
+        "batch_launch_budget_expired"
+        if answers
+        else sim_batch_launch_record.STATUS_UNREADABLE_CODE
+    )
+    assert paid == []
+    assert reads and max(reads) <= 60.0
+    assert answers or clock.now <= 60.0
+
+
+@pytest.mark.parametrize("sharded", [False, True], ids=["job", "shard"])
+@pytest.mark.parametrize(
+    "stderr", [_DENIED, f"{_NOT_FOUND}\n{_DENIED}"], ids=["denied", "conflicting"]
+)
+def test_an_unreadable_recheck_does_not_pay_for_a_second_launch(
+    tmp_path, sharded, stderr
+):
+    clock = _FakeClock()
+    paid: list[float] = []
+
+    def runner(argv, timeout_s):
+        if "--apply" in argv:
+            paid.append(clock.now)
+            return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+        return fake_completed(returncode=1, stderr=stderr if paid else _NOT_FOUND)
+
+    config = _config(tmp_path, capacity_wait_s=600.0)
+
+    with pytest.raises(sb.BatchError) as err:
+        _resume(tmp_path, config, runner, clock, sharded=sharded)
+
+    assert err.value.code == sim_batch_launch_record.STATUS_UNREADABLE_CODE
+    assert "AccessDenied" in str(err.value)
+    assert len(paid) == 1
+
+
+_ROLE_KEY = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_a_role_cache_diagnosis_does_not_interrupt_a_launcher_in_flight(
+    tmp_path, monkeypatch, capsys
+):
+    """The classifier answers with its own wording for an empty cache file, which
+    the progress line repeats while the launcher carries on."""
+    cache = tmp_path / ".aws" / "cli" / "cache"
+    cache.mkdir(parents=True)
+    (cache / f"{_ROLE_KEY}.json").touch()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(bounds, "PROGRESS_POLL_S", 0.05)
+    script = (
+        "import sys, time\n"
+        f"print(\"aws: [ERROR]: '{_ROLE_KEY}'\", file=sys.stderr, flush=True)\n"
+        "time.sleep(1)\n"
+        "print('done')\n"
+    )
+    launch = bounds.LaunchBounds(_config(tmp_path), "job-a", _FakeClock().monotonic)
+    pipe = subprocess.PIPE
+
+    with (
+        launch.watching("launch attempt 1", 30.0, paid=True),
+        subprocess.Popen(
+            [sys.executable, "-c", script], stdout=pipe, stderr=pipe, text=True
+        ) as process,
+    ):
+        stdout, _ = bounds.communicate(process, 30.0)
+
+    assert stdout == "done\n"
+    assert "role cache file" in capsys.readouterr().err

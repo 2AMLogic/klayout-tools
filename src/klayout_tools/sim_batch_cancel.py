@@ -43,6 +43,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_observer import INSTANCE_LISTED_STATE
+from .sim_batch_transport import _SERVICE_ERROR
 from .sim_errors import SimError
 
 #: Machine-readable ``error.code`` when the fleet script refuses a cancel
@@ -69,6 +70,8 @@ _S3_READ_ERROR = re.compile(
     r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
     r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
 )
+#: How the AWS CLI opens a line that reports a failed command.
+_ERROR_LINES = ("aws: [ERROR]:", "fatal error:", "download failed:")
 
 #: A set's queued-only withdrawal: an instance listing, one S3 write and one
 #: terminate call. ``--cancel`` is bounded much tighter (``sim_batch_oneshot``).
@@ -295,6 +298,19 @@ def _status_object_missing(stderr: str, uri: str) -> bool:
     return (error[1] if error else detail) in _MISSING_HEAD_CODES
 
 
+def _status_object_confirmed_missing(stderr: str, uri: str) -> bool:
+    """Whether a download's whole report says the key is missing. The CLI may
+    print warnings around its error; another error beside it is a conflict,
+    which confirms nothing."""
+    missing = False
+    for line in stderr.strip().splitlines():
+        if _status_object_missing(line, uri):
+            missing = True
+        elif line.startswith(_ERROR_LINES) or _SERVICE_ERROR.search(line):
+            return False
+    return missing
+
+
 def _staged_state(
     config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> str | None:
@@ -307,9 +323,8 @@ def _staged_state(
             status = json.loads(result.stdout)
             state = status.get("state") if isinstance(status, dict) else None
             return state if isinstance(state, str) and state else None
-        if _status_object_missing(result.stderr or "", uri) and sim_batch.job_exists(
-            config, job_id, runner=run
-        ):
+        missing = _status_object_confirmed_missing(result.stderr or "", uri)
+        if missing and sim_batch.job_exists(config, job_id, runner=run):
             return PENDING_STATE
     except Exception:  # Transport or decoding failures leave the state unknown.
         return None

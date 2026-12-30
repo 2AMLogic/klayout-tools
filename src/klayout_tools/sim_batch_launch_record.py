@@ -15,6 +15,7 @@ launch timed out is only ever confirmed, never launched
 from __future__ import annotations
 
 import contextlib
+import json
 import subprocess
 import time
 from collections.abc import Callable
@@ -249,12 +250,20 @@ def _age_s(receipt: dict[str, Any], field: str) -> float:
 
 def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bool:
     """Whether ``job_id`` has a ``status.json``, which only a launched job does.
+    Raises like :func:`published_status`."""
+    return published_status(config, job_id, run) is not None
 
-    ``False`` only when the bucket says the object is missing. Any other failed
+
+def published_status(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> dict[str, Any] | None:
+    """``job_id``'s ``status.json``; ``{}`` when the object holds no record.
+
+    ``None`` only when the bucket says the object is missing. Any other failed
     read says nothing about the launch and raises the :class:`BatchError` to
     stop with, unless something else settles it."""
     from . import sim_batch
-    from .sim_batch_cancel import _status_object_missing
+    from .sim_batch_cancel import _status_object_confirmed_missing
 
     uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
     argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
@@ -269,11 +278,14 @@ def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bo
         cause, reason = exc, f"{label} failed: {exc}"
     else:
         if result.returncode == 0:
-            return True
+            try:
+                record = json.loads(result.stdout or "")
+            except ValueError:
+                return {}
+            return record if isinstance(record, dict) else {}
         detail = (result.stderr or "").strip()
-        # The CLI may print warnings of its own before the error.
-        if any(_status_object_missing(line, uri) for line in detail.splitlines()):
-            return False
+        if _status_object_confirmed_missing(detail, uri):
+            return None
         reason = f"{label} failed (exit {result.returncode}): {detail}"
     raise BatchError(
         f"cannot tell whether batch job {job_id} was launched, so it was not "
