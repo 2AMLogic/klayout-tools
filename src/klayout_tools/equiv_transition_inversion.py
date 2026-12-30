@@ -293,7 +293,7 @@ class SimulatedPairing:
         gold flip-flop, or none. Only tried when the two are as many, one of
         them names a reset value and none is a latch: the lowered export still
         holds latches as latches, not transparent while open, so a latch is
-        paired by name alone (issue #12095)."""
+        never guessed, only paired by name or as stated (issue #12095)."""
 
         bits = gold + gate
         if len(gold) != len(gate) or all(reset_value(b.type) is None for b in bits):
