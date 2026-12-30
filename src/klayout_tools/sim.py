@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import signal
@@ -200,6 +201,7 @@ from ._paths import (
 )
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance
 from ._provenance import sha256_file as sha256_file
+from ._spice_number import parse as _parse_spice_number
 from ._spice_number import parse_plain as _parse_plain_number
 from ._text import line_containing as _line_containing
 from .ngspice_build import ENGINE_BANNER_MAX
@@ -6186,37 +6188,31 @@ _PREFLIGHT_MIN_TIMEPOINTS_PER_S = 50.0
 def _preflight_timeout_warning(
     *, analysis: dict[str, Any], timeout_s: float
 ) -> str | None:
-    """Best-effort, pre-grid sanity check of ``options.timeout_s`` against a
-    ``tran`` analysis's own declared step/window (issue #1686, third
-    acceptance criterion). Never raises and never blocks the sweep -- only
-    returns an advisory string (surfaced via
-    ``environment.timeout_preflight_warning``) when the declared timeout
-    looks implausible even under the deliberately generous per-timepoint
-    floor above.
+    """Return a timeout advisory for a parseable transient window (issue #1686).
 
-    Scoped to ``kind == "tran"`` (the only analysis with a "window of
-    simulated time" concept); returns ``None`` for anything else, or when
-    ``args``'s step/window tokens cannot be parsed (see
-    :func:`_parse_tran_window`).
-
-    This is a static, structural check (step/window vs. a generous
-    timepoints-per-second floor) -- it never runs ``ngspice`` and so cannot
-    know this deck's *actual* rate. :func:`_run_fail_fast_probe` (issue
-    #1694) is the complementary, evidence-based check: it actually measures
-    a rate before the grid runs, and can abort the sweep outright, not just
-    warn.
+    Estimate timepoints from the stop time and the explicit maximum step
+    (fourth argument), falling back to the suggested step. Actual throughput
+    depends on the circuit and the solver's adaptive steps. Only the separate
+    opt-in fail-fast probe measures a rate and can abort a sweep.
     """
     parsed = _parse_tran_window(analysis)
     if parsed is None:
         return None
     step_token, window_token, step_s, window_s = parsed
+    step_label = f"{step_token} step"
+    tokens = analysis["args"].split()
+    if len(tokens) >= 4:
+        tmax_s = _parse_spice_number(tokens[3])
+        if tmax_s is not None and math.isfinite(tmax_s) and tmax_s > 0:
+            step_s = tmax_s
+            step_label = f"{tokens[3]} maximum step"
     timepoints = window_s / step_s
     min_plausible_s = timepoints / _PREFLIGHT_MIN_TIMEPOINTS_PER_S
     if timeout_s >= min_plausible_s:
         return None
     return (
         f"options.timeout_s ({timeout_s:g}s) looks implausible for a tran "
-        f"analysis with ~{timepoints:.3g} timepoints ({step_token} step, "
+        f"analysis with ~{timepoints:.3g} timepoints ({step_label}, "
         f"{window_token} window) -- even {_PREFLIGHT_MIN_TIMEPOINTS_PER_S:.0f} "
         "timepoints/s (a generous floor, not a real engine-rate estimate) "
         f"would need {min_plausible_s:.3g}s per corner. This is only a "
