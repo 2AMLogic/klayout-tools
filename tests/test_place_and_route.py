@@ -8298,11 +8298,9 @@ def test_merge_def_to_gds_success(tmp_path):
         "resolution": "none",
         # This DEF declares no `NETS` section, so the #1488 marker pass is idle.
         "def_net_names": {"single_pin_markers": 0, "unresolved_single_pin_nets": []},
-        # Issue #2139: no layer map resolved here either, so the merged
-        # GDS's routed-net layers cannot be matched against the deck's own
-        # `*.area.*` rules -- a named skip, never a silent clean (see
-        # `tests/test_place_and_route_min_area.py` for the pass against a
-        # fixture that *does* carry a layer map).
+        # Issue #2139: no layer map here, so routed-net layers cannot be matched
+        # to the deck's `*.area.*` rules -- a named skip, never a silent clean
+        # (`test_place_and_route_min_area.py` covers a fixture with a map).
         "min_area_repair": {
             "status": "skipped",
             "reason": (
@@ -8324,6 +8322,7 @@ def test_merge_def_to_gds_success(tmp_path):
             "reason": "no layer map resolved",
             "layers": [],
         },
+        "gds_view_rounding": {"status": "exact", "grid_um": 0.001, "views": []},
     }
 
 
@@ -8442,6 +8441,7 @@ def test_merge_def_to_gds_applies_family_fallback_layer_map_for_gf180mcu(tmp_pat
         "m4_grid_repair": _skipped_m4_grid_repair("gf180mcuC"),
         # Issue #5700: no dual-purpose (split NET / PIN) layer in this map.
         "pin_conductor": {"status": "unchanged", "layers": []},
+        "gds_view_rounding": {"status": "exact", "grid_um": 0.001, "views": []},
     }
 
 

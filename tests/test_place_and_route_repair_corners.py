@@ -20,6 +20,7 @@ from klayout_tools.place_and_route_timing_repair import validate_margins
 from test_place_and_route import (
     _make_pdk_install,
     _script_lines,
+    _setup_sg13g2_success_env,
     _setup_success_env,
     _stub_merge_def_to_gds,
     _stub_openroad_success,
@@ -259,6 +260,44 @@ def test_only_place_and_cts_load_every_corner(tmp_path, monkeypatch):
         "corners": [TT, SS, FF],
     }
     assert report["applied"] == plain["applied"]
+
+
+def test_repair_corners_keep_the_sg13g2_wire_rc_fit(tmp_path, monkeypatch):
+    request_path = Path(
+        _setup_sg13g2_success_env(
+            tmp_path, monkeypatch, constraints=CLOCK, target_stage="place"
+        )
+    )
+    request = json.loads(request_path.read_text())
+    nominal = request["pdk"]["corner"]
+    slow = "slow_1p08V_125C"
+    _make_pdk_install(
+        tmp_path / "install",
+        "ihp-sg13g2C",
+        cell_library="sg13g2_stdcell",
+        corner=slow,
+    )
+    request["pdk"].update(repair_corners=[slow], sweep_corners=[])
+    request_path.write_text(json.dumps(request))
+    _stub_openroad_success(monkeypatch)
+
+    report = run_place_and_route(str(request_path))
+
+    assert report["timing_repair"]["corners"] == [nominal, slow]
+    placement = report["applied"]["wire_rc"]["placement"]
+    assert placement["model"] == "ihp-sg13g2-v0.3.0-fit"
+    assert placement["estimates"] == ["place"]
+
+    lines = _scripts(tmp_path)["pnr_gcd_place.tcl"]
+    corners = _liberty_lines(lines)
+    assert corners[0] == f"define_corners {nominal} {slow}"
+    assert corners[-1].startswith(f"read_liberty -corner {slow} ")
+    fit = next(line for line in lines if line.startswith("set_layer_rc -layer Metal2 "))
+    assert lines.index(corners[-1]) < lines.index(fit)
+    assert lines.index(fit) < lines.index("set_wire_rc -layer Metal2")
+    assert lines.index("set_wire_rc -layer Metal2") < lines.index(
+        "estimate_parasitics -placement"
+    )
 
 
 def test_naming_pdk_corner_does_not_load_it_twice(tmp_path, monkeypatch):

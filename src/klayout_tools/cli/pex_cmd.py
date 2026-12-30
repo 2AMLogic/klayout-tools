@@ -48,6 +48,7 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
+from ..pex_merged_flags import check_attached_form, refuse_unmapped_net_resistance
 from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
@@ -202,6 +203,7 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    check_attached_form(args.unmapped_net_resistance, request, args.attach_manifest)
     recorded = request.get("top")
     submitted = [recorded] if isinstance(recorded, str) else recorded
     if args.top is not None and submitted is not None and args.top != submitted:
@@ -261,6 +263,14 @@ def run(args: argparse.Namespace) -> int:
                 "`--attach MANIFEST` may omit them)",
                 exit_code=EXIT_USAGE_ERROR,
             )
+        # Issue #12071: `--unmapped-net-resistance` is the merged runset
+        # route's own. Refused here, as `run_pex` refuses it, because
+        # `--def-pins` below reads a file and a dry run never reaches it.
+        refuse_unmapped_net_resistance(
+            args.unmapped_net_resistance,
+            merged=runset is not None
+            and pex_runset.has_parasitic_source(args.deck, args.parasitics_file),
+        )
         # `--deck-option`/`--pins` (issue #1558): parsed with the same shared
         # helpers `klt extract` uses (`cli/_parsing.py`), bound to this
         # command's own `PexError` so a malformed entry is this command's
@@ -448,6 +458,10 @@ def run(args: argparse.Namespace) -> int:
                 submit_request=_submit_request(args) if args.submit_only else None,
                 # `None` unless `--engine klayout-runset` (issue #6559).
                 runset=runset,
+                # `--unmapped-net-resistance` (issue #12071): the form a
+                # matched net nothing mapped takes, the merged runset route's
+                # own like `runset`; `None` when never given, its default.
+                unmapped_net_resistance=args.unmapped_net_resistance,
                 **shared_kwargs,
             )
     except PexError as exc:

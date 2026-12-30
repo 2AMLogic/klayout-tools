@@ -1,4 +1,4 @@
-"""Shared opening rules and well-island geometry on GF180MCU (#8049)."""
+"""GF180MCU ring openings and well-island geometry."""
 
 import pytest
 
@@ -230,3 +230,80 @@ def test_gf180_well_island_checks_clearance_after_well_snapping(
             }
         )
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("generator", "params", "east_contact_count"),
+    [
+        ("esd_device", {"ring_gap_um": 1.10}, 0),
+        ("diff_pair", {"ring_gap_um": 1.21}, 0),
+        (
+            "mos_array",
+            {
+                "rows": 1,
+                "cols": 2,
+                "dummy": 0,
+                "ring_padding_um": 0.35,
+                "ring_gap_um": 0.80,
+                "ring_gap_offset_um": 0.10,
+            },
+            0,
+        ),
+        # At 0.553 um padding the translated contact snaps to y = 0.930.
+        # Moving the cut by 1 DBU changes its drawn face from 0.995 to 1.000.
+        # CO.4 drops the cut at 0.065 um and keeps it at exactly 0.070 um.
+        (
+            "esd_device",
+            {
+                "ring_padding_um": 0.553,
+                "ring_gap_um": 1.10,
+                "ring_gap_offset_um": 0.039,
+            },
+            0,
+        ),
+        (
+            "esd_device",
+            {
+                "ring_padding_um": 0.553,
+                "ring_gap_um": 1.10,
+                "ring_gap_offset_um": 0.040,
+            },
+            1,
+        ),
+    ],
+)
+def test_gf180_composed_ring_contacts_clear_opening(
+    tmp_path, both_pdk_root, generator, params, east_contact_count
+):
+    import klayout.db as kdb
+
+    output = tmp_path / "opened_ring.gds"
+    generate(
+        {
+            "generator": generator,
+            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+            "params": {
+                "l_um": 0.70,
+                "voltage_flavor": "medium_voltage",
+                "add_guard_ring": True,
+                "ring_gap_side": "E",
+                **params,
+            },
+            "options": {"output": str(output)},
+        }
+    )
+    assert run_drc(str(output), "gf180mcu")["violations"] == []
+
+    layout = kdb.Layout()
+    layout.read(str(output))
+    top = layout.top_cell()
+    comp_bounds = kdb.Region(top.begin_shapes_rec(layout.layer(22, 0))).bbox()
+    contacts = kdb.Region(top.begin_shapes_rec(layout.layer(33, 0)))
+    band_width = round(0.42 / layout.dbu)
+    east_band = kdb.Box(
+        comp_bounds.right - band_width,
+        comp_bounds.bottom,
+        comp_bounds.right,
+        comp_bounds.top,
+    )
+    assert contacts.inside(kdb.Region(east_band)).count() == east_contact_count

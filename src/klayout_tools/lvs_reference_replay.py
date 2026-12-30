@@ -49,18 +49,19 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
             for key in ("source_cards", "ideal_passives")
             if isinstance(echoed.get(key), dict)
         }
+        deck = echoed.get("deck")
         if echoed.get("form") == "subckt-call":
             spec = {"form": "subckt-call"}
-            if echoed.get("deck") is not None:
-                spec["deck"] = echoed["deck"]
             if isinstance(echoed.get("device_map"), dict):
                 spec["device_map"] = dict(echoed["device_map"])
         elif echoed.get("form") == "plain-element" and (
-            spice_options or isinstance(device_bulk, dict)
+            deck is not None or spice_options or isinstance(device_bulk, dict)
         ):
             spec = {"form": "plain-element"}
         else:
             return {}
+        if deck is not None:
+            spec["deck"] = deck
         spec.update(spice_options)
     if isinstance(device_bulk, dict):
         spec["device_bulk"] = dict(device_bulk)

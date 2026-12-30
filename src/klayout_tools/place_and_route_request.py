@@ -79,6 +79,7 @@ from .place_and_route_power_request import (
     _validate_tapcell as _validate_tapcell,
 )
 from .place_and_route_row_cut_halo import validate_row_cut_halo
+from .place_and_route_wire_rc import _with_layer_rc
 
 #: Valid ``request.macros[].orientation`` values -- OpenROAD's own
 #: orientation vocabulary (the same set ``place_macro``/``place_cell``
@@ -972,7 +973,7 @@ _LIBRARY_VALIDATORS: dict[str, Callable[[Any], Any]] = {
 def _validate_library(library: Any, cell_library: str = "") -> dict[str, Any] | None:
     """Normalize effective library inputs for stage Tcl, STA and the power audit."""
     if library is None and cell_library not in RVT_LIBRARIES:
-        return None
+        return _with_layer_rc(None, cell_library)
     raw = _library_object(
         {} if library is None else library,
         "request.library",
@@ -982,7 +983,7 @@ def _validate_library(library: Any, cell_library: str = "") -> dict[str, Any] | 
         raw = RVT_LIBRARY_DEFAULTS | raw
     inputs = {k: check(raw[k]) for k, check in _LIBRARY_VALIDATORS.items() if k in raw}
     check_extract_deck_matches_table(cell_library, inputs.get("extract_deck"))
-    return inputs
+    return _with_layer_rc(inputs, cell_library)
 
 
 def _validate_seed(seed: Any) -> int:
@@ -992,7 +993,6 @@ def _validate_seed(seed: Any) -> int:
 
 
 def _validate_target_stage(target_stage: Any) -> str:
-
     if target_stage not in STAGE_ORDER:
         raise PlaceAndRouteError(
             "request.target_stage must be one of: " + ", ".join(STAGE_ORDER)

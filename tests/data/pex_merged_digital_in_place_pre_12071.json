@@ -1,0 +1,573 @@
+{
+  "schema_version": 2,
+  "status": "pass",
+  "layout": {
+    "path": null,
+    "scope": "external"
+  },
+  "netlist": {
+    "path": null,
+    "scope": "external"
+  },
+  "reference_netlist": {
+    "path": null,
+    "scope": "external"
+  },
+  "reference_netlist_sha256": "sha256:5567ce561144b7649e66e6646289f72a571a1005ff06bb0b3978e21672aa647c",
+  "extraction": {
+    "deck": "sg13cmos5l",
+    "netlist_adaptation": null,
+    "device_count": 4,
+    "net_count": 10,
+    "netlist_sha256": "62f51b41064227ab032b339061d60e0e7a681eed6c665317026ccd1f8046a6b5",
+    "model": {
+      "capacitance": "net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net",
+      "coupling": "vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled",
+      "resistance": "per matched net, the curated leg's lumped series resistance -- counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only; contact and via (cut) resistance is not included in this netlist -- written as a star over the runset device terminals the terminal join mapped, one leg resistor per terminal carrying the curated star's own per-terminal value (an even share of the group's values for parallel units paired as a group), or, for a net with no mappable terminal, as one lumped R between the net's node and the hub holding its capacitors, which no signal crosses (extraction.net_correspondence.series_resistance says which, per net); never a distributed ladder on this route",
+      "frequency": "quasi-static -- one frequency-independent R and C per net; no skin effect, no distributed transmission-line behavior"
+    },
+    "critical_nets": [],
+    "distributed_rc": false,
+    "mom_rlc_override": null,
+    "label_layers": null,
+    "device_models": null,
+    "device_classes": [
+      "NMOS"
+    ],
+    "unsupported_devices": null,
+    "rename_declared_pins": false,
+    "tie_declared_pins": false,
+    "pdk": null,
+    "engine": "klayout-runset",
+    "params_not_carried": {
+      "NMOS": [
+        "AD",
+        "AS",
+        "L",
+        "PD",
+        "PS",
+        "W"
+      ]
+    },
+    "device_counts": {
+      "NMOS": 4
+    },
+    "extra_circuits": [],
+    "parasitics_carried": true,
+    "net_correspondence": {
+      "matched": [
+        {
+          "runset": "\\$1",
+          "runset_cluster_id": 1,
+          "curated": "DA",
+          "cluster_id": 4
+        },
+        {
+          "runset": "\\$2",
+          "runset_cluster_id": 2,
+          "curated": "AIN",
+          "cluster_id": 5
+        },
+        {
+          "runset": "\\$3",
+          "runset_cluster_id": 3,
+          "curated": "VGND",
+          "cluster_id": 1
+        },
+        {
+          "runset": "\\$4",
+          "runset_cluster_id": 4,
+          "curated": "DY",
+          "cluster_id": 2
+        },
+        {
+          "runset": "\\$5",
+          "runset_cluster_id": 5,
+          "curated": "VPWR",
+          "cluster_id": 6
+        },
+        {
+          "runset": "\\$6",
+          "runset_cluster_id": 6,
+          "curated": "AOUT",
+          "cluster_id": 3
+        }
+      ],
+      "unmatched_runset_nets": [
+        "\\$10",
+        "\\$7",
+        "\\$8",
+        "\\$9"
+      ],
+      "unmatched_curated_nets": [],
+      "unmatched_curated_clusters": [],
+      "disagreements": [],
+      "incomplete_geometry": [],
+      "probe_count": 28,
+      "deck": "sg13cmos5l",
+      "declared_ports": [
+        {
+          "declared": "AIN",
+          "runset": "\\$2",
+          "runset_cluster_id": 2,
+          "curated": "AIN",
+          "cluster_id": 5
+        },
+        {
+          "declared": "AOUT",
+          "runset": "\\$6",
+          "runset_cluster_id": 6,
+          "curated": "AOUT",
+          "cluster_id": 3
+        },
+        {
+          "declared": "DA",
+          "runset": "\\$1",
+          "runset_cluster_id": 1,
+          "curated": "DA",
+          "cluster_id": 4
+        },
+        {
+          "declared": "DY",
+          "runset": "\\$4",
+          "runset_cluster_id": 4,
+          "curated": "DY",
+          "cluster_id": 2
+        },
+        {
+          "declared": "VGND",
+          "runset": "\\$3",
+          "runset_cluster_id": 3,
+          "curated": "VGND",
+          "cluster_id": 1
+        },
+        {
+          "declared": "VPWR",
+          "runset": "\\$5",
+          "runset_cluster_id": 5,
+          "curated": "VPWR",
+          "cluster_id": 6
+        }
+      ],
+      "series_resistance": [
+        {
+          "runset": "\\$1",
+          "runset_cluster_id": 1,
+          "curated": "DA",
+          "cluster_id": 4,
+          "resistance_ohm": 0.11,
+          "topology": "star",
+          "hub": "DA",
+          "written_resistance_ohm": 0.11,
+          "unwritten_resistance_ohm": 0,
+          "legs": [
+            {
+              "device": "$4",
+              "terminal": "g",
+              "node": "DA__kltt0",
+              "resistance_ohm": 0.055,
+              "curated_device": "$1",
+              "curated_terminal": "G"
+            },
+            {
+              "device": "$2",
+              "terminal": "g",
+              "node": "DA__kltt1",
+              "resistance_ohm": 0.055,
+              "curated_device": "$3",
+              "curated_terminal": "G"
+            }
+          ],
+          "unmapped_terminals": [
+            {
+              "side": "runset",
+              "device": "$2",
+              "terminal": "b",
+              "reason": "no_curated_terminal",
+              "candidates": []
+            },
+            {
+              "side": "runset",
+              "device": "$4",
+              "terminal": "b",
+              "reason": "no_curated_terminal",
+              "candidates": []
+            }
+          ]
+        },
+        {
+          "runset": "\\$2",
+          "runset_cluster_id": 2,
+          "curated": "AIN",
+          "cluster_id": 5,
+          "resistance_ohm": 0.11,
+          "topology": "star",
+          "hub": "AIN",
+          "written_resistance_ohm": 0.11,
+          "unwritten_resistance_ohm": 0,
+          "legs": [
+            {
+              "device": "$1",
+              "terminal": "g",
+              "node": "AIN__kltt0",
+              "resistance_ohm": 0.055,
+              "curated_device": "$4",
+              "curated_terminal": "G"
+            },
+            {
+              "device": "$3",
+              "terminal": "g",
+              "node": "AIN__kltt1",
+              "resistance_ohm": 0.055,
+              "curated_device": "$2",
+              "curated_terminal": "G"
+            }
+          ],
+          "unmapped_terminals": [
+            {
+              "side": "runset",
+              "device": "$1",
+              "terminal": "b",
+              "reason": "no_curated_terminal",
+              "candidates": []
+            },
+            {
+              "side": "runset",
+              "device": "$3",
+              "terminal": "b",
+              "reason": "no_curated_terminal",
+              "candidates": []
+            }
+          ]
+        },
+        {
+          "runset": "\\$3",
+          "runset_cluster_id": 3,
+          "curated": "VGND",
+          "cluster_id": 1,
+          "resistance_ohm": 3.3344,
+          "topology": "star",
+          "hub": "VGND",
+          "written_resistance_ohm": 3.3344,
+          "unwritten_resistance_ohm": 0,
+          "legs": [
+            {
+              "device": "$4",
+              "terminal": "s",
+              "node": "VGND__kltt0",
+              "resistance_ohm": 1.6672,
+              "curated_device": "$1",
+              "curated_terminal": "S"
+            },
+            {
+              "device": "$3",
+              "terminal": "s",
+              "node": "VGND__kltt1",
+              "resistance_ohm": 1.6672,
+              "curated_device": "$2",
+              "curated_terminal": "S"
+            }
+          ],
+          "unmapped_terminals": []
+        },
+        {
+          "runset": "\\$4",
+          "runset_cluster_id": 4,
+          "curated": "DY",
+          "cluster_id": 2,
+          "resistance_ohm": 0.715,
+          "topology": "star",
+          "hub": "DY",
+          "written_resistance_ohm": 0.715,
+          "unwritten_resistance_ohm": 0,
+          "legs": [
+            {
+              "device": "$4",
+              "terminal": "d",
+              "node": "DY__kltt0",
+              "resistance_ohm": 0.3575,
+              "curated_device": "$1",
+              "curated_terminal": "D"
+            },
+            {
+              "device": "$2",
+              "terminal": "d",
+              "node": "DY__kltt1",
+              "resistance_ohm": 0.3575,
+              "curated_device": "$3",
+              "curated_terminal": "D"
+            }
+          ],
+          "unmapped_terminals": []
+        },
+        {
+          "runset": "\\$5",
+          "runset_cluster_id": 5,
+          "curated": "VPWR",
+          "cluster_id": 6,
+          "resistance_ohm": 3.8729,
+          "topology": "star",
+          "hub": "VPWR",
+          "written_resistance_ohm": 3.873,
+          "unwritten_resistance_ohm": 0,
+          "legs": [
+            {
+              "device": "$2",
+              "terminal": "s",
+              "node": "VPWR__kltt0",
+              "resistance_ohm": 1.9365,
+              "curated_device": "$3",
+              "curated_terminal": "S"
+            },
+            {
+              "device": "$1",
+              "terminal": "s",
+              "node": "VPWR__kltt1",
+              "resistance_ohm": 1.9365,
+              "curated_device": "$4",
+              "curated_terminal": "S"
+            }
+          ],
+          "unmapped_terminals": []
+        },
+        {
+          "runset": "\\$6",
+          "runset_cluster_id": 6,
+          "curated": "AOUT",
+          "cluster_id": 3,
+          "resistance_ohm": 0.715,
+          "topology": "star",
+          "hub": "AOUT",
+          "written_resistance_ohm": 0.715,
+          "unwritten_resistance_ohm": 0,
+          "legs": [
+            {
+              "device": "$1",
+              "terminal": "d",
+              "node": "AOUT__kltt0",
+              "resistance_ohm": 0.3575,
+              "curated_device": "$4",
+              "curated_terminal": "D"
+            },
+            {
+              "device": "$3",
+              "terminal": "d",
+              "node": "AOUT__kltt1",
+              "resistance_ohm": 0.3575,
+              "curated_device": "$2",
+              "curated_terminal": "D"
+            }
+          ],
+          "unmapped_terminals": []
+        }
+      ],
+      "omitted_couplings": [],
+      "substrate_return": {
+        "curated": "vsubs",
+        "runset": null,
+        "node": "vsubs",
+        "tie_resistance_ohm": 1000000000000.0
+      },
+      "attached_card_count": 19
+    },
+    "parasitic_integrity": null,
+    "top": "TOP"
+  },
+  "tops": null,
+  "body_bias": {
+    "status": "biased",
+    "unbiased_device_count": 0,
+    "unbiased_nets": [],
+    "unbiased_pmos_body_nets": []
+  },
+  "digital_in_place": {
+    "top": "TOP",
+    "cell": "DIGI",
+    "instance_count": 1,
+    "stimulus": {
+      "sources": [
+        "Vsw"
+      ],
+      "cards": [
+        {
+          "testbench": 0,
+          "source": "Vsw",
+          "card": "Vsw DA 0 PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)",
+          "tran_stop_s": 2e-07
+        }
+      ],
+      "legs": [
+        "schematic",
+        "extracted"
+      ],
+      "verification": "source_cards_only"
+    },
+    "boundary_paths": {
+      "inter_block_coupling": {
+        "modelled": true,
+        "lateral": false,
+        "scope": "the curated deck's vertical-overlap coupling, carried between matched nets only: one capacitor between two nets' capacitor hubs per curated coupling row whose two labels each resolve to one matched net. No lateral pass (--critical-net is refused on this route). A net the correspondence left unmatched carries no parasitics at all, so nothing couples to or from it, and a row with an ambiguous or unmatched label is left out (coverage.omitted_couplings)",
+        "coverage": {
+          "complete": true,
+          "matched_nets": 6,
+          "unmatched_runset_net_count": 4,
+          "unmatched_curated_island_count": 0,
+          "omitted_couplings": []
+        }
+      },
+      "shared_supply_ground": {
+        "modelled": false,
+        "distributed_rc": false,
+        "scope": "per matched net, a star over the runset device terminals the terminal join mapped by connectivity (same terminal name, same device terminal set, and agreement on every matched net): each mapped terminal sits on its own leg node with one series resistor carrying the curated star's own per-terminal value back to the net, which is the hub (parallel units nothing can tell apart pair as a group, each leg taking an even share of the group's curated values) -- so the R lies between the net's terminals, and between a terminal and the port or testbench drive on the hub. A terminal that could not be mapped unambiguously is never guessed: it stays on the hub with no leg and its share of R is left out. A net with no mappable terminal keeps one lumped series resistance between the net's node, where every terminal stays, and the hub holding its capacitors, which no signal crosses; extraction.net_correspondence.series_resistance says, per matched net, which form was written, which terminals stayed on the hub and why, and how much R was left out. Counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only, contact and via (cut) resistance not included; an unmatched net carries no R -- so no shared supply or ground path is claimed: where the join mapped a supply or ground net's terminals, each tap's leg R ends at the net's own hub, which for a supply or ground pin is held by the testbench's ideal source, so the taps share no impedance; a net whose terminals could not be mapped keeps every tap on one node, with the single R between that node and its capacitor hub -- not between the taps -- so supply noise the digital block makes does not reach the analog block through this model; not a power-grid solve"
+      },
+      "substrate": {
+        "modelled": false,
+        "scope": "one substrate return node carrying every matched net's ground capacitance -- the runset's own substrate net where the correspondence matched it, otherwise a separate global node with the deck's DC tie to SPICE ground (dc_tie names the node and the tie written) -- with no substrate network between the blocks' taps. That one node couples nets across the block boundary in transient unless the tie holds it (at the default shunt it is capacitively floating) -- a common-node artifact of the model, not a substrate prediction",
+        "dc_tie": {
+          "curated": "vsubs",
+          "runset": null,
+          "node": "vsubs",
+          "tie_resistance_ohm": 1000000000000.0
+        }
+      }
+    }
+  },
+  "measurement": {
+    "mode": "testbench",
+    "command": null,
+    "timeout_s": null,
+    "sides": null
+  },
+  "testbenches": [
+    {
+      "request": {
+        "path": null,
+        "scope": "external"
+      },
+      "request_sha256": "sha256:48dd57f2fbb468c95a7c24ff4864fc286bab826058dfb66ff99125ca3ae29e13",
+      "netlist": {
+        "path": null,
+        "scope": "external"
+      },
+      "netlist_sha256": "sha256:8042ef468f478f9c10692c81345c5dce7541fd482711c2bceb6f6e213fe74d39",
+      "schematic_netlist": {
+        "path": null,
+        "scope": "external"
+      },
+      "schematic_netlist_sha256": "sha256:5567ce561144b7649e66e6646289f72a571a1005ff06bb0b3978e21672aa647c",
+      "corner_count": 1,
+      "measurement_names": [
+        "vout"
+      ],
+      "sides": {
+        "schematic": {
+          "environment": {},
+          "corners": [
+            {
+              "corner_id": "tt/1.800V/27C",
+              "status": null,
+              "diagnostics": [],
+              "produced_value": true
+            }
+          ]
+        },
+        "extracted": {
+          "environment": {},
+          "corners": [
+            {
+              "corner_id": "tt/1.800V/27C",
+              "status": null,
+              "diagnostics": [],
+              "produced_value": true
+            }
+          ]
+        }
+      },
+      "nothing_simulated_corners": []
+    }
+  ],
+  "corner_count": 1,
+  "delta": [
+    {
+      "spec_row": "vout",
+      "testbench": "req",
+      "measurement": "vout",
+      "corner_id": "tt/1.800V/27C",
+      "schematic_value": 1.0,
+      "extracted_value": 1.0,
+      "delta_pct": 0.0,
+      "status": "pass",
+      "schematic_status": "pass",
+      "extracted_status": "pass"
+    }
+  ],
+  "coverage": {
+    "testbenches": 1,
+    "delta_rows": 1,
+    "corners_compared": 1,
+    "schema_version": 1,
+    "known": true,
+    "checked": [
+      "comparison:[0,\"tt/1.800V/27C\",\"vout\"]"
+    ],
+    "skipped": [],
+    "inapplicable": [],
+    "unknown": [],
+    "nothing_checked": false,
+    "nothing_checked_reasons": []
+  },
+  "passed": 1,
+  "failed": 0,
+  "errored": 0,
+  "schematic_failed": 0,
+  "pin_count_mismatch": null,
+  "backend_failure": null,
+  "unfinished": [],
+  "flat_dut_mismatch": null,
+  "pin_order_mismatch": null,
+  "model_mismatch": null,
+  "instance_params_not_carried": {},
+  "device_delta": [],
+  "flatten_schematic": false,
+  "schematic_flatten": null,
+  "provenance": {
+    "klt_version": "0.10.17.dev0+gfb270dadee0c",
+    "klt_git_commit": null,
+    "klt_reinstall_spec": null,
+    "klayout_version": "0.30.12",
+    "pdk": null,
+    "deck": {
+      "name": "pdk.lvs",
+      "content_hash": "sha256:873bcada22b0d99e8adaff4cadfe29843ca48d91ab0302f14f56631d2e2de184",
+      "released": null
+    },
+    "input": {
+      "content_hash": "sha256:0c9110c00fe2a37f123e7ec4179776167b42f38b74db6750f1c14ee6bccc32b4",
+      "role": "layout"
+    },
+    "klayout_module_version": "0.30.14",
+    "runset": {
+      "deck_file": {
+        "path": null,
+        "scope": "external"
+      },
+      "deck_vars": {},
+      "content_hash": "sha256:873bcada22b0d99e8adaff4cadfe29843ca48d91ab0302f14f56631d2e2de184",
+      "klayout_application_version": "0.30.12",
+      "exit_status": 0,
+      "engine_error_lines": []
+    },
+    "curated_deck": {
+      "name": "sg13cmos5l",
+      "content_hash": "sha256:c96461080240ebf8d54e0375b611625dc511919447e97c87af28ced2559dd992",
+      "released": false,
+      "options": {
+        "parasitic_corner": "nominal"
+      },
+      "options_explicit": {
+        "parasitic_corner": false
+      },
+      "options_hash": "sha256:a433e944a4ca6fd4ae89a3d0239b2c0eb35742dd4ccc3b013da947e9d8c0913d"
+    }
+  }
+}

@@ -11,9 +11,11 @@ holds the quoted block to it, so a tampered or hand-written entry fails. Which
 statement applies follows the envelope's own engine disclosure -- the curated
 engine's, from its ``parasitic_integrity`` / ``substrate_dc_tie`` fields, or a
 merged runset leg's (issue #11089), from the ``net_correspondence`` block the
-merge published. A plain runset leg never carries the block (``klt pex``
-refuses the declaration there), so an engine statement without a
-correspondence that attached at least one card is refused.
+merge published. A merged report saved before issue #12071 reworded one of
+that statement's scopes is held to the text of its own time. A plain runset
+leg never carries the block (``klt pex`` refuses the declaration there), so an
+engine statement without a correspondence that attached at least one card is
+refused.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import Any
 from .pex_boundary_paths import (
     boundary_paths,
     critical_net_reach,
+    legacy_merged_boundary_paths,
     merged_boundary_paths,
 )
 
@@ -85,39 +88,42 @@ def _curated_paths(
     )
 
 
-def _merged_paths(extraction: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The merged runset leg's statement for this extraction (issue #11089),
-    or ``None`` when the envelope is not a merged leg that attached at least
-    one parasitic card -- the only runset shape ``klt pex`` writes the
-    block for. The correspondence's lists and count have the JSON types the
-    producer writes, so a malformed block is refused rather than read."""
+def _merged_paths(extraction: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The statements the merged runset leg may have written for this
+    extraction (issue #11089): the current one, and the pre-#12071 one for a
+    correspondence that predates it. Empty when the envelope is not a merged
+    leg that attached at least one parasitic card -- the only runset shape
+    ``klt pex`` writes the block for. The correspondence's lists and count have
+    the JSON types the producer writes, so a malformed block is refused rather
+    than read."""
     corr = extraction.get("net_correspondence")
     if not isinstance(corr, dict):
-        return None
+        return []
     attached = corr.get("attached_card_count")
     tie = corr.get("substrate_return")
     if type(attached) is not int or attached < 1:
-        return None
+        return []
     if not all(
         isinstance(corr.get(key), list) for key in _CORRESPONDENCE_LISTS
     ) or not (tie is None or isinstance(tie, dict)):
-        return None
-    return merged_boundary_paths(corr)
+        return []
+    legacy = legacy_merged_boundary_paths(corr)
+    return [merged_boundary_paths(corr), *([legacy] if legacy else [])]
 
 
 def _boundary_paths_ok(paths: object, extraction: Mapping[str, Any]) -> bool:
     """Check the quoted scope, tie and reach against the extraction in this report."""
     if not isinstance(paths, dict):
         return False
-    expected = (
-        _merged_paths(extraction)
-        if extraction.get("engine") == _RUNSET_ENGINE
-        else _curated_paths(paths, extraction)
-    )
-    if expected is None:
-        return False
-    return paths.keys() == expected.keys() and all(
-        _path_matches(paths[name], fields) for name, fields in expected.items()
+    if extraction.get("engine") == _RUNSET_ENGINE:
+        accepted = _merged_paths(extraction)
+    else:
+        curated = _curated_paths(paths, extraction)
+        accepted = [] if curated is None else [curated]
+    return any(
+        paths.keys() == expected.keys()
+        and all(_path_matches(paths[name], fields) for name, fields in expected.items())
+        for expected in accepted
     )
 
 

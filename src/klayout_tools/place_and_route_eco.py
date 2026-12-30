@@ -65,6 +65,7 @@ from .place_and_route_stage_output import (
     _PLACEMENT_NONCONVERGENCE_RE,
     _check_request_errors,
 )
+from .place_and_route_wire_rc import eco_wire_rc_fields
 
 SCHEMA_VERSION = 1
 
@@ -247,6 +248,7 @@ def _run_sessions(
         "def_content_hash": content_hash(session.def_path),
         "verilog_path": session.verilog_path,
         "eco": report,
+        **eco_wire_rc_fields(fields.library),
         "engine_logs": engine_logs,
         "warnings": [*warnings, *_report_warnings(report)],
     }

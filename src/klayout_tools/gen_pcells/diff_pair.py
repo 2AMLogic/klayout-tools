@@ -21,8 +21,10 @@ from ._common_params import (
     declare_device_well_enclosure,
     declare_mos_array_extra_params,
     declare_mos_stack_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
     declare_ring_well_margin,
+    declare_tap_clearance_param,
     declare_voltage_flavor_mark_params,
     declare_well_present,
     union_box,
@@ -84,6 +86,8 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         strap_splits=pcell.strap_splits,
         strap_grid_um=pcell.mfg_grid_um,
         dummy=pcell.dummy,
+        tap_poly_space_um=pcell.tap_poly_space_um,
+        row_poly_space_um=pcell.row_poly_space_um,
     )
 
 
@@ -170,6 +174,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         active_layer: kdb.LayerInfo
         add_guard_ring: bool
         contact_fixed_size_um: float
+        gap_contact_enclosure_um: float
         contact_layer: kdb.LayerInfo
         flavor: str
         l_um: float
@@ -348,6 +353,15 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             declare_ring_well_margin(self, WELL_ENCLOSURE_MARGIN_UM)
             declare_device_well_enclosure(self, WELL_ENCLOSURE_MARGIN_UM)
+            declare_tap_clearance_param(self)
+            declare_ring_gap_contact_enclosure(self)
+            self.param(
+                "row_poly_space_um",
+                self.TypeDouble,
+                "Harness-resolved minimum Poly2 spacing between rows",
+                default=0.0,
+                hidden=True,
+            )
 
         def display_text_impl(self) -> str:
             return f"diff_pair(w={self.w_um},l={self.l_um},splits={self.splits})"
@@ -463,6 +477,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     li_contact,
                     dbu,
                     info,
+                    gap_contact_enclosure_um=self.gap_contact_enclosure_um,
                 )
 
             draw_pcell_dummy_marks(self, info)

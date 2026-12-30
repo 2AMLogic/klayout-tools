@@ -17,6 +17,15 @@ from .pex_merged_cards import _format_number
 from .pex_merged_names import fresh_name
 
 
+def carries_value(card: str) -> bool:
+    """Whether ``card`` (``name node node value``) counts as a parasitic. A
+    coupling row the curated report rounds to zero still gets its card -- a
+    batch manifest fingerprints the netlist's bytes, so dropping it would
+    strand a submitted run -- but that capacitor carries nothing."""
+    name, *_, value = card.split()
+    return not name.startswith("C") or float(value) > 0.0
+
+
 def _substrate_references(
     curated_nets: Sequence[Mapping[str, Any]],
     parasitic_nets: Sequence[Mapping[str, Any]],
