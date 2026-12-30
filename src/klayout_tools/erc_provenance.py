@@ -14,6 +14,7 @@ from typing import Any
 from ._provenance import build_provenance, content_hash
 from .decks import deck_source_path
 from .erc_disclosure import floating_gate_provenance
+from .erc_spec_digest import canonical_spec_hash
 from .erc_substrate import SubstrateOutcome, substrate_provenance
 
 
@@ -23,6 +24,7 @@ def build_erc_provenance(
     deck: str | None,
     file: str,
     spec_path: str,
+    spec: dict[str, Any],
     devices_applied: list[dict[str, Any]],
     net_exclusions: list[dict[str, Any]],
     fg_allowed: list[dict[str, Any]],
@@ -80,7 +82,15 @@ def build_erc_provenance(
     # a verb-specific second-input hash out of the shared helper's signature.
     # `content_hash` (not the bare `sha256_file`) so this reads identically
     # to the `sha256:`-prefixed `provenance.input.content_hash` beside it.
-    provenance["spec"] = {"content_hash": content_hash(spec_path)}
+    #
+    # `canonical_content_hash` (issue #12244) is its comment-blind companion,
+    # taken over the parsed `spec` the run graded: an edit to a `_comment`
+    # annotation moves the raw hash above but not this one, so `klt signoff`
+    # need not call the evidence stale over documentation.
+    provenance["spec"] = {
+        "content_hash": content_hash(spec_path),
+        "canonical_content_hash": canonical_spec_hash(spec),
+    }
 
     # `provenance.devices` (issue #2183): what the `devices[]` carve-out
     # actually removed from the connectivity graph this verdict was computed

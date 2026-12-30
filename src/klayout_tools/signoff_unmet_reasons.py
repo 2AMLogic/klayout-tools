@@ -96,7 +96,7 @@ _REASON_ENVELOPE_VERSION_SKEW = "envelope_version_skew"
 #: only: :func:`_erc_supply_spec_hash_reason` re-hashes the **spec**
 #: document a cited `klt erc` envelope names (not the layout
 #: ``resolution["content_hash"]`` above covers) and compares it to that
-#: envelope's own ``provenance.spec.content_hash`` (issue #2049) -- a
+#: envelope's own ``provenance.spec`` hashes (issues #2049, #12244) -- a
 #: mismatch renders
 #: :data:`_REASON_STALE_EVIDENCE`, no recorded hash at all (an envelope
 #: produced before #2049) renders this reason. Same two reasons, same

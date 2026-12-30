@@ -2195,8 +2195,8 @@ when it is omitted, matching this field's own conditional-population
 convention everywhere else.
 
 `klt erc` also carries one **extra** key no other verb emits (issue #2036):
-`provenance.spec`, shaped `{content_hash}` exactly like `input` below and
-likewise `sha256:`-prefixed. An ERC run is validated against *two* inputs,
+`provenance.spec`, shaped `{content_hash, canonical_content_hash}`, with
+`content_hash` exactly like `input`'s below and both `sha256:`-prefixed. An ERC run is validated against *two* inputs,
 not one — the layout (`provenance.input`) and the stackup/vias/nets/ties
 spec file — and its verdict is only meaningful relative to the declarations
 it was run with, so pinning the layout alone leaves a committed report
@@ -2206,6 +2206,24 @@ never saw. The top-level `spec` field is the spec's *path*; this is its
 content. It is a verb-local field, not a `build_provenance()` parameter —
 the same choice `klt lvs` made for its own second input
 (`environment.reference_sha256`).
+
+`provenance.spec.content_hash` is the SHA-256 of the spec file's raw bytes.
+`provenance.spec.canonical_content_hash` (issue #12244, additive) is the
+SHA-256 of the **parsed** spec without its documentation, serialised as
+canonical JSON (sorted object keys, `,`/`:` separators, ASCII escapes):
+
+- Removed: the `_comment` key of every spec object in which
+  [`klt erc` accepts it](cli/erc.md#spec-file), with its whole value.
+- Kept: every other key and value. That includes a `_comment` key inside
+  `nets[].expected_conductor_boxes`, which is keyed by `stackup` role name,
+  so there it names a role.
+- So `_comment` edits, whitespace and object key order do not move it. Array
+  order and every other change (including `1` rewritten as `1.0`) do.
+
+It is `null` only for a document nested too deeply to walk, and absent from
+reports written before issue #12244. `klt signoff` item 11 accepts the spec
+on disk when **either** hash matches; `klt erc --check` (cheap mode) compares
+`content_hash` alone.
 
 `klt lvs` carries its own extra key on the same footing (issue #2693):
 `provenance.pin_order_sources`, present **only** when `reference.form` is

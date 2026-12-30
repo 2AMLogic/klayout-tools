@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ._report_verify import get_path
 from .erc_antenna_gate import UNEVALUATED_KEY
 
 #: The report key, beside ``gate_role``/``gate_count``.
@@ -42,6 +43,9 @@ MEMBERSHIP_GATE_ACTIVE_OVERLAP = "positive_gate_active_overlap_area"
 #: ``same_net_groups``: issue #11204; ``antenna_rules_not_evaluated``: issue
 #: #11774).
 _LATER_TOP_LEVEL_FIELDS = ("top", FIELD, "same_net_groups", UNEVALUATED_KEY)
+
+#: The later field nested below the top level.
+_CANONICAL_SPEC_HASH = ("provenance", "spec", "canonical_content_hash")
 
 
 def _layer_text(layer: tuple[int, int]) -> str:
@@ -72,9 +76,17 @@ def gate_population(gate_entry: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def fields_predating(committed: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
-    """The ``--rerun`` diff paths of the top-level fields ``committed`` was
-    written before: a field an earlier build never emitted is not a field
-    whose value changed, so the fresh report carrying it is not drift. A
-    report that does carry one is diffed on it like any other field.
+    """The ``--rerun`` diff paths of the fields ``committed`` was written
+    before -- the later top-level ones and
+    ``provenance.spec.canonical_content_hash`` (issue #12244): a field an
+    earlier build never emitted is not a field whose value changed, so the
+    fresh report carrying it is not drift. A report that does carry one is
+    diffed on it like any other field.
     """
-    return tuple((key,) for key in _LATER_TOP_LEVEL_FIELDS if key not in committed)
+    paths: list[tuple[str, ...]] = [
+        (key,) for key in _LATER_TOP_LEVEL_FIELDS if key not in committed
+    ]
+    spec = get_path(committed, _CANONICAL_SPEC_HASH[:-1])
+    if isinstance(spec, dict) and _CANONICAL_SPEC_HASH[-1] not in spec:
+        paths.append(_CANONICAL_SPEC_HASH)
+    return tuple(paths)

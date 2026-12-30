@@ -2233,10 +2233,9 @@ def run_erc(
     ``gates[].levels[].verdict`` is ``"violate"``, else ``"violations"``)
     plus the shared ``provenance`` block
     (:func:`erc_provenance.build_erc_provenance`) -- together the two things
-    ``klt signoff`` needs to grade this output. That block additionally carries
-    (issue #2036) a verb-local ``provenance.spec.content_hash``, pinning ``spec_path``
-    the ``sha256:``-prefixed way ``provenance.input.content_hash`` pins the layout, so
-    a committed report can be re-verified against *both* inputs its verdict depends on.
+    ``klt signoff`` needs to grade this output. Its ``provenance.spec`` pins
+    ``spec_path`` (#2036's ``content_hash``, #12244's ``canonical_content_hash``), so a
+    committed report can be re-verified against *both* inputs its verdict depends on.
 
     Also returned (issue #2179): ``erc_status``/``erc_coverage`` -- the
     connectivity half's own roll-up, graded on ``erc_findings`` and the
@@ -2557,6 +2556,7 @@ def run_erc(
         deck=deck,
         file=file,
         spec_path=spec_path,
+        spec=spec,
         devices_applied=devices_applied,
         net_exclusions=net_exclusions,
         fg_allowed=graded.floating_allowed,
