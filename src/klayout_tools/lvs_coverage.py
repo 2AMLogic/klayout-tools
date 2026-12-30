@@ -185,32 +185,62 @@ def _paired_diode_layouts(
     layout_classes: Mapping[str, tuple[Any, int]],
     reference_classes: Mapping[str, tuple[Any, int]],
 ) -> dict[str, list[Any]]:
-    """Layout classes that supply a participating reference diode's parameter scope.
+    """``{<row name>: [<layout diode class>, ...]}``: the classes whose
+    parameter flags can govern a participating row touched by a declared pair.
 
-    The comparer seeds a declared pair from the layout class. A registered
-    class outside the selected top can affect option resolution but contributes
-    neither a device count nor a scope here. A name used on both sides still
-    has a single report row, which must cover its own layout devices as well.
+    Layout classes declared against one reference class form a group. KLayout
+    applies a single member's flags to the whole group and does not guarantee
+    which -- a member outside the selected top included. A row name can reach
+    two groups, one as a layout class and one as a reference class.
     """
     from klayout.db import DeviceClassDiode
 
-    partners: dict[str, dict[str, Any]] = {}
+    partners: dict[str, str] = {}
+    groups: dict[str, dict[str, Any]] = {}
     for layout, reference in class_pairs:
-        key = reference.name.lower()
-        if layout.name.lower() not in layout_classes or key not in reference_classes:
-            continue
         if not isinstance(layout, DeviceClassDiode) or not isinstance(
             reference, DeviceClassDiode
         ):
             continue
-        own_layout = layout_classes.get(key)
-        if own_layout and not isinstance(own_layout[0], DeviceClassDiode):
-            continue
-        sources = partners.setdefault(key, {})
-        sources[layout.name] = layout
-        if own_layout:
-            sources[own_layout[0].name] = own_layout[0]
-    return {key: list(sources.values()) for key, sources in partners.items()}
+        partners[layout.name.lower()] = reference.name.lower()
+        groups.setdefault(reference.name.lower(), {})[layout.name] = layout
+
+    sources: dict[str, list[Any]] = {}
+    for name in layout_classes.keys() | reference_classes.keys():
+        members = dict(groups.get(name, {})) if name in reference_classes else {}
+        own = layout_classes.get(name)
+        if own:
+            if not isinstance(own[0], DeviceClassDiode):
+                continue
+            if name in partners:
+                members.update(groups[partners[name]])
+            elif members:  # paired with the reference class by name
+                members[own[0].name] = own[0]
+        if members:
+            sources[name] = list(members.values())
+    return sources
+
+
+def _layout_read_names(
+    layout_netlist: Any, class_pairs: Sequence[tuple[Any, Any]]
+) -> set[str]:
+    """The lower-cased class names a report looks up on the layout side: those
+    the layout netlist instantiates (the comparer and the classifier read the
+    layout device's flags) and the diode layout classes of a declared pair,
+    whose flags coverage reads even when no device uses them."""
+    from klayout.db import DeviceClassDiode
+
+    names = {
+        device.device_class().name.lower()
+        for circuit in layout_netlist.each_circuit()
+        for device in circuit.each_device()
+    }
+    names.update(
+        layout.name.lower()
+        for layout, _ in class_pairs
+        if isinstance(layout, DeviceClassDiode)
+    )
+    return names
 
 
 def _parameter_scope(
@@ -219,9 +249,6 @@ def _parameter_scope(
     deck_narrowed: Set[tuple[str, str]],
     compare_scoped_narrowed: Set[tuple[str, str]],
 ) -> dict[str, str]:
-    from klayout.db import DeviceClassDiode
-
-    diode = isinstance(device_class, DeviceClassDiode)
     scope = {}
     for param in device_class.parameter_definitions():
         key = (device_class.name.lower(), param.name.lower())
@@ -229,9 +256,7 @@ def _parameter_scope(
             reason = PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE
         elif key in deck_narrowed:
             reason = PARAMETER_NOT_COMPARED_DECK
-        # A later alias can re-enable a diode parameter that an earlier scope
-        # narrowed. The paired diode uses the layout class's final flag.
-        elif key in compare_scoped_narrowed and not (diode and param.is_primary):
+        elif key in compare_scoped_narrowed:
             reason = PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS
         elif param.is_primary:
             reason = "compared"
@@ -247,28 +272,36 @@ def _coverage_parameters(
     deck_narrowed: Set[tuple[str, str]],
     compare_scoped_narrowed: Set[tuple[str, str]],
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """A class-wide guarantee; retain each layout scope where partners differ."""
+    """What is guaranteed for every one of ``scope_classes``; where their
+    configured scopes differ the parameter is not ``compared``, and each
+    class's own scope is kept under ``by_layout_class``."""
     scopes = {
         dc.name: _parameter_scope(
             dc, placeholder_excluded, deck_narrowed, compare_scoped_narrowed
         )
-        for dc in scope_classes
+        for dc in sorted(scope_classes, key=lambda cls: cls.name)
     }
     compared = []
     not_compared = []
-    for name, reason in next(iter(scopes.values())).items():
-        if any(scope[name] != reason for scope in scopes.values()):
+    # Preserve declaration order within each class, independent of pair order.
+    names = dict.fromkeys(name for scope in scopes.values() for name in scope)
+    for name in names:
+        by_layout_class = {
+            dc: scope.get(name, "not_declared") for dc, scope in scopes.items()
+        }
+        reasons = set(by_layout_class.values())
+        if len(reasons) > 1:
             not_compared.append(
                 {
                     "parameter": name,
                     "reason": "varies_by_layout_class",
-                    "by_layout_class": {dc: scopes[dc][name] for dc in sorted(scopes)},
+                    "by_layout_class": by_layout_class,
                 }
             )
-        elif reason == "compared":
+        elif "compared" in reasons:
             compared.append(name)
         else:
-            not_compared.append({"parameter": name, "reason": reason})
+            not_compared.append({"parameter": name, "reason": reasons.pop()})
     return compared, not_compared
 
 
@@ -282,20 +315,28 @@ def _geometry_warning_description(
     if kind == "diode":
         varying = any("by_layout_class" in p for p in not_compared)
         if varying:
-            scope = "See device_parameter_coverage for the scope of each layout class."
+            scope = (
+                "The configured scopes of this device_class_pairs group's layout "
+                "classes differ, and KLayout does not guarantee which one applies "
+                "(see device_parameter_coverage for the scope of each layout class)."
+            )
         elif compared:
             scope = f"Parameters enabled for comparison: {compared}."
         elif len(undisclosed) == len(not_compared):
             scope = "Every parameter is secondary in this comparison scope."
         else:
             scope = "The remaining parameters were separately excluded from this run."
-        extent = " in at least one participating layout scope" if varying else ""
+        remedy = (
+            "For parameters declared by all members, set options.compare_parameters "
+            "for every grouped layout class to compare them"
+            if varying
+            else "Name them in options.compare_parameters for the participating "
+            "layout class to compare them"
+        )
         return (
             f"The {undisclosed} parameter(s) of diode class '{class_name}' "
-            f"are NOT verified{extent}. {scope} "
-            "Name them in options.compare_parameters for the participating layout "
-            "class to compare them (see docs/cli/lvs.md, "
-            "'device.geometry_not_compared')"
+            f"are NOT verified. {scope} "
+            f"{remedy} (see docs/cli/lvs.md, 'device.geometry_not_compared')"
         )
 
     scope = (

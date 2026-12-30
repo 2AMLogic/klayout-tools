@@ -37,10 +37,19 @@ not `klt --version`, if you need to detect this kind of drift. See
   entry that does not exist; the wording for a `subckt-call` resistor is
   unchanged. `options.compare_parameters: {"dantenna": ["A", "P"]}` still
   compares them and raises no warning for them. Declared diode pairs report
-  the participating layout classes' scopes under both names. When those
-  scopes differ, `varies_by_layout_class` records each class's scope for
-  that parameter. Resistor, capacitor and MOS coverage and warnings are
-  unchanged. Verdicts never change.
+  the grouped layout classes' scopes under every name of the group. When
+  those scopes differ, KLayout does not guarantee which one applies, so the
+  parameter is not listed as `compared`; `varies_by_layout_class` records
+  each class's configured scope, including `not_declared` when only some
+  members declare the parameter. When two `compare_parameters` keys reach
+  one class and a later one re-enables a parameter, that parameter is no
+  longer reported as excluded, for any device class, and a difference in it
+  is classified as `device.property`. When the two netlists spell unrelated
+  classes alike (a layout `DB` paired away while reference `DB` pairs with
+  another layout class), each keeps its own exclusions, so a scope on one no
+  longer hides or re-reports a parameter of the other. Otherwise resistor,
+  capacitor and MOS coverage and warnings are unchanged. The comparer's
+  verdict never changes.
 - **`klt place-and-route` writes asap7 streams at the packaged FinFET deck's
   `0.00025 µm` dbu by default** (#12081, additive — `schema_version`
   unchanged). The pinned `asap7_tech.lef` declares `DATABASE MICRONS 1000`,
