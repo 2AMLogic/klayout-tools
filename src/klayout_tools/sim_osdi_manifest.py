@@ -35,9 +35,10 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from ._digest import normalize_sha256
+from ._provenance import sha256_file
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only
-    from .sim_staging import StagedFile, StagedModelAsset, _Stager
+    from .sim_staging import StagedFile, StagedModelAsset, _ModelRoot, _Stager
 
 #: A manifest sits beside its object, under the object's name plus this.
 MANIFEST_SUFFIX = ".build.json"
@@ -71,6 +72,7 @@ REASONS = (
     "not_reported",  # the batch runner reported no build block
     "not_established",  # no runner digest to attach a build block to
     "shards_disagree",  # see environment.remote.fleet[]
+    "staging_limit",  # no room to stage a copy with this entry's sidecar
 )
 
 _URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]+://\S*", re.IGNORECASE)
@@ -200,11 +202,22 @@ def current_snapshot() -> Snapshot | None:
     return _SNAPSHOT.get()
 
 
+def loaded_path(object_path: str) -> str:
+    """``object_path`` made absolute, still naming the file the OS opens.
+    ``abspath`` drops ``dir/..`` as text, which names another place when ``dir``
+    is a directory link. The final name is kept: a linked object has its own
+    sidecar."""
+    written = os.path.abspath(object_path)
+    parent = os.path.realpath(os.path.dirname(object_path))
+    if os.path.realpath(os.path.dirname(written)) == parent:
+        return written
+    return os.path.join(parent, os.path.basename(object_path))
+
+
 def _sidecar(object_path: str) -> bytes | str | None:
     """The sidecar of the object at ``object_path``: its bytes, the reason it
     could not be read, or ``None`` when there is none."""
-    # Match staging's spelling without resolving a symlink to its target.
-    path = os.path.abspath(object_path) + MANIFEST_SUFFIX
+    path = loaded_path(object_path) + MANIFEST_SUFFIX
     snapshot = _SNAPSHOT.get()
     if snapshot is not None and path in snapshot:
         return snapshot[path]
@@ -275,9 +288,7 @@ def capture_build(object_path: str, object_sha256: str | None) -> dict[str, Any]
     return _judged(_sidecar(object_path), object_sha256)
 
 
-def staged_manifest(
-    object_path: str, object_sha256: str | None
-) -> tuple[str, str | None] | None:
+def staged_manifest(object_path: str) -> tuple[str, str | None] | None:
     """What leaves this host for the object's sidecar, as ``(content,
     source_sha256)``, or ``None`` when there is no sidecar. ``content`` is
     written from the judged block, never copied from the file, which may be
@@ -285,7 +296,8 @@ def staged_manifest(
     was not read."""
     found = _sidecar(object_path)
     if found is None:
-        return None
+        return None  # without hashing the object: there is nothing to bind
+    object_sha256 = sha256_file(object_path)
     content = _projection(object_sha256, _judged(found, object_sha256))
     digest = hashlib.sha256(found).hexdigest() if isinstance(found, bytes) else None
     return content, digest
@@ -342,6 +354,60 @@ def joined_build(
     if sha256 is None or lifted is None:
         return unavailable("not_established")
     return lifted[index].get("build") or unavailable("not_reported")
+
+
+def split_by_sidecar(
+    stager: _Stager, slots: list[tuple[_ModelRoot, str]]
+) -> tuple[list[str], dict[str, tuple[str, str | None] | None]]:
+    """The staged name of each OSDI preload slot (given as its root and the
+    required copy of its file), and the sidecar to ship under each name.
+
+    A worker reads the sidecar beside the staged name, so slots of one file
+    with different sidecars need a copy each. Those copies are optional: they
+    come out of what the required inputs, then their sidecars, leave of the
+    staging limits. A copy that has to stay shared carries no slot's metadata.
+    """
+    from .sim_staging import MAX_STAGED_MODEL_BYTES, MAX_STAGED_MODEL_FILES
+    from .sim_staging_directives import _MODE_BINARY
+
+    sidecars = [staged_manifest(root.path) for root, _ in slots]
+    manifests: dict[str, tuple[str, str | None] | None] = {}
+    for (_, required), sidecar in zip(slots, sidecars, strict=True):
+        manifests.setdefault(required, sidecar)
+    files = MAX_STAGED_MODEL_FILES - stager.total_files
+    room = MAX_STAGED_MODEL_BYTES - stager.total_bytes
+    copies: dict[tuple[str, str | None], str] = {}
+    for required, sidecar in manifests.items():
+        copies[required, sidecar and sidecar[0]] = required
+        if sidecar is not None:
+            files -= 1
+            room -= len(sidecar[0].encode("utf-8"))
+    names: list[str] = []
+    shared: dict[str, str] = {}  # required names that could not split, to a path
+    for (root, required), sidecar in zip(slots, sidecars, strict=True):
+        key = (required, sidecar and sidecar[0])
+        if key not in copies:
+            count = 1 if sidecar is None else 2
+            size = os.path.getsize(root.path)
+            size += 0 if sidecar is None else len(sidecar[0].encode("utf-8"))
+            if count <= files and size <= room:
+                files, room = files - count, room - size
+                real = os.path.realpath(root.path)
+                stager.name_by_key.pop((real, _MODE_BINARY), None)
+                where = f"declared by {root.field}"
+                copies[key] = stager.stage(
+                    root.path, mode=_MODE_BINARY, field=root.field, where=where
+                )
+                manifests[copies[key]] = sidecar
+            else:
+                shared[required] = root.path
+        names.append(copies.get(key, required))
+    for name, path in shared.items():
+        first = manifests[name]
+        if first is not None:  # with no sidecar, the name stays without one
+            record = _projection(sha256_file(path), unavailable("staging_limit"))
+            manifests[name] = (record, first[1])
+    return names, manifests
 
 
 def stage_manifests(

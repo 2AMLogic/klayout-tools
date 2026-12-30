@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 
 import pytest
 
@@ -30,6 +29,7 @@ from helpers.osdi_manifests import (
     write_object,
     write_request,
 )
+from helpers.osdi_manifests import stage_osdi as _stage
 from klayout_tools import sim
 from klayout_tools import sim_osdi_manifest as om
 from klayout_tools import sim_staging as st
@@ -244,18 +244,6 @@ def test_local_report_tells_two_builds_of_one_source_apart(tmp_path, monkeypatch
 
 
 # --- staging -----------------------------------------------------------------
-
-
-def _stage(tmp_path: Path, netlist: Path, osdi_preload: list[str], **kwargs):
-    request = {"options": {"stage_model_inputs": True, "osdi_preload": osdi_preload}}
-    return st.stage_sim_job(
-        request,
-        str(netlist),
-        request_dir=str(tmp_path),
-        netlist_staged_name="netlist.cir",
-        backend="batch",
-        **kwargs,
-    )
 
 
 def test_staging_renames_each_sidecar_with_its_object(tmp_path):

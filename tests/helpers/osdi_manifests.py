@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_staging
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
@@ -72,6 +73,28 @@ def stub_ngspice(monkeypatch) -> None:
         return fake_completed("** ngspice-46\n")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+def stage_osdi(tmp_path: Path, netlist: Path, osdi_preload: list[str], **kwargs):
+    request = {"options": {"stage_model_inputs": True, "osdi_preload": osdi_preload}}
+    return sim_staging.stage_sim_job(
+        request,
+        str(netlist),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend="batch",
+        **kwargs,
+    )
+
+
+def directory_link_preload(tmp_path: Path) -> str:
+    """``include/../model.osdi`` opens ``installed/v1/model.osdi``; folding the
+    ``..`` as text names ``model.osdi`` in the request directory instead."""
+    obj = write_object(tmp_path / "installed" / "v1" / "model.osdi", b"installed")
+    write_manifest(obj, build_document("installed-v1"))
+    (obj.parent / "include").mkdir()
+    (tmp_path / "include").symlink_to(obj.parent / "include")
+    return "include/../model.osdi"
 
 
 def write_request(tmp_path: Path, osdi_preload: list[str], **overrides) -> Path:

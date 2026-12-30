@@ -18,6 +18,7 @@ from helpers.osdi_manifests import (
     SHA_B,
     available,
     build_document,
+    directory_link_preload,
     sha256_of,
     stub_ngspice,
     unavailable,
@@ -30,7 +31,7 @@ from helpers.subprocess_fakes import (
     uploaded_input_bytes,
     uploaded_request_of,
 )
-from klayout_tools import sim, sim_osdi_manifest
+from klayout_tools import sim, sim_osdi_manifest, sim_staging
 from klayout_tools import sim_batch_features as sbf
 from klayout_tools import sim_batch_job_identity as job_identity
 from test_sim_batch import (
@@ -308,6 +309,68 @@ def test_batch_keeps_a_link_and_its_target_apart(tmp_path, monkeypatch):
     assert [e["build"] for e in environment["osdi_preload"]] == expected
     remote = environment["remote"]["runner_osdi_preload"]
     assert [e["build"] for e in remote] == expected
+
+
+def test_batch_at_the_file_limit_shares_a_copy_without_either_build(
+    tmp_path, monkeypatch
+):
+    stub_ngspice(monkeypatch)
+    obj = write_object(tmp_path / "installed" / "model.osdi", b"one")
+    write_manifest(obj)
+    link = tmp_path / "linked" / "model.osdi"
+    link.parent.mkdir()
+    link.symlink_to(obj)
+    preload = ["installed/model.osdi", "linked/model.osdi"]
+    monkeypatch.setattr(sim_staging, "MAX_STAGED_MODEL_FILES", 2)
+    fleet = _Fleet(tmp_path, lambda _unit: tmp_path)
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    path = write_request(
+        tmp_path,
+        preload,
+        options={"stage_model_inputs": True, "osdi_preload": preload},
+        **_batch_overrides(tmp_path),
+    )
+
+    report = sim.run_sim(str(path), artifacts_dir=str(tmp_path / "artifacts"))
+
+    environment = report["environment"]
+    assert [e["build"] for e in environment["osdi_preload"]] == [
+        available(),
+        unavailable("no_manifest"),
+    ]
+    assert [e["build"] for e in environment["remote"]["runner_osdi_preload"]] == [
+        unavailable("staging_limit")
+    ] * 2
+
+
+def test_batch_reads_beside_the_object_behind_a_directory_link(tmp_path, monkeypatch):
+    stub_ngspice(monkeypatch)
+    name = directory_link_preload(tmp_path)
+    obj = tmp_path / "installed" / "v1" / "model.osdi"
+    # What folding `include/..` as text would name: other bytes, other build.
+    decoy = write_object(tmp_path / "model.osdi", b"project copy")
+    write_manifest(decoy, build_document("project-copy"))
+    preload = [name]
+    fleet = _Fleet(tmp_path, lambda _unit: tmp_path)
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    path = write_request(
+        tmp_path,
+        preload,
+        options={"stage_model_inputs": True, "osdi_preload": preload},
+        **_batch_overrides(tmp_path),
+    )
+
+    report = sim.run_sim(str(path), artifacts_dir=str(tmp_path / "artifacts"))
+
+    environment = report["environment"]
+    assert environment["osdi_preload"][0]["build"] == available("installed-v1")
+    assert environment["remote"]["runner_osdi_preload"] == [
+        {
+            "name": "model.osdi",
+            "sha256": sha256_of(obj),
+            "build": available("installed-v1"),
+        }
+    ]
 
 
 def _inner(build: dict | None, sha256: str = SHA_A) -> dict:

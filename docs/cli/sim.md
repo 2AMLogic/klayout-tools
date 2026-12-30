@@ -16887,6 +16887,7 @@ of an `unavailable` one says why; treat the set as open:
 | `not_reported` | The batch worker's `klt` predates build manifests. |
 | `not_established` | No runner digest could be established for a runner-resolved entry, so no metadata can be attributed to it. The SSH `remote` backend collects neither, so its runner-resolved entries always read this. |
 | `shards_disagree` | Shards loaded the same object but report different metadata; read each `fleet[]` member's. |
+| `staging_limit` | Off-host only: two entries for one object have different sidecars, and the staging limits left no room for a second copy. |
 
 The metadata never changes a run's status, exit code or digests.
 
@@ -16902,8 +16903,17 @@ sidecar's digest, or `null` if the sidecar was unreadable or exceeded 64 KiB.
 When aliases share a staged projection, the first entry supplies both the field
 and the source digest. Staging skips projections that exceed its limits.
 A `batch` run reads each sidecar once, so the report, the job's content identity
-and the upload agree even if the file changes meanwhile. When two paths to one
-object have different sidecars, staging gives each its own name. An
+and the upload agree even if the file changes meanwhile. The sidecar is the one
+beside the file the object's path opens (a directory link is followed before a
+later `..`), under the object's name in the request.
+
+When two paths to one object have different sidecars, staging gives each its own
+name. That second copy is optional: it is made only if the staging limits still
+have room after every required input, so metadata never makes a request fail.
+Otherwise the two entries share one staged object and neither one's metadata is
+sent: the runner reports `staging_limit` for both, or `no_manifest` if the first
+entry has no sidecar or there is no room for the record itself. The submitter's
+`osdi_preload[].build` is unaffected. An
 image-baked object's manifest must be baked into the image beside it: the
 submitting host's manifest is never used for it, even for a file of the same
 name.
