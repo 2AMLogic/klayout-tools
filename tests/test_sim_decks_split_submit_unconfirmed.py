@@ -18,7 +18,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_batch_fleet_status import inventory
 from test_sim_decks import write_request
-from test_sim_decks_batch_split import _request
+from test_sim_decks_batch_split import _request, _staged_ids
 from test_sim_decks_split_submit import (
     _IDS,
     _MAP,
@@ -61,18 +61,18 @@ def _job_state(path, job, capsys):
     return json.loads(capsys.readouterr().out)["state"]
 
 
-@pytest.mark.parametrize("paid_timeout", [False, True])
-def test_the_printed_recovery_replaces_only_the_abandoned_job(
-    tmp_path, monkeypatch, capsys, paid_timeout
+def _submit_with_unconfirmed_shards(
+    tmp_path, monkeypatch, capsys, request, *, paid_timeout=False
 ):
-    """``paid_timeout`` False is the row an interrupted client leaves; True is
-    the row of a paid launch that timed out."""
+    """Submit three shards, then rewrite the map so that the first and last are
+    unconfirmed and the second is still to launch. ``paid_timeout`` False is the
+    row an interrupted client leaves; True is the row of a paid launch that
+    timed out. The transport log is left empty."""
     fleet, calls = _install(monkeypatch)
     _install_cancel_and_inventory(monkeypatch, fleet)
     (tmp_path / "batch-fleet.env").write_text(
         "BATCH_JOB_BUCKET=fake-bucket\nBATCH_JOBS_PREFIX=jobs\n"
     )
-    request = _request(tmp_path)
     request["backend"] = "local"  # the partial attach needs the submit's override
     path = str(write_request(tmp_path, request, name="my request.json"))
     out = tmp_path / "out"
@@ -81,7 +81,6 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
     assert main([*args, "--submit-only"]) == 0
     document = json.loads((out / _MAP).read_text())
     jobs = [shard["job_id"] for shard in document["shards"]]
-    abandoned, sibling, finished = jobs
     states = ["launching", "submitted", "launching"]
     for entry, state in zip(document["shards"], states, strict=True):
         entry["state"] = state
@@ -90,6 +89,22 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
     (out / _MAP).write_text(json.dumps(document))
     calls.clear()
     capsys.readouterr()
+    return fleet, calls, path, out, args, jobs
+
+
+def _printed_attach(message):
+    command = re.search(r"Collect the available work with `([^`]+)`", message)[1]
+    return shlex.split(command)
+
+
+@pytest.mark.parametrize("paid_timeout", [False, True])
+def test_the_printed_recovery_replaces_only_the_abandoned_job(
+    tmp_path, monkeypatch, capsys, paid_timeout
+):
+    fleet, calls, path, out, args, jobs = _submit_with_unconfirmed_shards(
+        tmp_path, monkeypatch, capsys, _request(tmp_path), paid_timeout=paid_timeout
+    )
+    abandoned, sibling, finished = jobs
 
     assert main([*args, "--submit-only"]) == 1
 
@@ -118,9 +133,7 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
     for job in (abandoned, finished):
         fleet.statuses[job] = {"state": "pending"}
         assert _job_state(path, job, capsys) == "pending"
-    attach = shlex.split(
-        re.search(r"Collect the available work with `([^`]+)`", message)[1]
-    )
+    attach = _printed_attach(message)
     assert attach[:5] == ["klt", "sim", path, "--attach", str(out / _MAP)]
     calls.clear()
     assert main(attach[1:]) == 4  # two unfinished shards in the partial report
@@ -154,3 +167,47 @@ def test_the_printed_recovery_replaces_only_the_abandoned_job(
     after = [e["job_id"] for e in _entries(out)]
     assert abandoned not in after and len(set(fleet.specs) - set(jobs)) == 1
     assert finished in [s["job_id"] for s in report["environment"]["remote"]["shards"]]
+
+
+def test_resume_resubmits_the_errored_deck_of_an_already_collected_job(
+    tmp_path, monkeypatch, capsys
+):
+    """A job that failed before the printed partial attach is collected by it,
+    so ``--resume`` pays for its errored deck again, and the message says so."""
+    request = _request(tmp_path)
+    (tmp_path / "bad.spice").write_text("* stub-exit: 1\n")
+    request["decks"][4]["deck"] = "bad.spice"
+    fleet, calls, path, out, args, jobs = _submit_with_unconfirmed_shards(
+        tmp_path, monkeypatch, capsys, request
+    )
+    abandoned, _sibling, failed = jobs
+    assert main([*args, "--submit-only"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "can start paid jobs" in message
+    assert "a job already collected" in message
+    assert "errored, timed out or incomplete ones again as new jobs" in message
+
+    fleet.statuses[abandoned] = {"state": "pending"}
+    fleet.statuses[failed] = {"state": "failed", "exit_code": "1"}
+    assert main(_printed_attach(message)[1:]) == 4  # one shard is unfinished
+    assert [e["state"] for e in _entries(out)] == [
+        "launching",  # unconfirmed and still pending
+        "collected",
+        "collected",
+    ]
+    assert main(["sim", path, "--cancel", abandoned, "--format", "json"]) == 0
+    capsys.readouterr()
+    calls.clear()
+
+    assert main([*args, "--resume"]) != 0  # the bad deck errors again
+
+    report = json.loads(capsys.readouterr().out)
+    assert [u["id"] for u in report["units"]] == _IDS
+    assert [u["status"] for u in report["units"]] == ["pass"] * 4 + ["error"]
+    assert report["environment"]["resume"]["resumed_ids"] == ["d2", "d3"]
+    assert calls.count("launch") == 2 and calls.count("submit") == 2
+    new = [_staged_ids(fleet.specs[job]) for job in set(fleet.specs) - set(jobs)]
+    assert sorted(new) == [["d0", "d1"], ["d4"]]
+    assert failed not in [
+        s["job_id"] for s in report["environment"]["remote"]["shards"]
+    ]

@@ -292,10 +292,13 @@ class SplitSubmitUnconfirmed(SimError):
             "records and repeat both checks until each affected job has no live "
             "instance and reads `cancelled`, `done`, `failed` or `timeout`. "
             "Then repeat the submit command with --resume in place of --submit-only "
-            "(same request file, split settings and -o directory). This run blocks. "
-            "It submits the cancelled jobs' decks as new jobs and collects the "
-            "results of finished jobs under their existing IDs. It also launches "
-            "shards never launched and waits on other recorded jobs that may still run."
+            "(same request file, split settings and -o directory). This run blocks "
+            "and can start paid jobs. It submits the cancelled jobs' decks as new "
+            "jobs. A finished job not yet collected is collected under its existing "
+            "ID. For a job already collected, by the --collect-partial above for "
+            "instance, it reuses the verified passing decks and submits the errored, "
+            "timed out or incomplete ones again as new jobs. It also launches shards "
+            "never launched and waits on other recorded jobs that may still run."
         )
 
 

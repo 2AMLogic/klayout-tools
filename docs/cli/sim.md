@@ -3431,10 +3431,19 @@ steps:
    `batch_cancel_nothing_to_cancel`, and a
    [cancelled job can come back `running`](#cancel-can-come-back).
 4. Repeat the submit command with `--resume` in place of `--submit-only`, using
-   the same request file, split settings and `-o` directory. This run **blocks**.
-   It submits the cancelled jobs' decks as new jobs and collects the results
-   of jobs that finished under their existing IDs. It also launches shards
-   never launched and waits on other recorded jobs that may still run.
+   the same request file, split settings and `-o` directory. This run **blocks**
+   and **can start paid jobs**:
+   - It submits the cancelled jobs' decks as new jobs.
+   - A finished job that no run has collected yet is collected under its
+     existing ID, whatever its decks' results.
+   - For a job **already collected**, by the partial attach in step 1 for
+     instance, it reuses the [verified passing decks](#resume-deck) and submits
+     the errored, timed-out or incomplete ones **again as new jobs**. To see
+     these before you pay for them, read that attach's `report.json`. In the
+     shards listed there as `collected` or `failed`, each deck that is not
+     `pass`, or that lists `missing_outputs`, runs again.
+   - It also launches shards never launched and waits on other recorded jobs
+     that may still run.
 
 The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
@@ -8505,6 +8514,8 @@ and Python callers is always the `4` shape. Reports committed before the
 change are left as written — a version `3` record carries the absolute
 string and reads as before. A deck `--dry-run` plan and a `--submit-only`
 receipt carry no `outdir` and are unchanged.
+
+<a id="resume-deck"></a>
 
 ### Resuming a deck run (`--resume`, [#3957](https://github.com/2AMLogic/klayout-tools/issues/3957))
 
