@@ -171,6 +171,57 @@ def stops_launchers(handler: _Handler) -> _Handler:
     return _handle
 
 
+class _Delivery:
+    """When the signal one :func:`interrupts` block catches is raised."""
+
+    def __init__(self, error: Callable[[int], BatchClientInterrupted]) -> None:
+        self._error = error
+        self._caught = self._holding = False
+        self._pending: int | None = None
+
+    def catch(self, signum: int, _frame: Any) -> None:
+        if not self._caught:
+            self._caught = True
+            self._pending = signum
+            if not self._holding:
+                self._raise_pending()
+
+    @contextlib.contextmanager
+    def holding(self, hold: bool) -> Iterator[None]:
+        before, self._holding = self._holding, hold
+        try:
+            if not hold:
+                self._raise_pending()
+            yield
+        except BatchClientInterrupted:
+            self._pending = None  # the one on its way out reports the signal
+            raise
+        finally:
+            self._holding = before
+            if not before:
+                self._raise_pending()
+
+    def _raise_pending(self) -> None:
+        signum, self._pending = self._pending, None
+        if signum is not None:
+            raise self._error(signum)
+
+
+#: The delivery of the :func:`interrupts` block the main thread is in.
+_delivery: contextvars.ContextVar[_Delivery | None] = contextvars.ContextVar(
+    "klt_sim_batch_signal_delivery", default=None
+)
+
+
+def signals_held(hold: bool = True) -> contextlib.AbstractContextManager[None]:
+    """Within :func:`interrupts`, raise a caught signal only when this block
+    ends, so that it cannot land part-way through a change of state; launchers
+    are stopped at once either way. ``hold=False`` lifts that inside such a
+    block, for a read that records nothing and can take minutes."""
+    delivery = _delivery.get()
+    return contextlib.nullcontext() if delivery is None else delivery.holding(hold)
+
+
 @contextlib.contextmanager
 def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[None]:
     """In the main thread, turn SIGINT/SIGTERM into a stop of every launcher
@@ -181,22 +232,21 @@ def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[Non
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    raised = False
 
-    def _raise(signum: int, _frame: Any) -> None:
-        nonlocal raised
-        if not raised:
-            raised = True
-            name = signal.Signals(signum).name
-            raise BatchClientInterrupted(describe(name), job_id=job_id, signum=signum)
+    def _error(signum: int) -> BatchClientInterrupted:
+        name = signal.Signals(signum).name
+        return BatchClientInterrupted(describe(name), job_id=job_id, signum=signum)
 
+    delivery = _Delivery(_error)
     previous: dict[int, Any] = {}
     with stop_scope():
-        _signal_handlers_install(previous, stops_launchers(_raise))
+        token = _delivery.set(delivery)
+        _signal_handlers_install(previous, stops_launchers(delivery.catch))
         try:
             yield
         finally:
             _signal_handlers_restore(previous)
+            _delivery.reset(token)
 
 
 def report_interrupt(job_id: str, exc: BaseException) -> None:
@@ -232,8 +282,15 @@ def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
 
         def record_phase(state: str) -> None:
             nonlocal phase
-            on_phase(state)
-            phase = state
+            # The record and the phase ``describe`` reads change as one step.
+            with signals_held():
+                on_phase(state)
+                phase = state
+                if state == "launching" and stop_requested():
+                    # Stopped before dispatch: put the earlier record back.
+                    on_phase("launch_skipped")
+                    phase = "launch_skipped"
+                    refuse_if_stopped(job_id)
 
         def describe(name: str) -> str:
             outstanding = phase not in ("submitted", "launch_refused", "launch_skipped")

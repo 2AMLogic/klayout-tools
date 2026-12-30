@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from . import sim_batch_launch_process as launch_process
 from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 from .sim_batch_contract import (
     BATCH_TERMINAL_STATES,
@@ -117,8 +118,10 @@ class UnlaunchedJob:
             self._waited = True
         elif state == "launching":
             # Recheck before recording every launch phase, including after backoff.
-            self.check_allocation()
-            if self._waited:
-                self.confirm_unstarted()
-                self._waited = False
+            # Nothing is recorded yet, so an interrupt need not wait out the reads.
+            with launch_process.signals_held(False):
+                self.check_allocation()
+                if self._waited:
+                    self.confirm_unstarted()
+                    self._waited = False
         self._notify(state)
