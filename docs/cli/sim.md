@@ -14853,7 +14853,9 @@ error, exit 1).
     that depends on run length and memory layout, so every repeat is refused.
     The check is not tied to an ngspice version. It runs before any engine
     launch or off-host submission, `--dry-run` included, and the message names
-    the steps and the `T` cards.
+    the steps and the `T` cards. With `--attach`, you can still collect a
+    job submitted before this check was introduced. If a submitted shard
+    still needs a launch, the check runs before that launch.
   - Accepted: one `tran` step (alongside any number of other analyses), and
     any sequence on a netlist without a `T` element.
   - **To run independent transients**, declare `reset: true` on every later
@@ -14874,7 +14876,8 @@ error, exit 1).
   - Detection scope: the netlist and `models.param_file`, plus the files their
     `.include`/`.lib` cards reach. A `T` card (first letter `t`, with `Z0` or
     `ZO`) counts anywhere in them, including in a `.subckt` that is never
-    instantiated. The scan is lexical and skips `.control` blocks and files
+    instantiated. The scan handles a UTF-8 BOM at the start of a file and
+    both `+` and two-backslash continuations. It skips `.control` blocks and files
     this host cannot read (a missing file, an unresolved `$VAR` path). It does
     not scan the `models.lib` / corner process libraries. A line that only
     those reach is not detected. Other line models (`O`, `U`, `Y`, `P`) are

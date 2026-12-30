@@ -51,9 +51,15 @@ class RecoveryPreflight:
     """Check the request and the pointer once, when the first shard proves it
     needs a launch."""
 
-    def __init__(self, request: dict[str, Any], config: BatchConfig) -> None:
+    def __init__(
+        self,
+        request: dict[str, Any],
+        config: BatchConfig,
+        recovery_check: Callable[[], None] | None = None,
+    ) -> None:
         self._request = request
         self._config = config
+        self._recovery_check = recovery_check
         self._lock = Lock()
         self._checked = False
         self._error: SimError | None = None
@@ -72,6 +78,8 @@ class RecoveryPreflight:
         with self._lock:
             if not self._checked:
                 try:
+                    if self._recovery_check is not None:
+                        self._recovery_check()
                     sim_batch_pdk.require_gradable_launch(self._request)
                     require_profile_carries_pdk(self._request, RECOVERY.outcome)
                     _check_published_runner(self._request, self._config, RECOVERY)

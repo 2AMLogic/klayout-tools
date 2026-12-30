@@ -20,12 +20,15 @@ as far as this host can read them.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextvars import copy_context
+from functools import partial
 from typing import Any
 
 from . import sim_steps
-from ._spice_text import circuit_lines, logical_lines
+from ._spice_text import circuit_lines
 from .sim_errors import SimError
+from .sim_pdk_option_netlist import element_lines
 from .sim_xspice_bridge import netlist_closure
 
 #: ``SimError.code`` (the JSON envelope's ``error.code``) of the refusal.
@@ -66,10 +69,36 @@ def lossless_lines(texts: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     return [
         (label, card.split()[0])
         for label, text in texts
-        for card in circuit_lines(logical_lines(text))
+        for card in circuit_lines(
+            code for _, code in element_lines(text.removeprefix("\ufeff"))
+        )
         if card[0] in "tT"
         and _IMPEDANCE_PARAMS.intersection(_TOKEN_SPLIT_RE.split(card.lower()))
     ]
+
+
+def preflight(
+    analysis: dict[str, Any],
+    netlist_path: str,
+    param_file: str | None,
+    decks: Sequence[Sequence[tuple[str, str]]],
+    *,
+    attaching: bool,
+) -> Callable[[], None] | None:
+    """On attach, defer the check until a submitted shard needs a launch."""
+    if attaching:
+        # Recovery runs on a shard thread. Preserve the request's PDK root for
+        # include resolution when the shared preflight calls this once.
+        return partial(
+            copy_context().run,
+            validate_netlist,
+            analysis,
+            netlist_path,
+            param_file,
+            decks,
+        )
+    validate_netlist(analysis, netlist_path, param_file, decks)
+    return None
 
 
 def validate_netlist(
@@ -85,7 +114,10 @@ def validate_netlist(
     repeats = repeated_tran_steps(analysis["steps"])
     if not repeats:
         return
-    lines = lossless_lines(netlist_closure(netlist_path, param_file, decks))
+    # The bridge scan's file budget could hide a line in a later include.
+    lines = lossless_lines(
+        netlist_closure(netlist_path, param_file, decks, max_files=None)
+    )
     if lines:
         raise SimError(_message(repeats, lines), code=TLINE_REPEATED_TRAN_CODE)
 

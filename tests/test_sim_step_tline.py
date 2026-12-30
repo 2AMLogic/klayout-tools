@@ -20,6 +20,10 @@ from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_plan import preflight_batch_request
+from test_sim_batch import _launches, _unlaunch
+from test_sim_batch_attach_recovery_gate import _never_launched
+from test_sim_batch_attach_runner_gate import JOB_ID, _corner_world
+from test_sim_batch_resume_attach_map import _fleet
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -30,6 +34,7 @@ _RESISTOR = "V1 in 0 1\nR1 in a 50\nRlink a b 1\nR2 b 0 50\n"
 #: The same line one level down: a subcircuit in an included file.
 _INCLUDED = '.include "line.inc"\nV1 in 0 1\nR1 in a 50\nX1 a b line\nR2 b 0 50\n'
 _LINE_SUBCKT = ".subckt line p q\nt1 p 0 q 0 Z0=50 TD=15n\n.ends\n"
+_CONTINUED = _LINE.replace(" Z0=", " " + r"\\" + "\n Z0=")
 
 
 def _step(name: str, kind: str = "tran", **extra) -> dict:
@@ -83,6 +88,7 @@ def no_dispatch(monkeypatch):
     "netlist,card",
     [
         pytest.param(_LINE, "body.spice: lossless T line 'T1'", id="direct"),
+        pytest.param(_CONTINUED, "body.spice: lossless T line 'T1'", id="backslashes"),
         pytest.param(_INCLUDED, "line.inc: lossless T line 't1'", id="included"),
     ],
 )
@@ -111,6 +117,65 @@ def test_repeated_tran_over_a_line_is_refused_before_dispatch(
     assert card in message
     assert '"reset": true' in message
     assert no_dispatch == []
+
+
+def test_repeated_tran_finds_a_line_after_the_include_budget(tmp_path, no_dispatch):
+    includes = []
+    for index in range(255):
+        name = f"empty{index}.inc"
+        (tmp_path / name).write_text("* comment\n")
+        includes.append(f".include {name}\n")
+    path = _request(tmp_path, "".join(includes) + _INCLUDED, [_step("s1"), _step("s2")])
+    with pytest.raises(SimError, match="line.inc: lossless T line 't1'") as raised:
+        sim.run_sim(path, dry_run=True)
+    assert raised.value.code == "tline_repeated_tran"
+    assert no_dispatch == []
+
+
+def test_repeated_tran_finds_the_first_card_after_a_bom(tmp_path, no_dispatch):
+    path = _request(
+        tmp_path,
+        '.include "line.inc"\n' + _LINE.replace("T1 a 0 b 0 Z0=50 TD=15n\n", ""),
+        [_step("s1"), _step("s2")],
+    )
+    (tmp_path / "line.inc").write_text(
+        "t1 a 0 b 0 Z0=50 TD=15n\n", encoding="utf-8-sig"
+    )
+    with pytest.raises(SimError, match="line.inc: lossless T line 't1'") as raised:
+        sim.run_sim(path, dry_run=True)
+    assert raised.value.code == "tline_repeated_tran"
+    assert no_dispatch == []
+
+
+def test_attach_collects_a_completed_job_from_an_older_client(tmp_path, monkeypatch):
+    transport, path = _corner_world(
+        tmp_path, monkeypatch, analysis=None, analysis_steps=[_step("s1"), _step("s2")]
+    )
+    (tmp_path / "body.spice").write_text(_LINE)
+    report = sim.run_sim(str(path), attach_job_id=JOB_ID)
+    assert [c["status"] for c in report["corners"]] == ["pass"]
+    assert _launches(transport) == []
+
+
+def test_attach_checks_only_a_shard_that_needs_a_launch(tmp_path, monkeypatch):
+    world = _fleet(
+        tmp_path, monkeypatch, analysis=None, analysis_steps=[_step("s1"), _step("s2")]
+    )
+    (tmp_path / "body.spice").write_text(_LINE.replace("V1", "Vdd"))
+    with monkeypatch.context() as old_client:
+        old_client.setattr(sim_step_tline, "validate_netlist", lambda *args: None)
+        world.run(submit_only=True)
+    job = _unlaunch(world.map_path, -1, "submitted")
+    launches = _launches(world.runner)
+    _never_launched(world, job)
+    with pytest.raises(SimError, match="lossless T line 'T1'") as raised:
+        world.run(attach_job_id=str(world.map_path))
+    assert raised.value.code == "tline_repeated_tran"
+    assert _launches(world.runner) == launches
+    assert world.read_map()["shards"][-1]["state"] == "submitted"
+    report = world.run(attach_job_id=str(world.map_path))
+    assert all(c["status"] == "pass" for c in report["corners"])
+    assert _launches(world.runner) == launches
 
 
 def test_cli_emits_the_coded_error_envelope(tmp_path, capsys, no_dispatch):
