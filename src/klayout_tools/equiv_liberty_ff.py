@@ -18,34 +18,39 @@ from .equiv_errors import EquivError
 _HEREDOC_END = "KLT_LIBERTY_EOT"
 
 
-def _faithful_heredoc(path: str) -> str | None:
-    """The here-document argument defining the cells of Liberty ``path`` which
-    Yosys would mis-import, or ``None`` when it has none."""
-    try:
-        library = faithful_cells(path)
-    except LibertyModelError as exc:
-        raise EquivError(str(exc)) from exc
-    if library is None:
-        return None
-    if _HEREDOC_END in library:
+def _heredoc(text: str, path: str) -> str:
+    """``text``, from Liberty ``path``, as a here-document argument."""
+    if _HEREDOC_END in text:
         raise EquivError(
             f"liberty '{path}' contains '{_HEREDOC_END}', which is reserved "
             "for the generated yosys script"
         )
-    return f"<<{_HEREDOC_END}\n{library}\n{_HEREDOC_END}"
+    return f"<<{_HEREDOC_END}\n{text}\n{_HEREDOC_END}"
+
+
+def _faithful_reads(path: str, flags: str, ignore_redef: bool) -> list[str]:
+    """The reads defining the cells of Liberty ``path`` which Yosys would
+    mis-import, ahead of the file itself."""
+    try:
+        cells = faithful_cells(path)
+    except LibertyModelError as exc:
+        raise EquivError(str(exc)) from exc
+    reads = []
+    if cells.library is not None:
+        reads.append(f"read_liberty {flags} {_heredoc(cells.library, path)}")
+    if cells.stubs is not None:
+        keep = "-nooverwrite " if ignore_redef else ""
+        reads.append(f"read_rtlil {keep}{_heredoc(cells.stubs, path)}")
+    return reads
 
 
 def liberty_logic_reads(
     path: str, target: str, *, ignore_redef: bool = False
 ) -> list[str]:
-    """The ``read_liberty`` commands that load the logic of Liberty ``path``,
-    which the script spells ``target``. ``ignore_redef`` keeps modules already
-    defined."""
+    """The commands that load the logic of Liberty ``path``, which the script
+    spells ``target``. ``ignore_redef`` keeps modules already defined."""
     flags = "-ignore_miss_func" + (" -ignore_redef" if ignore_redef else "")
-    heredoc = _faithful_heredoc(path)
-    if heredoc is None:
+    reads = _faithful_reads(path, flags, ignore_redef)
+    if not reads:
         return [f"read_liberty {flags} {target}"]
-    return [
-        f"read_liberty {flags} {heredoc}",
-        f"read_liberty -ignore_miss_func -ignore_redef {target}",
-    ]
+    return [*reads, f"read_liberty -ignore_miss_func -ignore_redef {target}"]

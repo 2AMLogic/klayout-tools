@@ -14,6 +14,11 @@ import pytest
 
 from klayout_tools.equiv import EquivError
 from klayout_tools.equiv_liberty_ff import liberty_logic_reads
+from klayout_tools.equiv_replay_async import (
+    level_async_controls,
+    level_async_replay_netlist,
+)
+from klayout_tools.equiv_seq_ports import _parse_module_clock_ports
 from klayout_tools.equiv_yosys import _side_read_lines
 
 _PINS = """\
@@ -195,3 +200,139 @@ def test_liberty_text_cannot_close_the_here_document(tmp_path):
 
     with pytest.raises(EquivError, match="reserved"):
         liberty_logic_reads(_write(tmp_path, hostile), "c.lib")
+
+
+@pytest.mark.parametrize(
+    "written,continued",
+    [("ff (IQ", "ff \\\n(IQ"), ("clear :", "clear \\\r\n:")],
+)
+def test_a_line_continuation_is_skipped_as_yosys_skips_it(tmp_path, written, continued):
+    library = _LIBRARY.replace(written, continued)
+    path = tmp_path / "c.lib"
+    path.write_bytes(library.encode("utf-8"))
+
+    first, _ = liberty_logic_reads(str(path), "c.lib")
+
+    assert 'clear : "(!RN) & (!RN)";' in first
+
+
+def test_a_backslash_ending_a_line_comment_does_not_swallow_the_next_line(tmp_path):
+    library = _LIBRARY.replace("clear :", "// note \\\n clear :")
+
+    assert 'clear : "(!RN) & (!RN)";' in _rewritten(tmp_path, library)
+
+
+@pytest.mark.parametrize("ignore_redef", [False, True])
+def test_an_unmodelled_value_becomes_a_failing_stub_with_the_cells_ports(
+    tmp_path, ignore_redef
+):
+    library = """\
+library (t) {
+  cell ("WIDE") {
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RN";
+      preset : "!SN"; clear_preset_var1 : "X"; clear_preset_var2 : H; }
+    pin (CLK, RN) { direction : input; }
+    bus (D) { bus_type : b2; direction : input; }
+    bundle (Q) { direction : output; pin (Q0) { function : "IQ"; } }
+    pin (n1) { direction : internal; }
+  }
+}
+"""
+    path = _write(tmp_path, library)
+
+    stub, full = liberty_logic_reads(path, "c.lib", ignore_redef=ignore_redef)
+
+    flag = "-nooverwrite " if ignore_redef else ""
+    assert stub.startswith(f"read_rtlil {flag}<<KLT_LIBERTY_EOT\nmodule \\WIDE\n")
+    wires = [line.split() for line in stub.split("\n") if line.startswith("  wire")]
+    assert [(w[1], w[3]) for w in wires] == [
+        ("input", "\\CLK"),
+        ("input", "\\RN"),
+        ("input", "\\D"),
+        ("output", "\\Q0"),
+    ]
+    reason = ":cell=WIDE:clear_preset_var=X:only_L_and_H_are_modelled:"
+    assert f"{reason}liberty={path} \\u\n" in stub
+    assert full == "read_liberty -ignore_miss_func -ignore_redef c.lib"
+
+
+def test_a_cell_name_cannot_close_the_stub_here_document(tmp_path):
+    hostile = _LIBRARY.replace("cell (DFFSR)", 'cell ("KLT_LIBERTY_EOT")').replace(
+        "clear_preset_var1 : L", "clear_preset_var1 : X"
+    )
+
+    with pytest.raises(EquivError, match="reserved"):
+        liberty_logic_reads(_write(tmp_path, hostile), "c.lib")
+
+
+_TWO_CONTROLS = """\
+module gold(clk, d, \\r.n , q);
+  always @(posedge clk, posedge _03_, negedge \\r.n )
+    if (!\\r.n ) q <= 1'b0;
+    else if (_03_) q <= 1'b1;
+    else q <= d;
+endmodule
+"""
+
+
+def test_a_two_control_block_applies_its_controls_as_levels():
+    assert level_async_controls(_TWO_CONTROLS) == (
+        """\
+module gold(clk, d, \\r.n , q);
+  always @(posedge clk )
+    if (!\\r.n ) q <= 1'b0;
+    else if (_03_) q <= 1'b1;
+    else q <= d;
+  always @(posedge \\r.n , negedge \\r.n , posedge _03_, negedge _03_)
+    if (!\\r.n ) q <= 1'b0;
+    else if (_03_) q <= 1'b1;
+endmodule
+"""
+    )
+
+
+def test_a_bit_of_an_escaped_vector_can_be_a_control():
+    netlist = _TWO_CONTROLS.replace("\\r.n )", "\\r.n [1])").replace(
+        "negedge \\r.n )", "negedge \\r.n [1])"
+    )
+
+    assert "negedge \\r.n [1] , posedge _03_" in level_async_controls(netlist)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "  always @(posedge clk)\n    q <= d;\n",
+        "  always @(posedge clk)\n    if (rst) q <= 1'h0;\n    else q <= d;\n",
+        "  always @(posedge clk, posedge rst)\n"
+        "    if (rst) q <= 1'h0;\n    else q <= d;\n",
+        "  always @*\n    if (en) q = d;\n",
+    ],
+)
+def test_other_blocks_are_left_as_written(tmp_path, block):
+    netlist = f"module gold(clk);\n{block}endmodule\n"
+    path = _write(tmp_path, netlist, "n.v")
+
+    assert level_async_controls(netlist) == netlist
+    assert level_async_replay_netlist(path, str(tmp_path)) == path
+
+
+def test_the_replay_copy_keeps_the_clock_ports(tmp_path):
+    path = _write(tmp_path, _TWO_CONTROLS, "n.v")
+
+    copy = level_async_replay_netlist(path, str(tmp_path))
+
+    assert copy == str(tmp_path / "equiv_seq_replay_netlist.v")
+    assert Path(path).read_text(encoding="utf-8") == _TWO_CONTROLS
+    declared = _TWO_CONTROLS.replace("q);\n", "q);\n  input clk;\n  input \\r.n ;\n", 1)
+    netlist = _write(tmp_path, level_async_controls(declared), "declared.v")
+    assert _parse_module_clock_ports(netlist, "gold") == {"clk"}
+
+
+def test_replay_netlist_errors(tmp_path):
+    missing = str(tmp_path / "missing.v")
+    assert level_async_replay_netlist(missing, str(tmp_path)) == missing
+
+    path = _write(tmp_path, _TWO_CONTROLS, "n.v")
+    with pytest.raises(EquivError, match="could not write replay netlist"):
+        level_async_replay_netlist(path, str(tmp_path / "no-such-dir"))

@@ -870,6 +870,18 @@ a cell (several sky130, gf180mcu and sg13g2 set/reset flops do): both sides and
 the replay shared the wrong model. Run `klt equiv <request>` again without
 `--resume`; `--check` compares input hashes and does not re-prove.
 
+Only the values `L` and `H` are modelled. Yosys reads `X` as "`clear` wins",
+so a design that uses a cell declaring `X` (or any other value) is refused with
+an error naming the cell and the Liberty file
+(`klt_unsupported_liberty_ff:cell=...`). Such a cell blocks nothing while unused.
+
+A sequential counterexample replay applies both controls as levels, as the proof
+does. Where the flattened netlist has a flip-flop with two asynchronous
+controls, the replay compiles `equiv_seq_replay_netlist.v`, a copy of
+`equiv_seq_netlist.v` that also re-applies them whenever either changes, so
+controls that assert or release in one time step are not ordered by the
+simulator.
+
 ### Liberty latches with `clear` and `preset` (issue #12155)
 
 The same holds for a `latch` group, again under both `liberty` and
@@ -885,15 +897,13 @@ cell:
 | `H` / `L` | Unchanged: Yosys's own reading is already this. |
 | `L` / `H` | `preset` is gated off while `clear` asserts. |
 | `L` / `L`, `H` / `H` | The second state variable becomes a latch of its own, as `IQN` is then not `~IQ`. |
-| `N` or `T` (either) | Refused: exit 1, naming the cell and the Liberty file. |
-| `X`, or neither declared | Unchanged: the level is unconstrained. |
+| anything else (`X`, `N`, `T`) | A design using the cell is refused (`klt_unsupported_liberty_latch:cell=...`). |
 
 With only one of the two declared, the other variable takes the inverse level.
-An `N`/`T` latch is refused even if the design does not instantiate it, as
-Yosys already does for a flip-flop with those values. Re-run earlier verdicts
-on a design using a clear-priority latch, as above.
+A latch that declares neither is read as before. Re-run earlier verdicts on a
+design using a clear-priority latch, as above.
 
-A latch exported to Verilog for replay cannot order its data and control
+A latch exported to Verilog for replay cannot order its data and enable
 changing in one time step (with or without these attributes), so a
 counterexample that turns on a control's release may replay as
 `counterexample_not_reproduced`.

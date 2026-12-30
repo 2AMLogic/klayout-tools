@@ -77,12 +77,21 @@ def test_rewritten_cells_are_staged_and_read_over_the_originals(tmp_path):
     assert 'clear : "(!RN) & (!RN)";' in staged.read_text(encoding="utf-8")
 
 
-def test_an_unsupported_cell_is_a_formal_error_naming_it(tmp_path):
-    with pytest.raises(FormalError) as error:
-        _reads(tmp_path, _library("latch", "T", "T"))
+def test_an_unmodelled_cell_is_staged_as_a_stub(tmp_path):
+    files, script = _reads(tmp_path, _library("latch", "T", "T"))
 
-    assert str(tmp_path / "c.lib") in str(error.value)
-    assert "latch cell 'CELL'" in str(error.value)
+    staged = tmp_path / "klt_unsupported_cells.il"
+    assert files[1:] == [("klt_unsupported_cells.il", str(staged))]
+    assert script[1:] == ["read_rtlil -overwrite klt_unsupported_cells.il"]
+    assert "klt_unsupported_liberty_latch:cell=CELL:" in staged.read_text()
+
+
+def test_an_unreadable_liberty_is_a_formal_error(tmp_path):
+    liberty = tmp_path / "c.lib"
+    liberty.write_bytes(b"\x1f\x8b not gzip")
+
+    with pytest.raises(FormalError, match="could not read liberty"):
+        liberty_reads(str(liberty), "0_c.lib", str(tmp_path), error_cls=FormalError)
 
 
 def test_the_sby_file_references_the_rewritten_cells_by_staged_name(
@@ -161,6 +170,36 @@ endmodule
     assert report["status"] == expected, report["diagnostics"]
     assert report["depth_reached"] == (4 if expected == "pass" else 2)
     assert (report["trace_path"] is not None) == (expected == "fail")
+
+
+@_needs_sby
+@pytest.mark.parametrize("kind, value", [("ff", "X"), ("latch", "N")])
+def test_a_used_cell_with_an_unmodelled_value_is_refused(tmp_path, kind, value):
+    top = """\
+module top(input clk, input d, input rn, input sn);
+  wire q;
+  CELL dut(.CLK(clk), .D(d), .RN(rn), .SN(sn), .Q(q));
+  always @(posedge clk) assert (q == d);
+endmodule
+"""
+
+    with pytest.raises(FormalError) as error:
+        _prove(tmp_path, top, _library(kind, value, value))
+
+    assert f"klt_unsupported_liberty_{kind}:cell=CELL:" in str(error.value)
+
+
+@_needs_sby
+def test_an_unused_unmodelled_cell_does_not_block_a_proof(tmp_path):
+    top = """\
+module top(input clk);
+  always @(posedge clk) assert (1'b1);
+endmodule
+"""
+
+    report = _prove(tmp_path, top, _library("ff", "X", "X"))
+
+    assert report["status"] == "pass", report["diagnostics"]
 
 
 _CONTROL_CASES = ("clear alone", "preset alone", "both", "released")

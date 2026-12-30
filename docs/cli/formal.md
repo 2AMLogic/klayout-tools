@@ -49,9 +49,11 @@ instantiates it and asserts on its ports, and set `top` to the wrapper.
 - Yosys mis-reads `clear_preset_var*` on some flip-flops and latches (an
   active-low set/reset flop ends up set with both controls released). Those
   cells are rewritten to `klt_faithful_cells.lib`, staged like the other
-  inputs and read after `liberty`, replacing its definitions. The same
-  rewrite as [`klt equiv`](equiv.md#liberty-latches-with-clear-and-preset-issue-12155),
-  including its refusal of `N`/`T` latches. `liberty` itself is not edited.
+  inputs and read after `liberty`, replacing its definitions. This is the same
+  rewrite as [`klt equiv`](equiv.md#liberty-latches-with-clear-and-preset-issue-12155).
+  A design using a cell whose value is not `L` or `H` is refused (exit 1) with
+  `klt_unsupported_liberty_ff` or `_latch`, the cell and the Liberty file; its
+  stub is staged as `klt_unsupported_cells.il`. `liberty` itself is not edited.
   Earlier verdicts on designs using such cells should be re-run.
 - sources are read with `read_verilog -formal -sv`, then `prep -top <top>`.
 

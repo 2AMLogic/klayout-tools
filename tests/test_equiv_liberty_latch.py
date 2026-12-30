@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools.equiv import EquivError
 from klayout_tools.equiv_liberty_ff import liberty_logic_reads
 
 _PINS = """\
@@ -54,7 +53,6 @@ def _rewritten(tmp_path: Path, text: str) -> str:
         # One declared level leaves the other variable as its inverse.
         "clear_preset_var1 : L;",
         "clear_preset_var2 : H;",
-        "clear_preset_var1 : L; clear_preset_var2 : X;",
     ],
 )
 def test_a_clear_priority_latch_gates_preset_off(tmp_path, variables):
@@ -74,8 +72,7 @@ def test_a_clear_priority_latch_gates_preset_off(tmp_path, variables):
         f"{_CONTROLS} clear_preset_var1 : H; clear_preset_var2 : L;",
         f"{_CONTROLS} clear_preset_var1 : H;",
         f"{_CONTROLS} clear_preset_var2 : L;",
-        # Unconstrained, or no simultaneous case at all.
-        f"{_CONTROLS} clear_preset_var1 : X; clear_preset_var2 : X;",
+        # No simultaneous case at all.
         _CONTROLS,
         'clear : "!RN"; clear_preset_var1 : L;',
         'preset : "!SN"; clear_preset_var1 : L;',
@@ -119,14 +116,30 @@ def test_equal_levels_give_the_second_state_its_own_latch(
     assert all(line in second for line in second_gated)
 
 
-@pytest.mark.parametrize("value", ["N", "T"])
-def test_a_no_change_or_toggle_latch_is_refused_by_name(tmp_path, value):
-    variables = f"clear_preset_var1 : {value}; clear_preset_var2 : {value};"
+@pytest.mark.parametrize("ignore_redef", [False, True])
+@pytest.mark.parametrize("var1,var2", [("X", "X"), ("N", "N"), ("T", "T"), ("L", "X")])
+def test_an_unmodelled_latch_value_becomes_a_failing_stub(
+    tmp_path, var1, var2, ignore_redef
+):
+    path = tmp_path / "latch.lib"
+    variables = f"clear_preset_var1 : {var1}; clear_preset_var2 : {var2};"
+    path.write_text(_library(f"{_CONTROLS} {variables}"), encoding="utf-8")
 
-    with pytest.raises(EquivError) as error:
-        _reads(tmp_path, _library(f"{_CONTROLS} {variables}"))
+    stub, full = liberty_logic_reads(str(path), "c.lib", ignore_redef=ignore_redef)
 
-    message = str(error.value)
-    assert str(tmp_path / "latch.lib") in message
-    assert "latch cell 'LATSR'" in message
-    assert f"'{value}'" in message
+    flag = "-nooverwrite " if ignore_redef else ""
+    assert stub.startswith(f"read_rtlil {flag}<<KLT_LIBERTY_EOT\nmodule \\LATSR\n")
+    values = ",".join(sorted({var1, var2} - {"L", "H"}))
+    reason = f"klt_unsupported_liberty_latch:cell=LATSR:clear_preset_var={values}:"
+    assert reason in stub
+    assert f"liberty={path} " in stub
+    assert full == "read_liberty -ignore_miss_func -ignore_redef c.lib"
+
+
+def test_a_line_continuation_does_not_hide_a_latch(tmp_path):
+    library = _library(f"{_CONTROLS} clear_preset_var1 : L; clear_preset_var2 : H;")
+    library = library.replace("latch (", "latch\\\n (").replace(
+        "clear_preset_var1 :", "clear_preset_var1\\\n :"
+    )
+
+    assert 'preset : "(!SN) & !(!RN)";' in _rewritten(tmp_path, library)

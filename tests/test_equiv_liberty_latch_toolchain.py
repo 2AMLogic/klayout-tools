@@ -266,10 +266,11 @@ endmodule
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_an_unsupported_latch_names_the_cell_and_the_liberty(tmp_path, mode):
+@pytest.mark.parametrize("value", ["X", "N", "T"])
+def test_a_used_latch_with_an_unmodelled_value_is_refused(tmp_path, value, mode):
     _write(
         tmp_path,
-        c_dot_lib=_library("!RN", "!SN", "N", "N"),
+        c_dot_lib=_library("!RN", "!SN", value, value),
         gold_dot_v=_reference("L", "H"),
         gate_dot_v=_WRAPPER,
     )
@@ -277,5 +278,24 @@ def test_an_unsupported_latch_names_the_cell_and_the_liberty(tmp_path, mode):
     with pytest.raises(EquivError) as error:
         _run(tmp_path, _side("gold.v"), _side("gate.v", **{mode: "c.lib"}))
 
-    assert "c.lib" in str(error.value)
-    assert "latch cell 'LATSR'" in str(error.value)
+    message = str(error.value)
+    assert (
+        f"klt_unsupported_liberty_latch:cell=LATSR:clear_preset_var={value}" in message
+    )
+    assert "c.lib" in message
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_an_unused_unmodelled_latch_does_not_block_a_comparison(tmp_path, mode):
+    _write(
+        tmp_path,
+        c_dot_lib=_library("!RN", "!SN", "N", "N"),
+        top_dot_v="module top(input e, d, output reg q);\n"
+        "  always @* if (e) q = d;\nendmodule\n",
+    )
+
+    report = _run(
+        tmp_path, _side("top.v", **{mode: "c.lib"}), _side("top.v", **{mode: "c.lib"})
+    )
+
+    assert report["status"] == "equivalent", report["diagnostics"]

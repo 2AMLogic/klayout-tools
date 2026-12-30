@@ -20,6 +20,7 @@ from typing import Any
 
 from ._paths import resolve_tool_binary as resolve_tool_binary
 from .equiv_errors import EquivError as EquivError
+from .equiv_replay_async import level_async_replay_netlist
 from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     _IVERILOG_BINARY_ENV_VAR,
     _IVERILOG_BINARY_NAMES,
@@ -337,6 +338,8 @@ def run_counterexample_confirmation(
     verdict rule and wording for the two wrapper functions."""
     stem = "equiv_seq_tb" if sequential else "equiv_tb"
     tb_path = os.path.join(output_dir, f"{stem}.v")
+    if sequential:  # asynchronous controls act as levels, as they do in the proof
+        netlist_path = level_async_replay_netlist(netlist_path, output_dir)
 
     def _warn(code: str, message: str) -> None:
         diagnostics.append({"severity": "warning", "code": code, "message": message})

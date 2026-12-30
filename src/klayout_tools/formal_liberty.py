@@ -17,11 +17,12 @@ from ._liberty_faithful import LibertyModelError, faithful_cells
 #: ``-ignore_miss_func`` tolerates cells without a ``function`` (clock gates
 #: etc.). Without ``-lib`` each cell's ``function``/``ff`` group becomes real
 #: logic formal can reason about.
-_READ_LIBERTY_FLAGS = "-overwrite -ignore_miss_dir -ignore_miss_func"
+_READ_LIBERTY = "read_liberty -overwrite -ignore_miss_dir -ignore_miss_func"
 
-#: Staged name of the rewritten cells. Every other staged name is index-prefixed,
-#: so it cannot collide with one.
+#: Staged names of the replacement cells. Every other staged name is
+#: index-prefixed, so it cannot collide with one.
 _FAITHFUL_NAME = "klt_faithful_cells.lib"
+_STUBS_NAME = "klt_unsupported_cells.il"
 
 
 def liberty_reads(
@@ -36,13 +37,20 @@ def liberty_reads(
     name. Cells Yosys would mis-import are written to ``output_dir`` and read
     after the originals, which they replace."""
     files = [(staged_name, liberty)]
+    script = [f"{_READ_LIBERTY} {staged_name}"]
     try:
-        library = faithful_cells(liberty)
-        if library is not None:
-            path = os.path.abspath(os.path.join(output_dir, _FAITHFUL_NAME))
+        cells = faithful_cells(liberty)
+        for name, text, read in (
+            (_FAITHFUL_NAME, cells.library, _READ_LIBERTY),
+            (_STUBS_NAME, cells.stubs, "read_rtlil -overwrite"),
+        ):
+            if text is None:
+                continue
+            path = os.path.abspath(os.path.join(output_dir, name))
             with open(path, "w", encoding="utf-8") as handle:
-                handle.write(library + "\n")
-            files.append((_FAITHFUL_NAME, path))
+                handle.write(text + "\n")
+            files.append((name, path))
+            script.append(f"{read} {name}")
     except (LibertyModelError, OSError) as exc:
         raise error_cls(str(exc)) from exc
-    return files, [f"read_liberty {_READ_LIBERTY_FLAGS} {name}" for name, _ in files]
+    return files, script
