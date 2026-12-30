@@ -10,9 +10,12 @@ evidence, so nothing here fails a run.
 
 * The manifest names the object's own SHA-256. A sidecar left behind by a
   rebuild is ``digest_mismatch``, never attributed to the new bytes.
-* The host that loads an object reads its sidecar (:func:`capture_build`).
-  Staging ships the sidecar under the object's staged name
-  (:func:`stage_manifests`), so a worker finds it the same way.
+* The host that loads an object reads its sidecar (:func:`capture_build`),
+  once per run (:func:`reading_from`).
+* A sidecar is never uploaded as it is. Staging writes a new one under the
+  object's staged name (:func:`staged_manifest`, :func:`stage_manifests`)
+  holding the documented fields, or only why the file was refused, so a
+  worker finds it the same way.
 * Only the documented fields reach a report, and a manifest that states a
   host-local absolute path is refused whole (``host_path``).
 * A batch runner's report is untrusted input: :func:`reported_build` applies
@@ -21,13 +24,17 @@ evidence, so nothing here fails a run.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
 import stat
+from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
-from ._digest import normalize_sha256, sha256_file_required
+from ._digest import normalize_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only
     from .sim_staging import StagedFile, StagedModelAsset, _Stager
@@ -39,6 +46,13 @@ MANIFEST_SCHEMA_VERSION = 1
 
 #: ``kind`` of a staged manifest in ``environment.staged_model_inputs``.
 STAGED_KIND = "osdi_manifest"
+
+#: Set in a staged manifest that stands in for a refused one: the reason.
+_REFUSED_KEY = "klt_unavailable"
+
+#: Sidecar path to what was read there (see :func:`_sidecar`).
+Snapshot = dict[str, "bytes | str | None"]
+_SNAPSHOT: ContextVar[Snapshot | None] = ContextVar("osdi_manifests", default=None)
 
 _MAX_BYTES = 64 * 1024
 _MAX_TEXT = 512
@@ -62,9 +76,13 @@ REASONS = (
 _URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]+://\S*", re.IGNORECASE)
 _FILE_URL_RE = re.compile(r"\bfile:", re.IGNORECASE)
 #: A rooted path wherever a flag or a sentence can start one, including glued
-#: to an include option (``-I/usr/include``, ``-isystem/usr/include``).
+#: to a path option (``-I/usr/include``), also one forwarded to another tool
+#: (``-Wl,-L/opt/lib``).
 _HOST_PATH_RE = re.compile(
-    r"""(?: ^ | [\s=,:;'"(\[{@|] | (?:^|\s)-(?:[A-Za-z]|isystem|iquote|idirafter) )
+    r"""(?: ^ | [\s=,:;'"(\[{@|]
+          | (?: ^ | [\s=,:;'"(\[{@|] )
+            -(?: [A-Za-z] | isystem | isysroot | iquote | idirafter | imacros
+               | include | iprefix | iwithprefix | iwithprefixbefore | rpath ) )
         (?: / \S | ~ [\w.-]* [\\/] | \\ [\\\w] | [A-Za-z] : [\\/] )""",
     re.VERBOSE,
 )
@@ -160,21 +178,69 @@ def _read_manifest(path: str) -> bytes:
     return raw
 
 
-def capture_build(object_path: str, object_sha256: str | None) -> dict[str, Any]:
-    """The ``build`` block for the object at ``object_path``, whose digest is
-    ``object_sha256``, from the sidecar on this host."""
+@contextlib.contextmanager
+def reading_from(snapshot: Snapshot | None) -> Iterator[None]:
+    """Read sidecars through ``snapshot``: each path once, so the report, the
+    job's content identity and its upload all describe the same bytes."""
+    token = _SNAPSHOT.set(snapshot)
     try:
-        raw = _read_manifest(object_path + MANIFEST_SUFFIX)
-        document = json.loads(raw.decode("utf-8"))
+        yield
+    finally:
+        _SNAPSHOT.reset(token)
+
+
+def current_snapshot() -> Snapshot | None:
+    """The snapshot in use, to carry to a thread that does not see it."""
+    return _SNAPSHOT.get()
+
+
+def _sidecar(object_path: str) -> bytes | str | None:
+    """The sidecar of the object at ``object_path``: its bytes, the reason it
+    could not be read, or ``None`` when there is none."""
+    path = object_path + MANIFEST_SUFFIX
+    snapshot = _SNAPSHOT.get()
+    if snapshot is not None and path in snapshot:
+        return snapshot[path]
+    found: bytes | str | None
+    try:
+        found = _read_manifest(path)
     except FileNotFoundError:
-        return unavailable("no_manifest")
+        found = None
     except OSError:
-        return unavailable("unreadable")
+        found = "unreadable"
     except _Refused as exc:
-        return unavailable(exc.reason)
+        found = exc.reason
+    return found if snapshot is None else snapshot.setdefault(path, found)
+
+
+def _projection(object_sha256: str | None, block: dict[str, Any]) -> str:
+    """The sidecar staging writes for ``block``."""
+    body = {k: v for k, v in block.items() if k != "status"}
+    if block["status"] != "available":
+        body = {_REFUSED_KEY: block["reason"]}
+    body["schema_version"] = MANIFEST_SCHEMA_VERSION
+    body["object_sha256"] = object_sha256
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _parsed(raw: bytes) -> dict[str, Any] | None:
+    """The JSON object in ``raw``, or ``None``."""
+    try:
+        document = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
-        return unavailable("malformed")
-    if not isinstance(document, dict):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _judged(found: bytes | str | None, object_sha256: str | None) -> dict[str, Any]:
+    """The ``build`` block of what :func:`_sidecar` found, for the object
+    whose digest is ``object_sha256``."""
+    if found is None:
+        return unavailable("no_manifest")
+    if isinstance(found, str):
+        return unavailable(found)
+    document = _parsed(found)
+    if document is None:
         return unavailable("malformed")
     version = document.get("schema_version")
     if type(version) is not int or version != MANIFEST_SCHEMA_VERSION:
@@ -186,7 +252,36 @@ def capture_build(object_path: str, object_sha256: str | None) -> dict[str, Any]
         return unavailable("object_unhashed")
     if bound_to != object_sha256:
         return unavailable("digest_mismatch")
-    return _documented(document)
+    if _REFUSED_KEY in document:
+        reason = document[_REFUSED_KEY]
+        return unavailable(reason if reason in REASONS else "malformed")
+    block = _documented(document)
+    # A worker must be able to read the staged copy of what is reported here.
+    if len(_projection(object_sha256, block).encode("utf-8")) > _MAX_BYTES:
+        return unavailable("malformed")
+    return block
+
+
+def capture_build(object_path: str, object_sha256: str | None) -> dict[str, Any]:
+    """The ``build`` block for the object at ``object_path``, whose digest is
+    ``object_sha256``, from the sidecar on this host."""
+    return _judged(_sidecar(object_path), object_sha256)
+
+
+def staged_manifest(
+    object_path: str, object_sha256: str | None
+) -> tuple[str, str] | None:
+    """What leaves this host for the object's sidecar, as ``(content,
+    source_sha256)``, or ``None`` when there is no sidecar. ``content`` is
+    written from the judged block, never copied from the file, which may be
+    anything (or a link to anything). ``source_sha256`` is empty when the file
+    was not read."""
+    found = _sidecar(object_path)
+    if found is None:
+        return None
+    content = _projection(object_sha256, _judged(found, object_sha256))
+    digest = hashlib.sha256(found).hexdigest() if isinstance(found, bytes) else ""
+    return content, digest
 
 
 def reported_build(raw: Any, object_sha256: str | None) -> dict[str, Any]:
@@ -243,12 +338,15 @@ def joined_build(
 
 
 def stage_manifests(
-    stager: _Stager, files: list[StagedFile], assets: list[StagedModelAsset]
+    stager: _Stager,
+    files: list[StagedFile],
+    assets: list[StagedModelAsset],
+    manifests: dict[str, tuple[str, str] | None],
 ) -> None:
-    """Ship each staged object's sidecar as ``<staged name>.build.json``,
-    appending to ``files`` and ``assets``, so metadata follows its object
-    through a rename. The bytes go unchanged: the worker judges them. A
-    sidecar that does not fit the staging limits is left behind."""
+    """Ship ``manifests`` (:func:`staged_manifest` by staged object name) as
+    ``<staged name>.build.json``, appending to ``files`` and ``assets``, so
+    metadata follows its object through a rename. One that does not fit the
+    staging limits is left behind."""
     from .sim_staging import (
         MAX_STAGED_MODEL_BYTES,
         MAX_STAGED_MODEL_FILES,
@@ -257,28 +355,26 @@ def stage_manifests(
     )
 
     for asset in [a for a in assets if a.kind == "osdi"]:
-        source = asset.source_path + MANIFEST_SUFFIX
+        manifest = manifests.get(asset.name)
         name = asset.name + MANIFEST_SUFFIX
-        if name in stager.used_names or len(name) > _MAX_NAME:
+        if manifest is None or name in stager.used_names or len(name) > _MAX_NAME:
             continue
-        try:
-            size = len(_read_manifest(source))
-            digest = sha256_file_required(source)
-        except (OSError, _Refused):
-            continue
+        content, source_sha256 = manifest
+        data = content.encode("utf-8")
         if (
             stager.total_files >= MAX_STAGED_MODEL_FILES
-            or stager.total_bytes + size > MAX_STAGED_MODEL_BYTES
+            or stager.total_bytes + len(data) > MAX_STAGED_MODEL_BYTES
         ):
             continue
+        source = asset.source_path + MANIFEST_SUFFIX
         stager.used_names.add(name)
         stager.total_files += 1
-        stager.total_bytes += size
+        stager.total_bytes += len(data)
         files.append(
             StagedFile(
                 staged_name=name,
                 label=f"model {name}",
-                local_path=source,
+                content=content,
                 source_path=source,
             )
         )
@@ -288,8 +384,8 @@ def stage_manifests(
                 field=asset.field,
                 kind=STAGED_KIND,
                 source_path=source,
-                sha256=digest,
-                rewritten=False,
-                source_sha256=digest,
+                sha256=hashlib.sha256(data).hexdigest(),
+                rewritten=True,
+                source_sha256=source_sha256,
             )
         )

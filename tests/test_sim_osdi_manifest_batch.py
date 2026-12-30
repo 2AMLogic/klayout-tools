@@ -32,6 +32,7 @@ from helpers.subprocess_fakes import (
 )
 from klayout_tools import sim
 from klayout_tools import sim_batch_features as sbf
+from klayout_tools import sim_batch_job_identity as job_identity
 from test_sim_batch import (
     FAKE_BUCKET,
     _FakeRunner,
@@ -200,6 +201,77 @@ def test_sharded_batch_keeps_every_workers_metadata(tmp_path, monkeypatch):
 
 
 # --- batch: collection from inner reports ------------------------------------
+
+
+@pytest.mark.parametrize("hosts", [1, 2])
+@pytest.mark.parametrize("published_first", [True, False])
+def test_upload_matches_the_identity_when_a_sidecar_changes_between(
+    tmp_path, monkeypatch, published_first, hosts
+):
+    """The sidecar appears, or goes, once the identity has been computed."""
+    stub_ngspice(monkeypatch)
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    sidecar = obj.with_name("model.osdi.build.json")
+    if published_first:
+        write_manifest(obj)
+    noted: list[dict[str, str]] = []
+    note = job_identity.note_input_identity
+
+    def note_then_change(identity, staged=None):
+        note(identity, staged)
+        noted.append(dict(staged or {}))
+        if published_first:
+            sidecar.unlink()
+        else:
+            write_manifest(obj)
+
+    monkeypatch.setattr(job_identity, "note_input_identity", note_then_change)
+    fleet = _Fleet(tmp_path, lambda _unit: tmp_path)
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    path = write_request(
+        tmp_path,
+        ["model.osdi"],
+        options={"stage_model_inputs": True, "osdi_preload": ["model.osdi"]},
+        corners={"temperature_c": [25, 125]},
+        remote={"hosts": hosts},
+        **_batch_overrides(tmp_path),
+    )
+
+    sim.run_sim(str(path), artifacts_dir=str(tmp_path / "artifacts"))
+
+    jobs = list(fleet.jobs_dir.iterdir())
+    assert len(jobs) == hosts
+    assert len(noted) == 1
+    for job_dir in jobs:
+        uploaded = {p.name: sha256_of(p) for p in job_dir.glob("model.osdi*")}
+        assert uploaded == noted[0]
+    assert ("model.osdi.build.json" in noted[0]) is published_first
+
+
+def test_batch_keeps_a_link_and_its_target_apart(tmp_path, monkeypatch):
+    stub_ngspice(monkeypatch)
+    obj = write_object(tmp_path / "installed" / "model.osdi", b"one")
+    write_manifest(obj)
+    link = tmp_path / "linked" / "model.osdi"
+    link.parent.mkdir()
+    link.symlink_to(obj)
+    preload = ["installed/model.osdi", "linked/model.osdi"]
+    fleet = _Fleet(tmp_path, lambda _unit: tmp_path)
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    path = write_request(
+        tmp_path,
+        preload,
+        options={"stage_model_inputs": True, "osdi_preload": preload},
+        **_batch_overrides(tmp_path),
+    )
+
+    report = sim.run_sim(str(path), artifacts_dir=str(tmp_path / "artifacts"))
+
+    environment = report["environment"]
+    expected = [available(), unavailable("no_manifest")]
+    assert [e["build"] for e in environment["osdi_preload"]] == expected
+    remote = environment["remote"]["runner_osdi_preload"]
+    assert [e["build"] for e in remote] == expected
 
 
 def _inner(build: dict | None, sha256: str = SHA_A) -> dict:

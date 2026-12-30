@@ -7,7 +7,7 @@
   in `environment.osdi_preload_runner_resolved[]`. The manifest is bound to
   the object's digest, and missing, malformed, stale or unreported metadata is
   `{"status": "unavailable", "reason": ...}`. With
-  `options.stage_model_inputs`, manifests are staged under their object's
-  staged name and listed in `environment.staged_model_inputs` with
+  `options.stage_model_inputs`, only the documented fields (or the reason a
+  manifest was refused) are staged, under the object's staged name and listed in `environment.staged_model_inputs` with
   `kind: "osdi_manifest"`. Additive; runs without a manifest behave as before.
   See `docs/cli/sim.md`, "OSDI build manifests".

@@ -11,6 +11,7 @@ is in `test_sim_osdi_manifest_batch.py`. No ngspice and no AWS.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -143,6 +144,10 @@ def test_capture_without_a_usable_sidecar_or_digest(tmp_path):
         "-LD:/sdk/lib",
         "\\\\server\\share",
         "file:///home/user/a.va",
+        "-Wl,-L/opt/pdk/lib",
+        "-Wl,--as-needed,-L/opt/pdk/lib",
+        "-Clink-arg=-L/opt/pdk/lib",
+        "-isysroot/opt/sdk",
     ],
 )
 @pytest.mark.parametrize("field", ["revision", "input", "build_id", "flags"])
@@ -171,6 +176,7 @@ def test_a_manifest_naming_a_host_path_is_refused_whole(tmp_path, field, value):
         "sha256:" + SHA_A,
         "-I../include",
         "--target-cpu=generic",
+        "-Wl,-L../lib,-lm",
         "-DRATIO=1/2",
         "$PDK_ROOT/libs.tech/verilog-a",
     ],
@@ -191,6 +197,8 @@ def test_a_runner_reported_block_is_validated_again():
     assert om.reported_build({**stale, "extra": "/tmp/x"}, SHA_A) == stale
     hostile = {**available(), "target": "/home/runner/x"}
     assert om.reported_build(hostile, SHA_A) == unavailable("host_path")
+    forwarded = available(flags=["-Wl,-L/opt/pdk/lib"])
+    assert om.reported_build(forwarded, SHA_A) == unavailable("host_path")
     assert om.reported_build(available(), None) == unavailable("object_unhashed")
 
 
@@ -261,7 +269,7 @@ def test_staging_renames_each_sidecar_with_its_object(tmp_path):
         "bare.osdi",
     ]
     shipped = [a for a in job.model_assets if a.kind == "osdi_manifest"]
-    assert [(a.name, a.field, a.sha256) for a in shipped] == [
+    assert [(a.name, a.field, a.source_sha256) for a in shipped] == [
         ("model.osdi.build.json", "options.osdi_preload[0]", sha256_of(sidecars[0])),
         (
             "inc1_model.osdi.build.json",
@@ -270,8 +278,98 @@ def test_staging_renames_each_sidecar_with_its_object(tmp_path):
         ),
     ]
     by_name = {f.staged_name: f for f in job.model_files}
-    assert by_name["inc1_model.osdi.build.json"].local_path == str(sidecars[1])
+    renamed = by_name["inc1_model.osdi.build.json"]
+    assert renamed.local_path is None
+    assert json.loads(renamed.content)["compiler"]["build_id"] == "two"
+    assert shipped[1].to_json()["transform"] == "build-manifest-projection"
+    assert shipped[1].sha256 == hashlib.sha256(renamed.content.encode()).hexdigest()
     assert "bare.osdi.build.json" not in by_name
+
+
+_SECRET = "HOST-ONLY-DATA"
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        (_SECRET, "malformed"),
+        ('{"token": "HOST-ONLY-DATA"}', "unsupported_schema"),
+        (
+            json.dumps(
+                {"schema_version": 1, "object_sha256": SHA_B, "x": _SECRET},
+            ),
+            "digest_mismatch",
+        ),
+    ],
+)
+def test_staging_sends_only_the_reason_for_a_refused_sidecar(tmp_path, text, reason):
+    netlist = write_object(tmp_path / "body.spice", b"R1 a b 1k\n")
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    target = write_object(tmp_path / "elsewhere" / "private", text.encode())
+    obj.with_name("model.osdi.build.json").symlink_to(target)
+
+    job = _stage(tmp_path, netlist, ["model.osdi"])
+
+    staged = job.model_files[-1]
+    assert staged.local_path is None
+    assert _SECRET not in staged.content
+    copy = write_object(tmp_path / "worker" / "model.osdi", b"one")
+    copy.with_name(staged.staged_name).write_text(staged.content)
+    assert om.capture_build(str(copy), sha256_of(copy)) == unavailable(reason)
+
+
+def test_staging_sends_only_the_documented_fields(tmp_path):
+    netlist = write_object(tmp_path / "body.spice", b"R1 a b 1k\n")
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    write_manifest(obj, {**build_document(), "builder_note": _SECRET})
+
+    job = _stage(tmp_path, netlist, ["model.osdi"])
+
+    staged = job.model_files[-1]
+    assert _SECRET not in staged.content
+    copy = write_object(tmp_path / "worker" / "model.osdi", b"one")
+    copy.with_name(staged.staged_name).write_text(staged.content)
+    assert om.capture_build(str(copy), sha256_of(copy)) == available()
+
+
+@pytest.mark.parametrize("published_first", [True, False])
+def test_one_run_stages_the_sidecar_it_first_read(tmp_path, published_first):
+    netlist = write_object(tmp_path / "body.spice", b"R1 a b 1k\n")
+    obj = write_object(tmp_path / "model.osdi", b"one")
+    sidecar = obj.with_name("model.osdi.build.json")
+    if published_first:
+        write_manifest(obj)
+
+    with om.reading_from({}):
+        first = _stage(tmp_path, netlist, ["model.osdi"])
+        if published_first:
+            sidecar.unlink()
+        else:
+            write_manifest(obj)
+        second = _stage(tmp_path, netlist, ["model.osdi"])
+
+    assert second.model_files == first.model_files
+    assert second.model_assets == first.model_assets
+    assert len(first.model_files) == (2 if published_first else 1)
+
+
+def test_staging_keeps_a_link_apart_from_an_object_with_a_sidecar(tmp_path):
+    netlist = write_object(tmp_path / "body.spice", b"R1 a b 1k\n")
+    obj = write_object(tmp_path / "installed" / "model.osdi", b"one")
+    write_manifest(obj)
+    link = tmp_path / "linked" / "model.osdi"
+    link.parent.mkdir()
+    link.symlink_to(obj)
+    names = ["installed/model.osdi", "linked/model.osdi"]
+
+    for order in (names, names[::-1]):
+        job = _stage(tmp_path, netlist, [*order, *order])
+
+        staged = job.request["options"]["osdi_preload"]
+        assert staged[0] != staged[1]
+        assert staged[:2] == staged[2:]
+        shipped = [a.name for a in job.model_assets if a.kind == "osdi_manifest"]
+        assert shipped == [staged[order.index(names[0])] + ".build.json"]
 
 
 def test_staging_leaves_behind_a_sidecar_that_does_not_fit(tmp_path, monkeypatch):

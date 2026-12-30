@@ -16388,7 +16388,8 @@ them with the job
   still be tied back to its source. `transform` (issue #5325) is present
   exactly when `rewritten` is true and names what staging did
   (`"include-path-rewrite"`: `.include`/`.lib` targets rewritten to flat
-  job-relative names). A `sha256` that differs from
+  job-relative names; `"build-manifest-projection"`: a build manifest written
+  from the sidecar, see [OSDI build manifests](#osdi-build-manifests)). A `sha256` that differs from
   `environment.models_lib_sha256` is therefore **expected** for a rewritten
   library; the comparison key against the submitter's file is `source_sha256`.
   To cite a PDK *revision* for a staged run (the worker's `pdk` block describes
@@ -16827,7 +16828,8 @@ appended (`psp103.osdi` takes `psp103.osdi.build.json`):
 flags are unknown. Do not guess a value.
 
 **Portability.** No string may state a host-local absolute path, including one
-inside a flag (`-I/opt/models`), a `~` path or a `file:` URL. Write relative
+inside a flag (`-I/opt/models`, or forwarded as in `-Wl,-L/opt/lib`), a `~`
+path or a `file:` URL. Write relative
 names, or leave the value `null`. A manifest that states such a path is refused
 whole (`host_path`). Strings are non-empty, printable and at most 512
 characters, lists hold at most 256 items and the file at most 64 KiB. Keys
@@ -16887,11 +16889,19 @@ of an `unavailable` one says why; treat the set as open:
 
 The metadata never changes a run's status, exit code or digests.
 
-**Off-host.** With `options.stage_model_inputs`, each staged object's sidecar
-is uploaded under the object's *staged* name, so metadata follows its object
-when a basename clash renames it. It appears in
-`environment.staged_model_inputs` with `kind: "osdi_manifest"`. A sidecar
-over 64 KiB, or one that would exceed the staging limits, is not uploaded. An
+**Off-host.** With `options.stage_model_inputs`, the sidecar file itself is
+never uploaded. `klt sim` writes a new one under the object's *staged* name,
+so metadata follows its object when a basename clash renames it. It holds only
+the documented fields of an accepted manifest, or, for a refused one, only the
+`reason` (in a `klt_unavailable` key), so the worker reports the same thing.
+It appears in `environment.staged_model_inputs` with
+`kind: "osdi_manifest"`, `rewritten: true` and
+`transform: "build-manifest-projection"`; its `source_sha256` is the
+sidecar's, or the staged bytes' when the sidecar could not be read. One staged
+that would exceed the staging limits is not uploaded. A run reads each sidecar
+once, so the report, the job's content identity and the upload agree even if
+the file changes meanwhile. When one object is listed by two paths (a symlink,
+say) with different sidecars, each is staged under its own name. An
 image-baked object's manifest must be baked into the image beside it: the
 submitting host's manifest is never used for it, even for a file of the same
 name.

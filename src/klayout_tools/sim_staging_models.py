@@ -13,10 +13,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._provenance import sha256_file_required
+from ._provenance import sha256_file, sha256_file_required
 from .sim_include_search import IncludeSearchPath
 from .sim_netlist_includes import _split_include_target
-from .sim_osdi_manifest import stage_manifests
+from .sim_osdi_manifest import stage_manifests, staged_manifest
 from .sim_param_file import model_selections, refuse_shadowed_targets
 from .sim_staging import (
     _LIB_RE,
@@ -56,16 +56,28 @@ def stage_model_closure(
     lib_names: dict[str, str] = {}
     staged_osdi: list[str] = []
     root_by_name: dict[str, _ModelRoot] = {}
+    copies: dict[tuple[str, str | None], str] = {}
+    manifests: dict[str, tuple[str, str] | None] = {}  # by staged OSDI name
     for root in roots:
         mode = _MODE_BINARY if root.kind == "osdi" else _MODE_MODEL
-        name = stager.stage(
-            root.path, mode=mode, field=root.field, where=f"declared by {root.field}"
-        )
-        root_by_name.setdefault(name, root)
+        where = f"declared by {root.field}"
         if root.kind == "osdi":
+            # The worker reads the sidecar beside the staged name, so one file
+            # reached with different sidecars needs a name for each.
+            manifest = staged_manifest(root.path, sha256_file(root.path))
+            key = (os.path.realpath(root.path), manifest[0] if manifest else None)
+            if key not in copies:
+                stager.name_by_key.pop((key[0], mode), None)
+                copies[key] = stager.stage(
+                    root.path, mode=mode, field=root.field, where=where
+                )
+            name = copies[key]
+            manifests[name] = manifest
             staged_osdi.append(name)
         else:
+            name = stager.stage(root.path, mode=mode, field=root.field, where=where)
             lib_names[root.ref] = name
+        root_by_name.setdefault(name, root)
     frames: list[_ModelFile] = []
     selections = model_selections(request)
     param_file = (request.get("models") or {}).get("param_file")
@@ -97,7 +109,7 @@ def stage_model_closure(
                 source_sha256=sha256_file_required(item.local_path),
             )
         )
-    stage_manifests(stager, model_files, assets)
+    stage_manifests(stager, model_files, assets, manifests)
     osdi_names = _osdi_forward_order(request, request_dir, staged_osdi)
     worker = _rewrite_worker_request(request, lib_names, osdi_names)
     return StagedSimJob(

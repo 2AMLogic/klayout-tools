@@ -1842,7 +1842,7 @@ def _prepare_batch_job_spec(
     # script), meaningless on the `local-parallel` job instance.
     remote_request.pop("batch", None)
 
-    spec = _build_batch_job_spec(
+    spec = config.reading_run_manifests(_build_batch_job_spec)(
         remote_request,
         netlist_path,
         corner_count=corner_count,

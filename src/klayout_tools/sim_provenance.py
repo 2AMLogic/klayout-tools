@@ -70,6 +70,7 @@ from ._provenance import sha256_file, sha256_file_required
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_store import sources_revision_token
 from .sim_errors import SimError
+from .sim_osdi_manifest import STAGED_KIND as STAGED_MANIFEST_KIND
 
 if TYPE_CHECKING:
     from .sim_staging import StagedFile, StagedModelAsset, StagedNetlist, StagedSimJob
@@ -79,6 +80,8 @@ _PDK_MARKER_DIRS = ("libs.tech", "libs.ref")
 #: ``staged_model_inputs[].transform`` for a file whose ``.include``/``.lib``
 #: targets were rewritten to flat job-relative names.
 STAGED_TRANSFORM_INCLUDE_REWRITE = "include-path-rewrite"
+#: ... and for a build manifest written from the judged sidecar (#12279).
+STAGED_TRANSFORM_MANIFEST = "build-manifest-projection"
 
 
 def deck_pdk_root(pdk: dict[str, Any] | None, engine: str) -> str | None:
@@ -155,7 +158,11 @@ def staged_asset_json(asset: StagedModelAsset) -> dict[str, Any]:
         "source_sha256": asset.source_sha256 or asset.sha256,
     }
     if asset.rewritten:
-        doc["transform"] = STAGED_TRANSFORM_INCLUDE_REWRITE
+        doc["transform"] = (
+            STAGED_TRANSFORM_MANIFEST
+            if asset.kind == STAGED_MANIFEST_KIND
+            else STAGED_TRANSFORM_INCLUDE_REWRITE
+        )
     return doc
 
 
