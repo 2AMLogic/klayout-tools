@@ -24,16 +24,15 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import equiv_fsm_sync
 from ._yosys_error_messages import yosys_error_message
-from ._yosys_script import yosys_path_token
+from ._yosys_script import read_json_lines, write_json_lines
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
-from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_proof
+from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_from_analysis
 from .equiv_fsm_encoding import _equiv_make_options
 from .equiv_paths import engine_run_kwargs
 from .equiv_transition_budget import Budget
@@ -56,9 +55,6 @@ ANALYSIS_JSON = "equiv_seq_reset_design.json"
 PROOF = "equiv_seq_reset"
 PROOF_SCRIPT = f"{PROOF}.ys"
 PROOF_LOG = f"{PROOF}.log"
-
-# Yosys logs every encoder it creates, using the same names as write_json.
-_ENCODER_RE = re.compile(r"^Creating encoder/decoder for signal (.+)\.$", re.MULTILINE)
 
 #: Why each start could not be established, why a start the first query found
 #: is not defined for every initial state, and what a failed proof means.
@@ -138,8 +134,7 @@ def _analysis_lines(
     )
     options = _equiv_make_options(blacklist_path, report_ctx.encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
-    lines += [f"hierarchy -top {MODULE}", f"write_json {yosys_path_token(json_path)}"]
-    return lines
+    return [*lines, f"hierarchy -top {MODULE}", *write_json_lines(json_path)]
 
 
 def _base(plan: ProofPlan) -> str:
@@ -187,7 +182,7 @@ def _proof_lines(
         [f"{start} -prove-skip 1{active} {timeout} {MODULE}"] if active else []
     )
     return [
-        f"read_json {yosys_path_token(json_path)}",
+        *read_json_lines(json_path, plan.autoidx),
         f"sat -enable_undef -set-def-inputs {faithful} {timeout} {MAP_MODULE}",
         "clk2fflogic",
         *implication,
@@ -348,7 +343,7 @@ def _plan_analysis(
         return "inconclusive", None, "the analysis produced no readable design JSON"
     paths["reset_design_path"] = design
     try:
-        plan = plan_proof(document, signals, _ENCODER_RE.findall(stdout))
+        plan = plan_from_analysis(document, signals, stdout)
         expired = budget.spent("planning the reset proof")
         if expired:
             return "inconclusive", None, expired

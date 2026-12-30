@@ -12,6 +12,7 @@ is skipped when ``klayout`` is not on PATH.
 """
 
 import json
+import os
 import subprocess
 
 import klayout.db as kdb
@@ -95,6 +96,11 @@ def install_fake_klayout(monkeypatch, tmp_path) -> dict:
         "compare": True,
         "stdout": "",
         "netlist_options": {},
+        # Issue #11984: the top-level pin anchor wrapper's record
+        # (``{"anchored": [[circuit, pin], ...], "unbound": [[circuit, pin,
+        # reason], ...]}``), written into the run directory when the deck
+        # runs behind ``compare_overlay.lvs``; ``None`` writes nothing.
+        "pin_anchors": None,
     }
     fake_bin = tmp_path / "klayout"
     fake_bin.write_text("#!/bin/sh\n")
@@ -118,6 +124,12 @@ def install_fake_klayout(monkeypatch, tmp_path) -> dict:
                 state["compare"],
                 **state["netlist_options"],
             )
+        record = state.get("pin_anchors")
+        if record is not None and cmd[cmd.index("-r") + 1].endswith(
+            "compare_overlay.lvs"
+        ):
+            with open(os.path.join(kw["cwd"], "top_level_pin_anchors.json"), "w") as h:
+                json.dump(record, h)
         # The driver exits 0 even when the netlists do not match.
         return subprocess.CompletedProcess(
             cmd, state["returncode"], state["stdout"], ""

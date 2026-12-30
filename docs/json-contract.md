@@ -1254,8 +1254,10 @@ form-dependent default when omitted; always `false` on the netgen engine,
 which cannot anchor), and `anchored_pin_count` is the number the entry's
 `details.pin_count` already carried, in a named place. The entry is
 unchanged, the block does not feed grading, and `--rerun` excludes the block
-from drift for a report committed before it existed. Omitted on the
-`klayout-runset` engine, which has no such option. No `schema_version` bump;
+from drift for a report committed before it existed. Since issue #11984 the
+`klayout-runset` engine carries the block too (`enabled` is its
+`options.anchor_top_level_pins` as given, `false` when omitted; a report
+committed before it carries none and reruns without drift). No `schema_version` bump;
 `docs/schemas/lvs-response.schema.json` lists the block as required and
 describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
 and its `top_level_pin_anchoring` field row.
@@ -1393,6 +1395,19 @@ each class it carries, and `error.sdf.dropped` holds a per-class `count` and
 arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
+
+Issue #12090 adds two classes to this map. `iopath_overwritten` records
+a plain path whose unconditional SDF entries overwrite a differing delay
+at the run's corner. `iopath_bounded` records paths the explicit
+`options.sdf.bound_iopaths: true` approximation timed with a per-transition
+bound. In both, `count` counts affected pin pairs once per `CELL` and
+`arcs` lists distinct `{celltype, from, to}` records across instances.
+Either class sets `partial: true`. Only a request enabling the option
+adds `environment.sdf.bound_iopaths`, an object with `bound` (`"min"` at
+the min corner, `"max"` at typ and max), `merged_arcs` and `rewritten_arcs`.
+Both lists use the same sorted arc records and may be empty. They name SDF
+arcs with multiple entries combined and cell-model paths rewritten in build
+copies. The file envelope continues to hash the caller's SDF.
 
 **A new optional list beside an open map is additive too.** Issue #11246 adds
 `environment.sdf.cond_path_wrappers` to `klt functional-verification`'s

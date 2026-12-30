@@ -33,9 +33,10 @@ from test_pex_net_correspondence import _merged
 
 @pytest.fixture
 def corr_klayout(monkeypatch, tmp_path):
-    """``tests/test_pex_net_correspondence.py``'s fake runset, which leaves
-    the gate metal apart from the poly so no terminal join maps a device."""
-    state = {"isolate_metals": False, "bridge_terminals": False}
+    """The fake runset with the gate metal apart from the poly, and the poly
+    shaved so the correspondence cannot identify or probe it (issue #11841):
+    ``A`` matches through its metal alone and no terminal join maps a device."""
+    state = {"isolate_metals": False, "bridge_terminals": False, "shaved_poly": True}
     install_fake_runset(monkeypatch, tmp_path, state)
     return state
 
@@ -342,12 +343,12 @@ def test_the_warning_names_the_screened_nets_and_says_what_the_form_does():
 # --------------------------------------------------------------------------- #
 
 
-def test_every_net_of_the_default_fake_is_unwritten_under_the_option(
+def test_every_net_of_the_gate_apart_fake_is_unwritten_under_the_option(
     tmp_path, corr_klayout
 ):
-    """The default fake keeps every device's gate apart, so no terminal of
-    any net maps: under the option every net keeps only its capacitors on
-    its own node, the report says so, and nothing is warned about."""
+    """This fake keeps every device's gate apart, so no terminal of any net
+    maps: under the option every net keeps only its capacitors on its own
+    node, the report says so, and nothing is warned about."""
     report = _merged(tmp_path, corr_klayout, unmapped_net_resistance=UNWRITTEN)
     corr = report["net_correspondence"]
     text = (tmp_path / "leg.spice").read_text()
@@ -366,7 +367,7 @@ def test_every_net_of_the_default_fake_is_unwritten_under_the_option(
     assert corr["attached_card_count"] == len(rows) + 1  # one C per net + the tie
 
 
-def test_the_default_fake_warns_about_every_net_it_leaves_in_the_shielding_form(
+def test_the_gate_apart_fake_warns_about_every_net_it_leaves_in_shielding_form(
     tmp_path, corr_klayout
 ):
     report = _merged(tmp_path, corr_klayout)
