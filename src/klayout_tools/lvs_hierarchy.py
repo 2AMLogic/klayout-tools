@@ -54,8 +54,8 @@ def _hierarchy_mismatch_warnings(
     Called after both sides' optional flatten, so the netlists already
     reflect the post-flatten state. The layout direction never fires under
     ``options.flatten_layout``, which it would only advise again: the circuits
-    a gate-level compare still holds beside the top are the black boxes that
-    flatten keeps (issue #12209). Returns a one-entry list, else an empty one.
+    still beside the top are then the black boxes that flatten keeps (issue
+    #12209). Returns a one-entry list, else an empty one.
     Warning-only: never changes ``status``.
     """
 

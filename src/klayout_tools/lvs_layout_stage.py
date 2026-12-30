@@ -33,7 +33,7 @@ from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import (
     flatten_reference,
-    is_gate_level,
+    keeps_black_boxes,
     layout_keep,
     root_selected_circuit,
 )
@@ -337,8 +337,8 @@ def _resolve_layout_stage(
     # pin, read before `flatten_layout` inlines those subcircuits and takes
     # their pins off the top's nets -- else `pin.open` (#9194) reads a pin
     # wired only through an abstracted cell as a cut wire. Read only when the
-    # layout will be flattened, and not on a gate-level compare, whose flatten
-    # leaves those cells in place (issue #12209): a pin bare afterwards is
+    # layout will be flattened, and not when that flatten leaves those cells
+    # in place (`keeps_black_boxes`, issue #12209): a pin bare afterwards is
     # cut. With `options.normalize_stacks` the flatten is deferred to
     # `_stack_normalise`, which runs once this stage has returned, so the
     # names are read here as `layout_circuit_names` above is: nothing between
@@ -347,7 +347,8 @@ def _resolve_layout_stage(
         _subcircuit_wired_pin_names(
             select_circuit(layout_netlist, layout_spec.get("top"), "layout")
         )
-        if opts.flatten_layout and not is_gate_level(reference_spec)
+        if opts.flatten_layout
+        and not keeps_black_boxes(reference_spec, opts.flatten_reference)
         else None
     )
     # Issue #9160: what each abstracted cell's circuit declares, taken before
@@ -371,7 +372,7 @@ def _resolve_layout_stage(
             opts.finfet_layout,
             flatten_warnings,
             layout_spec.get("top"),
-            keep=layout_keep(layout_netlist, reference_spec),
+            keep=layout_keep(layout_netlist, reference_spec, opts.flatten_reference),
         )
     return _LayoutStage(
         layout_netlist,
@@ -465,7 +466,7 @@ def _stack_normalise(
             opts.finfet_layout,
             flatten_warnings,
             layout_top,
-            keep=layout_keep(layout_netlist, reference_spec),
+            keep=layout_keep(layout_netlist, reference_spec, opts.flatten_reference),
         )
     if opts.flatten_reference:
         warning = flatten_reference(

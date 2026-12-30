@@ -33,18 +33,28 @@ def _is_pin_only(circuit: Any) -> bool:
     )
 
 
-def is_gate_level(reference_spec: Mapping[str, Any]) -> bool:
-    """Whether the request's reference holds gate-level Verilog: that form, or
-    a composite reference (issue #11156)."""
-    return reference_spec.get("form") == "gate-level-verilog" or is_composite(
-        reference_spec
+def keeps_black_boxes(
+    reference_spec: Mapping[str, Any], flatten_reference: bool | list[str]
+) -> bool:
+    """Whether ``options.flatten_layout`` leaves the layout's black boxes in
+    place (issue #12209): the reference holds gate-level Verilog (that form, or
+    a composite reference, issue #11156) and is flattened as well, whether by
+    ``true`` or a keep-list. Without ``options.flatten_reference`` the layout
+    flatten is whole, as before."""
+    return bool(flatten_reference) and (
+        reference_spec.get("form") == "gate-level-verilog"
+        or is_composite(reference_spec)
     )
 
 
-def layout_keep(netlist: Any, reference_spec: Mapping[str, Any]) -> list[str] | None:
+def layout_keep(
+    netlist: Any,
+    reference_spec: Mapping[str, Any],
+    flatten_reference: bool | list[str],
+) -> list[str] | None:
     """The keep-list ``options.flatten_layout`` applies (issue #12209): the
-    layout's instantiated black boxes on a gate-level compare. ``None`` when
-    there are none, and for every other reference.
+    layout's instantiated black boxes when :func:`keeps_black_boxes`, else
+    ``None``, as when there are none.
 
     Flattening a pin-only circuit merges nothing; it only deletes the
     instance. Doing that to the black box here removed the reason to keep its
@@ -54,7 +64,7 @@ def layout_keep(netlist: Any, reference_spec: Mapping[str, Any]) -> list[str] | 
     with no pins has nothing to verify and still flattens away, as does a
     feed-through, whose net has to join its callers' nets.
     """
-    if not is_gate_level(reference_spec):
+    if not keeps_black_boxes(reference_spec, flatten_reference):
         return None
     keep = [
         glob.escape(circuit.name)

@@ -1,5 +1,5 @@
-"""Issue #12209: ``options.flatten_layout`` keeps the layout's black boxes on
-a gate-level compare.
+"""Issue #12209: ``options.flatten_layout`` keeps the layout's black boxes when
+a gate-level reference is flattened too.
 
 A pin-only circuit holds nothing to inline, so flattening it only deletes the
 instance. With ``flatten_layout`` and ``flatten_reference`` both on, the layout
@@ -62,7 +62,12 @@ def _categories(report: dict[str, Any]) -> set[str]:
     return {m["category"] for m in report["mismatches"]}
 
 
-@pytest.mark.parametrize("flatten_reference", [True, False])
+#: Every spelling that flattens the reference; the glob matching nothing
+#: "flattens everything (as ``true``)".
+_REFERENCE_FLATTENS = [True, ["mylib__*"], ["nothing*"]]
+
+
+@pytest.mark.parametrize("flatten_reference", _REFERENCE_FLATTENS)
 @pytest.mark.parametrize(
     ("verilog", "layout"),
     [
@@ -82,7 +87,7 @@ def test_a_wrong_black_box_instance_is_a_mismatch(
     assert report["error_count"] > 0
 
 
-@pytest.mark.parametrize("flatten_reference", [True, False])
+@pytest.mark.parametrize("flatten_reference", [True, ["mylib__*"]])
 def test_a_complete_layout_matches_and_has_nothing_to_flatten(
     tmp_path, flatten_reference
 ):
@@ -229,25 +234,28 @@ def test_only_instantiated_black_boxes_are_kept():
     _circuit(netlist, "UNCALLED", "a")
     reference_spec = {"form": "gate-level-verilog"}
 
-    keep = layout_keep(netlist, reference_spec)
+    keep = layout_keep(netlist, reference_spec, True)
     flatten_keeping(netlist, keep)
 
     assert {c.name for c in netlist.each_circuit()} == {"TOP", "RAM[1]", "UNCALLED"}
 
 
 @pytest.mark.parametrize(
-    ("reference_spec", "kept"),
+    ("reference_spec", "flatten_reference", "kept"),
     [
-        ({"form": "gate-level-verilog"}, True),
-        ({"gate_level_verilog": ["a.v"]}, True),
-        ({"form": "subckt-call"}, False),
-        ({}, False),
+        ({"form": "gate-level-verilog"}, True, True),
+        ({"gate_level_verilog": ["a.v"]}, ["a*"], True),
+        ({"form": "gate-level-verilog"}, False, False),
+        ({"form": "subckt-call"}, True, False),
+        ({}, True, False),
     ],
-    ids=["gate-level", "composite", "subckt-call", "default"],
+    ids=["gate-level", "composite", "reference-kept", "subckt-call", "default"],
 )
-def test_other_references_flatten_the_layout_whole(reference_spec, kept):
+def test_which_requests_keep_the_black_boxes(reference_spec, flatten_reference, kept):
     netlist = kdb.Netlist()
     top = _circuit(netlist, "TOP", "a")
     top.create_subcircuit(_circuit(netlist, "LEAF", "a"))
 
-    assert layout_keep(netlist, reference_spec) == (["LEAF"] if kept else None)
+    keep = layout_keep(netlist, reference_spec, flatten_reference)
+
+    assert keep == (["LEAF"] if kept else None)
