@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from math import isclose
 from typing import Any
 
 from ._sta_activity_common import (
@@ -104,12 +105,15 @@ def _saif_entry(entry: Any, duration: float) -> tuple[float, float] | None:
         raise ActivityFileError(f"entry {entry[0]!r} has no 'T1' and 'TC'")
     toggles = _number(fields["TC"], "TC")
     times = {key: _number(fields[key], key) for key in _STATE_TIMES if key in fields}
-    if sum(times.values()) > duration * (1 + 1e-6):
+    dwell = sum(times.values())
+    if dwell > duration * (1 + 1e-6):
         raise ActivityFileError(
             f"entry {entry[0]!r}: {'+'.join(times)} exceeds DURATION"
         )
     high = times["T1"]
-    low = times.get("T0", duration - high)
+    # Fractional state times can sum to slightly less than an equal duration.
+    remaining = 0.0 if isclose(dwell, duration, rel_tol=1e-15) else duration - dwell
+    low = times.get("T0", max(0.0, remaining))
     if toggles == 0 and high == 0 and low == 0:
         return None
     return toggles, min(high / duration, 1.0)

@@ -110,7 +110,8 @@ def _canonicalize_sta_report_for_rerun_diff(
 
 
 def _sta_provenance_hashes(
-    request_path: str,
+    request: dict[str, Any],
+    request_dir: str,
     stored: StoredInputs,
     *,
     pdk_variant: str | None,
@@ -120,11 +121,10 @@ def _sta_provenance_hashes(
     dict[tuple[str, str | None], str | None],
     dict[str | None, str],
     bool,
-    str,
 ]:
     """Re-derive ``(input_content_hash, {(liberty, interconnect): deck_content_hash},
-    {interconnect: spef_content_hash}, multi_corner, request_sha256)`` for the
-    request at ``request_path`` without invoking OpenROAD, mirroring
+    {interconnect: spef_content_hash}, multi_corner)`` for the loaded request
+    without invoking OpenROAD, mirroring
     :func:`post_route_sta.run_sta`'s own resolution.
 
     The SPEF digests are keyed as :func:`_sta_spef_inputs.attach_hashes` records
@@ -134,10 +134,8 @@ def _sta_provenance_hashes(
     request produces has the ``corners[]`` shape (``pdk.corners`` or a map-form
     ``spef``). An ``artifact:`` input (issue #10185) is fetched and verified
     through ``stored`` and hashed like any other file. Raises
-    :class:`PostRouteStaError` for a request that cannot be read or resolved.
+    :class:`PostRouteStaError` for a request that cannot be resolved.
     """
-    request = load_request(request_path)
-    request_dir = os.path.dirname(os.path.abspath(request_path))
     has_def = "def" in request
     has_verilog = "verilog" in request
     if has_def == has_verilog:
@@ -167,13 +165,7 @@ def _sta_provenance_hashes(
         digest = content_hash(liberty_path)
         for axis in axes:
             deck_hashes[corner, axis] = digest
-    return (
-        content_hash(input_path),
-        deck_hashes,
-        spef_hashes,
-        multi_corner,
-        canonical_json_sha256(request),
-    )
+    return content_hash(input_path), deck_hashes, spef_hashes, multi_corner
 
 
 def _spef_checks(
@@ -235,26 +227,22 @@ def check_sta_report(
     unresolvable request -- never a traceback.
     """
     committed = load_committed_report(report_path, PostRouteStaError)
+    request = load_request(request_path)
+    request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #10185: a stored input is fetched to a temporary directory that is
     # gone again once it has been hashed -- `--check` alone keeps nothing.
     with StoredInputs() as stored:
-        input_hash, deck_hashes, spef_hashes, multi_corner, request_hash = (
-            _sta_provenance_hashes(
-                request_path, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
-            )
+        input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
+            request, request_dir, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
         )
     # Issue #12032: the activity file is an input the request digest does not
     # cover; empty unless the request names one.
-    activity_checks = activity_file_checks(
-        committed,
-        load_request(request_path),
-        os.path.dirname(os.path.abspath(request_path)),
-    )
+    activity_checks = activity_file_checks(committed, request, request_dir)
     # Issue #11143: listed last, so every other entry keeps its position.
     request_check = hash_check(
         "provenance.request_sha256",
         get_path(committed, ("provenance", "request_sha256")),
-        request_hash,
+        canonical_json_sha256(request),
     )
     checks = [
         hash_check(

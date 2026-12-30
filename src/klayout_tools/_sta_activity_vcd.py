@@ -14,8 +14,8 @@ from ._sta_activity_common import (
     timescale_ns,
 )
 
-#: ``$var`` types that are not logic signals.
-_NON_LOGIC_VARS = frozenset({"real", "realtime", "event", "string"})
+#: ``$var`` types that do not carry logic signal activity.
+_IGNORED_VARS = frozenset({"real", "realtime", "event", "string", "parameter"})
 
 #: ``data[7:0]`` / ``data[3]``: base name, msb, optional lsb.
 _RANGE_RE = re.compile(r"^(.*?)\[(-?\d+)(?::(-?\d+))?\]$")
@@ -169,13 +169,14 @@ def _var_bits(reference: str, width: int) -> list[str]:
 
 def _vcd_header(
     tokens: Iterator[str], scope: tuple[str, ...]
-) -> tuple[float, dict[str, list[list[str]]]]:
-    """``(ns per time step, {identifier: [names per bit]})`` for the variables
-    at or below ``scope``."""
+) -> tuple[float, dict[str, list[list[str]]], set[str]]:
+    """The time step in ns, the tracked names per identifier and bit, and
+    every declared identifier, including those outside ``scope``."""
     step_ns: float | None = None
     stack: list[str] = []
     seen: dict[tuple[str, ...], None] = {}
     idents: dict[str, list[list[str]]] = {}
+    declared: set[str] = set()
     for token in tokens:
         if not token.startswith("$"):
             raise ActivityFileError(f"unexpected {token!r} in the VCD header")
@@ -188,14 +189,14 @@ def _vcd_header(
             _vcd_scope(token, words, stack)
             seen[tuple(stack)] = None
         elif token == "$var":
-            _vcd_var(words, stack, scope, idents)
+            _vcd_var(words, stack, scope, idents, declared)
     else:
         raise ActivityFileError("no '$enddefinitions' (truncated or not a VCD)")
     if step_ns is None:
         raise ActivityFileError("no '$timescale'")
     if scope not in seen:
         raise ActivityFileError(scope_missing(scope, [path for path in seen if path]))
-    return step_ns, idents
+    return step_ns, idents, declared
 
 
 def _vcd_scope(keyword: str, words: list[str], stack: list[str]) -> None:
@@ -215,13 +216,17 @@ def _vcd_var(
     stack: list[str],
     scope: tuple[str, ...],
     idents: dict[str, list[list[str]]],
+    declared: set[str],
 ) -> None:
     if len(words) < 4 or not words[1].isdecimal() or int(words[1]) < 1:
         raise ActivityFileError(f"malformed '$var {' '.join(words)}'")
-    if words[0] in _NON_LOGIC_VARS or tuple(stack[: len(scope)]) != scope:
+    kind, size, ident, *reference_parts = words
+    declared.add(ident)
+    # Icarus can write a parameter-only $dumpall before recording begins.
+    if kind in _IGNORED_VARS or tuple(stack[: len(scope)]) != scope:
         return
-    width, ident = int(words[1]), words[2]
-    reference = canonical_name("".join(words[3:]))
+    width = int(size)
+    reference = canonical_name("".join(reference_parts))
     names = idents.setdefault(ident, [[] for _ in range(width)])
     if len(names) != width:
         raise ActivityFileError(f"identifier {ident!r} declared with two widths")
@@ -238,17 +243,23 @@ def _find_bit(idents: dict[str, list[list[str]]], name: str) -> tuple[str, int] 
     return None
 
 
-def _vcd_changes(tokens: Iterator[str], state: _VcdState) -> None:
+def _value_identifier(ident: str | None, declared: set[str]) -> str:
+    if ident is None:
+        raise ActivityFileError("value without an identifier (truncated?)")
+    if ident not in declared:
+        raise ActivityFileError(f"value for undeclared identifier {ident!r}")
+    return ident
+
+
+def _vcd_changes(tokens: Iterator[str], state: _VcdState, declared: set[str]) -> None:
     for token in tokens:
         head, rest = token[0], token[1:]
         if head == "#":
             state.advance(rest)
         elif head in "01xXzZ" and rest:
-            state.scalar(rest, head)
+            state.scalar(_value_identifier(rest, declared), head)
         elif head in "bBrRsS":
-            ident = next(tokens, None)
-            if ident is None:
-                raise ActivityFileError("value without an identifier (truncated?)")
+            ident = _value_identifier(next(tokens, None), declared)
             if head in "bB":
                 state.vector(ident, rest)
         else:
@@ -267,22 +278,24 @@ def _vcd_keyword(token: str, tokens: Iterator[str], state: _VcdState) -> None:
     if token == "$end":
         state.open_dump = None
         return
+    if token not in ("$dumpvars", "$dumpall", "$dumpon", "$dumpoff"):
+        raise ActivityFileError(f"unexpected {token[:40]!r} among value changes")
+    if token != "$dumpall" and state.start is None:
+        state.start = state.time
     if token == "$dumpoff":
         state.dump_off()
     elif token == "$dumpon":
         state.dump_on()
-    elif token not in ("$dumpvars", "$dumpall"):
-        raise ActivityFileError(f"unexpected {token[:40]!r} among value changes")
     state.open_dump = token
 
 
 def read_vcd(lines: Iterable[str], scope: tuple[str, ...], clock: str) -> FileActivity:
     """Read a VCD's signals under ``scope``; ``clock`` names the clock signal."""
     tokens = _tokens(lines)
-    step_ns, idents = _vcd_header(tokens, scope)
+    step_ns, idents, declared = _vcd_header(tokens, scope)
     bits = {ident: [_Bit() for _ in names] for ident, names in idents.items()}
     state = _VcdState(bits, _find_bit(idents, clock))
-    _vcd_changes(tokens, state)
+    _vcd_changes(tokens, state, declared)
     duration = state.finish()
     if duration <= 0:
         raise ActivityFileError("the file records no simulated time")

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
-from klayout_tools import _sta_activity_file, post_route_sta
+from klayout_tools import _sta_activity_file, post_route_sta, post_route_sta_verify
 from klayout_tools._digest import content_hash_bytes
 from klayout_tools._sta_activity_file import (
     activity_file_checks,
@@ -135,6 +135,10 @@ def test_load_leaves_other_activity_values_alone():
         (None, "file not found: 'sim.vcd'"),
         ("garbage\n", "'sim.vcd': neither a VCD nor a SAIF file"),
         ("$timescale 1ns $end\n", "'sim.vcd': no '\\$enddefinitions'"),
+        (
+            _vcd({"n1": 1}) + "b0\n#17000\n",
+            "'sim.vcd': .*undeclared identifier '#17000'",
+        ),
     ],
 )
 def test_bad_file_is_an_error_that_names_it(tmp_path, content, match):
@@ -349,6 +353,46 @@ def test_check_detects_a_changed_activity_file(tmp_path, monkeypatch, multi):
         if multi
         else [field]
     )
+
+
+def test_check_uses_one_request_revision_when_the_request_is_replaced(
+    tmp_path, monkeypatch
+):
+    request_path = _setup_success_env(
+        tmp_path, monkeypatch, constraints=_propagated_constraints(**_field())
+    )
+    _write(tmp_path / "sim.vcd", _vcd({"n1": 1}))
+    _stub_engine(monkeypatch)
+    committed = _write(tmp_path / "report.json", json.dumps(run_sta(request_path)))
+    _write(tmp_path / "sim.vcd", _vcd({"n1": 2}))
+
+    request = Path(request_path)
+    updated = json.loads(request.read_text(encoding="utf-8"))
+    del updated["constraints"]["power_activity_file"]
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text(json.dumps(updated), encoding="utf-8")
+    provenance_hashes = post_route_sta_verify._sta_provenance_hashes
+
+    def replace_after_hashing(*args, **kwargs):
+        hashes = provenance_hashes(*args, **kwargs)
+        replacement.replace(request)
+        return hashes
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            post_route_sta_verify, "_sta_provenance_hashes", replace_after_hashing
+        )
+        result = check_sta_report(committed, request_path)
+    assert result["status"] == "drifted"
+    assert [c["field"] for c in result["checks"] if not c["match"]] == [
+        "power_basis.activity_file.content_hash"
+    ]
+
+    result = check_sta_report(committed, request_path)
+    assert result["status"] == "drifted"
+    assert [c["field"] for c in result["checks"] if not c["match"]] == [
+        "provenance.request_sha256"
+    ]
 
 
 def test_check_of_an_unreadable_file_is_a_structured_error(

@@ -117,6 +117,15 @@ def test_vcd_vector_values_are_left_extended(tmp_path, digits, duties):
     assert got == duties
 
 
+def test_vcd_vector_identifier_can_look_like_a_timestamp(tmp_path):
+    variables = "$var wire 2 #10 a [1:0] $end\n"
+    changes = "#0\nb01 #10\n#10\nb10 #10\n#20\n"
+    assert _read(tmp_path, _vcd(variables, changes)).signals == {
+        "a[0]": (1 / 20, 0.5),
+        "a[1]": (1 / 20, 0.5),
+    }
+
+
 def test_vcd_unknown_values_are_not_toggles_or_high_time(tmp_path):
     variables = "$var wire 1 ! a $end\n$var wire 1 # never $end\n"
     changes = "#0\nx!\nx#\n#10\n1!\n#20\nx!\n#30\n1!\n#40\n0!\n#50\n"
@@ -132,13 +141,34 @@ def test_vcd_dumpoff_window_is_not_counted(tmp_path):
     assert activity.signals == {"a": (1 / 20, 0.75)}
 
 
+@pytest.mark.parametrize("with_parameter", [False, True])
+@pytest.mark.parametrize("start", [0, 100])
+def test_vcd_window_starts_at_dumpvars(tmp_path, with_parameter, start):
+    variables = "$var reg 1 ! a $end\n"
+    changes = ""
+    if with_parameter:
+        # Icarus writes a parameter-only snapshot before the first timestamp.
+        variables += "$var parameter 32 p N $end\n"
+        changes = "$dumpall\nb10 p\n$end\n"
+    if start:
+        changes += f"#{start}\n"
+    changes += f"$dumpvars\n1!\n$end\n#{start + 10}\n0!\n#{start + 20}\n"
+    activity = _read(tmp_path, _vcd(variables, changes))
+    assert activity.duration_ns == 20
+    assert activity.signals == {"a": (1 / 20, 0.5)}
+
+
 def test_vcd_skips_non_logic_variables_comments_and_outside_scopes(tmp_path):
     header = _HEADER.replace(
         "$scope module dut $end\n",
-        "$var wire 1 o outside $end\n$scope module dut $end\n",
+        "$var wire 2 o outside [1:0] $end\n$scope module dut $end\n",
     )
-    variables = "$var real 64 r level $end\n$var wire 1 ! a $end\n"
-    changes = "$comment free text $end\n1!\n1o\nr1.5 r\nsidle s\n#10\n$dumpall\n$end\n"
+    variables = (
+        "$var real 64 r level $end\n$var string 1 s mode $end\n$var wire 1 ! a $end\n"
+    )
+    changes = (
+        "$comment free text $end\n1!\nb10 o\nr1.5 r\nsidle s\n#10\n$dumpall\n$end\n"
+    )
     activity = _read(tmp_path, _vcd(variables, changes, header))
     assert activity.signals == {"a": (0.0, 1.0)}
 
@@ -161,6 +191,8 @@ def test_vcd_skips_non_logic_variables_comments_and_outside_scopes(tmp_path):
         (_BASIC + "#1\n", "bad or decreasing timestamp '#1'"),
         (_BASIC + "#abc\n", "bad or decreasing timestamp"),
         (_BASIC + "b0101\n", "without an identifier"),
+        (_BASIC + "b0\n#50\n", "undeclared identifier '#50'"),
+        (_BASIC + "0missing\n", "undeclared identifier 'missing'"),
         (_BASIC + "b0101 #\n", "bad vector value"),
         (_BASIC + "q#\n", "unexpected 'q#' among value changes"),
         (_vcd("$var wire 1 ! a $end\n", "#0\n1!\n"), "no simulated time"),
@@ -207,16 +239,18 @@ def test_vcd_rejects_two_signals_that_flatten_to_one_name(tmp_path, variables, c
 
 
 @pytest.mark.parametrize(
-    "variables",
+    ("variables", "idents"),
     [
         # One identifier, or two that record the same changes.
-        "$var wire 1 # \\u/Y $end\n" + _PIN,
-        "$var wire 1 ! \\u/Y $end\n" + _PIN.replace("# Y", "! Y"),
-        _PIN + _PIN,
+        ("$var wire 1 # \\u/Y $end\n" + _PIN, "#"),
+        ("$var wire 1 ! \\u/Y $end\n" + _PIN.replace("# Y", "! Y"), "!"),
+        (_WIRE + _PIN, "!#"),
+        (_PIN + _PIN, "#"),
     ],
 )
-def test_vcd_keeps_aliases_that_agree(tmp_path, variables):
-    changes = "#0\n0!\n0#\n#10\n1!\n1#\n#20\n"
+def test_vcd_keeps_aliases_that_agree(tmp_path, variables, idents):
+    changes = "#0\n" + "".join(f"0{i}\n" for i in idents)
+    changes += "#10\n" + "".join(f"1{i}\n" for i in idents) + "#20\n"
     assert _read(tmp_path, _vcd(variables, changes)).signals == {"u/Y": (1 / 20, 0.5)}
 
 
@@ -322,6 +356,25 @@ def test_saif_rejects_state_times_longer_than_the_duration(tmp_path, states):
     body = f"(INSTANCE tb (INSTANCE dut (NET (n {states} (TC 1)))))"
     with pytest.raises(ActivityFileError, match="entry 'n': .* exceeds DURATION"):
         _read(tmp_path, _saif(body))
+
+
+@pytest.mark.parametrize("low_time", ["", "(T0 0)"])
+@pytest.mark.parametrize(
+    ("duration", "other_states"),
+    [(40, "(TX 40)"), (40, "(TX 20) (TZ 10) (TB 10)"), (0.8, "(TX 0.7) (TZ 0.1)")],
+)
+def test_saif_with_only_unknown_time_has_no_activity(
+    tmp_path, low_time, duration, other_states
+):
+    entry = f"(n {low_time} (T1 0) {other_states} (TC 0))"
+    body = f"(INSTANCE tb (INSTANCE dut (NET {entry})))"
+    with pytest.raises(ActivityFileError, match="ever has a 0 or 1 value"):
+        _read(tmp_path, _saif(body, f"(TIMESCALE 1 ns) (DURATION {duration})"))
+
+
+def test_saif_infers_low_time_from_unaccounted_duration(tmp_path):
+    body = "(INSTANCE tb (INSTANCE dut (NET (n (T1 0) (TX 20) (TZ 10) (TB 5) (TC 0)))))"
+    assert _read(tmp_path, _saif(body)).signals == {"n": (0.0, 0.0)}
 
 
 @pytest.mark.parametrize("wire_first", [True, False])

@@ -501,6 +501,8 @@ The file is read on the host, never by the engine, so it may lie anywhere the
 `openroad` wrapper mounts. Both formats are read in full, in pure Python. There
 is no begin/end time window: record only the interval you want analyzed
 (`$dumpoff` / `$dumpon` intervals in a VCD are left out of the duration).
+VCD parameter snapshots are ignored when measuring the recorded duration
+and annotating nets.
 
 ### How names are matched
 
