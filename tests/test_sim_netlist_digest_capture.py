@@ -251,7 +251,9 @@ def test_run_sim_resume_reports_scope_from_batch_dispatch(
         interrupted.setattr(sb, "_poll_status_interruptibly", stop_polling)
         first = _run(path, tmp_path, hosts=requested_hosts)
     assert first["environment"]["netlist_sha256_scope"] == "staged"
-    assert fingerprint_calls.call_count == (1 if hosts == 2 else 0)
+    # Every submission stores the content identity (#12097), so it takes the
+    # fingerprint once, shared with the shard map of a split run.
+    assert fingerprint_calls.call_count == 1
     fingerprint_calls.reset_mock()
     launches = _launches(runner)
     assert len(launches) == hosts
@@ -300,12 +302,20 @@ def test_submit_and_manifest_attach_fingerprint_only_shards(
     result = sim.run_sim(
         str(path), submit_only=True, hosts=2 if split == "explicit" else 1
     )
+    # One computation per submission, for the content identity (#12097).
+    assert fingerprint_calls.call_count == 1
     if split == "none":
         assert "manifest_path" not in result
+        # Collecting the single job by id stays lazy.
+        runner.default = fake_completed(_status("done"))
+        runner.outputs = {
+            "report.json": _sim_report(("tt/1.800V/27C", "tt/1.800V/85C"))
+        }
+        fingerprint_calls.reset_mock()
+        sim.run_sim(str(path), attach_job_id=result["job_id"])
         assert fingerprint_calls.call_count == 0
         return
     assert len(result["shards"]) == 2
-    assert fingerprint_calls.call_count == 1
 
     # The request JSON still matches the map, but the named file has changed.
     # A manifest attach takes the single-host entry point and must re-hash it.

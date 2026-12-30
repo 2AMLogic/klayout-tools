@@ -1,8 +1,8 @@
 """The ``klt extract`` argv-value parsers that turn a repeatable flag's
 string encoding into the ``run_extract`` parameter it names:
 ``--hierarchical-cells a,b``, ``--matched-group NAME=I1,I2`` and
-``--resistance-path NET_ID FROM TO``. Also the usage rule for the flags
-that need ``--parasitics``.
+``--resistance-path NET_ID FROM TO``. Also the usage rules for the flags
+that need ``--parasitics`` and for the required ``--deck``.
 
 Moved verbatim out of :mod:`klayout_tools.cli.extract_cmd` (file-size
 ratchet, issue #11236). The request-document form normalizes its structured
@@ -17,6 +17,15 @@ import argparse
 from ..extract import ExtractError
 from ..extract_runset import RUNSET_ENGINE
 from ..parasitics_file import layer_source_file
+
+
+def _require_deck(args: argparse.Namespace) -> None:
+    """``--deck`` is required unless a module, a runset or a coefficient file
+    with layers can supply the deck."""
+    if args.engine != RUNSET_ENGINE and not any(
+        (args.deck, args.deck_file, args.parasitics_file)
+    ):
+        raise ExtractError("argument --deck is required")
 
 
 def _parse_hierarchical_cells(raw: str | None) -> tuple[str, ...]:

@@ -76,6 +76,18 @@ def test_wire_aliases_preserve_a_statically_open_or_unknown_pin(tmp_path, value)
 
 
 @needs_yosys
+def test_a_driven_bit_still_differs_beside_an_aliased_open_bit(tmp_path):
+    gold = _SEQ.replace(".A(r)", ".A(a)").replace(
+        "wire [3:0] q;", "wire [3:0] q, a, b; assign a=b; assign b={1'bz,r[2:1],1'b0};"
+    )
+    gate = _SEQ.replace(".A(r)", ".A({1'bz,r[2:1],1'b1})")
+    request = _request(tmp_path, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
+    report = equiv.run_equiv(request)
+    assert report["status"] == "counterexample"
+    assert "u_sram.A" in report["counterexample"]["diverging_outputs"]
+
+
+@needs_yosys
 @pytest.mark.parametrize(
     ("first", "second", "pin"),
     [

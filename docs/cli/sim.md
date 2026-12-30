@@ -175,6 +175,11 @@ this document (and the code) win.
   `error.code: "batch_shard_manifest_filename"` before it is opened (see
   "Asynchronous submit, status and cancel"). See "Waiting, job id, and
   re-attaching" below.
+- `--find-completed` — with `--backend batch`, report the jobs that already ran
+  this request, found by the content of the request and its netlist, without
+  submitting anything
+  ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). See
+  "Finding completed jobs by their inputs" below.
 - `--attach-deck ID` — select a deck when attaching by job ID to a batch job
   that ran a subset of the request. Repeat for every submitted deck. The job
   must contain exactly the selected decks in request order.
@@ -422,7 +427,7 @@ this document (and the code) win.
   governs the closure this invocation captures for its own report and is
   not sent to a `remote`/`batch` worker. It is a usage error (exit `2`) with
   `--check`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
-  `--cancel`, `--list-jobs` or `--check-models`, and a deck-list or command-list request
+  `--cancel`, `--list-jobs`, `--find-completed` or `--check-models`, and a deck-list or command-list request
   refuses it (exit `1`): those reports record no closure.
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
@@ -2965,7 +2970,7 @@ every job id before that job is uploaded. A submit, corners or decks, whose
 even when the map lists one job, because a retry from the map does not store it.
 Without `--submit-only`, or with
 `--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
-`--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
+`--list-jobs`, `--find-completed`, `--op-lint`, `--check` or `--regrade`, the token is a usage
 error (exit `2`) that names the flag. It is never accepted and then dropped.
 
 **Sibling requests in one directory**
@@ -3969,8 +3974,10 @@ reserved for a plain "not found" answer: a lookup that fails any other way
 `error.code: "batch_job_lookup_failed"`, or `batch_launch_credentials` when the
 credentials are missing or expired. The message names the job and the cause
 ([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)).
-`--attach` applies to a single-job `batch` run only: it is refused
-for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
+`--attach <job_id>` applies to a single job on `batch` only: it is refused
+for other backends, for sharded (`hosts > 1`) requests unless a shard map, a
+submit receipt or the job's own metadata says which units it ran (see "Finding
+completed jobs by their inputs" below), and with `--batch-set` or
 `--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
@@ -3987,8 +3994,108 @@ through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
 is touched. `--resume` is refused with `--submit-only` and `--attach`.
-`--wait-for-capacity` is refused with `--attach` but combines with
-`--submit-only`.
+`--wait-for-capacity` combines with `--submit-only`. With `--attach` it is
+ignored, since a collection submits nothing
+([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)): the report
+carries an `info` `capacity_wait_ignored` entry in `diagnostics[]` and stderr a
+`klt sim: note:` line, so a harness can pass the flag on every call. A bad
+value and a non-batch backend are still refused.
+
+### Finding completed jobs by their inputs (`--find-completed`, [#12097](https://github.com/2AMLogic/klayout-tools/issues/12097))
+
+A client that lost its job ids (a removed worktree, another host) can ask the
+fleet whether a request was already run, before paying for it again:
+
+```bash
+klt sim request.json --backend batch --find-completed --format json
+# then collect a match, from any -o directory
+klt sim request.json --backend batch --attach klt-sim-0123456789ab -o out/
+```
+
+It takes a request and no job id, and it finds finished jobs, which
+`--list-jobs` cannot (that lists jobs with a live instance). It is read only:
+nothing is launched, nothing is written to the store and no job's inputs are
+downloaded. A job staged with a content identity is named
+`klt-sim-<first 16 hex of the identity><12 hex>`, so the lookup lists only
+that prefix, not the whole store, and reads only the jobs under it
+(`job.json`'s metadata, `status.json`, the runner identity file and whether
+`outputs/report.json` exists).
+
+**What a match means.** Every `klt sim` batch submit stores a *content
+identity* with its job. A match is a job whose identity equals the one computed
+from your request now. It covers the netlist, the files of its include closure,
+data files, the model libraries this host resolves, staged model inputs, the
+expanded corners and samples, and the request fields that change a result or
+what the job returns (`options.timeout_s`, `options.wall_clock_budget_s` and
+`options.keep_artifacts` among them). Where and how a job is dispatched is left
+out: the `backend`, `batch` and `remote` blocks, and `options.fail_fast_probe`,
+`max_workers`, `mem_per_worker_mb`, `progress_interval_s` and `resume`. So
+another `batch.capacity_wait_s` or split size still matches. So does another
+`netlist` path over the same contents, as from a second checkout; other paths
+written in the request count as written. Flags that rewrite
+the request (`--timeout-s`, `--require-pdk-match`) or choose the client's PDK
+(`--pdk-root`) must be given as they were to the submit.
+
+Staged model files count by staged name as well as content, so two of them
+that trade contents no longer match. A submit reads them again to upload them:
+if one changed in between, the job is staged without an identity, stderr says
+so, and no lookup matches it.
+
+**What a match does not establish** (`not_established[]`): the PDK revision and
+model files on the worker that are not staged with the job, and the worker's
+simulator build and runner `klt` release. Check `runner_klt_version` here and
+`environment.worker_environment` on the collected report if those matter.
+
+**When nothing can be matched.**
+
+- A request whose include closure holds a file only the worker reads (a
+  `$PDK_ROOT` `.include` or `.lib` in the netlist body, for example), or cannot
+  be resolved on this host, has no identity: this host cannot tell whether that
+  file changed. The report has `searched: false` and
+  `content_identity.unavailable_reason` says why.
+- A job submitted by a `klt` release without this feature carries no identity
+  and is never reported, however its `request_sha256` reads. `scope` says so on
+  every report.
+- `decks` and `commands` requests are refused
+  (`error.code: "find_completed_unsupported_request"`).
+
+No match is a successful read: exit `0` with `matches: []`. A store that cannot
+be listed or read is an error (exit `1`, the batch error code, or
+`find_completed_store_unreadable`), never "no match".
+
+| Field | Description |
+| ----- | ----------- |
+| `schema_version`, `lookup` | `1`, `"find_completed"` |
+| `content_identity` | `{sha256, unavailable_reason}`; one of the two is null |
+| `searched` | `false` when there is no identity, so the store was not read |
+| `unit_count`, `complete`, `missing_units[]` | The request's units; `complete` is `true` only when the matches that hold results cover every one of them |
+| `matches[]` | Newest first: `job_id`, `state`, `exit_code`, `results_available`, `runner_klt_version` (null when the job reports none), `staged_at`, `shard_index`, `shard_count`, `unit_start`, `unit_count` |
+| `splits[]` | For each shard count above one among the matches: `shard_count`, `shards_found[]` (with results) and `shards_missing[]` |
+| `not_matched[]` | Jobs the listing found but did not accept: `{job_id, reason}` |
+| `not_established[]`, `scope` | What a match leaves open, and which jobs are searched |
+| `diagnostics[]` | Only for `--wait-for-capacity`: the `capacity_wait_ignored` note |
+
+`results_available` is `true` for a `done` job, or a `failed` one that ended on
+a `klt sim` verdict exit (`0`, `3`, `4`), whose report is in the store. A
+`pending` or `running` match is a job to wait for rather than to launch again;
+`--attach` waits for it. A `failed` match without results is listed so that it
+is not mistaken for absent.
+
+**Split requests.** Each shard is its own match. Attach them one by one: a job
+staged with its identity also records which units it ran, so `--attach
+<job_id>` from a directory with no shard map or receipt reports just those
+units, with an `attach_partial_request` warning in `diagnostics[]`. It is
+accepted for a request that sets `remote.hosts` from that directory and from
+the submitting run's, whose shard map or receipt names the units. Check
+`complete` before treating a set of shard reports as the whole request.
+
+The command conflicts (exit `2`) with `--dry-run`, `--submit-only`,
+`--attach`, `--attach-deck`, `--collect-partial`,
+`--adopt-legacy-fingerprint`, `--job-status`, `--cancel`, `--list-jobs`,
+`--op-lint`, `--resume`, `--retry-errored`, `--plot`, `--report-out`,
+`--command-approvals`,
+`--batch-set`, `--check`, `--regrade`, `--check-models` and non-batch backends.
+`--wait-for-capacity` is ignored with a note, since nothing is submitted.
 
 ### Capacity refusal and `batch_no_capacity`
 
@@ -4358,8 +4465,10 @@ made. Things worth knowing:
   if the request asks for a wait). It applies to the blocking path and to
   `--submit-only`; an invalid value is refused before any S3 write, like the
   request field. It requires the `batch` backend (with the one-unit exception
-  below) and is refused with `--attach`,
-  `--job-status`; with `--batch-set` it is applied to every member request and
+  below). With `--attach` (and `--find-completed`) it is ignored with a
+  `capacity_wait_ignored` note, since nothing is submitted
+  ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). It is
+  refused with `--job-status`; with `--batch-set` it is applied to every member request and
   coexists with `--capacity-retries`. It applies to deck-list requests too. On expiry the run fails with the existing `batch_no_capacity` /
   `batch_concurrency_cap` code. `--submit-only`'s reported `request_sha256`
   covers the request with every override folded in **except** the
@@ -4513,8 +4622,9 @@ What the receipt says after a launch that did not succeed:
 
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
-| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
-| Failed any other way or the client caught an interrupt | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the job before attempting another launch |
+| Refused for capacity or for an unconfirmed reservation, or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
+| Interrupted during the report-only launch check, while the job was being recorded for launch, or between attempts of `batch.capacity_wait_s` after a refusal | For a corner request, the earlier receipt or none | A corner request resumes as if this run had not been made |
+| The paid command failed any other way or the client caught an interrupt during it | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the recorded job ID before attempting another launch under that ID |
 | Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
 <a id="submit-record"></a>
@@ -4841,8 +4951,12 @@ it started share a process group that lives no longer than the client:
   the same Python process is unaffected). It names the job ids on
   stderr and exits nonzero: a single job (also `--submit-only` or a re-attach)
   with `error.code: "batch_client_interrupted"`, a sharded run with its partial
-  report, `--batch-set` with its envelope of `set_interrupted` entries. The
-  same applies during the backoff of `--wait-for-capacity`.
+  report, `--batch-set` with its envelope of `set_interrupted` entries.
+  For a single job interrupted during the report-only check for
+  `batch.max_launch_attempts` or the `--wait-for-capacity` backoff after a
+  refusal, stderr and JSON `error.message` say that no launch is outstanding.
+  A corner request leaves the earlier `batch-receipt.json` in the output
+  directory, or no receipt if the directory began without one.
 - **A split deck list** stops the same way, queued slices included. The
   blocking run ends its status waits too and prints its partial report: the
   decks of an unfinished slice carry `batch_client_interrupted`, and
@@ -4862,8 +4976,8 @@ it started share a process group that lives no longer than the client:
 - **Other verbs** that launch a fleet job get the same cleanup of the
   launcher; how they report an interrupt is unchanged.
 
-A job whose launcher was stopped part-way may or may not have launched: read
-`klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
+A paid `launch --apply` can reach the fleet before the client stops it.
+Check `klt sim --job-status <job-id>` and use `--cancel` to withdraw the job. In
 `batch-shards.json` such a shard stays `launching`; a shard whose launcher
 never started stays `submitted`, so `--resume`, or the same `--submit-only`
 again, launches it. A `launching` shard is launched again by `--resume` under
@@ -5032,8 +5146,14 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   [#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)).
   A refusal that still reaches the set carries its
   `error.code` (`batch_no_capacity` / `batch_concurrency_cap`) and appears in
-  `refused_codes`. `--capacity-retries N` (default `0`, off -- the set's own
-  re-submit; a sharded member's in-request retry is on by default, next
+  `refused_codes`. A refusal can also stay inside a report the member
+  returned, as unit diagnostics (a split deck list reports it this way). That
+  entry's `error` is `null`; it lists the codes in its own `refused_codes`,
+  which the aggregate `refused_codes` includes and `--format text` shows on the
+  entry's line
+  ([#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
+  `--capacity-retries N` (default `0`, off -- the set's own
+  re-submit; a sharded corner member's in-request retry is on by default, next
   paragraph;
   [#3520](https://github.com/2AMLogic/klayout-tools/issues/3520)) additionally
   re-submits such a request up to `N` more times with doubling backoff
@@ -5059,7 +5179,11 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   attempt, including after a capacity refusal's backoff and after waiting for
   a subprocess slot, and keeps polling the original job once an instance has
   been identified.
-  On `--resume` the worker keeps a
+  On `--resume` a split deck-list member checks the fleet under each matching
+  shard's recorded job ID. It collects a job that has run and reuses a queued
+  reservation for that shard's launch. If the set retries a returned capacity
+  refusal, it withdraws that same queued ID before submitting a replacement.
+  The worker keeps a
   confirmed job even if its harness still reports `pending` or the fleet
   inventory temporarily omits its instance.
   After each shard cancellation, the worker rechecks the next shard before
@@ -5176,9 +5300,13 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) restores the
   single-pass behaviour; an explicit `N` is still the number of passes. On
   `--batch-set` an explicit `--capacity-retries N` (`0` included) is also each
-  sharded member's own pass count for that invocation, on top of the set's
-  re-submit above; left out, a member keeps its request's
-  `batch.capacity_retries` or the default.
+  sharded corner member's own pass count for that invocation, on top of the
+  set's re-submit above; left out, such a member keeps its request's
+  `batch.capacity_retries` or the default. A split deck-list member has no
+  passes of its own in a set: only the set's re-submit retries it, so it is
+  not retried without `--capacity-retries`, and a report it returned is
+  retried only against a provisioner with queued-only withdrawal
+  ("Capacity refusals" above), under `--resume` too.
 - **Interrupted members (`--retry-interrupted`,
   [#9310](https://github.com/2AMLogic/klayout-tools/issues/9310)).** When the
   fleet reclaims a member's Spot instance mid-run, that member's poll gives up
@@ -5453,9 +5581,12 @@ carry additive fields that appear only when they apply: `interrupted: true`
 (the client stopped the member), `shards[]` (per-shard summary, below),
 `expected_report` (a `not_launched` member that holds a job),
 `interrupted_retries` (how many `--retry-interrupted` resumes the member used,
-at least `1`) and `capacity_retries` (how many `--capacity-retries` re-submits
+at least `1`), `capacity_retries` (how many `--capacity-retries` re-submits
 the set spent on the member, at least `1`; issue
-[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)).
+[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)) and
+`refused_codes` (the sorted capacity refusal codes the units of the member's
+returned report still carry, which the aggregate `refused_codes` includes;
+issue [#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits
@@ -5662,7 +5793,7 @@ are unchanged.
 
 **Only a submission or a dry run is compared.** A job already submitted stays
 collectable from a shell whose budget is above the limit. `--attach` (a job id
-or a shard map), `--job-status`, `--cancel`, `--list-jobs`, the members
+or a shard map), `--job-status`, `--cancel`, `--list-jobs`, `--find-completed`, the members
 `--batch-set --collect-partial` attaches to, and `--resume`'s collection of
 finished shards are not refused for it, from the variable or the request.
 **A `--resume` with units still to dispatch is a submission and is refused**
@@ -18909,7 +19040,7 @@ an error (exit `1`), as for a sweep. An unresolvable `--pdk` variant or a
 missing/non-UTF-8 netlist is an error (exit `1`), and combining
 `--check-models` with a request, `--check`, `--regrade`, `--batch-set`,
 `--op-lint`, `--submit-only`, `--attach`, `--job-status`, `--cancel`,
-`--list-jobs` or `--closure-ignored-paths` is a usage error (exit `2`). `--format text` prints one
+`--list-jobs`, `--find-completed` or `--closure-ignored-paths` is a usage error (exit `2`). `--format text` prints one
 `diagnostic:` line per warning after a `capability:` line naming the
 selections read.
 
