@@ -37,3 +37,7 @@ class NetlistStaInput:
             lines.append(f"set_wire_load_model -name {{{self.wire_load_model}}}")
         lines.append(_sta_wire_load.SESSION_MARKER_TCL)
         return lines
+
+    def deferred_sdf_lines(self) -> list[str]:
+        """A linked netlist exports no SDF."""
+        return []

@@ -235,7 +235,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from dataclasses import field as _dataclass_field
@@ -258,7 +258,7 @@ from . import post_route_sta_net_electrical as _nets
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
 from . import post_route_sta_worst_paths as _worst_n
-from . import sdf_time_unit as _sdf_unit
+from . import sdf_export as _sdf_export
 from ._digest import canonical_json_sha256
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -268,7 +268,6 @@ from ._openroad_engine import (
     openroad_version,
     run_openroad,
     timing_status,
-    write_sdf_line,
 )
 from ._openroad_io import format_engine_error, read_metrics, script_stem, write_script
 from ._openroad_mount_hint import mount_namespace_hint
@@ -368,6 +367,7 @@ from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_ne
 from ._sta_request_diag import spef_net_check_lines as _spef_net_check_lines
 from ._sta_request_diag import validate_full_lists as _validate_full_lists
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
+from ._sta_sdf_request import sdf_record as _sdf_record
 from ._sta_sdf_request import validate_sdf_request
 from ._sta_spef_net_names import (  # noqa: F401 -- re-exported names
     _spef_net_names,
@@ -733,7 +733,7 @@ def run_sta(
         else:
             spef_path = _sta_spef_inputs.resolve_spef(spef_field, request_dir)
         geometry_source = _validate_geometry_source(request.get("geometry_source"))
-    write_sdf, sdf_unit = validate_sdf_request(
+    write_sdf, sdf_options = validate_sdf_request(
         request,
         has_verilog=has_verilog,
         has_spef=spef_path is not None,
@@ -805,7 +805,7 @@ def run_sta(
         input_path=input_path,
         basename=basename,
         write_sdf=write_sdf,
-        sdf_time_unit=sdf_unit,
+        **sdf_options._asdict(),
         spef_full_lists=full_lists,
     )
     with (
@@ -1055,6 +1055,7 @@ class _StaRunConfig:
     basename: str
     write_sdf: bool
     sdf_time_unit: str | None
+    sdf_preset_clear_arcs: bool
     spef_full_lists: bool
     reference_objects: dict[str, str] = _dataclass_field(default_factory=dict)  # #11037
 
@@ -1310,6 +1311,7 @@ def _run_corner_session(
     The default empty list leaves the script byte-identical.
     With ``sdf_stem`` (issue #2886, only in DEF mode with SPEF), the session
     writes ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
+    (after every report with ``run.sdf_preset_clear_arcs``, issue #12089)
     and adds its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
     (``report_paths`` supplies the ``{path, scope}`` resolution). A previous file
     there is removed first: one missing or empty after the run is raised. ``None``
@@ -1360,6 +1362,7 @@ def _run_corner_session(
             spef_net_names=spef_net_names,
             propagated_clock=run.propagated_clock,
             sdf_path=sdf_path,
+            sdf_preset_clear_arcs=run.sdf_preset_clear_arcs,
             spef_full_lists=run.spef_full_lists,
         )
     else:
@@ -1563,7 +1566,12 @@ def _run_corner_session(
     else:
         corner_fields["clock_propagation"] = None
     corner_fields["sdf"] = (
-        _sdf_record(sdf_path, run, completed=completed, scrub=scrub)
+        _sdf_record(
+            sdf_path,
+            run.sdf_time_unit,
+            envelope_of=report_paths.output_envelope,
+            diagnostic=lambda: scrub(_engine_error_message(completed)),
+        )
         if sdf_path is not None
         else None
     )
@@ -2103,42 +2111,6 @@ def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, Any] | No
     return validate_sta_power_activity(constraints, PostRouteStaError)
 
 
-def _sdf_record(
-    sdf_path: str,
-    run: _StaRunConfig,
-    *,
-    completed: OpenRoadResult,
-    scrub: Callable[[str], str],
-) -> dict[str, Any]:
-    """The ``sdf`` response record (issue #2886) for one corner session's
-    ``write_sdf`` output: ``{path, scope, content_hash}``, the ``content_hash``
-    being the ``sha256:``-prefixed digest of the delivered bytes. With
-    ``request.sdf_time_unit`` (issue #8332) the file is first rewritten into
-    that unit and ``time_unit``/``converted_from`` are added.
-
-    A missing or empty file is a :class:`PostRouteStaError` -- a reported
-    path a downstream simulator cannot open degrades there to a *silent*
-    zero-delay run (see docs/cli/place-and-route.md "SDF export")."""
-    try:
-        size = os.path.getsize(sdf_path)
-    except OSError:
-        size = None
-    if not size:
-        detail = scrub(_engine_error_message(completed))
-        raise PostRouteStaError(
-            f"write_sdf produced {'no' if size is None else 'an empty'} file "
-            f"'{os.path.basename(sdf_path)}': {detail}"
-        )
-    unit = run.sdf_time_unit
-    units = (
-        {}
-        if unit is None
-        else _sdf_unit.deliver(sdf_path, unit, "request.sdf", PostRouteStaError)
-    )
-    envelope = run.report_paths.output_envelope(sdf_path)
-    return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
-
-
 def _validate_macros(
     macros: Any,
     request_dir: str,
@@ -2307,6 +2279,7 @@ class _DefStaInput:
     propagated_clock: bool
     sdf_path: str | None
     spef_full_lists: bool = False
+    sdf_preset_clear_arcs: bool = False
 
     def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
         if self.sdf_path is not None and self.spef_path is None:
@@ -2329,13 +2302,19 @@ class _DefStaInput:
             lines.append(f'puts "{_SPEF_READ_BEGIN}"')
             lines.append(f"read_spef {_tcl_literal(self.spef_path)}")  # issue #5708
             lines.append(f'puts "{_SPEF_READ_END}"')
-            if self.sdf_path is not None:
-                lines.append(write_sdf_line(self.sdf_path))
+            if self.sdf_path is not None and not self.sdf_preset_clear_arcs:
+                lines += _sdf_export.export_lines(self.sdf_path)
             lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
             lines += _parasitic_annotation_lines()
         if self.propagated_clock:
             lines += _propagation.evidence_lines(clock_ports)
         return lines
+
+    def deferred_sdf_lines(self) -> list[str]:
+        """The SDF export that must follow every report (issue #12089)."""
+        if self.sdf_path is None or not self.sdf_preset_clear_arcs:
+            return []
+        return _sdf_export.arcs_enabled(_sdf_export.export_lines(self.sdf_path))
 
 
 def _sta_script_lines(
@@ -2494,6 +2473,7 @@ def _build_sta_session_lines(
     lines += _electrical_check_lines()
     lines += _nets.net_electrical_lines(report_nets)  # issue #11998
     lines += _generated.evidence_lines(clock_extras)
+    lines += design.deferred_sdf_lines()  # issue #12089: after every report
     lines += _constraint_completeness_lines(
         _generated.session_clock_ports(clock_extras)
     )
