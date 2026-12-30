@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ._layout import write_layout
-from ._provenance import INPUT_ROLE_NETLIST, build_provenance
+from ._layout import load_layout, write_layout
+from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash_bytes
 from .cmos_row import RowError, RowInput, RowPlan, normalize_spice_row
 from .cmos_row_geometry import complete_row_geometry
 from .cmos_row_plan import plan_row
@@ -124,10 +125,13 @@ def _resolve_pdk(pdk: str | None) -> tuple[str, str | None]:
     return family, None if pdk == family else pdk
 
 
-def _normalize(netlist: str, family: str, params: Mapping[str, Any]) -> RowInput:
+def _normalize(
+    netlist: str, family: str, params: Mapping[str, Any]
+) -> tuple[RowInput, bytes]:
     try:
-        return normalize_spice_row(
-            netlist,
+        source = Path(netlist).read_bytes()
+        row = normalize_spice_row(
+            source,
             top=params["top"],
             pdk=family,
             dbu_um=DBU_UM,
@@ -142,15 +146,13 @@ def _normalize(netlist: str, family: str, params: Mapping[str, Any]) -> RowInput
         raise RowError(
             "unreadable_netlist", f"could not read netlist '{netlist}': {exc}"
         ) from exc
+    return row, source
 
 
-def _destinations(
-    params: Mapping[str, Any],
-    output: str | None,
-    cell: str,
-    inputs: tuple[str, ...],
+def _output_paths(
+    params: Mapping[str, Any], output: str | None, cell: str
 ) -> tuple[str, str]:
-    """The GDS and report paths, checked before any layout work."""
+    """The requested stream and report paths, with defaults filled in."""
     if output is None:
         if os.path.basename(cell) != cell:
             raise RowError("invalid_params", f"Cell {cell!r} needs an explicit -o path")
@@ -158,19 +160,48 @@ def _destinations(
     stem, suffix = os.path.splitext(output)
     if suffix.lower() not in _SUFFIXES:
         raise RowError("invalid_params", f"Output must end in .gds or .oas: {output}")
-    report = params.get("report") or f"{stem}.row.json"
-    for path in (output, report):
-        if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
-            raise RowError("write_failed", f"output directory does not exist: {path}")
+    return output, params.get("report", f"{stem}.row.json")
+
+
+def _checked_destination(path: str) -> str:
+    """Check the caller's spelling before resolving a file for publication."""
+    candidate = path
+    try:
+        while True:
+            parent, name = os.path.split(candidate)
+            parent = parent or os.curdir
+            # The kernel must traverse the original parent, including any "..".
+            if not name or not stat.S_ISDIR(os.stat(parent).st_mode):
+                raise OSError("expected a file in an existing directory")
+            try:
+                status = os.stat(candidate)
+            except FileNotFoundError:
+                # Publication writes through links. If the leaf is a dangling
+                # link, its target must also be reachable as spelled.
+                if os.path.islink(candidate):
+                    candidate = os.path.join(parent, os.readlink(candidate))
+                    continue
+                return os.path.join(os.path.realpath(parent, strict=True), name)
+            if not stat.S_ISREG(status.st_mode):
+                raise OSError("not a regular file")
+            return os.path.realpath(candidate, strict=True)
+    except (OSError, ValueError) as exc:
+        raise RowError("write_failed", f"could not write {path!r}: {exc}") from exc
+
+
+def _destinations(output: str, report: str, inputs: tuple[str, ...]) -> tuple[str, str]:
+    """Keep the validated publish targets distinct from each other and the inputs."""
+    stream_target = _checked_destination(output)
+    report_target = _checked_destination(report)
     taken = {os.path.realpath(path) for path in inputs}
-    written = {os.path.realpath(path) for path in (output, report)}
+    written = {stream_target, report_target}
     if len(written) != 2 or written & taken:
         raise RowError(
             "invalid_params",
             f"output {output} and report {report} must be two files other than "
             "the inputs",
         )
-    return output, report
+    return stream_target, report_target
 
 
 def row_report(
@@ -227,6 +258,15 @@ def _stream(geometry: Mapping, routing: Mapping, suffix: str) -> bytes:
         with tempfile.TemporaryDirectory(prefix="klt-cmos-row-") as scratch:
             path = os.path.join(scratch, f"row{suffix}")
             write_layout(routed_layout(geometry, routing), path, OSError)
+            cell = geometry["cell"]
+            loaded = load_layout(path, OSError)
+            names = [top.name for top in loaded.top_cells()]
+            if names != [cell]:
+                raise RowError(
+                    "invalid_params",
+                    f"Cell name {cell!r} does not round-trip in {suffix} output "
+                    f"(read back {names!r})",
+                )
             return Path(path).read_bytes()
     except OSError as exc:
         raise RowError("write_failed", f"could not render the layout: {exc}") from exc
@@ -264,18 +304,19 @@ def generate_row(
     family, variant = _resolve_pdk(pdk)
     base = os.path.dirname(os.path.abspath(params_file)) if params_file else ""
     netlist = os.path.join(base, params["netlist"])
-    row = _normalize(netlist, family, params)
+    row, source = _normalize(netlist, family, params)
     cell = cell_name or row["cell"]
     inputs = (netlist, params_file) if params_file else (netlist,)
-    gds_path, report_path = _destinations(params, output, cell, inputs)
+    gds_path, report_path = _output_paths(params, output, cell)
+    stream_target, report_target = _destinations(gds_path, report_path, inputs)
     plan, geometry, routing = _build(row, variant, params, cell)
-    report = row_report(
-        plan,
-        geometry,
-        routing,
-        provenance=build_provenance(input_path=netlist, input_role=INPUT_ROLE_NETLIST),
-    )
-    document = json.dumps(report, indent=2) + "\n"
     stream = _stream(geometry, routing, os.path.splitext(gds_path)[1])
-    _publish([(gds_path, stream), (report_path, document.encode("utf-8"))])
+    provenance = build_provenance()
+    provenance["input"] = {
+        "content_hash": content_hash_bytes(source),
+        "role": INPUT_ROLE_NETLIST,
+    }
+    report = row_report(plan, geometry, routing, provenance=provenance)
+    document = json.dumps(report, indent=2) + "\n"
+    _publish([(stream_target, stream), (report_target, document.encode("utf-8"))])
     return RowOutputs(report, gds_path, report_path)

@@ -20,7 +20,7 @@ in [the row contract](../design/cmos-row-contract.md).
 | --- | --- |
 | `--params` | A JSON file or inline JSON object with the [params](#params) below. |
 | `--pdk` | `sky130` or `sky130A`; `gf180mcu` or `gf180mcuA` to `gf180mcuD`. Falls back to `$PDK`. |
-| `--cell-name` | Top cell name of the stream. Default: the subcircuit's name as its header spells it. |
+| `--cell-name` | Top cell name of the stream. Default: the subcircuit's name as its header spells it. The chosen stream format must preserve the name exactly. |
 | `-o` / `--output` | Layout path ending in `.gds` or `.oas`. Default: `<cell>.gds`. |
 | `--format` | `text` (default) or `json`. |
 
@@ -73,7 +73,7 @@ bytes: the stream carries no timestamp and the report no path or time.
 | `gate_pairs` | `{n, p, net}` for each aligned pair: one device of each strip on one gate column. |
 | `aligned_pair_count` | Length of `gate_pairs`. |
 | `ports` | `{name, layer, edge, x_dbu, y_dbu}` for every port, in `.subckt` declaration order and spelling. |
-| `provenance` | The shared [provenance block](../json-contract.md); `input` hashes the netlist. |
+| `provenance` | The shared [provenance block](../json-contract.md); `input` hashes the exact netlist bytes used to generate the row. |
 
 Instance IDs are the upper-cased instance tokens (`XNA`, `MPB`).
 
@@ -84,9 +84,9 @@ stderr, and `error.code` names it:
 
 | `error.code` | Cause |
 | --- | --- |
-| `invalid_params` | Missing, unknown or mistyped params; no PDK; a bad output suffix; an output that is also an input or the report. |
+| `invalid_params` | Missing, unknown or mistyped params; no PDK; a bad output suffix; colliding paths; a cell name the output format cannot preserve. |
 | `unreadable_netlist` | The netlist cannot be read as UTF-8 text. |
-| `write_failed` | An output or report directory is missing, or either file cannot be written. |
+| `write_failed` | The layout or report path is invalid, its directory is missing, or the file cannot be written. |
 | `infeasible_port` | A port request has no legal access. The message names the port. |
 | `search_limit` | `max_nodes` ran out in the planner or router. |
 | `unroutable` | The router found no legal routing. |

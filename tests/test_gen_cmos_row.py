@@ -1,5 +1,6 @@
 """``klt gen cmos_row``: the SPICE corpus, reproducible outputs and failures."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -127,6 +128,38 @@ def test_fresh_processes_deliver_identical_bytes(pdk, cell, tmp_path):
     assert stream[bgnlib : bgnlib + 24] == bytes(24), "GDS carries a timestamp"
 
 
+def test_report_and_layout_use_the_same_netlist_snapshot(tmp_path, capsys, monkeypatch):
+    source = tmp_path / "input.spice"
+    original = (CORPUS / "sky130.spice").read_bytes().replace(b"\n", b"\r\n")
+    edited = original.replace(b"w=0.65", b"w=0.85", 1)
+    source.write_bytes(original)
+    params = write_params(tmp_path, "sky130", "inv", netlist=source.name)
+    args = ("--params", params, "--pdk", "sky130", "-o")
+    clean = tmp_path / "clean.gds"
+    code, out = run_row(capsys, *args, clean)
+    assert code == 0, out.err
+
+    build = gen_cmos_row._build
+
+    def save_during_generation(*args, **kwargs):
+        source.write_bytes(edited)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(gen_cmos_row, "_build", save_during_generation)
+    changed = tmp_path / "changed.gds"
+    code, out = run_row(capsys, *args, changed)
+    assert code == 0, out.err
+    assert source.read_bytes() == edited != original
+    assert changed.read_bytes() == clean.read_bytes()
+    assert json.loads(out.out)["provenance"]["input"] == {
+        "role": "netlist",
+        "content_hash": f"sha256:{hashlib.sha256(original).hexdigest()}",
+    }
+    assert (tmp_path / "changed.row.json").read_bytes() == (
+        tmp_path / "clean.row.json"
+    ).read_bytes()
+
+
 def snapshot(directory):
     return {
         path.name: path.read_bytes() if path.is_file() else None
@@ -207,6 +240,86 @@ def test_an_unwritable_destination_leaves_no_partial_pair(target, tmp_path, caps
     )
     assert (exit_code, out.out) == (1, "")
     assert json.loads(out.err)["error"]["code"] == "write_failed"
+    assert snapshot(out_dir) == before
+
+
+@pytest.mark.parametrize(
+    "option, path",
+    [
+        ("report", "row.row.json/"),
+        ("report", "missing/../row.row.json"),
+        ("report", "missing/../summary.json"),
+        ("report", "report\x00.json"),
+        ("report", "broken.json"),
+        ("output", "missing/../row.gds"),
+        ("output", "row.row.json/../row.gds"),
+    ],
+)
+def test_invalid_caller_paths_leave_a_valid_pair_untouched(
+    option, path, tmp_path, capsys
+):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    gds = out_dir / "row.gds"
+    first = write_params(tmp_path, "sky130", "nand2", "first.json")
+    code, out = run_row(capsys, "--params", first, "--pdk", "sky130", "-o", gds)
+    assert code == 0, out.err
+    (out_dir / "broken.json").symlink_to("missing/../row.row.json")
+    before = snapshot(out_dir)
+
+    invalid = f"{out_dir}/{path}"
+    extra = {"report": invalid} if option == "report" else {}
+    other = write_params(tmp_path, "sky130", "inv", **extra)
+    output = invalid if option == "output" else gds
+    code, out = run_row(capsys, "--params", other, "--pdk", "sky130", "-o", output)
+    assert (code, out.out) == (1, "")
+    error = json.loads(out.err)["error"]
+    assert error["code"] == "write_failed"
+    assert repr(invalid) in error["message"]
+    assert snapshot(out_dir) == before
+
+
+def test_publish_follows_valid_symlinks_and_parent_traversal(tmp_path, capsys):
+    destination = tmp_path / "destination"
+    (destination / "child").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(destination / "child", target_is_directory=True)
+    report = tmp_path / "report.json"
+    report.symlink_to("destination/report.json")
+    params = write_params(tmp_path, "sky130", "inv", report=str(report))
+    code, out = run_row(
+        capsys,
+        "--params",
+        params,
+        "--pdk",
+        "sky130",
+        "-o",
+        f"{tmp_path}/link/../row.gds",
+    )
+    assert code == 0, out.err
+    assert (destination / "row.gds").is_file()
+    assert not (tmp_path / "row.gds").exists()
+    assert report.is_symlink()
+    assert (destination / report.name).read_text() == out.out
+
+
+@pytest.mark.parametrize("suffix", [".gds", ".oas"])
+def test_stream_rejects_a_name_the_writer_changes(suffix, tmp_path, capsys):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    gds = out_dir / f"row{suffix}"
+    params = write_params(tmp_path, "sky130", "inv")
+    args = ("--params", params, "--pdk", "sky130", "-o", gds)
+    code, out = run_row(capsys, *args, "--cell-name", "Amp$Stage")
+    assert code == 0, out.err
+    loaded, top = read_top(gds)
+    assert json.loads(out.out)["cell"] == top.name == "Amp$Stage"
+    before = snapshot(out_dir)
+
+    code, out = run_row(capsys, *args, "--cell-name", "Amp Stage")
+    assert (code, out.out) == (1, "")
+    error = json.loads(out.err)["error"]
+    assert error["code"] == "invalid_params"
+    assert "Amp Stage" in error["message"]
     assert snapshot(out_dir) == before
 
 

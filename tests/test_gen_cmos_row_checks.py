@@ -42,6 +42,9 @@ COLUMN_RULES = {
     "sky130": {"region": 420, "space": 270, "pad_gap": 250, "floor": 0},
     "gf180mcu": {"region": 420, "space": 280, "pad_gap": 250, "floor": 80},
 }
+# N-well enclosure of the p diffusion in DBU (sky130 difftap.8 and gf180mcu
+# DF.4c_LV). It governs the side clearance on both ends of the completed row.
+SIDE_ENCLOSURE_DBU = {"sky130": 180, "gf180mcu": 430}
 
 
 def specs(row):
@@ -109,10 +112,12 @@ def test_report_breaks_and_width_match_the_oracles(
     assert [planner_oracle.formula(strips[pol]) for pol in "np"] == [breaks] * 2
 
     column_rules(monkeypatch, pdk, row)
+    strip_width = narrowest(row, plan)
+    expected_width = strip_width + 2 * SIDE_ENCLOSURE_DBU[pdk]
     loaded, top = read_top(gds)
     diffusion, poly, _ = (merged(loaded, top, pair) for pair in ACTIVE_LAYERS[pdk])
-    assert diffusion.interacting(poly).bbox().width() == narrowest(row, plan)
-    assert report["width_dbu"] == top.bbox().width()
+    assert diffusion.interacting(poly).bbox().width() == strip_width
+    assert report["width_dbu"] == expected_width == top.bbox().width()
 
 
 @pytest.mark.parametrize("cell,breaks", ORACLE_CASES)
