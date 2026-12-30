@@ -2258,15 +2258,24 @@ needed.
 
 - the deck is `sky130` (extraction with `--pdk`, so the card is an `X` call);
 - the schematic DUT (or `--reference-netlist`), read through its `.include`s
-  and design cells, instantiates that wrapper;
+  and design cells, instantiates that wrapper (with `--flatten-schematic`, the
+  flattened DUT the solver sees), and does not define the wrapper itself;
+- every call of that wrapper leaves `w` alone or states the nominal width (a
+  different or non-literal `w` on the call rules the pair out);
 - the extracted device is the same flavor (`high` or `xhigh`) and its width is
   exactly the wrapper's: 0.35, 0.69, 1.41, 2.85 or 5.73 um;
 - the schematic does not also call that generic parent at the same width.
 
-Nodes, their order (including the bulk terminal) and `l=` are unchanged. The
-rewrite applies to every netlist the run writes (the simulated one, the
-device-only leg's, a multi-top run's per-top and `-o` files), so every
-diagnostic and both legs see the same names. The report discloses it:
+With two or more `--top` values, each top is matched against the calls under
+its own schematic `.subckt` only.
+
+Nodes, their order (including the bulk terminal) and `l=` are unchanged; only
+the model name and `w=` are touched. The rewrite applies to every netlist the
+run writes (the simulated one, the device-only leg's, a multi-top run's per-top
+and `-o` files), so every diagnostic and both legs see the same names. The legs
+simulate and hash a netlist under the run's artifact root; `-o`, which runs
+with other `--outdir`s can share, is replaced atomically with the finished
+bytes and never read back. The report discloses the rewrite:
 
 ```json
 "model_selections": [
@@ -2283,8 +2292,9 @@ The field is absent when no card was rewritten.
 
 **What stays a `model_set` finding** (so `not_checked`, exit `4`, on passing
 rows): a drawn width that is not the named wrapper's, the other precision poly
-flavor, an unrelated model, and a schematic that spells one width both ways. A
-schematic generic card whose `w` is not a literal number (`w={wres}`) could be
+flavor, an unrelated model, a wrapper call that overrides `w`, a top whose own
+schematic names another wrapper, and a schematic that spells one width both
+ways. A schematic generic card whose `w` is not a literal number (`w={wres}`) could be
 any width, so no wrapper of its flavor is selected; write the width literally.
 
 **Schematics that call the generic parent** need nothing: without a wrapper in

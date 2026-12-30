@@ -72,7 +72,12 @@ def _pdk_library_subckts(text: str, included: dict[str, str]) -> set[str]:
 
 
 def _reference_devices(
-    text: str, path: str, leaves: set[str], extracted_tops: set[str]
+    text: str,
+    path: str,
+    leaves: set[str],
+    extracted_tops: set[str],
+    *,
+    only_top: str | None = None,
 ) -> tuple[_Counts, list[str], list[str], list[tuple[str, _Assignments]]]:
     """Count reference cards and identify called design cells, including split sources.
 
@@ -80,7 +85,8 @@ def _reference_devices(
     diagnostic. A device contributes only its call. Following design calls from
     the DUT also keeps unused library cells and private PDK helpers out of both
     the counts and the flattening advice. The last result is the counted cards
-    themselves, as ``(model, parameter assignments)``.
+    themselves, as ``(model, parameter assignments)``. ``only_top`` follows
+    that one subcircuit's own hierarchy instead of the whole reference.
     """
     included_files: dict[str, str] = {}
     expanded = _expand_reference_includes(text, path, included_files)
@@ -104,6 +110,8 @@ def _reference_devices(
         # An include-only DUT can use different top names from the extraction.
         roots = design.difference(*calls.values())
     pending = ["", *roots]
+    if only_top is not None:
+        pending = [only_top.lower()] if only_top.lower() in calls else []
     visited: set[str] = set()
     while pending:
         scope = pending.pop()
