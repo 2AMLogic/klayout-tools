@@ -11,10 +11,12 @@ a single-request report."""
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from ._digest import normalize_sha256
-from .ngspice_build import simulator_digest
+from .ngspice_build import engine_version, simulator_digest
+from .sim_engine_version import version_components
 
 
 def _member_blocks(remote: Any) -> list[dict[str, Any] | None]:
@@ -162,7 +164,35 @@ def _worker_engine_build(simulators: list[dict[str, Any] | None]) -> dict[str, A
     }
 
 
-def apply_worker_engine_build(environment: dict[str, Any]) -> None:
+def _apply_worker_build(
+    environment: dict[str, Any],
+    simulators: list[dict[str, Any] | None],
+    deck_units: Sequence[dict[str, Any]],
+) -> None:
+    """Record the build and attribute a missing version from confirmed probes."""
+    build = _worker_engine_build(simulators)
+    environment["engine_build"] = build
+    if (
+        environment.get("engine_version") is not None
+        or environment.get("engine", "ngspice") != "ngspice"
+        or build["probe"] != "ok"
+    ):
+        return
+    # An incomplete runner report can omit its roll-up while naming a unit's
+    # version. A probe must not speak for those units or vouch for that roll-up.
+    if any(unit.get("engine_version") is not None for unit in deck_units):
+        return
+    # A nonzero --version exit can leave a parseable banner in the capture.
+    if _agreed(simulators, "version_probe") == "ok":
+        version = engine_version(build["version_banner"])
+        if version is not None and version_components(version) is not None:
+            environment["engine_version"] = version
+            environment["engine_version_source"] = "worker_probe"
+
+
+def apply_worker_engine_build(
+    environment: dict[str, Any], deck_units: Sequence[dict[str, Any]] = ()
+) -> None:
     """Issue #5566: make ``environment.engine_build`` describe the *worker* on
     an off-host report, in place, keeping the submitter's probe verbatim under
     ``client_engine_build`` -- the same relocation #3110 made for
@@ -181,15 +211,15 @@ def apply_worker_engine_build(environment: dict[str, Any]) -> None:
     (issue #11664): a client path, which an off-host report does not carry
     (#9187), so it is ``None`` here while its digest stays."""
     if "engine_build" not in environment:
-        apply_deck_engine_build(environment)
+        apply_deck_engine_build(environment, deck_units)
         return
     environment["client_engine_build"] = _without_client_path(
         environment["engine_build"]
     )
     if environment["client_engine_build"] is None:
         return
-    environment["engine_build"] = _worker_engine_build(
-        _worker_simulators(environment.get("remote"))
+    _apply_worker_build(
+        environment, _worker_simulators(environment.get("remote")), deck_units
     )
 
 
@@ -202,7 +232,9 @@ def _without_client_path(build: dict[str, Any] | None) -> dict[str, Any] | None:
     return build
 
 
-def apply_deck_engine_build(environment: dict[str, Any]) -> None:
+def apply_deck_engine_build(
+    environment: dict[str, Any], deck_units: Sequence[dict[str, Any]] = ()
+) -> None:
     """Issue #11629: an off-host report with no submitter probe -- a deck-list
     report -- gets the ``engine_build`` a corner report carries, read from the
     worker capture alone. Nothing is relocated and nothing is compared: no
@@ -216,8 +248,10 @@ def apply_deck_engine_build(environment: dict[str, Any]) -> None:
     and each shard's own stay beside it under ``remote.shards[].remote``.
     A missing, legacy or failed capture leaves the field ``null`` with
     ``probe``/``reason`` saying which -- never a client value."""
-    environment["engine_build"] = _worker_engine_build(
-        _simulators(_deck_member_blocks(environment.get("remote")))
+    _apply_worker_build(
+        environment,
+        _simulators(_deck_member_blocks(environment.get("remote"))),
+        deck_units,
     )
 
 

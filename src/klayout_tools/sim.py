@@ -1013,19 +1013,19 @@ def _check_local_osdi_abi(
         )
 
 
-def apply_engine_host(environment: dict[str, Any], *, backend: str) -> None:
-    """Stamp ``environment.engine_host``; keep ``ngspice_binary`` (#3110) and
-    ``engine_build`` (#5566) honest -- off-host ``"worker"`` makes both the
-    worker's and moves the submitter's build probe to ``client_engine_build``.
-    The submitter's binary path is dropped, never recorded (#9187: a report
-    is public evidence). Batch adds ``models_lib_comparison`` (#5321) and
-    the sharded roll-ups (#5522)."""
+def apply_engine_host(
+    environment: dict[str, Any],
+    *,
+    backend: str,
+    deck_units: Sequence[dict[str, Any]] = (),
+) -> None:
+    """Record the executing host, its engine evidence and batch provenance."""
     if backend not in OFFHOST_BACKENDS:
         environment["engine_host"] = "local"
         return
     environment["engine_host"] = "worker"
     environment["ngspice_binary"] = worker_ngspice_binary(environment.get("remote"))
-    apply_worker_engine_build(environment)
+    apply_worker_engine_build(environment, deck_units)
     finalize_batch_remote(environment, backend)
 
 

@@ -814,12 +814,13 @@ unit's `engine_version` is the binary's own answer to `ngspice --version`
 (#4543), and the binary is the one the unit was launched from. A unit the
 timeout killed used to report `null`, because it has no exit code, so a job
 whose every unit timed out carried no `environment.engine_version` at all and
-a pinned `--attach` refused it -- the case the kept report covers. The version
-is now asked for a timed-out unit too, so on a runner image that carries this
-change such a report settles the pin and is returned (exit `4`: the units
-timed out). `null` remains only for a unit whose engine never launched
-(`engine_not_found`). Jobs run by older runners still depend on the kept
-report.
+a pinned `--attach` refused it. Current runners probe the binary for a
+timed-out unit too. If that probe succeeds and the version satisfies the
+pin, collection returns the timeout report (exit `4`). An older runner or
+a failed probe can still leave the unit version `null`. In that case a
+batch worker probe can supply the report-level version. A deck pin checks
+that version for a mismatch and still requires each deck that ran or timed
+out to report its own version.
 
 **Reading `the batch runner's report reported no ngspice version`
 ([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700),
@@ -943,6 +944,17 @@ report is unchanged apart from `engine_host: "local"` — except that under
 `--portable-paths` its `ngspice_binary` is the local binary's basename, not
 its absolute path (`--portable-paths` above,
 [#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)).
+
+**Where the batch ngspice version comes from.** Collection keeps the version
+reported by the deck units or corner grid. If neither the runner report nor any
+deck unit has a version, the collector reads it from the worker's
+`ngspice --version` banner.
+It sets `environment.engine_version_source` to `"worker_probe"` only when it
+uses that fallback. Every shard must have an `ok` capture and `ok` version
+probe, with an agreed, parseable banner and no conflicting build digests.
+Otherwise the version stays `null`, even if the submitter has a local ngspice
+installation. On a corner grid, pin validation uses the runner report before
+this fallback. A probe alone cannot satisfy a corner pin.
 
 **`engine_version` is the major version only; `engine_build` records the
 build (issue #3095).** `environment.engine_version` (e.g. `"46"`) says nothing
