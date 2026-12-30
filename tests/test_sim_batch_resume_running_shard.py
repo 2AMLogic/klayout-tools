@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,7 @@ from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_harvest as sbh
+from klayout_tools import sim_batch_resume_status as sbrs
 from klayout_tools.cli.sim_cmd import _exit_code_for
 from test_sim_batch import (
     _batch_request,
@@ -86,6 +88,10 @@ class _Fleet:
         _install_fake_batch_transport(monkeypatch, runner=self.runner)
         _install_per_job_clocks(monkeypatch)
         monkeypatch.setattr(sbh, "_STATUS_READ_BACKOFF_S", 0)
+        #: The pauses a harvest took before reading an interrupted job again.
+        self.grace_waits: list[float] = []
+        clock = SimpleNamespace(sleep=self.grace_waits.append)
+        monkeypatch.setattr(sbrs, "time", clock)
         self.default = ["done"]
         self.scripts: dict[str, list[str]] = {}
         self.absent: set[str] = set()
