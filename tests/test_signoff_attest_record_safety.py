@@ -107,10 +107,10 @@ def test_a_failed_envelope_rename_restores_the_records(
     target = repo / "evidence" / "next.json"
     replace = os.replace
 
-    def fail_envelope(source, destination):
-        if str(destination) == str(target.resolve()):
+    def fail_envelope(source, destination, **kwargs):
+        if os.path.basename(destination) == target.name:
             raise OSError(28, "No space left on device")
-        replace(source, destination)
+        replace(source, destination, **kwargs)
 
     monkeypatch.setattr(signoff_publish.os, "replace", fail_envelope)
 

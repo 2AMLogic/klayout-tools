@@ -111,11 +111,11 @@ def test_overlapping_publishers_leave_one_publishers_pair(tmp_path, monkeypatch)
     records = tmp_path / "attest" / "item.records"
     envelope = tmp_path / "evidence" / "item.json"
     paused, resume, b_done = threading.Event(), threading.Event(), threading.Event()
-    replace = signoff_publish.os.replace
+    replace = os.replace
 
-    def pausing(source, target):
-        replace(source, target)
-        if threading.current_thread().name == "A" and target == records.resolve():
+    def pausing(source, target, **kwargs):
+        replace(source, target, **kwargs)
+        if threading.current_thread().name == "A" and Path(target).name == records.name:
             paused.set()
             assert resume.wait(30)
 

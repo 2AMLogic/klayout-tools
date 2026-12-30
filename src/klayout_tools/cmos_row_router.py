@@ -5,9 +5,9 @@ and returns ``klt.cmos_row.routing/1``: the wires and vias that join every
 net's terminals inside the cell, on sky130 or gf180mcu.
 :func:`routing_shapes` gives the routed rectangles as geometry shapes and
 :func:`routed_layout` writes the completed row with its routing as a
-``klayout.db`` layout for DRC and extraction. It is a library call: no CLI
-verb and no DRC run. The handoffs are specified in
-docs/design/cmos-row-contract.md; the grid and the rules are
+``klayout.db`` layout for DRC and extraction. It is a library call that runs
+no DRC; ``klt gen cmos_row`` is the command that reaches it. The handoffs are
+specified in docs/design/cmos-row-contract.md; the grid and the rules are
 :mod:`klayout_tools.cmos_row_grid` and :mod:`klayout_tools.cmos_row_rules`,
 each net's graph is :mod:`klayout_tools.cmos_row_route_graph`, the sharing
 of the row between nets is :mod:`klayout_tools.cmos_row_negotiate` and the

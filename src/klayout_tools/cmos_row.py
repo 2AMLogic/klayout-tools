@@ -86,12 +86,12 @@ _M_CLASSES = {"nmos": "nfet", "pmos": "pfet", "nfet": "nfet", "pfet": "pfet"}
 _EDGES = ("top", "bottom", "left", "right")
 
 
-def _select_cell(path: Path, top: str) -> tuple[list[str], list[str], set[str]]:
+def _select_cell(text: str, top: str) -> tuple[list[str], list[str], set[str]]:
     # Source presence matters: the digest supplies default W/L and omits
     # subcircuit instances. Keep the original card IDs and port declaration.
     cells: dict[str, tuple[list[str], list[str]]] = {}
     active = ""
-    cards = logical_lines(path.read_text(encoding="utf-8"))
+    cards = logical_lines(text)
     for index, line in enumerate(cards):
         words = line.split()
         card = words[0].lower()
@@ -311,7 +311,7 @@ def normalize_port_constraints(
 
 
 def normalize_spice_row(
-    path: str | Path,
+    path: str | Path | bytes,
     *,
     top: str,
     pdk: str,
@@ -321,12 +321,21 @@ def normalize_spice_row(
     pinned_order: Mapping[str, Sequence[str]] | None = None,
     port_constraints: Mapping[str, PortConstraint] | None = None,
 ) -> RowInput:
-    """Read a named leaf into klt.cmos_row.input/1. Raise RowError on invalid input."""
+    """Read a named leaf into klt.cmos_row.input/1 from a path or UTF-8 bytes.
+
+    Pass bytes when the caller needs to reuse the exact source snapshot. Raise
+    RowError on invalid SPICE or row options.
+    """
     if pdk not in ("sky130", "gf180mcu"):
         raise RowError("unsupported_pdk", f"No CMOS row contract for {pdk!r}")
     if type(dbu_um) not in (int, float) or not 0 < dbu_um <= sys.float_info.max:
         raise RowError("invalid_dimension", "dbu_um must be positive and finite")
-    header, lines, cells = _select_cell(Path(path), top)
+    text = (
+        path.decode("utf-8")
+        if isinstance(path, bytes)
+        else Path(path).read_text("utf-8")
+    )
+    header, lines, cells = _select_cell(text, top)
     cell, *ports = header
     nets = {p.upper(): p for p in ports}
     if (

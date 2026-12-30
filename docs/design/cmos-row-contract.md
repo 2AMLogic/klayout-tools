@@ -109,7 +109,7 @@ selected PDK. Device and port references use the normalized IDs and names.
 | `klt.cmos_row.geometry/1` | `bounds_dbu` is the cell box. `strips.n` and `strips.p` carry the sized diffusion (see [Sizing](#sizing)). `access` lists `{net, layer, box_dbu, device_id, terminal}` for device S, D and G contacts and `{net, layer, box_dbu, role}` for rail or body contacts (`role` is `vdd`, `vss`, `n_body` or `p_body`). Access to shared diffusion can associate the same box with both occurrences. `obstacles` lists `{layer, box_dbu, net}` with a net name for a conductor or null for an unowned obstruction. The completed document (see [Physical geometry](#physical-geometry)) puts every access entry and obstacle on the first routing metal (`met1.drawing`, `Metal1`), and adds `pdk`, `cell`, `dbu_um`, `layers` (name to `[layer, datatype]`), `shapes` and `labels`. |
 | `klt.cmos_row.routing/1` | `wires` lists rectilinear segments `{net, layer, start_dbu, end_dbu, width_dbu}`. `vias` lists `{net, lower_layer, cut_layer, upper_layer, cut_box_dbu, lower_box_dbu, upper_box_dbu}`. `ports` lists achieved `{name, layer, edge, x_dbu, y_dbu}` in input port order. |
 | `klt.cmos_row.grid/1` | Built by the router from the geometry handoff, not exchanged between stages: `xs` and `ys` track coordinates, `nodes` `{id, layer, x_dbu, y_dbu}`, `wire_edges` `{a, b}`, `via_edges` `{lower, upper}`, `access` `{net, layer, nodes}` and `rules` with every modelled rule's citation. See [Routing grid](#routing-grid). |
-| `klt.cmos_row.report/1` | `ports` copies the achieved locations from routing. `width_dbu` is the geometry box's X span. `break_counts` gives the lengths of the two break lists keyed by polarity. `orientations` carries the plan's ordered `rows`. `gate_pairs` reports the aligned device occurrences and their nets, and `aligned_pair_count` is its length. |
+| `klt.cmos_row.report/1` | `ports` copies the achieved locations from routing. `width_dbu` is the geometry box's X span. `break_counts` gives the lengths of the two break lists keyed by polarity. `orientations` carries the plan's ordered `rows`. `gate_pairs` reports the aligned device occurrences and their nets, and `aligned_pair_count` is its length. The document also names the `cell`, `pdk` and `dbu_um` and carries the shared `provenance` block. [`klt gen cmos_row`](../cli/gen-cmos-row.md) runs every stage and publishes it with the GDS. |
 
 Adjacent devices in the same diffusion segment must have the same net on
 their facing terminals. For the example, a legal N strip can start with
@@ -123,8 +123,9 @@ would use this contract behind `klt.layout_plan.request/1`. An adapter would
 select `netlist.path`, `netlist.top` and the PDK, resolve group references to
 full occurrence IDs, and pass the row's net roles and options. A proposed
 `ports[].x_um` must convert exactly to an integer DBU to express an exact X.
-The library entry points are independent of CLI and GDS execution. The rest
-of the physical layout, routing and integration are tracked in #11297–#11302.
+The library entry points are independent of CLI and GDS execution;
+[`klt gen cmos_row`](../cli/gen-cmos-row.md) is the command that runs them in
+order.
 
 ## Planning
 

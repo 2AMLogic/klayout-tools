@@ -58,7 +58,10 @@ does not name, or a label shared by disconnected layout nets
   breaking change to one command's JSON shape does not force a version bump
   on another. A command bumps its own `schema_version` only when it makes a
   non-additive (breaking) change to its own payload; adding new fields does
-  not require a bump.
+  not require a bump. One document differs: `klt gen cmos_row` prints a row
+  contract document whose `schema_version` is the string
+  `"klt.cmos_row.report/1"` (see [its page](cli/gen-cmos-row.md)). Its error
+  envelope is the shared one below.
 - All other top-level fields are defined by the individual command's own
   documentation (e.g. `docs/cli/layers.md`).
 - Written to **stdout only**, as indented JSON with a trailing newline.
@@ -2746,21 +2749,20 @@ every other verb below. See
 [`docs/design/waveform-query-contract-spike.md`](design/waveform-query-contract-spike.md)
 section 2 and [`docs/cli/wave.md`](cli/wave.md).
 
-`klt gen`/`klt gen-compose` (issue #2035) are a partial exception for the
-same reason, one field narrower: a generator or compose request is
-*parameters* (plus, for compose, the blocks' own generator sub-reports) —
-there is no rule/model deck and no single input layout stream to pin — so
-`provenance.deck`/`provenance.input` are always `null` for both verbs.
-Unlike `klt wave`, both do resolve a PDK, and unconditionally (a generator
-cannot draw geometry without one), so `provenance.pdk` is always populated
-and mirrors the identity the report's own top-level `pdk` field carries.
-`klt gen` also reports an additive top-level `subcell_naming_scheme` (issue
-#5808): a string id of its sub-cell naming (`null` when none remains) — see
-`docs/cli/gen.md`.
-`klt_version` and `klayout_version` are what these two verbs gained the
-block for: a consumer that commits generated geometry plus its report as
-evidence and re-runs the generator later can otherwise not tell a real
-geometry change from a klt/KLayout upgrade. **Generator geometry itself is
+PCell generators in `klt gen` and `klt gen-compose` (issue #2035) derive
+geometry from parameters. Their `provenance.deck` and `provenance.input` are
+`null`. Their `provenance.pdk` identifies the installed PDK and mirrors the
+report's top-level `pdk`. PCell generator reports also carry the top-level
+`subcell_naming_scheme` (issue #5808), a string id for the sub-cell naming
+scheme or `null` when none remains.
+
+[`klt gen cmos_row`](cli/gen-cmos-row.md) reads a SPICE netlist. Its
+`provenance.input` has role `netlist` and hashes the exact bytes used to
+generate the row. The top-level `pdk` names the family whose curated rules
+supply the geometry. Both `provenance.pdk` and `provenance.deck` are `null`.
+
+Both generator commands record `klt_version` and `klayout_version` so a
+consumer comparing generated geometry can identify a change of tool version. **Generator geometry itself is
 not guaranteed stable across releases before `1.0`** — only this block's
 shape is covered by the additive-envelope guarantee above; see
 [`docs/cli/gen.md`](cli/gen.md)'s "Semantics and guarantees" section for the
