@@ -17,14 +17,13 @@ from contextlib import contextmanager
 from typing import Any
 
 from .place_and_route_antenna import final_pass as route_final_pass
-from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_base import ANTENNA_CLEAN_PASS, PlaceAndRouteError
 from .place_and_route_checkpoints import (
     STATUS_COMPLETE,
     STATUS_FAILED,
     after_stage,
     before_launch,
     binding_hash,
-    inherit_final_report,
     resume_entry,
 )
 
@@ -91,7 +90,8 @@ class RouteStage:
         self.hdl_toplevel = hdl_toplevel
         self.route_checkpoint = route_checkpoint
         self.inherited: dict[str, Any] | None = None
-        self.final_pass = 0
+        self.max_pass = 0
+        self.clean_pass: int | None = None
         self._binding: str | None = None
         self._checkpoints: list[dict[str, Any]] = []
 
@@ -112,7 +112,7 @@ class RouteStage:
         like one that ran every pass."""
         if stage != "route":
             return None
-        self.final_pass = route_final_pass(
+        self.max_pass = route_final_pass(
             checks.cell_library, checks.library, checks.max_antenna_repair_iterations
         )
         self._binding = binding_hash(
@@ -124,7 +124,7 @@ class RouteStage:
             self.output_dir,
             self.hdl_toplevel,
             pass_index=self.route_checkpoint,
-            final_pass=self.final_pass,
+            final_pass=self.max_pass,
             input_hash=self._binding,
         )
         return self.inherited
@@ -141,11 +141,8 @@ class RouteStage:
             self.hdl_toplevel,
             input_hash=self._binding,
             inherited=self.inherited,
+            final_pass=self.max_pass,
         )
-        if self.inherited is not None:
-            inherit_final_report(
-                self.output_dir, self.hdl_toplevel, self.inherited, self.final_pass
-            )
 
     def attach_failure(self, stage: str, exc: PlaceAndRouteError) -> None:
         """A failed or stopped route stage still has every pass that
@@ -158,27 +155,38 @@ class RouteStage:
             exc,
             self.output_dir,
             self.hdl_toplevel,
-            final_pass=self.final_pass,
+            final_pass=self.max_pass,
             input_hash=self._binding,
         )
 
-    def after_stage(self, stage: str) -> None:
+    def after_stage(self, stage: str, metrics: dict[str, Any]) -> None:
         """The engine returned: the complete checkpoints, in the record
         under ``complete`` and kept for the stage entry."""
         if stage != "route":
             return
         assert self._binding is not None
+        self.clean_pass = metrics.get(ANTENNA_CLEAN_PASS)
         self._checkpoints = after_stage(
             self.output_dir,
             self.hdl_toplevel,
-            final_pass=self.final_pass,
+            final_pass=self.max_pass,
             input_hash=self._binding,
             status=STATUS_COMPLETE,
+            clean_pass=self.clean_pass,
         )
 
     def stage_fields(self, stage: str) -> dict[str, Any]:
         """The route stage entry's additive ``route_checkpoints`` field."""
-        return {"route_checkpoints": self._checkpoints} if stage == "route" else {}
+        if stage != "route":
+            return {}
+        fields: dict[str, Any] = {"route_checkpoints": self._checkpoints}
+        if self.clean_pass is not None:
+            fields["antenna_repair_early_exit"] = {
+                "reason": "zero_antenna_violations",
+                "last_pass": self.clean_pass,
+                "skipped_passes": self.max_pass - self.clean_pass,
+            }
+        return fields
 
     def pass_zero_ran(self, stage: str) -> bool:
         """False only for a route stage resumed from a checkpoint: no

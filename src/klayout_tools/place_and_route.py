@@ -66,6 +66,7 @@ from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
 from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
+from .openroad_verilog import engine_netlist
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_artifacts import _validate_outputs as _validate_outputs
 from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
@@ -880,7 +881,7 @@ def _run_single_corner(
         merge_options,
         post_route_sdf,
         multicycle,
-        post_route_sdf_time_unit,
+        post_route_sdf_options,
         timing_margins,
         route_pin_access,
         route_detailed,
@@ -921,20 +922,20 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the same masters that OpenROAD will load.
+        # Size the floorplan using the masters and netlist OpenROAD will load.
+        netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
             tech_lef=tech_lef,
             cell_lefs=cell_lefs,
-            netlist_path=netlist_path,
+            netlist_path=netlist.path,
             hdl_toplevel=hdl_toplevel,
         )
 
         split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
         stage_index = STAGE_ORDER.index(target_stage)
-        stages_to_run = STAGE_ORDER[: stage_index + 1]
 
         _validate_stage_prerequisites(
             stage_index=stage_index,
@@ -976,7 +977,7 @@ def _run_single_corner(
 
     compose = _stage_script.script_composer(
         _stage_script_lines,
-        checks,
+        checks._replace(netlist_path=netlist.path),
         tech_lef,
         cell_lef,
         liberty_path,
@@ -985,7 +986,7 @@ def _run_single_corner(
     )
     route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
 
-    for stage in stages_to_run:
+    for stage in STAGE_ORDER[: stage_index + 1]:
         clocks = clocks.timed_after(stages)  # issue #10681
         script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
@@ -1095,7 +1096,7 @@ def _run_single_corner(
                 )
                 inventory = clocks.stage_inventory(metrics, completed.stdout or "")
                 inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
-        route_stage.after_stage(stage)
+            route_stage.after_stage(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1324,9 +1325,9 @@ def _run_single_corner(
                     macros=macros,
                     pdk_info=pdk_info,
                     cell_lef=cell_lef,
-                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
+                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
                     write_sdf=post_route_sdf,
-                    sdf_time_unit=post_route_sdf_time_unit,
+                    **post_route_sdf_options._asdict(),
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
@@ -1451,9 +1452,8 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
-        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
-        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),  # #3751
+        **netlist.report_fields(lambda p: repo_relative_path(p, repo_root=out_root)),
         "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},

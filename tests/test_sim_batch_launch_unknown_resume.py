@@ -128,8 +128,8 @@ def test_resume_never_replaces_an_unconfirmed_corner_shard(tmp_path, monkeypatch
 
 
 def test_an_unconfirmed_shard_names_the_way_out(tmp_path, monkeypatch):
-    """A shard job that never got an instance can be neither cancelled nor
-    given up by ``--resume``: its lost units say to run without ``--resume``."""
+    """``--resume`` alone never gives up an unconfirmed shard job: its lost
+    units name the cancel that does, and say to resume again (#11999)."""
     cloud, fleet, manifest_path = _unconfirmed_corner_shard(tmp_path, monkeypatch)
 
     corners, _, _ = fleet(resume=True)
@@ -143,10 +143,11 @@ def test_an_unconfirmed_shard_names_the_way_out(tmp_path, monkeypatch):
     )
     assert "--resume keeps this job and launches nothing for it" in message
     assert (
-        "run the same request without --resume, which submits its units again"
-        in message
+        "run `klt sim <request> --cancel klt-sim-2` (replace <request> with the "
+        "original request file path), then repeat --resume, which submits its "
+        "units as a new job" in message
     )
-    assert "--cancel is refused for a job that never got an instance" in message
+    assert "without --resume" not in message
     assert cloud.launched() == ["klt-sim-1", "klt-sim-2"]
 
 

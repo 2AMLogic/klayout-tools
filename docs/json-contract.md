@@ -4963,6 +4963,11 @@ violations report with exit code `3`. Under `--format text`, and for
 library callers that never arm the deferral, the warnings print as they
 happen, byte-identical to before, ahead of the plain-text error line.
 
+One warning is not lost with the rest: `klt sim`'s unknown `remote` key
+warning (issue #12019), because the run it fails may already have submitted a
+job. Its error envelope, on stderr and in a saved report, lists each message in
+`error.warnings[]` (additive; absent otherwise).
+
 Not deferred, by design: streaming batch progress/heartbeat lines, the
 curated `klt drc` engine's slow-rule progress lines (issue #8307, see
 [`klt drc`](cli/drc.md) → "Large layouts"), the per-pass lines of
@@ -5035,6 +5040,17 @@ attest`'s stream checks.
   each printed Spot error code to a positive integer count for the final
   launch call. It is `{}` for other limits or when no pool rows were printed.
   See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
+- When a single-job corner or deck-list `--submit-only` launch ends with
+  `batch_no_capacity` or `batch_concurrency_cap`, `error.job_id` is the
+  string ID of the uploaded job. `error.jobs_prefix` is its resolved jobs
+  prefix with each occurrence of the configured bucket name replaced by
+  `<bucket>`. `error.region` is the configured region (string or `null`).
+  These fields also appear with a zero wait budget and in an eligible
+  `--report-out` copy. A refusal before upload omits them.
+  To use the ID with `--job-status` or `--cancel`, resolve
+  the same fleet settings through the original request or the environment
+  and fleet configuration. Cancellation requires the bucket and jobs prefix
+  to match the provisioner's `batch-fleet.env`.
 - For `batch_launch_unknown`, `error.job_id` is the string ID of the job
   whose paid launch could not be confirmed. A batch-set member carries the
   same field in its error. A split deck-list submit with any unknown launch
@@ -5090,6 +5106,7 @@ attest`'s stream checks.
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
   | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |
   | `sim` | `batch_launch_record_failed` | A state of a shard's job was read, but `batch-shards.json` could not be rewritten to record the shard as `launched`, after retries. The job is paid for and may still be running. `error.message` names the job, the map and the edit to make before the next `--resume`. Where this happens inside a dispatched or attached shard, the same message is that shard's `lost_shard` reason instead. See [docs/cli/sim.md](cli/sim.md) (issue #10670). |
+  | `sim` | `batch_submitter_live` | `--backend batch` sharded `--resume` or `--submit-only` retry while another invocation of the run holding the same shard map wrote its heartbeat less than 300 s ago. Nothing is launched. `error.message` names the invocation id, host, pid, last-seen time and the `KLT_BATCH_TAKE_OVER` override. `--attach` is never refused. See [docs/cli/sim.md](cli/sim.md#submitter-heartbeat) (issue #12049). |
   | `sim` | `batch_retry_record_failed` | `--resume --retry-errored` could not save its recovery state before submission: `checkpoint.json` could not save the harvested results or retry ledger, `batch-complete.json` could not be rewritten to drop the re-opened units, or `batch-shards.json` / `batch-receipt.json` could not mark the superseded job. Nothing was submitted. `error.message` names the file; make it and its directory writable (a completion record can instead be deleted to run the request again) and rerun with `--resume --retry-errored`. See [docs/cli/sim.md](cli/sim.md) (issue #11689). |
   | `place-and-route` | `report_missing_status` | The run ended with a report that carries no `status` string (empty or truncated), so nothing was written to stdout and the command exits `1` instead of emitting a payload an exit-code-only caller could read as success (issue #9493). A failure in a step after the route stage is reported through `error.step` and `error.message`, not through this code. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Failures after the route stage". |
   | `place-and-route` | `batch_runner_lacks_place_and_route_backend` | `--backend batch` (a `pdk.rebuild_corners` request): the runner's `klt` predates `place-and-route --backend` (older than `0.7.1.dev1091`, which includes `0.7.0`), so every corner's job would fail on the argument (issue #4124). Raised once as an error envelope before any upload or launch when the AMI manifest publishes only such images; otherwise the runner-side preflight exits 87 with an envelope carrying this code, recorded as each `corner_runs[].error_code`. `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Runner support for `--backend`". |
@@ -5994,6 +6011,26 @@ the three `unapplied` counts (issue #9371); a positive count adds none. The
 flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
+
+### `klt extract --load-solve` (issue #12099)
+
+`klt extract` adds one top-level `load_solve` object, present **only** when
+`--load-solve` (request field `load_solve`) was given, so every other report is
+byte-identical to before the flag existed (additive under the opt-in-flag rule;
+**no `schema_version` bump**). Its keys are `status` (`ok` | `incomplete` |
+`not_converged` | `unsupported`), `net` (string), `ports[]` (`{name, voltage_v,
+current_into_net_a, status}`), `terminals[]` (`{name, current_into_net_a,
+voltage_v, status}`, one per load), `conservation`
+(`{terminal_current_into_net_a, port_current_into_net_a, residual_a,
+unsolved_current_into_net_a}` or `null`), `solver` (`{method, iterations,
+residual}` or `null`; `method` is `direct` or `iterative`), `nodes` and `edges`
+(integers) and `diagnostics[]` (`{code, message, detail}`). Every current is
+into the net. `voltage_v` of a load and `current_into_net_a` of a port are
+`number | null`; a load with no voltage is reported with a `status`, never as
+`0` and never dropped. A per-entry `status` is `ok`, `unattached`,
+`no_path_to_port`, `not_converged`, `conflicting_port_voltage` or
+`not_solved`. The exit code stays `0` for every `load_solve.status`. See
+[`cli/extract.md`](cli/extract.md), "Load-vector DC solve".
 
 ### `klt lvs` `net.merged` / `net.split` `layout_locations` and `--markers` (issue #9502)
 

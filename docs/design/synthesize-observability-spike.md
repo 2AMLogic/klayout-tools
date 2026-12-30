@@ -26,6 +26,11 @@ production change is therefore an opt-in flatten request field, plus
 optional storage-bit accounting. The negative control itself stays in the
 caller's RTL.
 
+*Update (issue #11986):* the flatten field now exists as
+[`synthesis.flatten`](../cli/synthesize.md#flattening-before-mapping-synthesisflatten);
+the storage-bit accounting does not. The text below records the state at the
+time of the spike.
+
 ## 1. What a negative control has to show
 
 The #2281 area-calibration proposal wants evidence that probe observability

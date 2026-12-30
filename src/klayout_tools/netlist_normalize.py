@@ -155,6 +155,7 @@ from .pdk_models import (
     ModelBindingError,
     build_device_binding_map,
     build_subckt_to_class_map,
+    capacitor_terminals,
     flavoured_mos_class_name,
     format_um,
     format_um2,
@@ -208,21 +209,6 @@ _MOS_EXCLUDED_MULTIPLICITY_PARAMS = ("nf", "m", "mult")
 #: The multiplicity parameter :func:`_reject_multiplicity` never rejects for a
 #: capacitor call -- :func:`_convert_capacitor_card` expands ``m`` (issue #4318).
 _CAPACITOR_EXCLUDED_MULTIPLICITY_PARAMS = ("m",)
-
-#: Terminal count of the curated capacitor primitive, used the same way
-#: :data:`_MOS_TERMINALS` is for MOS -- a hard, named error on a mismatched
-#: node count rather than a confusing downstream failure. Not validated for
-#: resistor: a real curated resistor subcircuit is legitimately either
-#: 2-terminal (``r0 r1``) or 3-terminal (bulk-tied ``r0 r1 b`` -- sky130's
-#: ``res_high_po``/``res_xhigh_po``, see ``pdk_models.py``'s module
-#: docstring), and which applies is not encoded in this module's
-#: deck-object-free static tables. Bipolar accepts the three-terminal
-#: vertical-PNP shape *and*, since issue #2862, the four-terminal
-#: (``c b e s``) substrate-terminal shape -- both are plain
-#: ``DeviceClassBJT{3,4}Transistor`` cards -- so its accepted count is
-#: spelled out in :func:`_convert_bipolar_card` rather than in a single
-#: constant.
-_CAPACITOR_TERMINALS = 2
 
 #: SPICE's own ``PARAMS:`` keyword -- the optional separator between an ``X``
 #: card's positional tokens (nodes + subcircuit name) and its ``key=value``
@@ -1167,9 +1153,8 @@ def _convert_geometry_card(
 
     Geometry is carried only when the call actually supplies
     it (the subcircuit's own default otherwise applies); a real curated
-    resistor subcircuit is legitimately 2- or 3-terminal (see
-    :data:`_CAPACITOR_TERMINALS`'s docstring note), so the terminal count is
-    not validated here -- nodes pass through positionally, unchanged.
+    resistor subcircuit can have two or three terminals, so its nodes
+    pass through positionally.
     """
     _reject_multiplicity(instance, subckt_name, params)
     resolved = _resolve_call_geometry(
@@ -1218,12 +1203,15 @@ def _convert_capacitor_card(
     stay per copy. ``mf`` equal to ``m`` is the same multiplier (issue #4951); other
     ``mf``/``nf``/``mult`` greater than 1 are still rejected.
     """
-    if len(nodes) != _CAPACITOR_TERMINALS:
+    terminals = capacitor_terminals(subckt_name)
+    if len(nodes) != len(terminals):
         raise NormalizeError(
             f"device '{instance}' (subcircuit '{subckt_name}'): expected "
-            f"{_CAPACITOR_TERMINALS} terminals (A B), found {len(nodes)} "
-            f"({' '.join(nodes) or '<none>'})"
+            f"{len(terminals)} terminals ({' '.join(terminals)}), "
+            f"found {len(nodes)} ({' '.join(nodes) or '<none>'})"
         )
+    if terminals == ("B", "A"):
+        nodes = nodes[::-1]  # The plain C card and its digest use extraction order A B.
     multiplier = _resolve_positive_int(
         instance,
         subckt_name,

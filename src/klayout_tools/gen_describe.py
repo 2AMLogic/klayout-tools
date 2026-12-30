@@ -55,6 +55,7 @@ from .gen_cap_describe import (  # noqa: F401 -- re-exported
     _cap_array_describe,
     _cap_array_validate,
 )
+from .gen_device_implant import _sd_implant_hints
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_validate`/`_diff_pair_describe` moved to
     # `gen_diff_pair_describe.py` (file-size ratchet); re-exported here so
@@ -81,14 +82,11 @@ from .gen_layer_params import (
     UNIT_MIN_W_UM,
     _bjt_unit_implant_margin_um,
     _contact_gate_extra_offset_um,
-    _device_implant,
-    _device_well_enclosure_um,
     _gate_bottom_endcap_um,
-    _gate_pad_clearance_um,
     _gate_top_endcap_um,
     _metal_res_geometry_min_um,
     _metal_res_layers,
-    _mos_array_well_tap_role_layer,
+    _mos_array_layer_params,
     _reject_deferred_family,
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
@@ -120,10 +118,14 @@ from .gen_res_serpentine import (
     _res_serpentine_validate,
 )
 from .gen_res_width import _res_narrow_width_warnings
-from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
+from .gen_ring_layout import (
+    _resolved_mos_array_layout,
+    standalone_ring_cut_params,
+    standalone_ring_layout,
+)
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
-from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
+from .gen_tap_pads import _tap_pad_ports
 from .gen_voltage_flavor import _voltage_flavor_hints
 
 
@@ -412,23 +414,6 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
     )
 
 
-def _sd_implant_hints(
-    family: str, params: dict[str, Any], notes: list[str]
-) -> dict[str, Any]:
-    """Report the same layer and active enclosure used by the drawing PCell."""
-    flavor = params.get("flavor", "nfet")
-    sd_implant_role = "nplus" if flavor == "nfet" else "pplus"
-    layer, margin, _ = _device_implant(family, flavor)
-    present = layer is not None and margin > 0
-    if not present:
-        notes.append(
-            f"family '{family}' declares no S/D implant role "
-            f"('{sd_implant_role}') for flavor '{flavor}' -- no implant "
-            "mask was drawn"
-        )
-    return {"sd_implant_present": present}
-
-
 def _fmt_um(value_um: float) -> str:
     return f"{value_um:.12g}um"
 
@@ -577,52 +562,11 @@ def _mos_series_ports(
 def _mos_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    from .gen import _mos_array_layout
-
     family = pdk_family(pdk_info["variant"])
-    # Must match the same gate `_MosArrayPCell.produce_impl` uses (issue
-    # #1473), so the reported `well_box_um`/well-tap port line up with the
-    # geometry actually drawn.
-    draw_well_tap = (
-        params["flavor"] == "pfet"
-        and _role_layer_info(family, "well") is not None
-        and _mos_array_well_tap_role_layer(family) is not None
-    )
-    info = _mos_array_layout(
-        params["w_um"],
-        params["l_um"],
-        params["fingers"],
-        params["rows"],
-        params["cols"],
-        params["dummy"],
-        params["topology"],
-        params["gate_contact"],
-        params["finger_topology"],
-        # Must match the values `_device_layer_params` threads to the PCell: the
-        # gate-pad clearance (issue #1450) moves the reported gate port, and the
-        # #1577 contact-gate offset below every seg/gate centre and the pitch.
-        _gate_pad_clearance_um(family),
-        draw_well_tap,
-        params["add_guard_ring"],
-        params["ring_gap_side"],
-        params["ring_gap_um"],
-        params["ring_gap_offset_um"],
-        params["ring_padding_um"],
-        _contact_gate_extra_offset_um(family),
-        _gate_bottom_endcap_um(family),
-        interior_channel_um=params["interior_channel_um"],
-        mos_cap=params["mos_cap"],
-        pitch_x_um=params["pitch_x_um"],
-        pitch_y_um=params["pitch_y_um"],
-        top_endcap_um=_gate_top_endcap_um(family),
-        well_enclosure_um=_device_well_enclosure_um(family, params),
+    info = _resolved_mos_array_layout(
+        params,
+        _mos_array_layer_params(pdk_info, params),
         tap_reach_um=_tap_reach_um(family),
-        tap_pad_um=_tap_pad_um(family),
-        share_sd=params["share_sd"],
-        mirror=params["mirror"],
-        dogbone_terminals=params["dogbone_terminals"],
-        gate_contacts=params["gate_contacts"],
-        dummy_rows=params["dummy_rows"],
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
@@ -790,7 +734,12 @@ def _mos_array_describe(
         for x0, y0, x1, y1 in info["navigable_regions_um"]
     ]
 
-    pitch_hints, pitch_warnings = _pitch_hints_and_warnings(params, info)
+    pitch_hints, warnings = _pitch_hints_and_warnings(params, info)
+    if family == "sg13g2" and params["flavor"] == "pfet":
+        warnings.append(
+            "LU.a requires every portion of P+ active in the NWell to be within "
+            "20 µm of a contacted nSD/NWell tie. Verify reach in the assembled layout."
+        )
 
     share_sd_hints = _share_sd_hints(params, info, notes)
     mirror_hints = _mirror_hints(params, info, notes)
@@ -817,7 +766,7 @@ def _mos_array_describe(
             if snapped
             else []
         )
-        + pitch_warnings
+        + warnings
         + _mfg_grid_warnings(
             "mos_array",
             family,

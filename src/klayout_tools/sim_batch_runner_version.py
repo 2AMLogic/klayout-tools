@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from . import _warn, sim_batch_pdk
 from .sim_batch_contract import BATCH_RUNNER_MISMATCH_CODE
 from .sim_batch_contract_spec import _runner_gate_release
-from .sim_batch_image import separate_image_profile
+from .sim_batch_image import require_profile_carries_pdk, separate_image_profile
 from .sim_errors import SimError
 from .sim_remote import ShardResult, _lost_shard_corner
 
@@ -65,14 +65,15 @@ class RecoveryPreflight:
         again: the read, or the wait for another shard's, outdates the earlier
         probe. A shard that started meanwhile leaves through
         ``confirm_unstarted`` to be collected, neither launched nor refused.
-        A gated request with staged models is refused without a pointer read
-        (issue #11965)."""
+        A gated request with staged models (issue #11965), or a profile that
+        lacks the PDK (issue #12105), is refused without a pointer read."""
         from .sim_batch import _check_published_runner
 
         with self._lock:
             if not self._checked:
                 try:
                     sim_batch_pdk.require_gradable_launch(self._request)
+                    require_profile_carries_pdk(self._request, RECOVERY.outcome)
                     _check_published_runner(self._request, self._config, RECOVERY)
                 except SimError as exc:
                     self._error = exc

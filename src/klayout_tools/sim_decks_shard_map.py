@@ -10,6 +10,7 @@ from typing import Any
 
 from . import (
     sim_batch,
+    sim_batch_owner,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_batch_transport,
@@ -144,6 +145,40 @@ def load(
             "this request does not declare",
             code="attach_request_mismatch",
         )
+    return document
+
+
+def admit(
+    path: str,
+    request: dict[str, Any],
+    document: dict[str, Any],
+    config: sim_batch.BatchConfig | None = None,
+    operation: str = "--resume",
+) -> dict[str, str]:
+    """Admit this run to the deck map at ``path``
+    (:func:`~klayout_tools.sim_batch_owner.admit`) and return the
+    ``owner_record`` entry the map is written with. Without a ``config``, one is
+    resolved from ``request`` when ``document`` names records to read."""
+    if config is None and sim_batch_owner.RECORD_KEY in document:
+        try:
+            config = sim_batch.resolve_batch_config(
+                sim_batch_shards.without_submission_only(request),
+                corner_count=1,
+                timeout_s=1.0,
+                check_runner=False,
+                check_budget_ceiling=False,
+            )
+        except sim_batch.BatchError as exc:
+            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    token = sim_batch_owner.admit(path, document, config, operation)
+    return {sim_batch_owner.RECORD_KEY: token} if token else {}
+
+
+def load_attached(request: dict[str, Any], manifest_path: str) -> dict[str, Any]:
+    """:func:`load` for ``--attach``, which also reads the map's submitter
+    for the report (issue #12049)."""
+    document = load(request, manifest_path)
+    admit(manifest_path, request, document, operation="--attach")
     return document
 
 
