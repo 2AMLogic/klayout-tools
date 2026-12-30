@@ -18,7 +18,7 @@ from klayout_tools.cli import main
 from klayout_tools.place_and_route_tap_gap import (
     tap_gap_details,
     tap_gap_risk,
-    tap_gap_warnings,
+    tap_gap_warning,
 )
 from test_place_and_route import (
     _script_lines,
@@ -375,9 +375,10 @@ def test_library_defaults_still_leave_an_existing_instance(tmp_path):
     )
     assert risk.masters == ()
     assert risk.instantiated_masters == ((master, 28, 1),)
-    assert tap_gap_warnings(
-        _SKY130, None, _power(_SKY130), *lefs, netlist_path=path, hdl_toplevel="top"
-    ) == [tap_gap_details(risk)["tap_gap_risk"]["message"]]
+    message = tap_gap_warning(risk)
+    assert message.startswith(_HEADLINE)
+    assert f"already instantiates {master} (1 instance)" in message
+    assert tap_gap_details(risk)["tap_gap_risk"]["message"] == message
     assert (
         tap_gap_risk(_SKY130, None, None, *lefs, netlist_path=path, hdl_toplevel="top")
         is None

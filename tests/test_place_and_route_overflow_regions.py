@@ -38,8 +38,13 @@ def _congestion_record(direction: str, cap: int, use: int, cong: int, bbox) -> s
     )
 
 
+def _worst_regions(path, macro_boxes, top_n=reports.OVERFLOW_REGIONS_TOP_N):
+    records = reports.parse_congestion_report_records(path, macro_boxes)
+    return None if records is None else reports.rank_overflow_regions(records, top_n)
+
+
 def test_parses_real_report_worst_first_and_bounded():
-    regions = reports.parse_congestion_report(FIXTURE, [])
+    regions = _worst_regions(FIXTURE, [])
     assert regions is not None
     assert len(regions) == reports.OVERFLOW_REGIONS_TOP_N
     overflows = [r["overflow"] for r in regions]
@@ -54,7 +59,7 @@ def test_parses_real_report_worst_first_and_bounded():
 
 
 def test_parses_every_record_when_unbounded():
-    n = reports.parse_congestion_report(FIXTURE, [], top_n=10_000)
+    n = _worst_regions(FIXTURE, [], top_n=10_000)
     assert n is not None and len(n) == 217
 
 
@@ -71,19 +76,19 @@ def test_attribution_inside_and_band():
         "footprint": (500.0, 500.0, 600.0, 600.0),
         "margin": _ZERO,
     }
-    regions = reports.parse_congestion_report(FIXTURE, [far, inside], top_n=10_000)
+    regions = _worst_regions(FIXTURE, [far, inside], top_n=10_000)
     hit = next(r for r in regions if r["bbox_um"] == [48.3, 27.6, 55.2, 34.5])
     assert (hit["macro"], hit["where"]) == ("u_a", "inside_footprint")
-    regions = reports.parse_congestion_report(FIXTURE, [band], top_n=10_000)
+    regions = _worst_regions(FIXTURE, [band], top_n=10_000)
     hit = next(r for r in regions if r["bbox_um"] == [48.3, 27.6, 55.2, 34.5])
     assert (hit["macro"], hit["where"]) == ("u_b", "keepout_band")
 
 
 def test_missing_or_empty_report_is_none(tmp_path):
-    assert reports.parse_congestion_report(str(tmp_path / "nope.rpt"), []) is None
+    assert _worst_regions(str(tmp_path / "nope.rpt"), []) is None
     empty = tmp_path / "empty.rpt"
     empty.write_text("")
-    assert reports.parse_congestion_report(str(empty), []) is None
+    assert _worst_regions(str(empty), []) is None
 
 
 def test_grt_overflow_digest_aggregates_full_report_before_truncation(tmp_path):
@@ -98,7 +103,7 @@ def test_grt_overflow_digest_aggregates_full_report_before_truncation(tmp_path):
     assert len(regions) == reports.OVERFLOW_REGIONS_TOP_N
     assert sum(r["overflow"] for r in regions) == 128
     # Contents, order (ties keep report order) and cap are unchanged.
-    assert regions == reports.parse_congestion_report(FIXTURE, [])
+    assert regions == _worst_regions(FIXTURE, [])
     by_region = digest["overflow_by_region"]
     assert by_region["horizontal"]["elsewhere"] == {
         "overflow_sum": 380,
