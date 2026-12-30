@@ -185,20 +185,47 @@ def layer_roles(
     return roles, uncertain, coincident
 
 
-def coincidence_warnings(incomplete: Sequence[Mapping[str, Any]]) -> list[str]:
-    """One warning per set of coincident source layers that left nets without
-    parasitics, saying what to do about it. ``incomplete`` is the report's
-    ``net_correspondence.incomplete_geometry``."""
+_COINCIDENCE_REMEDY = (
+    "If neither the runset nor the extraction deck reads one of them, list it "
+    "in correspondence_ignore_layers in the --parasitics-file. Otherwise have "
+    "the runset connect the conductor's input layer itself, so its database "
+    "keeps the layer/datatype"
+)
+
+
+def _coincidences(
+    incomplete: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, str]]:
+    """``(source layers, runset nets)`` for each set of coincident source
+    layers named by the ``incomplete`` geometry gaps."""
     nets: dict[tuple[str, ...], set[str]] = {}
     for gap in incomplete:
         if fits := gap.get("coincident_layers"):
             nets.setdefault(tuple(fits), set()).add(gap["runset_net"])
     return [
-        "net correspondence: an unnamed runset layer fits source layers "
-        f"{', '.join(fits)} equally, so no parasitics are attached to net(s) "
-        f"{', '.join(sorted(names))}. If neither the runset nor the extraction "
-        "deck reads one of them, list it in correspondence_ignore_layers in the "
-        "--parasitics-file. Otherwise have the runset connect the conductor's "
-        "input layer itself, so its database keeps the layer/datatype"
+        (", ".join(fits), ", ".join(sorted(names)))
         for fits, names in sorted(nets.items())
     ]
+
+
+def coincidence_warnings(incomplete: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One warning per set of coincident source layers that left nets without
+    parasitics, saying what to do about it. ``incomplete`` is the report's
+    ``net_correspondence.incomplete_geometry``."""
+    return [
+        "net correspondence: an unnamed runset layer fits source layers "
+        f"{fits} equally, so no parasitics are attached to net(s) {names}. "
+        f"{_COINCIDENCE_REMEDY}"
+        for fits, names in _coincidences(incomplete)
+    ]
+
+
+def coincidence_cause(incomplete: Sequence[Mapping[str, Any]]) -> str:
+    """The same cause and remedy as one clause, for a refusal that discards the
+    report and its warnings (issue #12176). Empty when no gap in
+    ``incomplete`` names coincident layers."""
+    causes = [
+        f"an unnamed runset layer on net(s) {names} fits source layers {fits} equally"
+        for fits, names in _coincidences(incomplete)
+    ]
+    return f"{'; '.join(causes)}. {_COINCIDENCE_REMEDY}" if causes else ""

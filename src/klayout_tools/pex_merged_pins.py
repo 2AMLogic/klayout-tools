@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .pex_errors import PexError
+from .pex_layer_roles import coincidence_cause
 from .pex_net_correspondence import preferred_renames
 from .pex_netlist_text import _logical_lines
 
@@ -101,6 +102,35 @@ _FRAME_MISMATCH = (
 )
 
 
+def _reaching_runset_clusters(
+    probes: Sequence[Mapping[str, Any]],
+) -> dict[int, set[int]]:
+    """``{curated cluster: runset clusters whose probes reached it}``."""
+    reached: dict[int, set[int]] = defaultdict(set)
+    for result in probes:
+        parts = str(result.get("name") or "").split("|")
+        if result.get("found") and parts[0] in {"kltcorr", "kltmaybe"}:
+            reached[result["cluster_id"]].add(int(parts[2]))
+    return reached
+
+
+def _unmatched_reason(
+    runset_clusters: set[int], incomplete: Sequence[Mapping[str, Any]]
+) -> str:
+    """Why a probed pin has no unique match. Coincident source layers are named
+    only for gaps on a runset net whose probes reached the pin's cluster."""
+    cause = coincidence_cause(
+        [
+            gap
+            for gap in incomplete
+            if gap.get("coincident_layers")
+            and gap["runset_cluster_id"] in runset_clusters
+        ]
+    )
+    reason = "no unique runset correspondence"
+    return f"{reason}: {cause}" if cause else reason
+
+
 def _resolve_ports(
     declared: frozenset[str],
     curated_nets: Sequence[Mapping[str, Any]],
@@ -118,12 +148,7 @@ def _resolve_ports(
             drawn[name].append(net["net_id"])
 
     matched = {m["cluster_id"]: m for m in corr["matched"]}
-    reached = {
-        result["cluster_id"]
-        for result in probes
-        if result.get("found")
-        and str(result.get("name") or "").startswith(("kltcorr|", "kltmaybe|"))
-    }
+    reached = _reaching_runset_clusters(probes)
     ports: dict[int, dict[str, Any]] = {}
     for name in sorted(declared):
         ids = drawn[name]
@@ -133,7 +158,8 @@ def _resolve_ports(
             raise _unresolved(name, "ambiguous declared interface")
         if ids[0] not in matched:
             if ids[0] in reached:
-                raise _unresolved(name, "no unique runset correspondence")
+                gaps = corr["incomplete_geometry"]
+                raise _unresolved(name, _unmatched_reason(reached[ids[0]], gaps))
             mismatches = [
                 gap
                 for gap in corr["incomplete_geometry"]
