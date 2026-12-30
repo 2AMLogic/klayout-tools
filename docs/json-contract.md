@@ -3882,6 +3882,7 @@ its handle in an ordinary checkout.
 | `functional-verification` | `trace.path` (absolute waveform filename, which can trigger a provenance lint finding) | 4 (`coverage.info_path` moved to the envelope table in #6005) |
 | `yield-campaign` | `campaign.sim_report_path`, `campaign.request_path` | 1 (`yield_analysis.py`) |
 | `characterize` | `liberty.path`, `liberty.roundtrip.probe_netlist`, `simulation.{testbench,request,report}`, `cells[].simulation.{testbench,request,report}`, `comparison.{ours,reference}` | 1 |
+| `device-limits` | `netlist` (the input path as given); `file` on `findings[]`, `not_evaluated[]`, `unread_includes[]` and `unfollowed_libs[]` (relative to the netlist) | 1 |
 
 A field moving from this table to the envelope table above is a breaking
 change to that field (a retype, `dict` in place of `str`) and earns a

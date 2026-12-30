@@ -67,6 +67,7 @@ docs/
     lvs.md
     mom.md
     netlist.md
+    device-limits.md
     pdk.md
     pex.md
     place-and-route.md

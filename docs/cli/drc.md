@@ -5022,6 +5022,8 @@ defined and executed only in IHP-Open-PDK's separate, stricter top-level
 `sg13g2_maximal.drc` runset, which no rule in this deck is sourced from;
 whether the curated decks should model that runset at all is an open
 repo-wide question, not something #2581 decided as a side effect.
+`MIM.f` and the maximum-area rule `MIM.g` are checked before layout, on a
+netlist's device sizes, by [`klt device-limits`](device-limits.md).
 `MIM.gR` falls under the standing "no `area`/`density` rules" carve-out for a
 second reason as well: it is a `RECOMMENDED`-gated *whole-chip* total-area
 budget (174800 µm²), a sum over the layout rather than the per-polygon bound
