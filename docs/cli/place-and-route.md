@@ -3745,7 +3745,7 @@ OpenROAD estimates wire parasitics two ways, from two separate RC models:
 
 | Estimator | Reported figures it produces | RC it reads |
 |---|---|---|
-| `estimate_parasitics -placement` | `stages[]` `place` and `cts`, and what `repair_design`/`repair_timing`/CTS decide against | signal/clock wire RC from `set_wire_rc`, plus pin via resistance from `set_layer_rc -via` |
+| `estimate_parasitics -placement` | `stages[]` `place` and `cts`, and what timing-driven placement, `repair_design`, `repair_timing` and CTS decide against | signal/clock wire RC from `set_wire_rc`, plus pin via resistance from `set_layer_rc -via` |
 | `estimate_parasitics -global_routing` | `stages[]` `route`, `corners[]`, `--eco` estimates, timing models written without SPEF | per-layer and per-via RC from `set_layer_rc`, else the tech LEF. `set_wire_rc` does **not** change it |
 
 `post_route_spef` timing (`spef_sta`) is timed on extracted SPEF, so neither
