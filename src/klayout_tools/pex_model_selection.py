@@ -189,18 +189,21 @@ def select_reference_models(
         device_only_netlist,
     ]
     counts = _rewrite_file(simulated, selected)
+    if not counts:
+        return {}
     for path in {os.path.abspath(path) for path in others if path} - {simulated}:
         _rewrite_file(path, selected)
     for report in reports:
         report["netlist_sha256"] = sha256_file(report["netlist_path"])
 
-    selections = [
-        {
-            "extracted_model": selected[key][0],
-            "selected_model": selected[key][1],
-            "width_um": key[1],
-            "cards": count,
-        }
-        for key, count in sorted(counts.items())
-    ]
-    return {"model_selections": selections} if selections else {}
+    return {
+        "model_selections": [
+            {
+                "extracted_model": selected[key][0],
+                "selected_model": selected[key][1],
+                "width_um": key[1],
+                "cards": count,
+            }
+            for key, count in sorted(counts.items())
+        ]
+    }
