@@ -2020,6 +2020,7 @@
         "klayout_tools.sim_batch_read",
         "klayout_tools.sim_batch_reattach",
         "klayout_tools.sim_batch_refusal",
+        "klayout_tools.sim_batch_role_cache",
         "klayout_tools.sim_ac_waveform",
         "klayout_tools.sim_dc_waveform",
         "klayout_tools.sim_batch_complete",

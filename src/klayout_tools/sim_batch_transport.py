@@ -20,6 +20,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_refusal import capacity_error, capacity_limit
+from .sim_batch_role_cache import empty_role_cache_diagnosis
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, BatchJobSpec
@@ -289,6 +290,8 @@ def _aws_diagnostics(stderr: str) -> Iterator[tuple[str, str | None]]:
 
 
 def _classify_credential_reason(stderr: str) -> str | None:
+    if diagnosis := empty_role_cache_diagnosis(stderr):
+        return diagnosis  # names the file, so it is its own (permanent) reason
     reasons = set()
     denied = False
     for detail, operation in _aws_diagnostics(stderr):
@@ -330,7 +333,7 @@ class BatchCredentialError(BatchError):
 def _credential_error(
     label: str, returncode: int, category: str
 ) -> BatchCredentialError:
-    detail = _CREDENTIAL_FAILURE_DETAILS[category]
+    detail = _CREDENTIAL_FAILURE_DETAILS.get(category, category)
     error = BatchCredentialError(
         f"AWS credential resolution failed during {label} "
         f"(exit {returncode}): {detail}.",
@@ -472,7 +475,9 @@ def _run_checked(
     if result.returncode != 0:
         stderr = (result.stderr or "").strip()
         code = classify(stderr, result.returncode) if classify is not None else None
-        if code == BATCH_LAUNCH_CREDENTIALS_CODE:
+        if code == BATCH_LAUNCH_CREDENTIALS_CODE or (
+            code is None and empty_role_cache_diagnosis(stderr)  # unclassified too
+        ):
             raise _credential_error(
                 label,
                 result.returncode,
