@@ -360,8 +360,8 @@ def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:
     #2280): verify a committed ``klt equiv --format json`` report still
     reproduces from ``request`` by re-hashing its sources and, for mapped
     proofs, checking its Yosys elaboration. Returns the shared ``--check``
-    payload (``status: "match"`` / ``"drifted"``); raises :class:`EquivError`
-    for a missing/unparseable report or an unresolvable request.
+    payload (``status``: ``"match"``, ``"drifted"`` or ``"unverifiable"``). A
+    missing/unparseable report or a bad request raises :class:`EquivError`.
 
     The full contract lives on
     :func:`~klayout_tools.equiv_report.check_equiv_report_with`, which this

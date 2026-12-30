@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import sim_batch_observer
-from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchError
+from .sim_batch_contract import BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
@@ -59,17 +59,17 @@ def run_paid_launch(
 ) -> bool:
     """Run the paid command once and report whether allocation is confirmed.
 
-    Only that command holds the launch gate (issue #11274): the gate is taken
-    before ``launching`` is recorded and released before the reads that
-    reconcile a timeout.
+    The command holds the launch gate (issues #11274, #11975), not the reads
+    that reconcile its timeout: the gate is taken before ``launching`` is
+    recorded and released before them.
     """
     try:
-        with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
+        with hold_launch(job_id, abort), sim_batch_observer.launch_phase(on_phase):
             try:
                 result = _run_checked(
                     run,
                     argv,
-                    _BATCH_LAUNCH_TIMEOUT_S,
+                    config.launch_timeout_s,
                     "batch-fleet-provision.sh launch",
                     classify=_classify_launch_failure,
                     launch_profile=config.image_profile,

@@ -295,7 +295,11 @@ from .extract_hierarchical_account import (
     _HIERARCHICAL_PASSTHROUGH,
     _hierarchical_unsupported,
 )
-from .extract_hierarchical_preflight import _validate_hierarchical_request
+from .extract_hierarchical_preflight import (
+    _normalize_hierarchical_cells,
+    _validate_hierarchical_request,
+    _validate_hierarchical_selection,
+)
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_labelled_mos_capacitor import (
@@ -351,6 +355,7 @@ from .extract_netlist_write import (
     write_spice_netlist,
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
+from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -474,6 +479,11 @@ from .extract_sub_metals import connect_sub_metals, read_sub_metals, register_su
 from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
+)
+from .extract_substrate_global import (
+    global_substrate_nets,
+    resolve_substrate_scopes,
+    unshadow_global_ports_in_file,
 )
 from .extract_substrate_nets import (
     _read_substrate_taps,
@@ -721,6 +731,7 @@ def run_extract(
     parasitics_exclude_mom_cap_metal: bool = False,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     resistance_subcircuit: str | None = None,
+    on_resistance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -787,6 +798,7 @@ def run_extract(
 
     ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
     the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
+    ``on_resistance`` (``--on-resistance-*``, #12011) adds that report block.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``), or is ``None`` for a deck-less
@@ -2226,6 +2238,7 @@ def run_extract(
         emits_graph=emit_selected_resistance or emit_resistance_network,
     )
     require_port_pins(resistance_subcircuit, declared_ports)
+    switch = resolve_on_resistance(on_resistance, parasitics_deck)
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2393,6 +2406,9 @@ def run_extract(
     else:
         devices, device_counts, nets = [], {}, []
     device_census = finfet_device_census(deck, circuit)  # before parasitic injection
+    switch_field = measure_on_resistance(
+        switch, netlist, extractors, deck, top_cell_name, dbu_um
+    )
 
     # Snapshotted *here* -- before `_inject_parasitics` below can add a single
     # R/C/L -- so `--subcircuit` (issue #2245) can tell a real device from an
@@ -2494,19 +2510,14 @@ def run_extract(
         warnings=warnings,
     )
 
-    # Issue #1503: every synthesized substrate identity `_tie_substrate_nets_
-    # to_ground` just tied to ground (`substrate_dc_tie["nets"]`, already
-    # computed above as part of `parasitics_report`) is declared SPICE-global
-    # via `.GLOBAL` -- see `create_model_binding_delegate`'s `global_nets`
-    # docstring paragraph and `_tie_substrate_nets_to_ground`'s own docstring
-    # for why. `[]` (the pre-#1503 default) whenever `--parasitics` was not
-    # given or synthesized no substrate identity at all (then
-    # `create_model_binding_delegate`'s `write_header` emits nothing).
-    substrate_global_nets: list[str] = []
+    # Every synthesized substrate identity `--parasitics` tied to ground (none
+    # without it). Each deck writer declares `.GLOBAL` the ones that are not
+    # ports of the circuit it writes (issues #1503, #11838).
+    substrate_tied_nets: list[str] = []
     if parasitics_report is not None:
-        substrate_global_nets = [
-            entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
-        ]
+        substrate_tied_nets = resolve_substrate_scopes(
+            parasitics_report["substrate_dc_tie"], circuit, pin_renames
+        )
     # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
     # after every flat-view field above (devices[], nets[], counts) was computed and
     # before the writer runs -- so the ordinary writer, model bindings and digest path
@@ -2516,13 +2527,13 @@ def run_extract(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
 
-    reported_netlist_path, netlist_sha256, pin_ties, safe_names = write_flat_netlist(
+    written = write_flat_netlist(
         kdb=kdb,
         netlist=netlist,
         circuit=circuit,
         deck_name=deck_name,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics_report=parasitics_report,
         substrate_tie_requested=substrate_tie_requested,
         fixed_value_capacitor_note=fixed_value_capacitor_note,
@@ -2536,6 +2547,7 @@ def run_extract(
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
         safe_spice_names=safe_spice_names,
     )
+    reported_netlist_path, netlist_sha256, pin_ties, safe_names, port_renames = written
 
     # Write and hash the flat result before --subcircuit slices the live
     # circuit. The separate deck contains the selected cell's devices (#2245).
@@ -2551,7 +2563,7 @@ def run_extract(
         device_instance_paths=device_instance_paths,
         pre_parasitic_device_ids=pre_parasitic_device_ids,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics=parasitics_report is not None,
         substrate_tie_ohms=substrate_tie_requested,
         coefficient_file=coefficient_file,
@@ -2618,7 +2630,10 @@ def run_extract(
     )
 
     result.update(device_census)
+    result.update(switch_field)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
+    if port_renames and reported_netlist_path is not None:
+        result["global_port_renames"] = port_renames
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
     return result
@@ -2627,52 +2642,6 @@ def run_extract(
 # --------------------------------------------------------------------------- #
 # --check / --rerun: verify a previously committed report (issue #1149)
 # --------------------------------------------------------------------------- #
-
-
-def _normalize_hierarchical_cells(
-    hierarchical_cells: Sequence[str],
-    *,
-    parasitics: bool,
-    subcircuit_cell: str | None,
-    abstract_cell_patterns: tuple[str, ...],
-    abstract_cell_lef_paths: tuple[str, ...],
-) -> tuple[str, ...]:
-    """Normalize ``--hierarchical-cells`` (issue #2722) to a sorted, de-duped
-    tuple (``()`` when omitted) and reject the option combinations it does
-    not support -- before the extraction engine runs."""
-    names = tuple(sorted({name.strip() for name in hierarchical_cells}))
-    if not hierarchical_cells:
-        return ()
-    if not all(names) or not names:
-        raise ExtractError("--hierarchical-cells was given an empty cell name")
-    from .extract_hierarchy import HierarchyError, reject_unsupported_combinations
-
-    try:
-        reject_unsupported_combinations(
-            parasitics=parasitics,
-            subcircuit_cell=subcircuit_cell,
-            abstract_cell_patterns=abstract_cell_patterns,
-            abstract_cell_lef_paths=abstract_cell_lef_paths,
-        )
-    except HierarchyError as exc:
-        raise ExtractError(str(exc)) from exc
-    return names
-
-
-def _validate_hierarchical_selection(
-    layout: Any, top_cell: Any, names: tuple[str, ...]
-) -> None:
-    """Validate ``--hierarchical-cells`` against the live hierarchy (absent /
-    top / unreachable) before any extraction work (issue #2722).
-    No-op when the option was omitted."""
-    if not names:
-        return
-    from .extract_hierarchy import HierarchyError, validate_selection
-
-    try:
-        validate_selection(layout, top_cell, names)
-    except HierarchyError as exc:
-        raise ExtractError(str(exc)) from exc
 
 
 def _collect_hierarchy_placements(
@@ -2774,7 +2743,7 @@ def _write_subcircuit_deck(
     device_instance_paths: dict[int, list[dict[str, Any]]],
     pre_parasitic_device_ids: frozenset[int],
     model_bindings: Mapping[str, Any] | None,
-    substrate_global_nets: list[str],
+    substrate_tied_nets: list[str],
     parasitics: bool,
     substrate_tie_ohms: float = SUBSTRATE_DC_TIE_RESISTANCE_OHM,
     coefficient_file: ParasiticsFile | None = None,
@@ -2831,17 +2800,12 @@ def _write_subcircuit_deck(
         raise ExtractError(str(exc)) from exc
 
     # Same writer configuration as the flat deck (so device cards, net
-    # spellings and `--pdk` model bindings are identical), with the `.GLOBAL`
-    # substrate declarations narrowed to the nets that survived the slice.
-    surviving_nets = {
-        spice_safe_net_name(net.expanded_name()) for net in circuit.each_net()
-    }
+    # spellings and `--pdk` model bindings are identical), with `.GLOBAL` cards
+    # decided by the slice's own nets and pins (issue #11838).
     writer = kdb.NetlistSpiceWriter(
         create_model_binding_delegate(
             model_bindings if model_bindings is not None else {},
-            global_nets=[
-                name for name in substrate_global_nets if name in surviving_nets
-            ],
+            global_nets=global_substrate_nets(substrate_tied_nets, circuit),
         )
     )
     writer.use_net_names = True
@@ -2868,6 +2832,7 @@ def _write_subcircuit_deck(
             subcircuit_path,
             str(exc),
         ) from exc
+    unshadow_global_ports_in_file(subcircuit_path)
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report

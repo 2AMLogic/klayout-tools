@@ -258,7 +258,8 @@ def elaborated_script_lines(
             ]
         )
 
-    read_library(_script_liberty_text(liberty_path, pdk_root=pdk_root))
+    if liberty_path:  # none under the generic target (issue #12001)
+        read_library(_script_liberty_text(liberty_path, pdk_root=pdk_root))
     discover.extend(rtl)
     design.extend(rtl)
     for macro in macro_inputs:

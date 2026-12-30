@@ -226,7 +226,7 @@ import re
 import subprocess
 import tempfile
 import uuid
-from typing import Any, NamedTuple
+from typing import Any
 
 from . import env_provenance, env_provenance_repo, synthesize_abc, synthesize_genlib
 from . import macros as macro_spec
@@ -235,6 +235,7 @@ from . import synthesize_abc_stages as abc_stages
 # Issue #11250: `synthesize_elaborated.py` imports this module's helpers at
 # call time only, like `synthesize_memory.py`.
 from . import synthesize_elaborated as elab
+from . import synthesize_generic as generic
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
@@ -266,11 +267,10 @@ from ._verilog_params import (
     validate_defines,
     validate_parameters,
 )
-from ._yosys_error_messages import synthesis_error_message
+from ._yosys_error_messages import discard_abc_log, synthesis_error_message
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
-from .liberty_parse import LibertyParseError, parse_liberty_text
 from .macro_blackbox import verilog_declared_modules
 from .pdk_cells import resolve_liberty_for_cell_library
 from .pdk_root_token import PdkRootSource, lazy_pdk_root_for_cell_library
@@ -351,11 +351,28 @@ from .synthesize_equiv_declarations import build_equiv_request
 # the liberty and writing its rule file -- the single-control keys need the
 # liberty for every entry, so that step moved there under this file's size
 # ratchet. The two `X as X` re-exports keep `synthesize.<name>` importable.
+from .synthesize_genlib_checks import check_mapping
 from .synthesize_latch_map import (
     _prepare_latch_map as _prepare_latch_map,
 )
 from .synthesize_latch_map import (
     _validate_latch_map_against_liberty as _validate_latch_map_against_liberty,
+)
+from .synthesize_liberty_facts import (
+    _LEAKAGE_POWER_UNIT_RE as _LEAKAGE_POWER_UNIT_RE,
+)
+from .synthesize_liberty_facts import _LEAKAGE_UNIT_TO_NW as _LEAKAGE_UNIT_TO_NW
+from .synthesize_liberty_facts import _cells_without_area as _cells_without_area
+from .synthesize_liberty_facts import _compute_leakage as _compute_leakage
+from .synthesize_liberty_facts import (
+    _leakage_unit_scale_to_nw as _leakage_unit_scale_to_nw,
+)
+from .synthesize_liberty_facts import _LibertyCellFacts as _LibertyCellFacts
+from .synthesize_liberty_facts import (
+    _parse_liberty_cell_facts as _parse_liberty_cell_facts,
+)
+from .synthesize_liberty_facts import (
+    _read_liberty_cell_facts as _read_liberty_cell_facts,
 )
 from .synthesize_library_hint import (
     library_capability_warnings as _library_capability_warnings,
@@ -646,38 +663,6 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     ),
 }
 
-#: ``cell_leakage_power`` is the scalar attribute Liberty defines for a
-#: cell's state-independent leakage figure -- what issue #1626 asks this
-#: module to sum. Not every cell library populates it: some (verified live,
-#: ``gf180mcu_fd_sc_mcu9t5v0``) report leakage only via per-input-state
-#: ``leakage_power () { when : "..."; value : "..."; }`` groups instead, with
-#: no way to reduce those to one number without assuming a state probability
-#: this command has no vector data to supply -- exactly the same "no
-#: activity factor available" gap the issue explicitly carves switching
-#: power out for. :func:`_parse_liberty_cell_facts` therefore reads *only*
-#: this scalar attribute and leaves a cell with no such entry absent from its
-#: result, rather than guessing from the conditional groups.
-
-#: The value of a library's ``leakage_power_unit`` attribute --
-#: ``"1nW"`` (sky130_fd_sc_hd) / ``1uW`` (gf180mcu_fd_sc_mcu9t5v0, unquoted) --
-#: the multiplier a bare ``cell_leakage_power`` number in this liberty is
-#: expressed in. Verified live against both installed liberty families
-#: (issue #1626).
-_LEAKAGE_POWER_UNIT_RE = re.compile(
-    r"^(?P<magnitude>[-+0-9.eE]+)\s*(?P<unit>[a-zA-Z]+)$"
-)
-
-#: Multiplier from one ``leakage_power_unit`` unit to nanowatts.
-_LEAKAGE_UNIT_TO_NW: dict[str, float] = {
-    "fw": 1e-6,
-    "pw": 1e-3,
-    "nw": 1.0,
-    "uw": 1e3,
-    "mw": 1e6,
-    "w": 1e9,
-}
-
-
 _rpath = RequestPaths(SynthesizeError)
 
 
@@ -758,6 +743,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     )
     _validate_outputs(request, request_path)
     preplacement.validate_request(request, request_path)
+    generic.reject_library_options(request)
     return request
 
 
@@ -896,7 +882,16 @@ def run_synthesize(
     """
     request_state = _input_file_state(request_path)
     request = load_request(request_path)
-    mapping = synthesize_abc.resolve_mapping(request, request_path, SynthesizeError)
+    generic.reject_run_options(
+        request,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+        restructure_timing=restructure_timing,
+    )
+    mapping = generic.with_target(
+        synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
+        request,
+    )
     request_dir = os.path.dirname(os.path.abspath(request_path))
     repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
@@ -956,8 +951,12 @@ def run_synthesize(
     )
     sta_macros = mapped_sta_macros(sta_constraints, macros)
 
-    liberty_path, corner, pdk_info = _resolve_liberty(
-        cell_library, requested_corner, variant=pdk_variant, root=pdk_root
+    liberty_path, corner, pdk_info = (
+        generic.NO_LIBRARY
+        if cell_library == generic.GENERIC_CELL_LIBRARY
+        else _resolve_liberty(
+            cell_library, requested_corner, variant=pdk_variant, root=pdk_root
+        )
     )
     repair_config = request.get("preplacement_repair", {})
     repair_lefs = preplacement.repair_lefs(repair_config, cell_library, pdk_info)
@@ -993,14 +992,15 @@ def run_synthesize(
     input_state = {
         path: _input_file_state(path)
         for path in [*resolved_sources, liberty_path, *repair_lefs, *macro_input_paths]
+        if path  # no liberty under the generic target (issue #12001)
     }
     input_state[request_path] = request_state
     # Hash before any engine invocation. The final state check also covers
     # arithmetic trials, equivalence, restructuring, and baseline analysis.
     provenance = build_provenance(
-        deck_name=f"{cell_library}__{corner}",
-        deck_path=liberty_path,
-        pdk=pdk_info,
+        deck_name=f"{cell_library}__{corner}" if liberty_path else None,
+        deck_path=liberty_path or None,
+        pdk=pdk_info if liberty_path else None,
         input_path=resolved_sources[0] if len(resolved_sources) == 1 else None,
         # Issue #2027: what `klt synthesize` pins is its HDL *source*, not a
         # layout stream or a netlist -- see `docs/json-contract.md`'s
@@ -1096,7 +1096,7 @@ def run_synthesize(
         abc_fast=abc_fast,
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
-        memory_nordff=abc.memory_nordff,
+        state=abc.state,
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1139,7 +1139,7 @@ def run_synthesize(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
-        memory_nordff=engine_options.memory_nordff,
+        state=engine_options.state,
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1171,10 +1171,11 @@ def run_synthesize(
         executed_script_path, yosys_log = abc_stages.run_mapping(
             scripts,
             cwd=output_dir if stats_capture is not None else repo_root,
+            abc_log_path=abc_log_path,
         )
     except AbcTimeout as exc:
         _assert_inputs_unchanged(input_state)
-        return exc.report(
+        partial_report = exc.report(
             hdl_toplevel,
             out_root,
             provenance,
@@ -1184,6 +1185,7 @@ def run_synthesize(
             restructure_timing=restructure_timing,
             order_sensitivity=order_n is not None,
         )
+        return generic.with_partial_target(partial_report, liberty_path)
 
     # Issues #1973, #4872, #5594: drop `signed` qualifiers and host source dirs
     # (absolute and repo-relative); rewritten only if changed (mtime kept).
@@ -1209,9 +1211,7 @@ def run_synthesize(
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
     )
-    synthesize_genlib.check_placeholders(
-        genlib_report, instance_counts_by_type, SynthesizeError
-    )
+    check_mapping(genlib_report, instance_counts_by_type, scan, SynthesizeError)
     cell_facts = _read_liberty_cell_facts(liberty_path, instance_counts_by_type)
     leakage_power_nw, leakage_by_type_nw = _compute_leakage(
         cell_facts, instance_counts_by_type
@@ -1253,10 +1253,10 @@ def run_synthesize(
         adder_techmap_path=adder_techmap_path,
         repo_root=repo_root,
         parameters=parameters,
-        liberty_path=liberty_path,
+        liberty_path=liberty_path or None,
         defines=defines,
         macro_inputs=tuple(macro_inputs),
-        memory_nordff=engine_options.memory_nordff,
+        state=engine_options.state,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -1270,21 +1270,32 @@ def run_synthesize(
     warnings_summary = _summarize_warnings(
         yosys_log,
         capability_warnings={
-            **_library_capability_warnings(
-                cell_library,
-                constr.available,
-                tie_cells=_TIE_CELLS,
-                constr_inputs=_ABC_CONSTR_INPUTS,
+            **(
+                _library_capability_warnings(
+                    cell_library,
+                    constr.available,
+                    tie_cells=_TIE_CELLS,
+                    constr_inputs=_ABC_CONSTR_INPUTS,
+                )
+                if liberty_path
+                else {}
             ),
             **synthesize_genlib.constraint_warning(genlib_report),
             **_missing_timing_warning(abc_log_path, timing, stats_capture),
             **tri_state_capability,
-            **netlist_warnings(
-                _read_produced_netlist(netlist_path),
-                cell_library=cell_library,
-                has_tie_cells=cell_library in _TIE_CELLS,
+            # P&R pre-flight findings; a generic netlist, registers written
+            # as `always` blocks, is not a P&R input (issue #12001).
+            **(
+                netlist_warnings(
+                    _read_produced_netlist(netlist_path),
+                    cell_library=cell_library,
+                    has_tie_cells=cell_library in _TIE_CELLS,
+                )
+                if liberty_path
+                else {}
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
+            **engine_options.state.warnings(memory_mapping),
             **sequential_exclusion_warning,
             **_macro_area_warning(
                 cells_without_area,
@@ -1514,6 +1525,8 @@ def run_synthesize(
         "baseline": None,
         **elaborated,
     }
+    # Before the baseline and order-sensitivity blocks read the figures.
+    generic.apply_target(response, liberty_path)
     synthesize_abc.record_mapping(mapping, response, provenance)
     synthesize_abc.record_fsm_encoding(response, netlist_path, repo_root=out_root)
     response.update(
@@ -2021,40 +2034,6 @@ def _macro_blackbox_inputs(
     return inputs
 
 
-def _cells_without_area(
-    cell_facts: _LibertyCellFacts | None, instance_counts_by_type: dict[str, int]
-) -> list[str] | None:
-    """The response's ``cells_without_area`` field (issue #2635): every cell
-    type this run instantiated for which the resolved standard-cell liberty
-    reports no ``area``, sorted.
-
-    This is what makes ``area_um2`` non-silent: ``stat -liberty`` sums only the
-    areas the *one* liberty it was handed declares, so a blackboxed hard macro
-    contributes exactly ``0`` with nothing in the response marking it -- a caller
-    comparing ``area_um2`` against an area budget is then wrong by the macro's whole
-    footprint. A non-empty list says precisely which instantiated types are
-    unaccounted for.
-
-    ``[]`` -- a real, not-fabricated empty answer -- when the design
-    instantiates nothing at all, or when every instantiated type does have
-    an area. ``None`` -- "not establishable", never a fabricated empty list
-    -- when the liberty cannot be read or parsed (``cell_facts`` is
-    ``None``), or has no ``cell (...)`` group at all (a liberty whose cells
-    all lack ``area`` is *not* that case: its cells are parseable, so every
-    instantiated type is reported missing), exactly the posture
-    :func:`_liberty_cell_names` takes for the same two cases.
-    """
-    if not instance_counts_by_type:
-        return []
-    if cell_facts is None:
-        return None
-    return sorted(
-        cell_type
-        for cell_type in instance_counts_by_type
-        if cell_type not in cell_facts.cells_with_area
-    )
-
-
 def _macro_area_warning(
     cells_without_area: list[str] | None,
     macro_cells: frozenset[str],
@@ -2390,7 +2369,7 @@ def _write_script(
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
-    memory_nordff: bool = False,
+    state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
@@ -2569,10 +2548,8 @@ def _write_script(
     are per source (issue #10756): one list shared by two copies lets one
     resolve the other's same-named include. None emits the identical line.
 
-    ``memory_nordff`` (issue #11130, ``request.synthesis.memory_nordff``)
-    adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
-    flip-flop is merged into a memory or ROM read port. False emits the
-    identical line.
+    ``state`` (:class:`~klayout_tools.synthesize_state.StateOptions`, issues
+    #11130 and #12093) decides which registers survive ``synth``.
 
     ``genlib_path`` (issue #11667) swaps the ``abc`` line's ``-liberty`` for
     ``-genlib <path>`` and drops its ``-constr``/``-D``/``-dont_use``/``tee``
@@ -2616,6 +2593,7 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        state=state,
     )
     frontend, tail = render(repo_root=repo_root)
     run_frontend = run_tail = None
@@ -2633,7 +2611,7 @@ def _write_script(
         run_frontend=run_frontend,
         run_tail=run_tail,
         encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),
-        memory_nordff=memory_nordff,
+        state=state,
     )
 
 
@@ -2645,24 +2623,22 @@ def _run_yosys(
     *,
     timeout_s: float | None = ytimeout.UNSET,
     cwd: str | None = None,
+    abc_log_path: str | None = None,
 ) -> str:
     """Invoke ``yosys -s <script_path>``, raising :class:`SynthesizeError`
     on any failure to run: missing binary, non-zero exit, or exceeding
     ``timeout_s`` (default :data:`DEFAULT_YOSYS_TIMEOUT_S`; ``None`` = none).
     Never raises on a *successful* (exit 0) run; the caller validates that the
-    declared output files appeared. Returns the captured ``stdout`` log text --
-    Yosys's own ``Warning: `` lines land on stdout, never stderr (verified live;
-    matches :func:`synthesis_error_message`'s stream-preference note for
-    ``ERROR:`` lines) -- so ``synthesize_structural._compute_structural`` and
-    :func:`_summarize_warnings` (issue #1588) can parse it without a second
-    Yosys invocation.
+    declared output files appeared. Returns the captured ``stdout`` log, where
+    Yosys's ``Warning: `` lines land (never stderr, verified live), for
+    ``_compute_structural`` and :func:`_summarize_warnings` (issue #1588).
 
-    A timed-out run raises :class:`SynthesizeError` exactly like any other Yosys
-    failure (never a bare ``subprocess.TimeoutExpired``) -- this is what lets
+    A timed-out run raises :class:`SynthesizeError` like any other Yosys failure
+    (never a bare ``subprocess.TimeoutExpired``) -- this is what lets
     :func:`_measure_candidate` (issue #1775) disqualify one hung arithmetic-
-    architecture trial synthesis without killing the rest of the ``"auto"``
-    sweep. The kill takes the child's whole process group (issue #5798), so a
-    ``yosys-abc`` grandchild cannot outlive the watchdog that ended its parent.
+    architecture trial without killing the rest of the ``"auto"`` sweep. The
+    kill takes the child's whole process group (issue #5798), so no
+    ``yosys-abc`` grandchild outlives the watchdog that ended its parent.
 
     ``cwd`` (issue #1844) is passed straight through to the spawn's own ``cwd``;
     ``script_path`` is always given as an absolute path, so ``cwd`` only matters
@@ -2676,6 +2652,7 @@ def _run_yosys(
     ``source`` echo can never wedge the abc handshake (issue #5780; see
     ``docs/cli/synthesize.md``).
     """
+    discard_abc_log(abc_log_path)  # so an error only reads this run's (#12100)
     timeout_s = ytimeout.resolve_timeout(timeout_s, DEFAULT_YOSYS_TIMEOUT_S)
     try:
         completed = run_in_group(
@@ -2697,7 +2674,7 @@ def _run_yosys(
 
     _write_yosys_log(script_path, completed.stdout, completed.stderr)
     if completed.returncode != 0:
-        message = synthesis_error_message(completed)
+        message = synthesis_error_message(completed, abc_log_path)
         raise SynthesizeError(message + unmappable_register_hint(message, script_path))
 
     return completed.stdout or ""
@@ -2966,6 +2943,8 @@ def _read_sta_timing(
     in ``place_and_route_power_audit.py``, not a fixed vocabulary a consumer
     would have to exhaustively match.
     """
+    if not liberty_path:
+        return None, generic.STA_UNAVAILABLE_NO_LIBRARY
     if _netlist_is_hierarchical(netlist_path):
         # Issue #4224: the native engine reads only the ``top`` module's
         # text and treats every instance as a liberty cell, so a user
@@ -3042,132 +3021,6 @@ def _flatten_netlist_for_sta(
     if not os.path.isfile(flat_path):
         raise SynthesizeError("yosys did not write the flattened netlist")
     return flat_path
-
-
-def _leakage_unit_scale_to_nw(unit_text: str | None) -> float:
-    """Multiplier turning a ``cell_leakage_power`` number expressed in the
-    library's ``leakage_power_unit`` (``unit_text``, the attribute's value --
-    see :data:`_LEAKAGE_POWER_UNIT_RE`) into nanowatts. Defaults to ``1.0``
-    -- liberty's own ``1nW`` default is not assumed to apply, but a library
-    declaring nothing is read as nanowatts -- when ``unit_text`` is absent or
-    names a unit :data:`_LEAKAGE_UNIT_TO_NW` does not recognise. Never
-    raises, matching :func:`_abc_supports_dont_use`'s own "never break a run
-    over an optional/best-effort probe" posture.
-    """
-    if unit_text is None:
-        return 1.0
-    match = _LEAKAGE_POWER_UNIT_RE.match(unit_text.strip())
-    if match is None:
-        return 1.0
-    try:
-        magnitude = float(match.group("magnitude"))
-    except ValueError:
-        return 1.0
-    per_unit_nw = _LEAKAGE_UNIT_TO_NW.get(match.group("unit").lower())
-    if per_unit_nw is None:
-        return 1.0
-    return magnitude * per_unit_nw
-
-
-class _LibertyCellFacts(NamedTuple):
-    """Per-cell ``cell_leakage_power`` in nW, and the cells with a numeric ``area``."""
-
-    leakage_by_cell: dict[str, float]
-    cells_with_area: frozenset[str]
-
-
-def _parse_liberty_cell_facts(liberty_text: str) -> _LibertyCellFacts | None:
-    """Both :class:`_LibertyCellFacts` from one walk of ``liberty_text``'s named
-    ``cell (...)`` groups: the scalar ``cell_leakage_power`` (nW, via the liberty's
-    ``leakage_power_unit``; only that scalar -- see :data:`_LEAKAGE_POWER_UNIT_RE``)
-    and the cells with a numeric ``area``. For duplicate blocks of one name (the
-    ``restructure._parse_liberty_pins`` convention) the last valid leakage scalar wins,
-    a later block without one keeps the earlier value, and any block with a numeric
-    ``area`` establishes coverage. ``None`` for unparseable text or no named cell."""
-    try:
-        library = parse_liberty_text(liberty_text)
-    except LibertyParseError:
-        return None
-    cells = [cell for cell in library.children("cell") if cell.args]
-    if not cells:
-        return None
-    unit_scale = _leakage_unit_scale_to_nw(library.attributes.get("leakage_power_unit"))
-    leakage_by_cell: dict[str, float] = {}
-    cells_with_area: set[str] = set()
-    for cell in cells:
-        name = cell.args[0]
-        try:
-            float(cell.attributes.get("area", ""))
-        except (TypeError, ValueError):
-            pass
-        else:
-            cells_with_area.add(name)
-        raw_value = cell.attributes.get("cell_leakage_power")
-        if raw_value is None:
-            continue
-        try:
-            value = float(raw_value)
-        except ValueError:
-            continue
-        leakage_by_cell[name] = value * unit_scale
-    return _LibertyCellFacts(leakage_by_cell, frozenset(cells_with_area))
-
-
-def _read_liberty_cell_facts(
-    liberty_path: str, instance_counts_by_type: dict[str, int]
-) -> _LibertyCellFacts | None:
-    """The report's one read of ``liberty_path`` (issue #8679), shared by
-    :func:`_compute_leakage` and :func:`_cells_without_area`: the liberty already
-    resolved for ``dfflibmap``/``abc -liberty``, no second fetch. ``None`` when the
-    counts are empty (not opened; both callers report their own real zero/empty) or
-    the file cannot be read or parsed; invalid UTF-8 raises ``UnicodeDecodeError``."""
-    if not instance_counts_by_type:
-        return None
-    try:
-        with open(liberty_path, encoding="utf-8") as handle:
-            liberty_text = handle.read()
-    except OSError:
-        return None
-    return _parse_liberty_cell_facts(liberty_text)
-
-
-def _compute_leakage(
-    cell_facts: _LibertyCellFacts | None, instance_counts_by_type: dict[str, int]
-) -> tuple[float | None, dict[str, float] | None]:
-    """``(leakage_power_nw, leakage_by_type_nw)`` for the response -- issue
-    #1626: ``sum(cell_leakage_power[cell_type] * instance_count[cell_type])`` over
-    the response's own ``instance_counts_by_type`` and ``cell_facts``
-    (:func:`_read_liberty_cell_facts`). Static leakage only -- switching power needs
-    an activity factor this command has no vectors to supply.
-
-    ``(0.0, {})`` -- a real, not-fabricated zero, matching ``area_um2``'s own
-    posture for a design with no relevant cells -- when ``instance_counts_by_type``
-    is itself empty. ``(None, None)`` -- never a fabricated or partial number
-    passed off as the whole design's leakage -- when the liberty cannot be read, or
-    the design *does* instantiate cells but *none* of those types has a
-    ``cell_leakage_power`` entry at all (see :data:`_LEAKAGE_POWER_UNIT_RE``). When
-    *some* instantiated types are covered, the total sums exactly those, and
-    ``leakage_by_type_nw`` names precisely which -- so a caller comparing its own
-    keys against ``instance_counts_by_type`` gets a free check for a ``-dont_use``d
-    or otherwise-unmapped cell type.
-    """
-    if not instance_counts_by_type:
-        return 0.0, {}
-    if cell_facts is None or not cell_facts.leakage_by_cell:
-        return None, None
-
-    leakage_by_type: dict[str, float] = {}
-    total_nw = 0.0
-    for cell_type, count in instance_counts_by_type.items():
-        per_instance_nw = cell_facts.leakage_by_cell.get(cell_type)
-        if per_instance_nw is None:
-            continue
-        leakage_by_type[cell_type] = per_instance_nw
-        total_nw += per_instance_nw * count
-
-    if not leakage_by_type:
-        return None, None
-    return total_nw, dict(sorted(leakage_by_type.items()))
 
 
 _LATCH_MAP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -3502,7 +3355,10 @@ def _compute_baseline(
             response["instance_count"], baseline_metrics["instance_count"]
         )
     }
-    if baseline_metrics.get("area_um2") is not None:
+    if (
+        baseline_metrics.get("area_um2") is not None
+        and response["area_um2"] is not None
+    ):
         result["area_um2"] = baseline_metrics["area_um2"]
         delta_pct["area_um2"] = _pct_delta(
             response["area_um2"], baseline_metrics["area_um2"]
@@ -3593,6 +3449,7 @@ def _synthesize_provenance_hashes(
     ``None`` for a single source. Raises :class:`SynthesizeError` when the
     request sources or PDK cannot be resolved.
     """
+    generic.reject_run_options(request, pdk_variant=pdk_variant, pdk_root=pdk_root)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     resolved_sources = _resolve_sources(request["sources"], request_dir)
 
@@ -3609,7 +3466,7 @@ def _synthesize_provenance_hashes(
         input_hash = combined_content_hash(resolved_sources)
         legacy_hash = legacy_combined_content_hash(resolved_sources)
         ordered_hash = ordered_content_hash(resolved_sources)
-    if skip_deck:
+    if skip_deck or generic.is_generic_request(request):
         return input_hash, None, legacy_hash, ordered_hash
     liberty_path, _corner, _pdk_info = _resolve_liberty(
         cell_library,
@@ -3710,10 +3567,14 @@ def check_synthesize_report(
         ),
         synthesize_abc.mapping_check(
             committed,
-            synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
+            generic.with_target(
+                synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
+                request,
+            ),
         ),
         netlist_sha256_check(committed, report_path, netlist_override),
     ]
+    checks = generic.check_rows(committed, request, checks)
     order_skip = compare_ordered_pin(committed, ordered_hash, checks)
     return check_result(report_path, checks, order_skip, skip_deck)
 

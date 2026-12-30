@@ -434,7 +434,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 41
+    assert len(_ALLOWED_REQUEST_KEYS) == 43
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     request["dont_touch"] = {}  # shape-checked at load time (#11745)
     for key in _ALLOWED_REQUEST_KEYS:
@@ -2099,7 +2099,7 @@ _WRITE_DB_RE = re.compile(rf"^write_db {_TCL_PATH_WORD}$")
 _WRITE_DEF_RE = re.compile(rf"^write_def {_TCL_PATH_WORD}$")
 # write_verilog can append a -remove_cells list after its path.
 _WRITE_VERILOG_RE = re.compile(rf"^write_verilog {_TCL_PATH_WORD}(?: |$)")
-_OUTPUT_DRC_RE = re.compile(r"^detailed_route -output_drc (\S+) -output_maze")
+_OUTPUT_DRC_RE = re.compile(rf"^detailed_route -output_drc {_TCL_PATH_WORD} ")
 
 
 def _script_lines(script_path: str) -> list[str]:
@@ -2109,7 +2109,7 @@ def _script_lines(script_path: str) -> list[str]:
 
 def _decode_tcl_path(word: str) -> str:
     """Apply the backslash substitutions used by tcl_literal in one pass."""
-    controls = {"n": "\n", "r": "\r", "t": "\t"}
+    controls = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
     return re.sub(r"\\(.)", lambda m: controls.get(m[1], m[1]), word)
 
 
@@ -2141,7 +2141,7 @@ def _script_output_drc_path(script_path: str) -> str | None:
     for line in reversed(_script_lines(script_path)):
         match = _OUTPUT_DRC_RE.match(line)
         if match:
-            return match.group(1)
+            return _decode_tcl_path(match[1])
     return None
 
 
@@ -7301,6 +7301,18 @@ def test_route_critical_nets_percentage_rejects_invalid_values(
         run_place_and_route(request_path)
 
 
+def _congestion_applied(density, iterations, allow_congestion) -> dict:
+    return {
+        "placement_density": density,
+        "timing_driven_placement": True,
+        "resizer_repair": True,
+        "route_congestion_iterations": iterations,
+        "route_allow_congestion": allow_congestion,
+        "antenna_repair_ratio_margin": 0,
+        "signal_layers": "met1-met5",
+    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
+
+
 def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch):
     """Issue #4716: omitted fields leave the generated Tcl unchanged."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
@@ -7314,13 +7326,7 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
         line.startswith("global_placement -density 0.6 ") for line in place_lines
     )
     assert "global_route -verbose" in route_lines
-    assert report["applied"] == {
-        "placement_density": 0.6,
-        "route_congestion_iterations": None,
-        "route_allow_congestion": False,
-        "antenna_repair_ratio_margin": 0,
-        "signal_layers": "met1-met5",
-    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
+    assert report["applied"] == _congestion_applied(0.6, None, False)
 
 
 def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypatch):
@@ -7344,13 +7350,7 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
         "global_route -verbose -congestion_iterations 60 -allow_congestion"
         in route_lines
     )
-    assert report["applied"] == {
-        "placement_density": 0.45,
-        "route_congestion_iterations": 60,
-        "route_allow_congestion": True,
-        "antenna_repair_ratio_margin": 0,
-        "signal_layers": "met1-met5",
-    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
+    assert report["applied"] == _congestion_applied(0.45, 60, True)
 
 
 @pytest.mark.parametrize(

@@ -29,6 +29,10 @@ first; where this document and the code disagree with either, this document
   section 4 (#399) — the request/response JSON contract and exit-code table
   this command implements.
 
+Where no standard-cell library exists yet, `pdk.cell_library: "generic"`
+synthesizes to Yosys's own gates instead — see
+["Generic target"](#generic-target-synthesis-without-a-standard-cell-library).
+
 Like `klt lvs`/`klt sim`, `klt synthesize` takes a **request document** — RTL
 sources plus PDK/liberty selection plus optional constraints is richer than a
 flag line carries cleanly — not positional RTL file args.
@@ -190,6 +194,25 @@ liberty. Raising `yosys_timeout_s` is unlikely to help in this case.
 Other timeouts suggest raising `--yosys-timeout-s`, `KLT_YOSYS_TIMEOUT_S`, or
 `request.yosys_timeout_s` to allow more time.
 
+### When ABC fails (issue #12100)
+
+An error raised by an `abc` pass ends with the module ABC was mapping and
+ABC's own last diagnostic lines (at most six, separated by ` | `):
+
+```
+yosys synthesis failed: ERROR: ABC script did not complete successfully --
+ABC failed while mapping module 'sub': ** cmd error: unknown command 'bogus_cmd'
+```
+
+The module is named as Yosys names it, without the leading backslash. The
+lines are what ABC wrote to stderr, then its `Error:` lines, each preceded by
+the failing command's output (`map`, for one, explains itself there); a crash
+that prints neither gives the last command's output. A constrained run `tee`s
+the `abc` pass into `<top>_abc.log`, so both are read from that file, which
+holds only this run's output; an unconstrained run reads the process streams.
+The text is part of `error.message`: there is no separate field, and the
+wording of ABC's lines is ABC's, not a contract.
+
 ## Generated `.ys` script
 
 Per the Yosys survey's own recommendation, `klt synthesize` generates a
@@ -210,7 +233,9 @@ below for when that happens and how to locate them from `run_id`.
 The generated script is the Yosys survey's own verified pass sequence, with
 the `abc` line carrying the constraint/exclusion flags described below and
 one `proc`/`setattr` pair carrying `(* keep *)` from a register to its flop
-(see [Fan-out control](#fan-out-control-replicated-drivers-keep_hierarchy)):
+(see [Fan-out control](#fan-out-control-replicated-drivers-keep_hierarchy)).
+[`synthesis.preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state)
+adds lines around `synth`, not shown here:
 
 ```
 read_verilog -nowb <source-1>  # `read_verilog -nowb -sv` for .sv/.svh sources
@@ -478,8 +503,9 @@ and `run_id` still identifies the retained directory next to that request.
 ### ABC mapping effort
 
 Use the optional top-level `synthesis` object to select ABC mapping effort and a wall-clock budget.
-The same object carries [`memory_nordff`](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff),
-which is independent of the settings below.
+The same object carries [`memory_nordff`](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff)
+and [`preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state),
+which are independent of the settings below.
 
 | Request | Generic mapping | Standard-cell mapping |
 | --- | --- | --- |
@@ -703,7 +729,76 @@ ports. ROM inference itself still happens.
   It combines with `abc_fast` or `abc_script`.
 - The report's `synthesis` block records `"memory_nordff": true`. The key is
   absent when the option is off, and so is the flag in the generated script.
-- It does not stop FSM re-encoding, which also changes the register set.
+- It does not stop FSM re-encoding, which also changes the register set, or
+  any of the other removals
+  [`preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state)
+  prevents.
+
+### Keeping every register and state encoding (`synthesis.preserve_state`)
+
+Yosys `synth` removes, merges and re-encodes registers. It re-encodes a state
+machine it detects, folds two flip-flops with the same `D` into one, and drops
+a flip-flop whose output nothing reads or whose value never changes. A
+register-by-register proof between RTL and netlist needs all of them.
+
+```json
+{"synthesis": {"preserve_state": true}}
+```
+
+`preserve_state` is a boolean, `false` when omitted. `true` keeps every
+flip-flop Yosys infers from the RTL, and every latch something reads, one cell
+per bit, in every module, with no change to the RTL:
+
+- A `case`-coded state register keeps its RTL width and encoding. `synth`
+  runs with `-nofsm`, no encoding map is requested, and
+  [`fsm_encoding_path`](#response) is `null`.
+- Registers with the same `D` stay separate, and a register nothing reads
+  stays.
+- A register with a constant `D`, and the constant bits of a partly constant
+  vector, stay as flip-flops fed by a constant (a tie cell on a library that
+  has one). So do a register fed only by itself, one with a constant clock or
+  an always-active reset, and a latch something reads.
+- A register that addresses a ROM or a memory read port is not merged into it,
+  with or without `memory_nordff`.
+- Cells the RTL instantiates from the library or a macro stay.
+- A clock enable or synchronous reset stays as logic in front of a plain
+  flip-flop: none is folded into an enable or synchronous-reset flip-flop.
+
+Every variable you declare and assign in a clocked block is a register to
+Yosys, so it is kept too. That includes temporaries and **loop variables**: an
+`integer i` used by a `for` in a clocked block becomes 32 flip-flops.
+
+**Not covered:**
+
+- **A latch nothing reads.** `proc` infers one for a temporary or loop variable
+  assigned in only some branches of an `always @*` block, and nothing uses its
+  stored value. `warnings` still reports it as `latch_inferred`. A latch that is
+  read is kept.
+- **Memory arrays.** A register array Yosys infers as a memory becomes
+  flip-flops inside `synth`'s memory passes, which may remove or reduce it: an
+  array that is never read, for example, disappears. Read
+  [`memory_mapping`](#memory_mapping-inferred-memory-evidence). Unless its
+  `status` is `none_detected`, `warnings` carries a `preserve_state_memory`
+  entry. A ROM built from a `case` table counts as a memory there and holds no
+  state.
+- **Variables that are not registers**: function and task arguments, locals
+  and results, variables declared in a `for` header, and Yosys's own
+  temporaries (such as a memory write's address, data and enable).
+- A `reg` for which Yosys's `proc` pass infers no flip-flop or latch, such as
+  one assigned only in an unreachable branch, is not state to Yosys.
+
+`synth` has no option that does this. `opt_dff` removes constant flip-flops
+even when they carry `keep`, so the script retypes each flip-flop to a
+`__klt_state_*` blackbox right after `proc` and restores its type before
+`dfflibmap`. Every pass that runs `synth` does the same: the mapping script,
+the `synth -noabc` stage of an
+[`abc_timeout_s`](#generic-abc-timeout-and-pre-abc-checkpoint) run, arithmetic
+and declaration-order trials, and the memory-evidence script. The option
+combines with `abc_fast`, `abc_script`, `abc_genlib`, `memory_nordff` and the
+[generic target](#generic-target-synthesis-without-a-standard-cell-library).
+It can change `area_um2`, `instance_count` and timing. The report's
+`synthesis` block records `"preserve_state": true`; with the option off the key
+is absent and the generated script is unchanged.
 
 ### ABC constraints, delay target, and cell exclusions
 
@@ -943,14 +1038,19 @@ generated from this liberty's area/function attributes instead
 mapping against this liberty, which is what its mapper does on a library with
 no buffer or constant gate rather than refusing it. -- hint: …`; any other
 ABC failure quotes ABC's own `Error:` line, which used to be left in the log).
+Each then ends with the [failing module and ABC's lines](#when-abc-fails-issue-12100).
 
 ```json
 {"synthesis": {"abc_genlib": true}}
 ```
 
 `abc_genlib` is a boolean, `false` when omitted. `true` generates a SIS-style
-gate library from the resolved liberty — one `GATE <cell> <area> Y=<function>`
-per cell, from the Liberty's own `area` and pin `function` attributes — into
+gate library from the resolved liberty — one
+`GATE <cell> <area> <output>=<function>` per cell, from the Liberty's own
+`area` and pin `function` attributes, the gate's output named after the
+cell's own output pin (`X` for most sky130 gates: Yosys writes the mapped
+instances against the Liberty's cell, so a gate named `Y` for an `X` cell
+left an empty netlist with `status: "ok"`, issue #11964) — into
 `<top>_abc.genlib` beside the script, and maps with `abc -genlib <file>`
 instead of `abc -liberty`. The mapping targets are therefore exactly the
 Liberty's cells: an INV + NAND2 library maps `y = (a & b) | c` to one `INV`
@@ -964,11 +1064,12 @@ Which cells become gates — and what the rest of the Liberty does:
 
 - A cell is a gate only when it is combinational (no `ff`/`latch` group), has
   exactly one output pin carrying a `function` over **every** one of its input
-  pins, and a finite positive `area`. Sequential cells, physical-only cells, a
-  multi-output cell (a `conb`-style dual tie, a full adder) and a cell with no
-  usable `function` or `area` are left out; the response names each with its
-  reason (`synthesis.abc_genlib.skipped_cells`), so a tiny library that did not
-  map the way you expected is readable from the report.
+  pins, that pin's name is a plain identifier (the one shape a genlib can
+  spell), and a finite positive `area`. Sequential cells, physical-only
+  cells, a multi-output cell (a `conb`-style dual tie, a full adder) and a
+  cell with no usable `function` or `area` are left out; the response names
+  each with its reason (`synthesis.abc_genlib.skipped_cells`), so a tiny
+  library that did not map the way you expected is readable from the report.
 - Liberty `function` syntax is translated operator for operator (`'` becomes
   prefix `!`, `&`/`*` become `*`, `+`/`|` become `+`, `^` stays). A function
   this reader cannot express — a bus bit-select, a constant nested inside a
@@ -987,6 +1088,22 @@ Which cells become gates — and what the rest of the Liberty does:
   klt_abc_buf. The liberty has no cell ABC could use for that function, so
   the netlist is not implementable.
   ```
+- **Undriven outputs.** The path generated the mapping targets itself, so it
+  also verifies that the mapped netlist still drives every design output,
+  which `structural` cannot see (nothing in the netlist *reads* an output
+  port). An output the RTL drives that nothing drives in the netlist fails
+  the run naming it — the shape `clean` leaves behind when a generated gate
+  named a pin the cell lacks (issue #11964):
+
+  ```
+  request.synthesis.abc_genlib left design output(s) undriven in the
+  mapped netlist: fan.y (64 bits), fan.z. Nothing drives them there, so
+  the netlist is not implementable.
+  ```
+
+  An output the RTL never drove is not this failure: Yosys drives it with
+  `1'hx`, and the run reports it through the `undriven_wire` and
+  `netlist_x_constants` warning categories as the `-liberty` path does.
 
 **What the path cannot do.** A genlib carries no timing arcs, so whatever the
 request asks for, this path passes `abc` no `-constr`, no `-D` and no
@@ -1293,6 +1410,101 @@ liberty these are each cell's only non-power pin, with `driver_type` of
 clock-gate, scan and sign-hold cells the PDK's own flow keeps out of mapping.
 The `sg13cmos5l` file is identical at v.0.4.0, and each of its five names is
 defined in the typ liberty above.
+
+## Generic target: synthesis without a standard-cell library
+
+`"pdk": {"cell_library": "generic"}` (issue #12001) stops Yosys at its own
+gates. No PDK needs to be installed: nothing is resolved and no liberty is
+read.
+
+```json
+{
+  "engine": "yosys",
+  "sources": ["seq.v"],
+  "hdl_toplevel": "seq",
+  "pdk": { "cell_library": "generic" }
+}
+```
+
+The script runs `synth`, then `abc -g simple`, `stat -json` and
+`write_verilog -noattr`. It has no `read_liberty`, `dfflibmap`, `-liberty` or
+`hilomap`. Hierarchy is kept, as for a library target.
+
+### Gate set and netlist form
+
+- Combinational logic is mapped onto `$_AND_`, `$_MUX_`, `$_NOT_`, `$_OR_`
+  and `$_XOR_`. Flip-flops and latches are whatever `synth` inferred
+  (`$_DFF_*`, `$_DFFE_*`, `$_SDFF*`, `$_DLATCH_*`, …). `instance_count`,
+  `instance_counts_by_type` and `modules[].instance_count` count these cells
+  from Yosys `stat`.
+- The netlist is **self-contained Verilog**, not cell instances: a gate is an
+  `assign` and a register is an `always` block. It reads in any Verilog tool
+  with no cell models. The per-cell counts are in the response, not in the
+  netlist text.
+- Primitives `abc` does not map, such as `$_TBUF_` from a tri-state drive,
+  are listed in `target.cells_outside_gate_set`.
+
+The response adds `target`, present only for this target:
+
+```json
+"target": {
+  "cell_library": "generic",
+  "gate_set": ["$_AND_", "$_MUX_", "$_NOT_", "$_OR_", "$_XOR_"],
+  "cells_outside_gate_set": []
+}
+```
+
+In the exit-4 ABC-timeout response `cells_outside_gate_set` is `null`, because
+nothing was mapped.
+
+### Fields with no value without a library
+
+These are `null`, never `0`: `area_um2`, `sequential_area_um2`,
+`modules[].area_um2`, `modules[].sequential_area_um2`, `leakage_power_nw`,
+`leakage_by_type_nw`, `cells_without_area`, `timing`, `sta`,
+`provenance.pdk`, `provenance.deck`, and the `abc_constr` members.
+`sta_unavailable_reason` says why `sta` is `null`. `clock_targets` reports no
+clocks, `cell_exclusions` excludes nothing, and no `unsupported_cell_library`
+warning or place-and-route netlist warning is emitted. Under
+`--order-sensitivity` the `area_um2` band is `null`, and a
+`baseline.response_path` comparison has no `area_um2`.
+
+`structural` is computed as usual. Its `undriven_nets` scan does not read a
+module that contains an `always` block, so a `0` there says nothing about such
+a module. Yosys still reports an undriven RTL wire under `warnings`
+(`undriven_wire`).
+
+A generic netlist is not mapped to any process. It is not an input for
+`klt place-and-route`, and `klt signoff` does not grade a generic report as
+netlist evidence.
+
+### Equivalence, `--check` and `--rerun`
+
+`--verify-equivalence` proves the netlist against the RTL with no liberty on
+either side. A design with registers needs `--equiv-engine yosys-sequential`,
+as for a library target.
+
+`--check` compares a `target` row (the target and its gate set) instead of the
+liberty deck row, and resolves no liberty. A report and a request that
+disagree on the target report `drifted`. `--rerun` is unchanged.
+
+### Options that are rejected
+
+Each of these needs a library. Giving one is an error (exit 1) that names it:
+
+- `pdk.corner`, `--pdk`, `--pdk-root`
+- any `constraints.*` value other than `null` or `[]`
+- `latch_map`, `arithmetic`, `preplacement_repair.enabled: true`
+- `synthesis.abc_genlib: true`, `synthesis.abc_script`
+- `macros[].lib` (declare the macro with `verilog_blackbox` or `lef`)
+- `baseline.netlist_path`
+- `--restructure-timing`
+
+Everything else applies, including `parameters`, `defines`, `sv_frontend`,
+`structural.expected_latches`, `synthesis.abc_fast` (whose
+`reduced_passes` then reads `generic_gates` where a library run reads
+`liberty`), `synthesis.abc_timeout_s`, `synthesis.memory_nordff`,
+`synthesis.preserve_state` and `outputs.elaborated_design`.
 
 ## Multicycle timing on the mapped netlist
 
@@ -2261,13 +2473,14 @@ separately if it turns out to matter for evidence-record committing.
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `synthesis.memory_nordff` | boolean \| omitted | Keep flip-flops out of memory and ROM read ports (`synth -nordff`). Default `false`. See [Keeping registers out of memory read ports](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff). |
+| `synthesis.preserve_state` | boolean \| omitted | Keep every flip-flop, latch and state encoding in the netlist. Default `false`. See [Keeping every register and state encoding](#keeping-every-register-and-state-encoding-synthesispreserve_state). |
 | `synthesis.abc_genlib` | boolean \| omitted | Map through a gate library generated from the resolved liberty (`abc -genlib`) instead of `abc -liberty` — the way to synthesize a library ABC's own reader refuses (fewer than three cell classes, or no buffer). Default `false`. On this path `abc` gets no `-constr`/`-D`/`-dont_use` and `timing` is `null`; the exclusion list is applied by leaving cells out of the genlib (and, for sequential cells, by `dfflibmap -dont_use`). Mutually exclusive with `abc_script`. See [Genlib mapping](#genlib-mapping-for-small-libraries-synthesisabc_genlib). |
 | `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout` and an optional boolean `structural_fallback` (default `false`, see [the structural fallback](#structural-fallback-for-an-inconclusive-proof)). Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
 | `yosys_timeout_s` | number \| omitted | Wall-clock budget, in seconds, for each `yosys -s` invocation, including synthesis, trials and evidence passes. The generic ABC stage uses `synthesis.abc_timeout_s` when set. Finite, `> 0` and `<= 3600`; a bool, string, `NaN`, `inf`, non-positive or over-cap value is a structured error naming the field and the cap. Default `300` when omitted. A run that exceeds it fails with `yosys did not complete within <N>s` (an error, exit 1, not a verdict). With `arithmetic: auto` the budget is paid **per trial** (10+ runs), so a raised value multiplies the worst-case wall time. The `help abc` capability probe keeps the default. The request field is the **lowest-precedence** source: `--yosys-timeout-s` and the `KLT_YOSYS_TIMEOUT_S` environment variable override it — see "Yosys budget overrides" below. |
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
 | `outputs.dir` | string \| omitted | Names the run directory; see "Artifacts" above. |
 | `outputs.elaborated_design` | boolean \| omitted | Asks the run to also write the design as elaborated, before any mapping (issue #11250): `true` writes `<top>_elaborated.json` next to the netlist and adds `elaborated_design_path`, `elaborated_design_sha256` and `elaborated_design_script_path` to the response. Omitted or `false` adds no file, no field and no extra Yosys invocation. Any other value (`"yes"`, `1`, `null`) is an error naming the field, raised before any engine runs. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
-| `pdk.cell_library` | string | Standard-cell library name. Required. |
+| `pdk.cell_library` | string | Standard-cell library name, or `"generic"` for [no library at all](#generic-target-synthesis-without-a-standard-cell-library). Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — pre-characterized blocks this design instantiates but carries no RTL for. See "Hard macros" below for the shared shape and per-verb behaviour. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 | `constraints.clock_period_ns` | number \| null | The target clock period in nanoseconds, consumed as ABC's own delay target: passed as `abc -D <clock_period_ns × 1000>` picoseconds, and echoed in the response as `timing.delay_target_ps`. Must be a finite positive number when given: a non-numeric or non-positive value, a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts), an integer too large for a float, or a period too large to express in picoseconds is an error naming the field, raised before any engine runs (issue #10249), never silently ignored. The rounded target must then land in **1 to 2147483647 ps**, the inclusive range ABC parses `-D` into as a C `int` (issue #10291): a period whose rounded target is 0 ps (`0.0005` is) or past the maximum (`2147483.648` is) is the same field-naming error, raised before any engine runs -- a large period is never silently wrapped to a different target while the response echoes the requested one. The bound is applied after rounding: `0.001` is the minimum target and `2147483.6474` still rounds down to the maximum. Yosys still has no SDC-reading step — this is the request field translated into the one delay knob the engine does expose. Also the target `--restructure-timing` restructures the `sta` stage's `worst_path` against — required (not `null`) whenever that flag is given. |
@@ -2501,10 +2714,10 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `sta` | object \| null | `klt-statime-native`'s gate-level critical-path report over the whole mapped netlist: `{source, input_transition_ns, output_load_pf, top, num_cells, num_nets, worst_path, worst_reg_to_reg_path}`. `source` is `"klt_statime_native"`; `input_transition_ns`/`output_load_pf` echo the uniform boundary condition this run used. `worst_path` is the globally worst path — `{startpoint, startpoint_kind, endpoint, endpoint_kind, delay_ns, hops}`, where `hops` is the per-cell breakdown (`{point, cell, edge, arrival_ns, slew_ns}`) — and `worst_reg_to_reg_path` is the same shape for the worst *pure* register-to-register path (`null` for a purely combinational design). For a multi-module design the analysis runs over a flattened temp copy of the netlist (hops carry flattened instance names). `null` when the optional `klt_statime_native` extension is not installed or the engine could not analyze this netlist/liberty pair — `sta_unavailable_reason` below says which. **A path delay, never slack, and never signoff STA** — no SDC/`create_clock`, still wire-free; see "`sta`" above. **`worst_reg_to_reg_path.delay_ns` models the launching register's clk-to-Q but excludes setup/hold**, which are parsed and then dropped from delay propagation; see "Registers, clk-to-Q, and setup/hold" above. Additive as of issue #925 — `timing` is unaffected. |
 | `sta_unavailable_reason` | string \| null | **Always present** (issue #2628) — why `sta` is `null`, so "STA unavailable here" and "STA not applicable to this netlist" are not the same value. `null` **exactly when** `sta` is non-`null`; a non-`null` string exactly when `sta` is `null`. Two cases are distinguished: the optional `klt_statime_native` extension is not installed (the reason names the install path — `uv sync --group statime`; a caller can act on this one and retry), or the engine ran and raised `StaError` while analyzing this netlist/liberty pair (the reason carries `StaError`'s own message, e.g. a mapped cell type with no liberty entry). A multi-module (hierarchical) netlist is flattened into a throwaway copy for the `sta` stage only — the committed `netlist_path` stays hierarchical — and if that flatten fails the reason says the netlist is hierarchical and points to `klt sta` with a `verilog` request. **Free text for humans, not a fixed vocabulary** — match on `sta`'s own `null`-ness for control flow, matching the `unavailable_reason` precedent in `klt place-and-route`'s `power.placed` block. Additive field, no `schema_version` bump. |
 | `constrained_timing` | object, optional | Standalone Verilog-mode timing on the mapped netlist when multicycle paths are requested. Includes per-entry endpoint counts and setup/hold measurements. |
-| `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the unambiguously-wrong conditions the run can see: the three Yosys's own `synth`/`stat` already know about, plus the open inputs of the written netlist (issue #11674): `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, open_input_pins, undriven_nets, unchecked_cells, open_inputs, has_critical}`. `latches` is the total instance count of every Yosys-internal latch primitive (`$_DLATCH_P_` and siblings) in the `stat -json` taken just before `dfflibmap` — after `request.latch_map`, so a latch it mapped is exempt, and before Yosys 0.69+ can map the rest onto cells with no `dlatch` in their names (issue #10775). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `open_input_pins` counts instance input ports nothing connects, `undriven_nets` the nets cells read and nothing drives (each named, with its line, in `open_inputs`; `unchecked_cells` names the cells the scan could not check) — see "Open inputs" below. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0 \|\| open_input_pins > 0 \|\| undriven_nets > 0` — see "`structural`" below and "Exit codes". |
+| `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the unambiguously-wrong conditions the run can see: the three Yosys's own `synth`/`stat` already know about, plus the open inputs of the written netlist (issue #11674): `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, open_input_pins, undriven_nets, unchecked_cells, open_inputs, has_critical}`. `latches` is the total instance count of every Yosys-internal latch primitive (`$_DLATCH_P_` and siblings) in the `stat -json` taken just before `dfflibmap` — after `request.latch_map`, so a latch it mapped is exempt, and before Yosys 0.69+ can map the rest onto cells with no `dlatch` in their names (issue #10775). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `open_input_pins` counts instance input ports nothing connects, `undriven_nets` the nets with a live load and an undriven bit (each named, with its line, in `open_inputs`; `unchecked_cells` names the cells the scan could not check) — see "Open inputs" below. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0 \|\| open_input_pins > 0 \|\| undriven_nets > 0` — see "`structural`" below and "Exit codes". |
 | `cell_exclusions` | object | **Always present** (issue #2382) — the standard-cell exclusion this run actually applied, and how it was arrived at: `{mode, requested, library_defaults, effective, validated, engine_supports_dont_use}`. `mode` is the resolved `constraints.dont_use_mode` (`"additive"` by default); `requested` is the request's own `constraints.dont_use`, normalized and deduplicated; `library_defaults` is the built-in per-library table's entry for the resolved `pdk.cell_library` (always reported, even when `mode` suppressed it, so a report says what was *not* excluded too); **`effective` is the `-dont_use` glob list the run applied** — handed to ABC, and to `dfflibmap` for those matching a sequential cell — deduplicated and order-preserved, minus any pattern that a sequential cell in the written netlist still matches. Those are in the additive `not_applied` (`[{pattern, cells}]`), with `engine_supports_dfflibmap_dont_use: false` when `dfflibmap` lacks the option; both keys are absent otherwise ([Sequential cells](#sequential-cells-and-flip-flop-drive-strength)). `validated` is `true` when every `requested` pattern was matched against the resolved liberty's cell names, or `null` when there was nothing to check or that cell list could not be established. `engine_supports_dont_use` is the `yosys -p 'help abc'` probe result, or `null` when there was nothing to exclude and no probe was made — `false` with a non-empty `requested` and an empty `effective` is the "older Yosys build dropped it" case, also surfaced as a `dont_use_unsupported` warning. On the [`abc_genlib`](#genlib-mapping-for-small-libraries-synthesisabc_genlib) path the list is applied by leaving the cells out of the generated library instead (`effective` is still the excluded list, `engine_supports_dont_use` is `null`) and the additive `applied_via` is `"genlib_omission"`. Additive field, no `schema_version` bump. See "Request-level cell exclusion" above. |
 | `abc_constr` | object | **Always present** (issue #4662) — where the `abc -constr` inputs came from: `{source, driving_cell, load_ff}`. `source` is `"request"` (`constraints.abc_constr`), `"builtin"` (the per-library table), or `null` (no `-constr` passed; `driving_cell`/`load_ff` are then `null` and the `unsupported_cell_library` warning names the skipped capability). All `null` on the `abc_genlib` path, which passes no `-constr` whatever the request asked for (the `abc_genlib` warning says so). Additive field, no `schema_version` bump. |
-| `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `dont_use_not_applied`, `netlist_x_constants`, `netlist_behavioural_latch`, `tri_state_drive`, `abc_genlib`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. An `abc_genlib` entry appears once per [`synthesis.abc_genlib`](#genlib-mapping-for-small-libraries-synthesisabc_genlib) run, saying ABC constraints, the delay target and ABC timing were not applied. |
+| `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `dont_use_not_applied`, `netlist_x_constants`, `netlist_behavioural_latch`, `tri_state_drive`, `abc_genlib`, `preserve_state_memory`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. An `abc_genlib` entry appears once per [`synthesis.abc_genlib`](#genlib-mapping-for-small-libraries-synthesisabc_genlib) run, saying ABC constraints, the delay target and ABC timing were not applied. |
 | `sources_unused` | array\<object\> | **Always present** (issue #10945) — the `sources` entries none of whose modules survived the requested top's elaboration, in request order. `[]` when the top uses every named source and whenever the run's log establishes nothing. Each entry is a `{path, scope}` envelope: a source the request spelled relatively is `{"path": "<as declared>", "scope": "request"}`, resolved from the request file's directory; one spelled absolutely is the usual `repo`/`external` envelope, so no host path is recorded. Read from the run's own Yosys log — no second engine invocation. See "Named sources the top does not use" below for what it can and cannot establish. Additive field, no `schema_version` bump. |
 | `memory_mapping` | object | **Always present** (issue #2745) — bounded evidence of what happened to inferred memories: `{status, reason, modules, script_path}`. `status` is one of `"none_detected"`, `"lowered_to_logic"`, `"optimized_away"`, `"surviving"`, `"mixed"`, `"indeterminate"`; `reason` is a free-text explanation, non-`null` only when something is `"indeterminate"`. `modules` is one row per module definition with at least one memory at any stage, sorted by name: `{module, status, elaborated_memories, elaborated_memory_bits, pre_lowering_memories, final_memories}`. `script_path` is the side evidence script, the same `{path, scope}` shape as `script_path`. See "`memory_mapping`" below for the stages, the classification rules, overhead, and limitations. Additive field, no `schema_version` bump. |
 | `blackbox_modules` | array\<string\> \| null | **Always present** (issue #2745) — sorted names of modules that still carry a `blackbox` or `whitebox` attribute when the design is elaborated and have at least one instance in the final mapped design: a `(* blackbox *)` RTL module, or a declared macro's `-lib` stub. A `(* whitebox *)` module of `sources` is synthesized as logic and is never listed (issue #10949). **Their area is not included in `area_um2`** (Yosys's `stat -liberty` has no area for them) and they are never counted as memories. `[]` when there are none; `null` when the evidence invocation failed and the list could not be established. Additive field, no `schema_version` bump. |
@@ -2512,7 +2725,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `netlist_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `netlist_path` refers to, computed after signed-qualifier stripping (issue #2452). It is computed from the real file even when `netlist_path` is redacted as `external`, so two runs' outputs can be compared from their envelopes alone. It identifies output *bytes* only: it does not prove engine identity or semantic equivalence, and any byte difference (comments, ordering, a different Yosys/abc build) changes it. Additive field; `schema_version` stays 2. |
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
-| `fsm_encoding_path` | object \| null | The FSM encoding map `synth -encfile` wrote (issue #10176), `<top>_fsm.enc` beside the netlist, in the same `{path, scope}` shape as `netlist_path` — the recoding of every state machine Yosys detected, in Yosys's own `.fsm`/`.map` text. `null` when none was recoded (Yosys then leaves an empty file, which the response does not name). Synthesis output is unchanged by it. Name the file as a [`klt equiv`](equiv.md) request's `fsm_encoding` to prove the RTL against this netlist or a post-route netlist derived from it. Additive field, no `schema_version` bump. Run-scoped bookkeeping for `--rerun`: it lives under the run directory, so it is dropped from that diff like `netlist_path`. |
+| `fsm_encoding_path` | object \| null | The FSM encoding map `synth -encfile` wrote (issue #10176), `<top>_fsm.enc` beside the netlist, in the same `{path, scope}` shape as `netlist_path` — the recoding of every state machine Yosys detected, in Yosys's own `.fsm`/`.map` text. `null` when none was recoded (Yosys then leaves an empty file, which the response does not name), and always `null` with [`synthesis.preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state). Synthesis output is unchanged by it. Name the file as a [`klt equiv`](equiv.md) request's `fsm_encoding` to prove the RTL against this netlist or a post-route netlist derived from it. Additive field, no `schema_version` bump. Run-scoped bookkeeping for `--rerun`: it lives under the run directory, so it is dropped from that diff like `netlist_path`. |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |
 | `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, the liberty cells the design instantiates and the Verilog or LEF macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
@@ -2592,11 +2805,25 @@ every reader of that net is `x`.
   hierarchy — the instance is named with its containing module — and for a
   library cell instantiated in the RTL as well. A pin tied to a constant
   (`.b(1'b0)`) is connected.
-- **`undriven_nets`** — nets a cell input or an `assign` reads and nothing
-  drives: no cell output, `assign`, module input or `supply0`/`supply1`
-  declaration. Followed bit by bit, so one undriven bit of a bus is named
-  (`bits`), and an escaped hierarchical name (`\inst/port `) is reported as
-  `inst/port`.
+- **`undriven_nets`** counts nets with a live read of an undriven bit.
+  Drivers include cell outputs, continuous assignments, module input/inout
+  ports and `supply0`/`supply1` declarations. An `assign` or net initializer
+  counts as a reader only when its target reaches a cell input, a module
+  output/inout port or a connection of unknown direction (below), directly or
+  through other assignments. For example,
+  `assign unused_x = x[1];` produces no finding when nothing reads
+  `unused_x`. If the alias feeds an output, the finding names `x`, lists
+  bit `1` in `bits`, and points to the first live read of `x`. An escaped
+  hierarchical name such as `\inst/port ` is reported as `inst/port`.
+  A live variable select also reads the nets in its index expression.
+  For expressions with operators or unresolved widths, including array
+  words, a live target conservatively counts the expression's source reads.
+  A connection of unknown direction is an instance `inout` pin, a pin of an
+  unchecked cell, a library cell pin that is neither an input nor an output,
+  or a bidirectional switch or pull terminal. It may drive or read its nets,
+  so it does not report them, but the assignments that feed them stay live.
+  Assignments that feed an `alias` or a primitive instance with no name stay
+  live too.
 
 Either count above zero sets `has_critical` — exit `3`, like a latch or a
 loop — because an open input is a design error in every flow. Every finding
@@ -2647,7 +2874,7 @@ named in `unchecked_cells` instead: its pins are not checked and the nets it
 touches are not judged, so a non-empty list means the two counts may be
 incomplete. The scan reads the structural constructs `write_verilog` emits
 and the common hand-written ones (ANSI headers, positional and `.*`
-connections, gate primitives); a module carrying a process (`always`,
+connections, gate and switch primitives); a module carrying a process (`always`,
 `initial`, a function) has drivers the scan cannot see, so its nets are not
 judged while its instances' pins still are. `--check --rerun` compares the
 four fields when the committed report records them and drops them from the
@@ -4035,6 +4262,9 @@ the same relative path sort order reproduce it. The embedded `fresh` report
 carries the current digest. An edited, added or removed source still reports
 drift, as does a change in any other verdict-bearing field.
 
+For a [generic target](#generic-target-synthesis-without-a-standard-cell-library)
+there is no liberty: the deck row is replaced by a `target` row.
+
 A seventh row, for several sources, `provenance.input.ordered_content_hash`
 (issue #10945), compares the request-order pin a multi-source report records
 beside the shared digest. The same files in another order are `drifted` on
@@ -4057,9 +4287,9 @@ hashed under its own label and never equals either of them, so a report that
 carries a pin still drifts on a reorder whatever its `content_hash` says.
 
 The `synthesis` check compares the fast flag, reduced passes, custom script
-SHA-256 and `memory_nordff`. A legacy report with no block uses default mapping.
-A malformed block or a change in mapping effort, script content or
-`memory_nordff` reports `drifted`. Full
+SHA-256, `memory_nordff` and `preserve_state`. A legacy report with no block uses default mapping.
+A malformed block or a change in mapping effort, script content,
+`memory_nordff` or `preserve_state` reports `drifted`. Full
 `--rerun` compares both the original and restructured netlist proof verdicts
 and ignores the elapsed time of each proof.
 
@@ -4200,7 +4430,7 @@ it re-synthesizes instead of reading the committed netlist.
 | `0` | Synthesis succeeded, netlist written (and, with `--verify-equivalence` and/or `--restructure-timing`, proven equivalent to its source RTL), and `structural.has_critical` is `false`. |
 | `1` | Failed to run — bad request, unreadable RTL source, elaboration/hierarchy error, unresolvable `pdk.cell_library`/`corner` (no matching liberty via `find_pdk()`), a Yosys/ABC engine error — or, with `--verify-equivalence`, a non-equivalent (`"counterexample"`) or inconclusive (timeout) `klt equiv` verdict against the produced netlist — or, with `--restructure-timing`, a missing `constraints.clock_period_ns`/`sta` stage, or a non-equivalent verdict against a netlist it actually resized. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
-| `3` | Synthesis succeeded (netlist written, `status` stays `"ok"`), but `structural.has_critical` is `true` — an inferred latch beyond `structural.expected_latches`, a combinational loop, a multiply-driven net (issue #1588), and/or an open input: an instance input port nothing connects, or a net cells read and nothing drives (issue #11674). Follows `klt drc`'s own convention of a nonzero exit on findings from an otherwise successful run — `status`/exit `0`/`1`/`2` are unaffected. |
+| `3` | Synthesis succeeded (netlist written, `status` stays `"ok"`), but `structural.has_critical` is `true` — an inferred latch beyond `structural.expected_latches`, a combinational loop, a multiply-driven net (issue #1588), and/or an open input: an instance input port nothing connects, or an undriven net with a live load (issues #11674, #11884). Follows `klt drc`'s own convention of a nonzero exit on findings from an otherwise successful run — `status`/exit `0`/`1`/`2` are unaffected. |
 | `4` | Generic ABC exceeded `synthesis.abc_timeout_s`. The report carries the pre-ABC checkpoint and `status: "inconclusive"`. Under `--check` without `--rerun`: the report records a `netlist_sha256` whose netlist is not on disk, and no check drifted (`status: "unverifiable"`, issue #10946). |
 
 `instance_count`/`area_um2` are still not a pass/fail gate themselves — a

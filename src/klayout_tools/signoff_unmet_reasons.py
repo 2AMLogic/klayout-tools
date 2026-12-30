@@ -151,6 +151,10 @@ _REASON_STALE_ARTIFACT = "stale_artifact"
 #: the attested stream, or attest the stream they ran on. ``detail`` names
 #: each conflicting report and both digests. See
 #: :mod:`.signoff_layout_stream`.
+#:
+#: Issue #11758 adds item 11's own route: a ``drc`` part cited to resolve a
+#: route's skipped LEF rules ran on another layout than the ``erc`` part grades
+#: (:mod:`.signoff_power_delivery_route`).
 _REASON_LAYOUT_STREAM_MISMATCH = "layout_stream_mismatch"
 
 #: Issue #2342: the evidence entry carried a ``"pointer"`` (an RFC 6901 JSON

@@ -547,6 +547,39 @@ covers the raw-simulator verdicts and the end-to-end run that previously
 refused with "did not fully apply" and four diagnostics. The run now
 completes and reports the count under this class.
 
+**2026-12-29 addendum (issue #11977):** the non-zero entries are now refused
+before the build instead of after the run. The refusal reads a narrower pin
+map than the drop, measured on the same Icarus 13.0: a scalar net literally
+named `\nb[2] ` and the bit of a one-bit vector annotate a non-zero delay
+cleanly, so neither is refused. An `assign` alias of a wider vector's bit
+fails like the bit itself. See
+`tests/test_functional_verification_sdf_internal_bit_refusal.py`.
+
+**§3.7.2 Which load on a port bit survives** (2026-12-29, issue #11990).
+Same method (raw `iverilog`/`vvp` 13.0, one non-zero entry per sink, verdict
+read from the waveform and the transcript). The bit's one modpath goes to the
+last load elaborated on it:
+
+| loads on `in[0]`, in netlist order | what annotates |
+|---|---|
+| instance, instance | the second |
+| two pins of one instance | the pin the **cell module** declares last, whatever the connection order |
+| instance, then a diode, an instance whose pin is unused, or a sub-module | not the first instance |
+| instance, then an `assign` alias or output pass-through declared **after** it | not the instance |
+| `assign` alias declared **before** the instance | the instance |
+| instance, then a whole-bus connection (`.D(in)`) | the instance |
+| instance, then a concatenation (`.D({z, in[0]})`) | not the instance |
+| instance, then a load on the escaped scalar `\in[0] ` | the instance |
+
+Nested scopes (`options.sdf.scope`) and a surrounding bench followed the same
+order. `klt` now refuses before the build the one shape that needs only
+instance order to prove: a non-zero entry onto an instance that a
+later-declared instance shares the bit with
+(`_reject_sdf_bus_port_fanout_interconnects`). Every other shape still
+reaches the post-run gate.
+`tests/test_functional_verification_sdf_bus_port_fanout.py` pins both
+directions against the simulator.
+
 ### 3.8 The "constant-zero on every test case" shape is a timing outcome, not a broken annotation
 
 > **Scope (2026-09-23, issue #2364):** this attribution was measured on — and
@@ -933,6 +966,16 @@ modpath to land on), but the named arcs run without their characterised
 delay, and the response says so. See
 [`docs/cli/functional-verification.md`](../cli/functional-verification.md)
 §"SDF back-annotation".
+
+**Opt-in bound (#12090).** The default drop above preserves Icarus's timing.
+A default run also reports differing unconditional delays on a plain path
+as `iopath_overwritten`. With `options.sdf.bound_iopaths: true`, the
+annotation copy combines the selected SDF corner members per transition
+(minimum at min, maximum at typ and max). A build copy can then replace a
+matched `ifnone` pair with one plain path carrying that bound. This resolves
+the last-entry-wins problem while sacrificing state and edge dependence.
+The report identifies affected arcs under `iopath_bounded` and lists SDF
+merges and model rewrites separately under `environment.sdf.bound_iopaths`.
 
 ---
 

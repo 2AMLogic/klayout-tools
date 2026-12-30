@@ -311,7 +311,9 @@ def _block(
         "measured": len(measured),
         "failed": len(variants) - len(measured),
         "instance_count": band([v["instance_count"] for v in measured]),
-        "area_um2": band([v["area_um2"] for v in measured]),
+        "area_um2": band(
+            [v["area_um2"] for v in measured if v["area_um2"] is not None]
+        ),
     }
 
 
@@ -413,7 +415,7 @@ def _measure_variant(
             abc_timeout_s=options.abc_timeout_s,
             abc_fast=options.abc_fast,
             abc_script_path=options.abc_script_path,
-            memory_nordff=options.memory_nordff,
+            state=options.state,
             script_path=script_path,
             sources=sources,
             hdl_toplevel=top,
@@ -439,7 +441,9 @@ def _measure_variant(
         )
         entry["script_path"] = relative(script_path)
         run_mapping(
-            scripts, cwd=trial_dir if capture is not None else context.repo_root
+            scripts,
+            cwd=trial_dir if capture is not None else context.repo_root,
+            abc_log_path=abc_log_path,
         )
         _read_produced_netlist(netlist_path)
         module_stats = _read_stats(
@@ -451,7 +455,8 @@ def _measure_variant(
     entry.update(
         status="ok",
         instance_count=module_stats["num_cells"],
-        area_um2=module_stats["area"],
+        # `stat` without a liberty has no area to report (issue #12001).
+        area_um2=module_stats["area"] if options.liberty_path else None,
         netlist_path=relative(netlist_path),
     )
     return entry

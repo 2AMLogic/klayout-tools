@@ -65,6 +65,7 @@ from .place_and_route_def_drcfill import (
     _segment_boxes,
     _wire_items,
 )
+from .place_and_route_def_syntax import def_statement_lines
 from .place_and_route_power_audit import EVIDENCE_DEF, audit_power_delivery
 from .place_and_route_power_request import _validate_power_net_names
 from .place_and_route_request import _validate_library
@@ -80,7 +81,8 @@ _ORIENTATIONS = ("r0", "r90", "r180", "r270", "m0", "m45", "m90", "m135")
 _Placement = tuple[str, str, int, int]
 
 #: The DEF sections besides ``SPECIALNETS`` that the reader can draw into the
-#: top cell: regular routing, top-level pins and blockages.
+#: top cell: regular routing, top-level pins and blockages. Like
+#: ``_SPECIAL_SECTION``, it reads :func:`def_statement_lines` text.
 _NON_GRID_SECTIONS = re.compile(
     r"^[ \t]*(NETS|PINS|BLOCKAGES)[ \t]+\d+[ \t]*;.*?^[ \t]*END[ \t]+\1\b",
     re.M | re.S,
@@ -184,7 +186,7 @@ def routed_def_power_block(
     )
     special_nets = placed["special_nets"] or []
     with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
-        records = _special_records(handle.read())
+        records = _special_records(def_statement_lines(handle.read()))
     runs = {
         name: list(dict.fromkeys(layer for layer, _ in _runs(record)))
         for name, record in records.items()
@@ -263,7 +265,7 @@ def read_special_routing(
     from .place_and_route_gds_merge import read_routed_def
 
     with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
-        text = _NON_GRID_SECTIONS.sub("", handle.read())
+        text = _NON_GRID_SECTIONS.sub("", def_statement_lines(handle.read()))
     header = read_lef_header(tech_lef)
     cuts = {layer["name"] for layer in header["layers"] if layer["type"] == "CUT"}
     layer_map = resolve_klayout_layer_map(pdk_info)[0]

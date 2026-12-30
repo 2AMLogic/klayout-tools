@@ -37,3 +37,27 @@ def net_probe_regions(
         ):
             del regions[layer]
     return regions
+
+
+def join_probe_regions(
+    lvs: Any,
+    net: Any,
+    stack: Mapping[int, str],
+    uncertain: Mapping[int, Sequence[str]],
+    landings: Mapping[int, Any],
+    poly: Mapping[int, str],
+    channel: Any,
+) -> dict[int, Any]:
+    """The regions to probe for ``net``: its metal stack or, only when that
+    holds nothing, its identified poly (issue #11841). A bare poly gate line
+    has nothing in the stack; a net with metal is never probed on poly.
+
+    No poly point is taken over ``channel``, the source's diffusion: the
+    geometry under a gate there belongs to the source, drain and substrate
+    nets as much as to the gate.
+    """
+    regions = net_probe_regions(lvs, net, stack, uncertain, landings)
+    if poly and all(region.is_empty() for region in regions.values()):
+        found = net_probe_regions(lvs, net, poly, {}, {})
+        regions = {layer: region - channel for layer, region in found.items()}
+    return regions

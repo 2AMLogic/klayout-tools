@@ -164,22 +164,28 @@ def open_input_scan(
 ) -> dict[str, list[Any]]:
     """The open-input findings of the written netlist at ``netlist_path``
     (issue #11674): :func:`klayout_tools.netlist_connectivity_scan.
-    scan_open_inputs` over the modules under ``top``, with every cell's
-    pin directions resolved the way this run made the cell visible to
-    Yosys. Standard cells come from the liberty ``dfflibmap``/``abc``
+    scan_open_inputs` over the modules under ``top`` -- including its
+    ``undriven_outputs``, which only the genlib path acts on (issue #11964,
+    :func:`klayout_tools.synthesize_genlib_checks.check_undriven_outputs`) --
+    with every cell's pin directions resolved the way this run made the cell
+    visible to Yosys. Standard cells come from the liberty ``dfflibmap``/``abc``
     mapped against; each declared macro from the validated record's own LEF
     pin list (``macros[].pins``, supply pins excluded), or from its liberty
     when it has no LEF (issue #5612). A macro with neither is left for the
-    scan to name in ``unchecked_cells``.
-
-    ``synthesize_structural.compute_structural`` is the only caller.
+    scan to name in ``unchecked_cells``. The generic target has no standard
+    cell library to read.
     """
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
             netlist_text = handle.read()
     except OSError:
-        return {"open_input_pins": [], "undriven_nets": [], "unchecked_cells": []}
-    pin_directions = dict(liberty_pin_directions(liberty_path))
+        return {
+            "open_input_pins": [],
+            "undriven_nets": [],
+            "unchecked_cells": [],
+            "undriven_outputs": [],
+        }
+    pin_directions = dict(liberty_pin_directions(liberty_path)) if liberty_path else {}
     for macro in macros:
         pins: CellPins | None
         if macro.get("lef") is not None:

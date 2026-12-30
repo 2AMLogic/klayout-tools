@@ -1,5 +1,7 @@
 """Unconstrained-run policy for ``klt place-and-route`` (issue #5672) plus
-the ``cts``-stage Tcl assembly both of its shapes share.
+the timing-gated Tcl of ``place`` and ``cts``: the passes a clock turns on
+and ``request.timing_driven_placement``/``resizer_repair`` turn off (issue
+#11833).
 
 With neither ``constraints.clock_port`` nor ``constraints.clock_period_ns``,
 a run past ``floorplan`` is unconstrained, not an error: every timing-driven
@@ -33,17 +35,37 @@ def run_is_unconstrained(clock_port: str | None, clock_period_ns: float | None) 
     return clock_port is None and clock_period_ns is None
 
 
+def global_placement_line(
+    density: float | None,
+    default_density: float,
+    seed: int,
+    unconstrained: bool,
+    margins: TimingRepairMargins | None = None,
+) -> str:
+    """The ``place`` stage's ``global_placement`` call, at the requested or
+    default density. ``-timing_driven`` needs a clock and
+    ``request.timing_driven_placement`` (issue #11833);
+    ``-routability_driven`` is unconditional."""
+    used = default_density if density is None else density
+    timed = (margins or TimingRepairMargins()).timing_driven_placement
+    timing = " -timing_driven" if timed and not unconstrained else ""
+    flags = f"-routability_driven{timing} -random_seed {seed}"
+    return f"global_placement -density {used} {flags}"
+
+
 def resizer_pass_lines(
     unconstrained: bool, margins: TimingRepairMargins | None = None
 ) -> list[str]:
     """The ``place`` stage's timing-driven resizer passes. They have nothing
     to work from when no ``create_clock`` was emitted above, so under an
-    unconstrained run (issue #5672) they are skipped. ``repair_timing``
+    unconstrained run (issue #5672) they are skipped, as they are under
+    ``request.resizer_repair: false`` (issue #11833). ``repair_timing``
     carries the requested ``-setup_margin``/``-hold_margin`` flags (issue
     #8464); with neither requested the line is the bare ``repair_timing``."""
-    if unconstrained:
+    repair = margins or TimingRepairMargins()
+    if unconstrained or not repair.resizer_repair:
         return []
-    return ["repair_design", (margins or TimingRepairMargins()).repair_timing_line()]
+    return ["repair_design", repair.repair_timing_line()]
 
 
 def unconstrained_warnings(
@@ -107,6 +129,8 @@ def cts_stage_lines(
     hold-only pass stays last: hold repair refuses to create a setup
     violation unless asked to, so it never undoes the setup repair. With
     neither margin requested the lines are the bare calls.
+    ``request.resizer_repair: false`` (issue #11833) drops both calls and
+    nothing else: the tree, the parasitics estimate and the reports stay.
 
     With a generated clock declared, both repairs and every later session
     run under propagated clocks (issue #10707). A generated clock is late
@@ -136,6 +160,9 @@ def cts_stage_lines(
     generated_names = " ".join(row["name"] for row in clocks.generated)
     repair = margins or TimingRepairMargins()
     propagated = ["set_propagated_clock [all_clocks]"] if clocks.generated else []
+    repairs = [repair.repair_timing_line(), repair.repair_timing_line("-hold")]
+    if not repair.resizer_repair:
+        repairs = []
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -172,8 +199,7 @@ def cts_stage_lines(
         "estimate_parasitics -placement",
         *feedback_after_lines(clocks.generated),
         *propagated,
-        repair.repair_timing_line(),
-        repair.repair_timing_line("-hold"),
+        *repairs,
         *feedback_report_lines(clocks.generated),
         "} else {",
         'puts "klt place-and-route: declared clocks have no '

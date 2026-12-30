@@ -22,6 +22,7 @@ from .equiv_aux import (
     DependencyRevision,
     dependency_revision,
 )
+from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
 from .equiv_policy import proc_lines
 from .equiv_yosys import (
@@ -252,6 +253,7 @@ def _read_stable_pair(
     previous: DependencyRevision | None = None
     discovered: list[str | None] = []
     elapsed_s = 0.0
+    moves = DirectoryMoves()
     # Keep raw -E files away from script/log artifact path restoration: these
     # must name the paths Yosys opened, including private mirrored inputs.
     with TemporaryDirectory(prefix="opaque-deps-", dir=output_dir) as scratch:
@@ -269,7 +271,7 @@ def _read_stable_pair(
             if run.timed_out or run.returncode != 0:
                 return replace(run, elapsed_s=elapsed_s)
             revision = dependency_revision(
-                deps, script_path, "opaque-instance check", private_root
+                deps, script_path, "opaque-instance check", private_root, moves
             )
             digests = [content_hash(path) for path in artifacts]
             if previous is None:

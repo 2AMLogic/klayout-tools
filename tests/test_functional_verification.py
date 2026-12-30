@@ -765,7 +765,7 @@ def test_stubbed_run_forwards_env_to_test_only_and_echoes_it(tmp_path, monkeypat
 
     response = run_functional_verification(request_path)
 
-    assert runner.test_kwargs["extra_env"] == env
+    assert runner.test_kwargs["extra_env"] == {"PYTHONUNBUFFERED": "1", **env}
     assert "extra_env" not in runner.build_kwargs
     assert response["environment"]["env"] == env
 
@@ -777,7 +777,7 @@ def test_stubbed_run_without_env_echoes_an_empty_mapping(tmp_path, monkeypatch):
 
     response = run_functional_verification(request_path)
 
-    assert runner.test_kwargs["extra_env"] == {}
+    assert runner.test_kwargs["extra_env"] == {"PYTHONUNBUFFERED": "1"}
     assert response["environment"]["env"] == {}
 
 
@@ -4951,22 +4951,21 @@ def test_integration_real_icarus_sdf_drops_a_zero_delay_physical_only_interconne
 @SKIP_NO_COCOTB
 @pytest.mark.skipif(not HAVE_SIMULATOR["icarus"], reason="iverilog/vvp not installed")
 def test_integration_real_icarus_sdf_nonzero_physical_only_interconnect_fails_loud(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
-    """Non-zero entries for both diodes stay in the SDF. Icarus rejects the
-    first-declared diode with `Could not find intermodpath!`, so the
-    diagnostic gate still raises. The #2363 exemption is bounded by the
-    delay value to preserve the timing of any entry Icarus can apply."""
+    """Non-zero entries for both diodes stay in the SDF: the #2363 exemption is
+    bounded by the delay value. Icarus cannot annotate the first-declared
+    diode's, so the run is refused before the build (#11990)."""
     _stage_physical_only_diode_design(tmp_path, diode_delay="1.000:1.000:1.000")
     annotated = _physical_only_diode_request(
         tmp_path, "request-sdf.json", {"file": "route.sdf", "corner": "typ"}
     )
 
-    with pytest.raises(
-        FunctionalVerificationError, match="did not fully apply"
-    ) as excinfo:
+    monkeypatch.setattr(fv, "_run_build", lambda *_, **__: pytest.fail("built"))
+    with pytest.raises(FunctionalVerificationError, match="input bus") as excinfo:
         run_functional_verification(annotated)
-    assert "Could not find intermodpath" in str(excinfo.value)
+    assert "ui_in[0] → ANTENNA_diode_0.DIODE" in str(excinfo.value)
+    assert "ANTENNA_diode_1" not in str(excinfo.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -5180,17 +5179,13 @@ async def test_output_settles_within_two_ns(dut):
 
 @SKIP_NO_COCOTB
 @pytest.mark.skipif(not HAVE_SIMULATOR["icarus"], reason="iverilog/vvp not installed")
-def test_integration_real_icarus_sdf_bus_port_input_fanout_stays_unresolvable(tmp_path):
-    """Issue #1619 shape (b), root-caused rather than fixed -- see the
-    module-level comment above :func:`_split_sdf_bus_port_interconnects`
-    and #5705's measured mechanism: Icarus's one-modpath-per-bit-selected-
-    port-net cap annotates only the last-declared instance's destination,
-    so the `a[0] u1.in` entry is rejected deterministically, in either
-    SDF entry order (the survivor is fixed by netlist declaration order,
-    which the split never touches). This test pins that the run keeps
-    raising rather than silently passing, and (issue #5769) that the
-    refusal names the rejected arc `a[0] → u1.in` plus the buffer
-    workaround while never naming the surviving `u_d.in` arc."""
+def test_integration_real_icarus_sdf_bus_port_input_fanout_stays_unresolvable(
+    tmp_path, monkeypatch
+):
+    """Issue #1619 shape (b): #5705 measured that Icarus annotates only the
+    last-declared instance on a bit-selected port net, so `a[0] u1.in` can
+    never apply. Since #11990 the run is refused before the build, naming that
+    arc and the buffer workaround, never the annotatable `u_d.in`."""
     tmp_path.joinpath("bus_fanout_in.v").write_text(
         _BUS_PORT_FANOUT_INPUT_DUT_V, encoding="utf-8"
     )
@@ -5205,9 +5200,8 @@ def test_integration_real_icarus_sdf_bus_port_input_fanout_stays_unresolvable(tm
     }
     annotated = _write_request(tmp_path / "request-sdf.json", request)
 
-    with pytest.raises(
-        fv.FunctionalVerificationError, match="did not fully apply"
-    ) as excinfo:
+    monkeypatch.setattr(fv, "_run_build", lambda *_, **__: pytest.fail("built"))
+    with pytest.raises(fv.FunctionalVerificationError, match="input bus") as excinfo:
         run_functional_verification(annotated)
     message = str(excinfo.value)
     assert "a[0] → u1.in" in message
