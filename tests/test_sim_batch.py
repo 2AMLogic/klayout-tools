@@ -27,7 +27,7 @@ import jsonschema
 import pytest
 
 from helpers.batch_owner_fakes import answers_heartbeats
-from helpers.batch_status_fakes import missing_until_launched
+from helpers.batch_status_fakes import missing_status, missing_until_launched
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -7450,9 +7450,7 @@ def test_resume_launches_a_submitted_never_launched_shard_once(tmp_path, monkeyp
     fleet()
     job_id = _unlaunch(manifest_path, 1, "submitted")
     launches_before = len(_launches(runner))
-    runner.queue(
-        f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
-    )
+    runner.queue(f"{job_id}/status.json", missing_status())
 
     _, _, environment = fleet(resume=True)
 
@@ -7476,9 +7474,7 @@ def test_resume_never_relaunches_a_possibly_launched_shard(
     job_id = _unlaunch(manifest_path, 1, state)
     launches_before = len(_launches(runner))
     if not status_published:
-        runner.queue(
-            f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
-        )
+        runner.queue(f"{job_id}/status.json", missing_status())
 
     fleet(resume=True)
 

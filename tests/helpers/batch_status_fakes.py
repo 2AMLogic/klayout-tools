@@ -24,6 +24,11 @@ NO_INSTANCES = json.dumps(
 Transport = Callable[[list[str], float], object]
 
 
+def missing_status() -> object:
+    """A read of a ``status.json`` that no runner has published."""
+    return fake_completed(returncode=1, stderr=_NO_STATUS)
+
+
 def missing_until_launched(transport: Transport) -> Transport:
     """``transport``, with no status for a job it was never asked to launch and
     a fleet inventory that lists no instance.
@@ -43,6 +48,6 @@ def missing_until_launched(transport: Transport) -> Transport:
             return result
         if argv[-2].split("/")[-2] in launched:
             return result
-        return fake_completed(returncode=1, stderr=_NO_STATUS)
+        return missing_status()
 
     return _run
