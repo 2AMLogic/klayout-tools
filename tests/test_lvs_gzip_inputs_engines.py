@@ -15,6 +15,7 @@ import lvs_tmp_repo
 import test_lvs_klayout_runset as base
 from helpers import lvs_runset_fixtures as fx
 from klayout_tools.lvs import LvsError, check_lvs_report, run_lvs
+from klayout_tools.lvs_netgen_includes import anchor_includes, library_includes
 from lvs_composite_support import write_inputs
 from test_lvs_gzip_inputs import MISWIRED, VERILOG, comparable, digest, request
 from test_lvs_layout_form_netgen import (
@@ -162,6 +163,121 @@ def test_netgen_source_route_refuses_an_include_it_cannot_respell(tmp_path):
 
     with pytest.raises(LvsError, match="whitespace or a quote in the path"):
         run_lvs(json.dumps(req))
+
+
+@needs_netgen
+@pytest.mark.parametrize("quote", ['"', "'"], ids=["double", "single"])
+def test_netgen_source_route_refuses_a_quoted_include_it_would_cut(tmp_path, quote):
+    """Netgen does not open the first word of a quoted name holding a space, so a
+    decompressed copy naming that word would change what it reads."""
+    header, body = BUF_LIBRARY.split("\n", 1)
+    body = body.rsplit(".ends", 1)[0]
+    root = tmp_path / "run"
+    include = f".include {quote}model devices.spice{quote}"
+    req = _source_route(root, lib_text=f"{header}\n{include}\n.ends\n")
+    (root / "model").write_text(body)
+    (root / "model devices.spice").write_text(body.replace("w=520000u", "w=1040000u"))
+    assert run_lvs(json.dumps(req))["status"] == "mismatch"
+
+    _gzip_in_place(req["reference"]["pin_order_files"][0])
+    with pytest.raises(LvsError, match="cannot preserve its include"):
+        run_lvs(json.dumps(req))
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        '.include "a b.spice"',
+        ".include 'a b.spice'",
+        '.include "a\tb.spice"',
+        '.include "a  b.spice"',
+        '.include\n+ "a\n+ b.spice"',
+        '.include "a.spice',
+        '.include " a.spice"',
+        ".include \"a.spice'",
+    ],
+)
+def test_a_quoted_include_that_does_not_close_is_not_rewritten(tmp_path, directive):
+    with pytest.raises(LvsError, match="cannot preserve its include"):
+        anchor_includes(str(tmp_path / "lib.spice"), directive.encode())
+
+
+@pytest.mark.parametrize(
+    "directive", [".include a.spice", '.include "a.spice"', ".include 'a.spice' ; x"]
+)
+def test_a_whole_include_target_is_made_absolute(tmp_path, directive):
+    copy = anchor_includes(str(tmp_path / "lib.spice"), directive.encode())
+
+    assert copy == f".include {tmp_path / 'a.spice'}".encode()
+
+
+@needs_netgen
+@pytest.mark.parametrize("gzip_library", [False, True], ids=["plain", "gzipped"])
+def test_check_follows_a_retargeted_include_symlink(
+    tmp_path, tmp_path_factory, gzip_library
+):
+    header, body = BUF_LIBRARY.split("\n", 1)
+    body = body.rsplit(".ends", 1)[0]
+    external = tmp_path_factory.mktemp("external")
+    for revision, width in (("v1", "w=520000u"), ("v2", "w=1040000u")):
+        (external / revision).mkdir()
+        (external / revision / "devices.spice").write_text(
+            body.replace("w=520000u", width)
+        )
+    current = external / "current"
+    current.symlink_to("v1", target_is_directory=True)
+    included = current / "devices.spice"
+    req = _source_route(
+        tmp_path / "run", lib_text=f"{header}\n.include {included}\n.ends\n"
+    )
+    if gzip_library:
+        _gzip_in_place(req["reference"]["pin_order_files"][0])
+    report = run_lvs(json.dumps(req))
+    assert report["status"] == "match", report["mismatches"]
+    (source,) = report["provenance"]["pin_order_sources"]
+    assert [i["path"] for i in source["includes"]] == [str(included)]
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report))
+    assert check_lvs_report(str(saved))["status"] == "match"
+
+    current.unlink()
+    current.symlink_to("v2", target_is_directory=True)
+
+    assert run_lvs(json.dumps(req))["status"] == "mismatch"
+    assert check_lvs_report(str(saved))["status"] == "drifted"
+
+
+def test_include_records_keep_the_names_netgen_opens(tmp_path):
+    """A symlink stays in the recorded name, also when ``..`` follows it (folding
+    that would name the sibling); each name for one file is recorded, and a
+    directory linked to itself does not recurse."""
+    run = tmp_path / "run"
+    (tmp_path / "models" / "rev2").mkdir(parents=True)
+    (tmp_path / "v1").mkdir()
+    run.mkdir()
+    (run / "lib").symlink_to(tmp_path / "models" / "rev2", target_is_directory=True)
+    (tmp_path / "current").symlink_to("v1", target_is_directory=True)
+    (run / "self").symlink_to(".", target_is_directory=True)
+    (tmp_path / "models" / "device.spice").write_text("* real\n")
+    (run / "device.spice").write_text("* lexical decoy\n")
+    (tmp_path / "v1" / "a.spice").write_text("* a\n")
+    (run / "loop.spice").write_text(".include self/loop.spice\n")
+    library = run / "top.spice"
+    library.write_text(
+        ".include lib/../device.spice\n.include ../v1/a.spice\n"
+        ".include ../current/a.spice\n.include loop.spice\n"
+    )
+
+    records = library_includes(str(library), library.read_bytes())
+
+    assert [r["path"] for r in records] == [
+        f"{run}/lib/../device.spice",
+        str(tmp_path / "v1" / "a.spice"),
+        str(tmp_path / "current" / "a.spice"),
+        str(run / "loop.spice"),
+        str(run / "self" / "loop.spice"),
+    ]
+    assert records[0]["sha256"] == digest(str(tmp_path / "models" / "device.spice"))
 
 
 def _runset_request(root: Path, fake_klayout, *, compress: bool, verilog: str) -> dict:

@@ -35,6 +35,13 @@ _INCLUDE_DIRECTIVE = re.compile(
 _CONTINUATION = re.compile(rb"\n[ \t]*\+")
 
 
+def _target_word(directive: re.Match[bytes]) -> bytes:
+    """The first whitespace-delimited token of a directive's arguments, as
+    spelled: quotes included, ``+`` continuation lines joined."""
+    tokens = _CONTINUATION.sub(b" ", directive.group("args")).split()
+    return tokens[0] if tokens else b""
+
+
 def include_targets(text: bytes) -> list[str]:
     """The target of each include directive in ``text``, read as Netgen reads
     it: the first whitespace-delimited token after the directive (joined
@@ -43,8 +50,7 @@ def include_targets(text: bytes) -> list[str]:
     a comment glued to the target is part of its name."""
     targets: list[str] = []
     for match in _INCLUDE_DIRECTIVE.finditer(text):
-        tokens = _CONTINUATION.sub(b" ", match.group("args")).split()
-        target = os.fsdecode(tokens[0].strip(b"\"'")) if tokens else ""
+        target = os.fsdecode(_target_word(match).strip(b"\"'"))
         if target:
             targets.append(target)
     return targets
@@ -54,21 +60,36 @@ def anchor_includes(library: str, text: bytes) -> bytes:
     """``text``, the contents of ``library``, with each include target made
     absolute against ``library``'s directory, for a copy of it written
     elsewhere. Netgen takes the target as one token, so a resolved path it
-    would cut short is an error."""
+    would cut short is an error, and so is a quoted target that does not close
+    within that token: what Netgen opens for one is not what a rewrite of the
+    first token would name."""
     base = Path(library).absolute().parent
 
+    def refusal(detail: str) -> LvsError:
+        return LvsError(
+            f"the netgen engine cannot read gzipped pin-order source "
+            f"'{library}': {detail}. Decompress the source, or use engine "
+            "'klayout'"
+        )
+
     def anchored(match: re.Match[bytes]) -> bytes:
+        word = _target_word(match)
+        if word[:1] in (b'"', b"'") and (len(word) < 2 or word[-1:] != word[:1]):
+            args = _CONTINUATION.sub(b" ", match.group("args")).strip()
+            spelled = os.fsdecode(args)
+            raise refusal(
+                f"a decompressed copy cannot preserve its include of {spelled} "
+                "(whitespace inside the quotes, or an unclosed quote)"
+            )
         targets = include_targets(match.group(0))
         if not targets:
             return match.group(0)
         path = os.path.join(base, targets[0])
         if any(char.isspace() or char in "\"'" for char in path):
-            raise LvsError(
-                f"the netgen engine cannot read gzipped pin-order source "
-                f"'{library}': its include of '{targets[0]}' resolves to "
-                f"'{path}', which Netgen cannot take from a decompressed copy "
-                "(whitespace or a quote in the path). Decompress the source, "
-                "or use engine 'klayout'"
+            raise refusal(
+                f"its include of '{targets[0]}' resolves to '{path}', which "
+                "Netgen cannot take from a decompressed copy (whitespace or a "
+                "quote in the path)"
             )
         directive = text[match.start() : match.start("args")]
         return directive + b" " + os.fsencode(path)
@@ -76,9 +97,30 @@ def anchor_includes(library: str, text: bytes) -> bytes:
     return _INCLUDE_DIRECTIVE.sub(anchored, text)
 
 
-def _file_location(path: str) -> str:
-    # Resolve directory symlinks before "..", but keep a symlink at the leaf:
-    # Netgen opens nested includes relative to the name it read.
+def _spelled_path(path: str) -> str:
+    """``path`` made absolute and tidied, as recorded: symlinks stay in the
+    name, so ``--check`` follows one that has since moved, as Netgen would.
+    ``x/..`` is folded only when ``x`` is not a symlink; folding one that is
+    would name a different file. ``path`` must name an existing file."""
+    spelled = os.sep
+    for part in os.path.join(os.getcwd(), path).split(os.sep):
+        if part in ("", os.curdir):
+            continue
+        if (
+            part == os.pardir
+            and os.path.basename(spelled) != os.pardir
+            and not os.path.islink(spelled)
+        ):
+            spelled = os.path.dirname(spelled)
+        else:
+            spelled = os.path.join(spelled, part)
+    return spelled
+
+
+def _file_identity(path: str) -> str:
+    # Only for stopping include cycles. Resolve directory symlinks before "..",
+    # but keep a symlink at the leaf: Netgen opens nested includes relative to
+    # the name it read.
     directory, name = os.path.split(path)
     return os.path.join(os.path.realpath(directory), name)
 
@@ -109,26 +151,30 @@ def _follow_include(parent: str, target: str) -> _Include:
         data = Path(path).read_bytes()
     except OSError:
         return _Include(path, target, None, "unreadable")
-    return _Include(_file_location(path), target, data)
+    return _Include(_spelled_path(path), target, data)
 
 
 def _walk_includes(library: str, text: bytes) -> Iterator[_Include]:
-    """Scan plain library text and yield each included file's stored bytes."""
-    location = _file_location(library)
-    seen = {location}
-    pending = [(location, text)]
+    """Scan plain library text and yield each included file's stored bytes,
+    once per name Netgen opens it under: two names for one file today can name
+    two files after a symlink moves. A file already on its own include chain is
+    not read again."""
+    seen = {_spelled_path(library)}
+    pending = [(library, text, {_file_identity(library)})]
     while pending:
-        parent, data = pending.pop(0)
+        parent, data, chain = pending.pop(0)
         for target in include_targets(data):
             included = _follow_include(parent, target)
             if included.path in seen:
                 continue
             seen.add(included.path)
             yield included
-            if included.data is not None:
-                pending.append(
-                    (included.path, decompressed(included.data, included.path))
-                )
+            if included.data is None:
+                continue
+            identity = _file_identity(included.path)
+            if identity not in chain:
+                body = decompressed(included.data, included.path)
+                pending.append((included.path, body, chain | {identity}))
 
 
 def library_includes(library: str, text: bytes) -> list[dict[str, Any]]:
@@ -152,7 +198,8 @@ def require_plain_includes(library: str, text: bytes) -> None:
     for included in _walk_includes(library, text):
         if included.data is not None and included.data.startswith(GZIP_MAGIC):
             raise LvsError(
-                f"the netgen engine cannot read the gzipped file '{included.path}', "
+                "the netgen engine cannot read the gzipped file "
+                f"'{os.path.realpath(included.path)}', "
                 f"which pin-order source '{library}' includes: Netgen follows the "
                 "include itself and cannot decompress it. Decompress that file, "
                 "or use engine 'klayout'"

@@ -4490,6 +4490,9 @@ unpacking. This covers `reference.netlist`, a composite reference's
 `reference.gate_level_verilog` files, and every pin-order source.
 
 - Gzip is detected by content, not by the `.gz` suffix.
+- Named-library discovery (`reference.library`) looks only for the `.spice` and
+  `.cdl` names. Supply a file that carries an added `.gz` suffix through
+  `reference.pin_order_files`.
 - Every digest (`environment.reference_sha256`,
   `provenance.pin_order_sources[].sha256` and its `includes[]`) is over the
   bytes **as stored**, so `klt lvs --check` and `klt signoff` verify the
@@ -4500,10 +4503,11 @@ unpacking. This covers `reference.netlist`, a composite reference's
   `could not decompress '<path>': truncated or corrupt gzip stream`.
 - Netgen cannot read gzip. Where it is handed the files by path
   (`layout.form: "subckt-call"`), it gets temporary decompressed copies, with
-  relative `.include` targets made absolute. Two cases on that route are
+  relative `.include` targets made absolute. Three cases on that route are
   errors: an `.include` target that is itself gzipped (whether or not the
-  including source is), and a gzipped source whose resolved include path
-  holds whitespace or a quote.
+  including source is), a gzipped source whose resolved include path holds
+  whitespace or a quote, and a gzipped source with a quoted include target
+  that holds whitespace or is never closed.
 
 **Each standard-cell instance becomes a black-box subcircuit call on both
 sides.** The conversion writes `X<inst> <nets...> <cell_type>` for every
