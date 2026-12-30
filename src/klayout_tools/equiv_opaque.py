@@ -1,7 +1,7 @@
-"""A proof that stops at a declared opaque module (issues #9652, #10887).
+"""The named opaque cut, past a module a proof cannot model (issue #10869).
 
-An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
-validates one macro on both sides and exposes its pins before optimization;
+An unmodelled blackbox makes a proof inconclusive. A named cut validates one
+macro on both sides and exposes its pins before optimization;
 a list of names cuts several at once (issue #11639). Every proof stage
 consumes those prepared designs. The solver shares the macro outputs and
 compares its inputs under the same-macro assumption.
@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 import os
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 from time import monotonic as _clock
 from typing import Any
@@ -23,11 +22,7 @@ from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque_buffers import assumed_wires, tag_liberty_reads
-from .equiv_opaque_check import (
-    check_planned_instances,
-    new_declaration_marker,
-    normalize_declaration_marker,
-)
+from .equiv_opaque_check import check_planned_instances
 from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
     DesignDump,
@@ -39,6 +34,7 @@ from .equiv_opaque_interface import (
     read_side,
     verify_cut_ports,
 )
+from .equiv_opaque_marker import new_declaration_marker, normalize_declaration_marker
 from .equiv_opaque_multi import (
     check_selection,
     cut_echo,
@@ -93,38 +89,6 @@ class _PlanningBudget:
                 f"{CUT_FIELD}: planning exhausted its timeout before {phase}"
             )
         return remaining
-
-
-def stage1_failure_report(
-    report_ctx: Any,
-    stage1: Any,
-    *,
-    elapsed_s: float,
-    diagnostics: list[dict[str, str]],
-    blacklist_path: str | None,
-) -> dict[str, Any]:
-    """What ``"yosys-sequential"`` returns when its stage 1 exits nonzero.
-
-    A genuine elaboration/build error raises :class:`EquivError` (this engine
-    has no sequential-cell guard -- it is *for* sequential designs), except a
-    stop at a declared opaque instance, which is the ``"inconclusive"`` report
-    from ``report_ctx`` (a ``_SequentialReportContext``) with the
-    ``opaque_cell_unprovable`` diagnostic appended to ``diagnostics``.
-    """
-    opaque = opaque_cell_diagnostic(
-        stage1.stdout, stage1.stderr, report_ctx.gold, report_ctx.gate
-    )
-    if opaque is None:
-        raise EquivError(
-            yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
-        )
-    return replace(report_ctx, stage1_completed=False).build(
-        status="inconclusive",
-        elapsed_s=elapsed_s,
-        counterexample=None,
-        diagnostics=diagnostics + [opaque],
-        stage1_blacklist_path=blacklist_path,
-    )
 
 
 # --------------------------------------------------------------------------- #

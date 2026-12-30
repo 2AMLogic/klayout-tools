@@ -70,15 +70,21 @@ def _ignored_build_directory(tmp_path) -> tuple:
 def test_ignored_request_directory_warns_once_naming_it(
     tmp_path, monkeypatch, capsys, verb
 ):
-    """One run per verb with the request in the ignored `build/`: exactly
-    one line, naming the directory, while every field reads as it did."""
+    """Warn once for the ignored output directory and flag the ignored STA DEF."""
     _repo_, anchor = _ignored_build_directory(tmp_path)
 
     fields = _run(verb, monkeypatch, anchor)
 
     lines = _warning_lines(capsys.readouterr().err)
-    assert len(lines) == 1
-    assert lines[0].startswith("klt: warning: ") and "(build/)" in lines[0]
+    (output_warning,) = [
+        line for line in lines if "so its output paths are reported as" in line
+    ]
+    assert "(build/)" in output_warning
+    if verb is _sta:
+        (def_warning,) = [line for line in lines if line != output_warning]
+        assert "request.def names a Git-ignored file" in def_warning
+    else:
+        assert lines == [output_warning]
     assert all(field == _EXTERNAL for field, _name in fields.values())
 
 

@@ -74,15 +74,15 @@ def test_the_disclosure_names_the_stub_kept_for_the_missing_cell(tmp_path, layou
     ids=["complete", "one-cell-type", "every-cell"],
 )
 def test_with_the_layout_flattened_too(tmp_path, layout, status):
-    """``flatten_layout`` inlines the black boxes it was given, so a cell the
-    layout declared keeps its old verdict and one it never had is reported."""
+    """``flatten_layout`` keeps the black boxes it was given (issue #12209),
+    so a complete layout matches and a cell it never had is reported."""
     report = _lvs(tmp_path, layout=layout, flatten_reference=True, flatten_layout=True)
     assert report["status"] == status, report["mismatches"]
 
 
 @pytest.mark.parametrize("flatten_layout", [False, True])
 @pytest.mark.parametrize(
-    ("layout", "kept"),
+    ("layout", "absent"),
     [
         (_NO_BUF, {"MYLIB__BUF_1"}),
         (_NO_CELLS, _STUBS),
@@ -91,7 +91,7 @@ def test_with_the_layout_flattened_too(tmp_path, layout, status):
     ids=["one-cell-type", "every-cell", "unused-implementation"],
 )
 def test_normalize_stacks_keeps_the_absent_stubs(
-    tmp_path, layout, kept, flatten_layout
+    tmp_path, layout, absent, flatten_layout
 ):
     """The deferred flatten of ``options.normalize_stacks`` leaves the
     reference instance for the compare to report."""
@@ -101,8 +101,12 @@ def test_normalize_stacks_keeps_the_absent_stubs(
     _stack_normalise(netlists, _GATE_LEVEL_REQUEST, opts, [])
     wrapper = reference.circuit_by_name("WRAPPER")
     instances = {sc.circuit_ref().name for sc in wrapper.each_subcircuit()}
-    # Under flatten_layout a declared black box vanishes from both sides.
-    assert instances == (kept if flatten_layout else _STUBS)
+    assert instances == _STUBS
+    # A declared black box stays on the layout side too, flattened or not
+    # (issue #12209).
+    top = netlists[0].circuit_by_name("TOP")
+    placed = {sc.circuit_ref().name for sc in top.each_subcircuit()}
+    assert placed == _STUBS - absent
 
 
 _PHYSICAL = ".subckt mylib__tap_1 VGND VNB VPB VPWR\n.ends\n"

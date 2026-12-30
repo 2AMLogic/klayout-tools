@@ -44,6 +44,7 @@ def run_fingerprint(
         "ngspice_init": resolved.ngspice_init_lines,
         "transient_noise_seed": resolved.transient_noise_seed,
         "stimulus_lines": resolved.stimulus_lines,
+        "terminal_voltage": resolved.terminal_voltage,
     }
     # Ship the gated closure and cite the original request (#10175).
     netlist_digests, report_netlist_digests = capture_digests(

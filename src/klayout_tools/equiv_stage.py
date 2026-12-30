@@ -50,8 +50,9 @@ _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 # Bump when a change to stage 1 invalidates proofs from the previous recipe.
 # Version 2 requires stable input files before committing the proof.
 # Version 3 imports Liberty clear/preset flip-flops faithfully (issue #12114),
-# version 4 the latches too (issue #12155).
-_STAGE1_PROOF_VERSION = 4
+# version 4 the latches too (issue #12155). Version 5 stops at blackbox
+# instances the request did not declare (#10911).
+_STAGE1_PROOF_VERSION = 5
 
 
 def stage_record_path(output_dir: str, stage: int) -> str:

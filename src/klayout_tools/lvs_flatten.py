@@ -10,6 +10,7 @@ import fnmatch
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+from .lvs_composite_reference import is_composite
 from .netlist_normalize_scan import spice_name_key
 from .verilog_cell_models import POWER_PINS
 from .verilog_netlist import RAIL_PIN_NAMES
@@ -31,6 +32,50 @@ def _is_pin_only(circuit: Any) -> bool:
     return not any(True for _ in circuit.each_device()) and not any(
         True for _ in circuit.each_subcircuit()
     )
+
+
+def keeps_black_boxes(
+    reference_spec: Mapping[str, Any], flatten_reference: bool | list[str]
+) -> bool:
+    """Whether ``options.flatten_layout`` leaves the layout's black boxes in
+    place (issue #12209): the reference holds gate-level Verilog (that form, or
+    a composite reference, issue #11156) and is flattened as well, whether by
+    ``true`` or a keep-list. Without ``options.flatten_reference`` the layout
+    flatten is whole, as before."""
+    return bool(flatten_reference) and (
+        reference_spec.get("form") == "gate-level-verilog"
+        or is_composite(reference_spec)
+    )
+
+
+def layout_keep(
+    netlist: Any,
+    reference_spec: Mapping[str, Any],
+    flatten_reference: bool | list[str],
+) -> set[str] | None:
+    """The circuits ``options.flatten_layout`` keeps (issue #12209): the
+    layout's instantiated black boxes when :func:`keeps_black_boxes`, else
+    ``None``, as when there are none.
+
+    Flattening a pin-only circuit merges nothing; it only deletes the
+    instance. Doing that to the black box here removed the reason to keep its
+    reference stub, leaving two empty tops that matched however the cells were
+    wired, or with one missing. Kept, the black boxes get the same power
+    grading, power-only pruning and compare as without the flatten. A circuit
+    with no pins has nothing to verify and still flattens away, as does a
+    feed-through, whose net has to join its callers' nets.
+    """
+    if not keeps_black_boxes(reference_spec, flatten_reference):
+        return None
+    keep = {
+        circuit.name
+        for circuit in netlist.each_circuit()
+        if _is_pin_only(circuit)
+        and any(True for _ in circuit.each_ref())
+        and any(True for _ in circuit.each_pin())
+        and all(net.pin_count() <= 1 for net in circuit.each_net())
+    }
+    return keep or None
 
 
 def _holds_devices(netlist: Any, top: str | None) -> bool:

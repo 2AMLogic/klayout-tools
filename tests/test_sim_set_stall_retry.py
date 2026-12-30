@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -37,9 +38,10 @@ SET_SCHEMA_PATH = (
 BUDGET_S = 0.05
 
 
-def _fast_scan(monkeypatch) -> threading.Event:
+def _fast_scan(monkeypatch, clock=None) -> threading.Event:
     """A 10 ms scheduler poll, and an event set the moment the set's scan
-    first holds a member for its stall retry."""
+    first holds a member for its stall retry. ``clock``, if given, replaces
+    the clock that times launch budgets."""
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
     held = threading.Event()
     original = sim_set_runtime._ShardTracker.scan_stall
@@ -51,6 +53,9 @@ def _fast_scan(monkeypatch) -> threading.Event:
         return result
 
     monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", spy)
+    if clock is not None:
+        tracker = partial(sim_set_runtime._ShardTracker, clock=clock)
+        monkeypatch.setattr(sim_set_runtime, "_ShardTracker", tracker)
     return held
 
 

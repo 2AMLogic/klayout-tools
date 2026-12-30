@@ -32,6 +32,8 @@
 # 4x; this deck does NOT support 4x layouts -- a 4x layout trips the exact
 # width rules (FIN.W.1, GATE.W.1) wholesale. Database unit 0.00025 um
 # (asap7.lyt) represents every DRM value, including the 13.5 nm SRAM ones.
+# An input on a grid that is not a subdivision of it (e.g. 1 nm) is checked on
+# the two grids' common grid (#12232, after source() below).
 #
 # LAYERS. GDS layer/datatype numbers are those of the pinned asap7.lyp
 # ("<name> drawing - L/0"); they equal the DRM mask IDs (Tables 2.1.1,
@@ -78,6 +80,17 @@
 $execution_mode ||= "flat"
 
 source($input)
+
+# Distances are compared in whole database units, and the predicates below
+# write "just over 34 nm" as 34.25.nm and "one database unit" as 0.25.nm. On a
+# coarser grid those round away: at 1 nm a legal 34 nm GATE gap is flagged, and
+# some corner, off-track and coincident-edge violations are missed (#12232).
+# So check on the common grid of the input and 0.25 nm. Rescaling the inputs
+# onto it moves no geometry, and the report is in um.
+input_grid = (source.layout.dbu * 1.0e7).round # units of 0.0001 nm
+check_grid = input_grid.gcd(2500)               # 2500 = 0.25 nm
+dbu(check_grid / 1.0e7) if check_grid != input_grid
+
 report("ASAP7 DRC (klayout-tools deck, DRM release 1p7; FEOL/MOL, BEOL M1-M9/V0-V9)", $report)
 
 unless %w[flat hierarchical].include?($execution_mode.to_s)

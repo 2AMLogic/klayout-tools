@@ -201,6 +201,17 @@ class _Checkpoint:
             if persist:
                 self._flush_locked()
 
+    def discard(self, corner_ids: Iterable[str]) -> None:
+        """Forget recorded corners and rewrite the file, when any was held."""
+        with self._lock:
+            held = [unit for unit in corner_ids if unit in self.completed]
+            for corner_id in held:
+                del self.completed[corner_id]
+                self.worker_models_lib.pop(corner_id, None)
+                self.worker_ngspice_init.pop(corner_id, None)
+            if held:
+                self._flush_locked()
+
     def clear(self) -> None:
         """Remove the checkpoint file once a sweep finishes with nothing
         skipped -- a fully-completed sweep has nothing left to resume, and a

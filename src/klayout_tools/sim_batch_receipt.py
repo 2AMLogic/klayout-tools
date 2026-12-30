@@ -17,6 +17,7 @@ from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
+from .sim_batch_request_identity import receipt_request_sha256, timeout_hint
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
@@ -134,15 +135,6 @@ def request_sha256(request: dict[str, Any]) -> str:
     return hashlib.sha256(
         json.dumps(request, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
-
-
-def receipt_request_sha256(request: dict[str, Any]) -> str:
-    """Digest used by single-job corner receipts: submission-only batch
-    fields (``capacity_wait_s``, ...) are excluded so a flag-less ``--attach``
-    of the original request verifies (issue #5194)."""
-    from . import sim_batch_shards
-
-    return sim_batch_shards.receipt_request_sha256(request)
 
 
 def corner_receipt_identity(
@@ -321,15 +313,13 @@ def check_attach_receipt(
     submitted from, when the local submit receipt says so. No receipt, an
     unreadable one, or one for a different job id -> proceed, nothing verified.
     Settings a ``--batch-set`` flag writes may differ (issue #11816).
-
     Returns what the receipt vouched for; ``closure_verified`` is ``False``
-    whenever it records nothing this run can vouch for. A recorded closure
-    that differs in anything this host can read refuses as an edit, since
-    restoring files is the remedy. One that differs only in the nonces of the
-    includes the worker reads for itself (issue #11346; #8697 had refused
-    those) is collected, with them returned as ``unverified``. A receipt that
-    recorded an ``unresolved`` closure still refuses: that nonce can never be
-    satisfied."""
+    whenever it records nothing this run can vouch for. A recorded closure that
+    differs in anything this host can read refuses as an edit (restoring files
+    is the remedy). One differing only in the nonces of the includes the worker
+    reads for itself (issue #11346; #8697 had refused those) is collected, with
+    them returned as ``unverified``. A recorded ``unresolved`` closure still
+    refuses: that nonce can never be satisfied."""
     from . import sim_batch
     from .sim_batch_resume_receipt import _accepted_digests, attach_request_sha256
 
@@ -347,7 +337,8 @@ def check_attach_receipt(
         raise SimError(
             f"--attach {job_id}: the supplied request (sha256 {supplied}) is not "
             f"the request this job was submitted from (receipt {path} records "
-            f"request_sha256 {recorded}); pass the original request file",
+            f"request_sha256 {recorded}); pass the original request file"
+            f"{timeout_hint(receipt, request)}",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     recorded_netlist = receipt.get("netlist_sha256")

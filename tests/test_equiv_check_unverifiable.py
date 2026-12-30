@@ -164,3 +164,46 @@ def test_an_unread_file_stays_drifted(tmp_path, monkeypatch):
     assert failed["field"] == "provenance.input.content_hash"
     assert failed["actual"] is None
     assert _PIN not in [entry["field"] for entry in result["checks"]]
+
+
+def test_an_instance_found_by_reelaboration_that_cannot_be_checked_is_unverifiable(
+    tmp_path, monkeypatch, capsys
+):
+    """The guard aborts an undeclared request's elaboration (#10911); the reason
+    is then the follow-up check's, not the guard's Yosys error (#12009)."""
+    project = tmp_path / "run dir"  # A quoted directory elaborates first.
+    project.mkdir()
+    rtl = (
+        "(* blackbox *) module mac(input a); endmodule\n"
+        "module t(input clk, input d, output reg q);\n"
+        "  mac u_m(.a(d));\n"
+        "  always @(posedge clk) q <= d;\n"
+        "endmodule\n"
+    )
+    for name in ("gold.v", "gate.v"):
+        (project / name).write_text(rtl, encoding="utf-8")
+    request = project / "request.json"
+    doc = {side: {"sources": [f"{side}.v"], "top": "t"} for side in ("gold", "gate")}
+    request.write_text(
+        json.dumps({**doc, "engine": "yosys-sequential"}), encoding="utf-8"
+    )
+    report = run_equiv(str(request))
+    assert report["status"] == "inconclusive"
+    assert report["provenance"]["input"]["elaboration_hash"]
+    committed = project / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    launch = equiv_elaboration._run_yosys_subprocess
+
+    def time_out_the_check(script, timeout_s, *args, **kwargs):
+        if Path(script).name == "equiv_seq_opaque.ys":
+            timeout_s = 0.001
+        return launch(script, timeout_s, *args, **kwargs)
+
+    monkeypatch.setattr(equiv_elaboration, "_run_yosys_subprocess", time_out_the_check)
+
+    _assert_unverifiable(
+        str(committed),
+        str(request),
+        "yosys (opaque-instance check) did not complete",
+        capsys,
+    )

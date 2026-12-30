@@ -372,6 +372,7 @@ from .lvs_reference_parse_hint import (
     reference_parse_message as _reference_parse_message,
 )
 from .lvs_reference_stage import _read_reference_stage
+from .lvs_reference_warning import warn_if_reference_ignored
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
@@ -996,19 +997,10 @@ def run_lvs(
     reference input, unknown deck, unsupported engine, engine error); a
     documented ``status: "mismatch"`` is a successful run, not an error.
 
-    ``layout`` is the committable ``{path, scope}`` object
-    :func:`~klayout_tools.env_provenance.repo_relative_path` defines (issue
-    #2659, ``schema_version`` ``2``), built from the *resolved* layout path
-    this run actually hashed into ``provenance.input.content_hash`` --
-    ``scope: "repo"`` with a path relative to the repo the **layout** sits
-    in (:func:`~klayout_tools.env_provenance.find_checkout_root`),
-    ``{"path": null, "scope": "external"}`` when none holds it or git excludes it -- no
-    longer the request's own verbatim ``layout.file``/``layout.netlist``
-    echo, which was anchored to whatever directory the producing run used
-    and so could be re-verified only there: a committed `klt lvs` envelope
-    is cited verbatim in `klt signoff` evidence. ``reference`` *is* still
-    the verbatim echo -- pinned by its own ``environment.reference_sha256``,
-    not by ``provenance.input``.
+    ``layout`` and ``reference`` record the resolved inputs as committable
+    ``{path, scope}`` envelopes relative to their common checkout. Git-ignored
+    and external inputs retain their hashes in ``environment.layout_sha256``
+    and ``environment.reference_sha256``.
 
     ``device_classes`` (issue #221) echoes the layout-side
     :attr:`~klayout_tools.decks.ExtractionDeck.device_classes` -- what that
@@ -1348,6 +1340,9 @@ def _run_loaded_lvs(
     from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
     from .lvs_port_short import port_short_findings
 
+    reference_warned = warn_if_reference_ignored(
+        layout_spec, reference_spec, request_dir
+    )
     # Validate the gate-level reference before starting layout extraction.
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
 
@@ -1612,6 +1607,7 @@ def _run_loaded_lvs(
         portable_paths=portable_paths,
         request_dir=request_dir,
         opts=opts,
+        reference_warned=reference_warned,
     )
 
 
@@ -3204,9 +3200,7 @@ def _select_resolve_and_combine(
     _prune_extra_top_circuits(layout_netlist, layout_circuit)
     _prune_extra_top_circuits(reference_netlist, reference_circuit)
     flatten_warnings.extend(
-        _hierarchy_mismatch_warnings(
-            layout_netlist, reference_netlist, opts.flatten_reference
-        )
+        _hierarchy_mismatch_warnings(layout_netlist, reference_netlist, opts)
     )
 
     # Issue #2813: FinFET comparison setup -- reference fingers merged with the

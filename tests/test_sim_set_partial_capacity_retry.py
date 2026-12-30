@@ -17,6 +17,7 @@ from test_sim_batch import (
     _CAPACITY_REFUSAL,
     _batch_request,
     _config,
+    _FakeClock,
     _FakeRunner,
     _install_fake_batch_transport,
     _sim_report,
@@ -458,11 +459,14 @@ def test_resumed_deck_retry_keeps_the_single_job_report_shape(tmp_path, monkeypa
         tmp_path, {**request, "decks": request["decks"][:1]}, name="seed.json"
     )
     sim.run_sim(str(seed), backend="local", artifacts_dir=str(dest))
-    held = _fast_scan(monkeypatch)
+    clock = _FakeClock()
+    held = _fast_scan(monkeypatch, clock=clock.monotonic)
     real_poll = sb.poll_status
 
     def poll(config, job_id, **kwargs):
         if len(launches) == 1:
+            # Expire only the queued attempt, however slowly its retry is scheduled.
+            clock.now = 2 * BUDGET_S
             assert held.wait(5)
             raise sb.BatchPollTimeout("job remains queued", last_state="pending")
         return real_poll(config, job_id, **kwargs)

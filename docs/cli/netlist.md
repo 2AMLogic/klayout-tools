@@ -7,6 +7,8 @@ on the SPICE side: it produces the netlist `klt sim` simulates and (eventually)
 `klt lvs` compares a layout against. With `--render` the same verb instead
 draws the schematic to an SVG image, also with no display
 ([Draw the schematic to an image](#draw-the-schematic-to-an-image---render)).
+To check the exported netlist's device sizes against PDK per-device limits
+before layout, run [`klt device-limits`](device-limits.md) on it.
 
 ```
 klt netlist <schematic> (-o <netlist> | --output-dir <dir> | --render <image.svg>) [--check] [--block] [--black-box <name>]... [--subckt <name>] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]

@@ -11,6 +11,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -23,8 +24,12 @@ from ._yosys_script import require_literal_path, yosys_path_needs_quoting
 from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
-from .equiv_opaque import stage1_failure_report
-from .equiv_opaque_check import OpaqueStop, opaque_check
+from .equiv_opaque_check import (
+    OpaqueStop,
+    guard_stop,
+    opaque_cell_diagnostic,
+    opaque_check,
+)
 from .equiv_paths import validate_engine_paths
 from .equiv_yosys import (
     _resolve_yosys_binary,
@@ -210,6 +215,53 @@ def prepare_sequential_inputs(
     )
 
 
+def stage1_failure_report(
+    report_ctx: _SequentialReportContext,
+    stage1: _YosysRunResult,
+    *,
+    elapsed_s: float,
+    diagnostics: list[dict[str, str]],
+    blacklist_path: str | None,
+) -> dict[str, Any]:
+    """What ``"yosys-sequential"`` returns when elaboration or stage 1 exits
+    nonzero.
+
+    A genuine elaboration/build error raises :class:`EquivError` (this engine
+    has no sequential-cell guard -- it is *for* sequential designs), except a
+    stop at an opaque instance. That is the ``"inconclusive"`` report: the
+    check's own when the script's instance guard tripped (#10911), otherwise
+    ``diagnostics`` plus the ``opaque_cell_unprovable`` one.
+    """
+    check = partial(
+        opaque_check,
+        report_ctx.inputs.gold,
+        report_ctx.inputs.gate,
+        report_ctx.output_dir or ".",
+        report_ctx.timeout_s,
+        report_ctx.yosys_binary or "yosys",
+        sequential=True,
+        private_root=report_ctx.inputs.snapshot.root,
+        run_yosys=report_ctx.run_yosys,
+    )
+    if stop := guard_stop(stage1, check, elapsed_s):
+        pinned = ELABORATION_HASH in report_ctx.inputs.hashes
+        return _opaque_stop_report(report_ctx, stop, pinned)
+    opaque = opaque_cell_diagnostic(
+        stage1.stdout, stage1.stderr, report_ctx.gold, report_ctx.gate
+    )
+    if opaque is None:
+        raise EquivError(
+            yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
+        )
+    return replace(report_ctx, stage1_completed=False).build(
+        status="inconclusive",
+        elapsed_s=elapsed_s,
+        counterexample=None,
+        diagnostics=diagnostics + [opaque],
+        stage1_blacklist_path=blacklist_path,
+    )
+
+
 def _opaque_stop_report(
     report_ctx: _SequentialReportContext, stop: OpaqueStop, needs_elaboration: bool
 ) -> dict[str, Any]:
@@ -279,7 +331,8 @@ def check_elaboration(
                 )
                 inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
                 run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
-                stop = opaque_check(
+                instance_check = partial(
+                    opaque_check,
                     inputs.gold,
                     inputs.gate,
                     directory,
@@ -289,10 +342,8 @@ def check_elaboration(
                     private_root=inputs.snapshot.root,
                     run_yosys=run_yosys,
                 )
-                if stop.diagnostics:
-                    digest = stop.design_hash()
-                    reason = "; ".join(d["message"] for d in stop.diagnostics)
-                else:
+                stop = instance_check()
+                if not stop.diagnostics:
                     result, digest = elaborate_pair(
                         *stop.proof_sides(inputs.gold, inputs.gate),
                         port_map,
@@ -303,6 +354,10 @@ def check_elaboration(
                         keep_stored=request_doc.get(FSM_ENCODING_FIELD) is None,
                     )
                     reason = _failure_reason(result, timeout_s)
+                    stop = guard_stop(result, instance_check, 0.0) or stop
+                if stop.diagnostics:
+                    digest = stop.design_hash()
+                    reason = "; ".join(d["message"] for d in stop.diagnostics)
                 inputs.verified_hashes()
                 actual = digest
         except (EquivError, OSError) as exc:

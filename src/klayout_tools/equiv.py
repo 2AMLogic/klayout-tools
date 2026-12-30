@@ -69,8 +69,6 @@ from typing import Any
 
 from . import equiv_sequential
 from ._jsonnum import is_int, is_number
-from ._paths import load_request_arg as _shared_load_request_arg
-from ._paths import load_request_json, validate_request_shape
 from ._yosys_error_messages import yosys_error_message  # noqa: F401 -- test hook
 from .equiv_artifacts import artifact_workspace
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
@@ -99,6 +97,7 @@ from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonica
     check_equiv_report_with,
     rerun_equiv_report_with,
 )
+from .equiv_request import load_request, load_request_arg  # noqa: F401 -- public here
 from .equiv_rerun import (  # noqa: F401 -- re-exported: the --rerun view (#11252)
     _EQUIV_RERUN_EXCLUDE_PATHS,
     RERUN_BOOKKEEPING_KEYS,
@@ -137,44 +136,6 @@ DEFAULT_TIMEOUT_S = 60.0
 #: -- matches ``equiv_induct``'s own Yosys-internal default, so omitting the
 #: field behaves identically to not passing ``-seq`` at all.
 DEFAULT_INDUCTION_DEPTH = 4
-
-_REQUIRED_REQUEST_FIELDS = ("gold", "gate")
-
-
-def load_request(request_path: str) -> dict[str, Any]:
-    """Read and minimally validate a ``klt equiv`` request JSON file.
-
-    Raises :class:`EquivError` if the file is missing/unreadable, not valid
-    JSON, or missing a required top-level field (``gold``, ``gate``). Does
-    not require a ``schema`` field, matching ``klt lvs``/``klt sim``'s
-    ``load_request`` (user-authored input, never emitted by this tool).
-    """
-    request = load_request_json(request_path, EquivError)
-    return validate_request_shape(
-        request,
-        "request file",
-        error_cls=EquivError,
-        required_fields=_REQUIRED_REQUEST_FIELDS,
-    )
-
-
-def load_request_arg(value: str) -> tuple[dict[str, Any], str]:
-    """Resolve the ``klt equiv`` CLI ``request`` argument into a request
-    dict plus the directory relative paths inside it should resolve
-    against.
-
-    ``value`` is one of three forms, mirroring ``klt lvs``/``klt
-    functional-verification`` (see ``docs/cli/equiv.md``): a path to an
-    existing request JSON file, ``"-"`` to read the request from stdin, or
-    an inline JSON object string. Raises :class:`EquivError` for any read/
-    parse/shape failure.
-    """
-    return _shared_load_request_arg(
-        value,
-        error_cls=EquivError,
-        required_fields=_REQUIRED_REQUEST_FIELDS,
-        load_request_fn=load_request,
-    )
 
 
 def _check_engine(request_doc: dict[str, Any]) -> str:
