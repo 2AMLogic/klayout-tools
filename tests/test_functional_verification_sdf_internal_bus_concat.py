@@ -248,6 +248,33 @@ def _preflight(tmp_path, source, route, top="top", scope=None):
     fvib._reject_sdf_internal_bus_delays(str(sdf), [str(dut)], top, scope)
 
 
+def test_mixed_refusal_names_both_kinds_of_arcs_and_counts_zero_drops(tmp_path):
+    source = _CELLS + _ASSIGN_BIT.replace(
+        "endmodule",
+        "  drv bus_driver(.A(in), .Y(nb[1]));\n"
+        "  drv bus_load(.A(nb[1]), .Y());\n"
+        "  drv zero_load(.A(nb[1]), .Y());\n"
+        "endmodule",
+    )
+    route = _SDF.replace(
+        " ))))",
+        "  (INTERCONNECT bus_driver.Y bus_load.A (0.4))\n"
+        "  (INTERCONNECT bus_driver.Y zero_load.A (0))\n"
+        " ))))",
+    )
+
+    with pytest.raises(FunctionalVerificationError, match="before the build") as exc:
+        _preflight(tmp_path, source, route)
+
+    internal_arc = "bus_driver.Y → bus_load.A (shared bit 'nb[1]')"
+    concat_arc = "d0.Y → k.a[0]"
+    assert internal_arc in str(exc.value)
+    assert concat_arc in str(exc.value)
+    assert exc.value.carried == (internal_arc, concat_arc)
+    dropped = exc.value.details["sdf"]["dropped"]
+    assert dropped[fvib.SDF_INTERNAL_BUS_NET_DROPPED_CLASS]["count"] == 1
+
+
 def test_declared_indices_and_escaped_instance_under_annotation_scope(tmp_path):
     cells = _CELLS.replace("input [1:0] a;", "input wire [2:3] a;")
     dut = _ASSIGN_BIT.replace("top(in);\n  input in;", "top(input in);").replace(

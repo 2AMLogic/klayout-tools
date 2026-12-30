@@ -1,26 +1,9 @@
-"""``INTERCONNECT`` entries across bit-selected *internal* nets, which Icarus
-cannot annotate: the pre-build refusal of the non-zero ones (issue #11977,
-:func:`_reject_sdf_internal_bus_delays`) and issue #6075's
-drop of the zero-delay ones: the shared gate-level module lookup
-(:func:`_find_gate_level_module`, from ``functional_verification_sdf_instance``),
-the netlist-side pin map
-(:func:`_collect_sdf_internal_bus_net_pins`), the per-entry predicate
-(:func:`_sdf_interconnect_is_zero_delay_internal_bus_net`), the SDF-text
-drop pass (:func:`_drop_sdf_zero_delay_internal_bus_net_interconnects`),
-the pipeline step (:func:`_apply_sdf_internal_bus_net_drop`), and the
-``environment.sdf.dropped`` class they count under
-(:data:`SDF_INTERNAL_BUS_NET_DROPPED_CLASS`, whose reason is carried in
-:data:`SDF_INTERNAL_BUS_NET_REASONS` and merged into
-``functional_verification.SDF_BENIGN_DIAGNOSTIC_REASONS`` the same way
-``functional_verification_sdf_steps`` merges its own).
+"""Check root-cell SDF ``INTERCONNECT`` delays against gate-level wiring.
 
-Its own module because the per-file size ratchet
-(``scripts/check_file_size_baseline.py``) lets
-``functional_verification.py`` and ``functional_verification_sdf.py``
-only shrink -- the same constraint ``functional_verification_sdf_steps``
-(issue #5296) was split out under. The shared SDF-text helpers are
-imported from ``functional_verification_sdf``; nothing here is imported
-back by it, so the dependency stays one-directional.
+Icarus cannot annotate arcs across a bit-selected internal net. The pipeline
+counts and drops all-zero arcs (#6075) and refuses non-zero ones before the
+build (#11977). It also refuses non-zero arcs into concatenated input bits
+where Icarus can silently misplace the delay (#12254).
 """
 
 from __future__ import annotations
@@ -40,6 +23,7 @@ from .functional_verification_sdf import (
 )
 from .functional_verification_sdf_input_concat import (
     concat_delay_error,
+    describe_concat_delay_arcs,
     is_unsafe_concat_sink,
     unsafe_concat_input_bits,
 )
@@ -337,8 +321,34 @@ def _sdf_root_interconnect_entries(text: str) -> Iterator[str]:
                     yield text[start:end]
 
 
-def _internal_bit_delay_error(rejected: list[str]) -> FunctionalVerificationError:
+def _classify_root_arcs(
+    text: str, pins: dict[str, str], unsafe: set[tuple[str, str, int]], divider: str
+) -> tuple[list[str], list[str]]:
+    """Collect non-zero arcs on shared internal bits or unsafe concat inputs."""
+    internal_arcs = []
+    concat_arcs = []
+    for entry in _sdf_root_interconnect_entries(text):
+        masked = mask_comments(entry)
+        head = _SDF_ARC_HEAD_RE.match(masked)
+        if head is None or delay_is_zero(masked[head.end() :]):
+            continue
+        if pins and (net := _shared_internal_bus_net(head, pins, divider)) is not None:
+            bit = re.sub(r"\\(.)", r"\1", net)
+            internal_arcs.append(f"{head[1]} → {head[2]} (shared bit '{bit}')")
+        elif unsafe and is_unsafe_concat_sink(head[2], divider, unsafe):
+            concat_arcs.append(f"{head[1]} → {head[2]}")
+    return internal_arcs, concat_arcs
+
+
+def _internal_bit_delay_error(
+    rejected: list[str], concat_arcs: list[str]
+) -> FunctionalVerificationError:
     more = f" (+{len(rejected) - 5} more)" if len(rejected) > 5 else ""
+    concat_note = (
+        f". Also found {describe_concat_delay_arcs(concat_arcs)}."
+        if concat_arcs
+        else ""
+    )
     return FunctionalVerificationError(
         f"options.sdf: {len(rejected)} INTERCONNECT arc(s) with a non-zero "
         "delay run between instance pins on one bit of an internal bus: "
@@ -353,8 +363,8 @@ def _internal_bit_delay_error(rejected: list[str]) -> FunctionalVerificationErro
         "the delay with no diagnostic. Drive a still-needed old bus through a "
         "buffer cell ('assign <bus>[<bit>] = <wire>;' is safe for scalar pins "
         "only). The SDF names pins, so it needs no change (issues #11977, "
-        "#12252)",
-        carried=tuple(rejected[:5]),
+        f"#12252){concat_note}",
+        carried=tuple(rejected[:5] + concat_arcs[:5]),
     )
 
 
@@ -390,20 +400,9 @@ def _reject_sdf_internal_bus_delays(
     if text is None:
         return
     divider = _sdf_divider(text)
-    internal_arcs = []
-    concat_arcs = []
-    for entry in _sdf_root_interconnect_entries(text):
-        masked = mask_comments(entry)
-        head = _SDF_ARC_HEAD_RE.match(masked)
-        if head is None or delay_is_zero(masked[head.end() :]):
-            continue
-        if pins and (net := _shared_internal_bus_net(head, pins, divider)) is not None:
-            bit = re.sub(r"\\(.)", r"\1", net)
-            internal_arcs.append(f"{head[1]} → {head[2]} (shared bit '{bit}')")
-        elif unsafe and is_unsafe_concat_sink(head[2], divider, unsafe):
-            concat_arcs.append(f"{head[1]} → {head[2]}")
+    internal_arcs, concat_arcs = _classify_root_arcs(text, pins, unsafe, divider)
     if internal_arcs:
-        error = _internal_bit_delay_error(internal_arcs)
+        error = _internal_bit_delay_error(internal_arcs, concat_arcs)
     elif concat_arcs:
         error = concat_delay_error(concat_arcs)
     else:

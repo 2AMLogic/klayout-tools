@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterator
 from functools import cache
 
 from ._verilog_netlist_parse import GateLevelModule
@@ -43,24 +44,19 @@ def _input_ranges(definition: str | None, cell: str) -> dict[str, range]:
     return ranges
 
 
-def unsafe_concat_input_bits(
+def _concat_vector_inputs(
     module: GateLevelModule, definitions: dict[str, str]
-) -> set[tuple[str, str, int]]:
-    """Return (instance, input, index) for the three measured shapes (#12254).
+) -> Iterator[tuple[str, str, range, list[str], str]]:
+    """Yield width-matched vector input concatenations in declared bit order.
 
-    Keep the expression spelling: the parser expands a whole bus, part-select
-    and explicit concatenation to the same list, but Icarus routes them
-    differently. Count readers per port, and assigns by their RHS, before
-    alias resolution erases the distinction between a read and a write.
+    Keep the expression spelling: the parser also expands whole buses and
+    part-selects to lists, but Icarus routes them differently.
     """
 
     @cache
     def input_ranges(cell: str) -> dict[str, range]:
         return _input_ranges(definitions.get(cell), cell)
 
-    # A port contributes once per wire even if it mentions the wire twice.
-    readers: Counter[str] = Counter()
-    inputs = []
     for inst in module.instances:
         for port, nets in inst.connections.items():
             expr = inst.expressions[port]
@@ -69,11 +65,20 @@ def unsafe_concat_input_bits(
             indices = input_ranges(inst.cell).get(port)
             if indices is None or len(indices) != len(nets):
                 continue
-            readers.update(set(nets))
-            inputs.append((inst.name, port, indices, nets, expr))
+            yield inst.name, port, indices, nets, expr
 
+
+def unsafe_concat_input_bits(
+    module: GateLevelModule, definitions: dict[str, str]
+) -> set[tuple[str, str, int]]:
+    """Return (instance, input, index) for the three measured shapes (#12254)."""
+    inputs = list(_concat_vector_inputs(module, definitions))
     if not inputs:
         return set()
+
+    # Count each port once per wire, and assigns by their RHS, before alias
+    # resolution erases the distinction between a read and a write.
+    readers = Counter(net for _, _, _, nets, _ in inputs for net in set(nets))
     assigned_from = set(module.aliases.values())
     internal_buses = {
         bit: bus
@@ -117,11 +122,17 @@ def is_unsafe_concat_sink(
     return (instance, port, int(bit[2])) in unsafe
 
 
-def concat_delay_error(arcs: list[str]) -> FunctionalVerificationError:
+def describe_concat_delay_arcs(arcs: list[str]) -> str:
     more = f" (+{len(arcs) - 5} more)" if len(arcs) > 5 else ""
+    return (
+        f"{len(arcs)} non-zero INTERCONNECT arc(s) into a "
+        f"concatenated vector input: {', '.join(arcs[:5])}{more}"
+    )
+
+
+def concat_delay_error(arcs: list[str]) -> FunctionalVerificationError:
     return FunctionalVerificationError(
-        f"options.sdf: {len(arcs)} non-zero INTERCONNECT arc(s) into a "
-        f"concatenated vector input: {', '.join(arcs[:5])}{more}. "
+        f"options.sdf: {describe_concat_delay_arcs(arcs)}. "
         "Icarus can silently drop these delays or apply them to another bit "
         "or port. The run was refused before the build (issue #12254).",
         carried=tuple(arcs[:5]),
