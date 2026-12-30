@@ -277,6 +277,17 @@ def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -
     print(f"instance_params_not_carried: {listed}")
 
 
+def _print_model_selections(selections: list[dict] | None) -> None:
+    """One ``model_selection:`` line per fixed-width wrapper the extracted
+    cards were rewritten to (issue #12224); nothing without one."""
+    for entry in selections or ():
+        print(
+            f"model_selection: {entry['extracted_model']} "
+            f"w={entry['width_um']:g}um -> {entry['selected_model']}  "
+            f"cards={entry['cards']}"
+        )
+
+
 def _print_device_delta(entries: list[dict] | None) -> None:
     """One ``device_delta:`` line per entry (issue #9409), nothing when the
     field is ``null`` (no reference netlist) or ``[]`` (every shared
@@ -426,6 +437,9 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2890): only printed when both sides declare the same
     # pins in a different order.
     _print_mismatch(report.get("pin_order_mismatch"), "pin_order_mismatch")
+    # Additive (issue #12224): only printed when extracted cards were
+    # rewritten to the reference's fixed-width resistor wrappers.
+    _print_model_selections(report.get("model_selections"))
     # Additive (issue #8196): only printed when the reference sets call-site
     # parameters the extracted cards of a shared model do not carry.
     _print_instance_params_not_carried(report.get("instance_params_not_carried"))

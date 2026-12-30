@@ -77,6 +77,7 @@ from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
 from .pex_model_mismatch import _compare_device_models, _qualify_model_comparability
 from .pex_model_mismatch import _model_mismatch as _model_mismatch
+from .pex_model_selection import select_reference_models
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -112,6 +113,7 @@ from .pex_resistance_graph import (
 from .pex_schematic_leg import INCLUDE_RE as _INCLUDE_RE
 from .pex_schematic_leg import absolutize_includes as _absolutize_includes
 from .pex_schematic_leg import adapted_schematic_netlist
+from .pex_schematic_leg import require_single_dut as _require_single_dut
 from .pex_schematic_leg import strip_quotes as _strip_quotes
 from .pex_tie_nets import (  # noqa: F401 -- re-exported, see pex_tie_nets
     _apply_tie_nets,
@@ -1614,17 +1616,6 @@ def _resolve_testbench_body(
     return body_path, dut_path
 
 
-def _require_single_dut(dut_paths: Sequence[str]) -> None:
-    """Every testbench in one run must ``.include`` the same schematic DUT."""
-    if len(set(dut_paths)) > 1:
-        raise PexError(
-            "testbenches reference different schematic DUT netlists "
-            f"({sorted(set(dut_paths))!r}) -- klt pex expects every "
-            "testbench in one run to `.include` the same block's schematic "
-            "netlist, so a single reference_netlist can be reported"
-        )
-
-
 @output_lock.owns_run
 @pex_async.keeps_submitted_netlist
 @one_snapshot()
@@ -1945,14 +1936,6 @@ def run_pex(
     # leaves the netlist (and the whole report) untouched.
     ext_path, dev_path = extracted_netlist_path, device_only_netlist_path
     _tie_nets_in_legs(tie_nets, extract_report, ext_path, dev_path)
-    # The tie rewrites `extracted_netlist_path` in place, so the extract-time
-    # hash no longer identifies the file the report points at: re-hash it.
-    extracted_netlist_sha256 = (
-        sha256_file(extracted_netlist_path)
-        if tie_nets
-        else extract_report["netlist_sha256"]
-    )
-
     os.makedirs(work_dir, exist_ok=True)
     leg_extracted, leg_device_only = adapt_leg_netlists(
         deck_name, ext_path, dev_path, work_dir, skip=extract_only or command_mode
@@ -1991,6 +1974,31 @@ def run_pex(
             }
         )
     _require_single_dut(dut_paths)
+    # One `reference_netlist` for the whole run either way: every testbench's
+    # single `.include` target in testbench mode, the caller's own
+    # `--reference-netlist` in `--measure-command` mode (issue #2478).
+    # Issue #3739: `--extract-only` has no schematic side at all -- the
+    # reference netlist is `None` and the three netlist diagnostics below
+    # have nothing to compare, so they are skipped rather than faked.
+    reference_netlist_path = _resolve_reference_netlist_path(
+        extract_only, reference_netlist, dut_paths
+    )
+    # Issue #12224: call the reference's fixed-width resistor wrappers on the
+    # extracted side too, before any leg or diagnostic reads those netlists.
+    model_selection_fields = select_reference_models(
+        reference_netlist_path,
+        extract_report,
+        per_top_reports,
+        device_only_netlist_path,
+        deck=deck_name,
+    )
+    # A tie or selection rewrites `extracted_netlist_path` in place, so only a
+    # tied run re-hashes here; the selection refreshed the report's own hash.
+    extracted_netlist_sha256 = (
+        sha256_file(extracted_netlist_path)
+        if tie_nets
+        else extract_report["netlist_sha256"]
+    )
 
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {
@@ -2003,16 +2011,6 @@ def run_pex(
         schematic_top=schematic_top,
         bind_pins_by_name=bind_pins_by_name,
     )
-    # One `reference_netlist` for the whole run either way: every testbench's
-    # single `.include` target in testbench mode, the caller's own
-    # `--reference-netlist` in `--measure-command` mode (issue #2478).
-    # Issue #3739: `--extract-only` has no schematic side at all -- the
-    # reference netlist is `None` and the three netlist diagnostics below
-    # have nothing to compare, so they are skipped rather than faked.
-    reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, reference_netlist, dut_paths
-    )
-
     # Issue #2875: hashed at the resolution point, before either side runs
     # (`None` for `--extract-only`, which has no reference netlist).
     reference_netlist_sha256 = content_hash(reference_netlist_path)
@@ -2564,6 +2562,8 @@ def run_pex(
         # MOS flavour substituted for want of voltage-domain markers); it
         # never skips a leg, and `kind: "model_set"` qualifies `status` above.
         "model_mismatch": model_mismatch,
+        # Additive (issue #12224): only when cards were rewritten to wrappers.
+        **model_selection_fields,
         # Additive field (issue #8196): per shared leaf model, the call-site
         # parameter names the reference sets and the extracted cards do not
         # (`null` without a reference, `{}` when all are carried); never enforced.
