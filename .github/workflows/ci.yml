@@ -1238,9 +1238,10 @@ jobs:
       && fromJSON('["self-hosted", "ci-spot-public"]') || 'ubuntu-24.04' }}
     # A cold toolchain build took ~26 min before pytest (run 44079621959).
     # After cold setup and the pytest deadline below, the job still has
-    # 19 min on a shard (90 - 26 - 45) or 9 min unsharded (160 - 26 - 125)
-    # for diagnostics, validation and artifact upload.
-    timeout-minutes: ${{ matrix.shards > 1 && 90 || 160 }}
+    # 14 min on a shard (100 - 26 - 60) or 9 min unsharded (160 - 26 - 125)
+    # for diagnostics, validation and artifact upload (at most 25 s on the
+    # sharded legs of 2026-12-30).
+    timeout-minutes: ${{ matrix.shards > 1 && 100 || 160 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1794,8 +1795,13 @@ jobs:
         # It also ends pytest at CI_PYTEST_DEADLINE (issue #11632): three
         # jobs lost their hosted runner 51, 76 and 88 minutes in, mid-pytest,
         # with no log. The deadline leaves time to report the tests still
-        # running and the memory, disk and load. Sharded PR and merge-group
-        # legs took 11.9-32.5 min in the Dec 11-28 sample and get 45 min.
+        # running and the memory, disk and load.
+        # Sharded PR and merge-group legs (#12288): the pytest step took
+        # 15.4-43.9 min on the 1,301 successful legs of 95 merge groups and
+        # 93 PR runs on Dec 30 (00:13-12:37 UTC). The slowest leg's median was
+        # 35.5 min (PR, 3.11 shard 1/2); 1.5x that, for a slow runner, is
+        # 53.2 min. They get 60 min. Re-measure when a leg's median passes
+        # 40 min.
         # On Dec 28-29 four unsharded 3.12 coverage runs reached 88-93% in
         # 80 min (#11928), projecting 86-91 min for the full suite. The other
         # versions took up to 78.5 min (3.11). At 125 min the slowest expected
@@ -1811,7 +1817,7 @@ jobs:
           COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=' || '' }}
           KLT_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
           # Seconds pytest may run: sharded legs, or unsharded push/schedule.
-          CI_PYTEST_DEADLINE: ${{ matrix.shards > 1 && 2700 || 7500 }}
+          CI_PYTEST_DEADLINE: ${{ matrix.shards > 1 && 3600 || 7500 }}
           # The figures reach the log this often while pytest runs, so the
           # log carries them up to its last line if the runner is then lost.
           CI_MEMORY_EVERY: 300
