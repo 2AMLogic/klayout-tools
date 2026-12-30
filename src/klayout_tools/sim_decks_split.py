@@ -40,7 +40,7 @@ from .sim_decks_shard_map import (
     annotate,
     launch_facts,
 )
-from .sim_decks_shard_map import load as _load_shard_map
+from .sim_decks_shard_map import load_attached as _load_shard_map
 from .sim_decks_shard_map import slice_request as _slice_request
 from .sim_decks_shard_map import units_digest as units_digest
 from .sim_decks_split_failure import (
@@ -105,7 +105,7 @@ def merge_reports(
         "shard_map": shard_map,
         "shards": shards,
         **sim_decks_pool.split_pool_diagnostic(reports),
-        **(extra_remote or {}),
+        **sim_decks_collect.with_submitter(extra_remote),
     }
     return {
         **base,

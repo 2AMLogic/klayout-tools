@@ -11,8 +11,9 @@ have compared but had no limit for.
 The engine output is a second ``report_check_types <flag> -max_count <all>``
 report per class: the same table without ``-violators`` lists every check
 that exists, passing or failing. It is counted inside the session, so only
-the summary and a bounded sample reach stdout (a whole table per class would
-add megabytes on a large design). Each class is counted against the
+the summary (including the minimum slack for pulse width and period) and a
+bounded sample reach stdout. A whole table per class would add megabytes
+on a large design. Each class is counted against the
 population the engine itself evaluates, established on OpenROAD
 ``26Q3-1510-g6cb3f2b704``:
 
@@ -38,6 +39,7 @@ independently of it, so a failed census changes no existing field.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -54,11 +56,12 @@ _MIN_PULSE_CENSUS_END = "===KLT_STA_MIN_PULSE_CENSUS_END==="
 _MIN_PERIOD_CENSUS_BEGIN = "===KLT_STA_MIN_PERIOD_CENSUS_BEGIN==="
 _MIN_PERIOD_CENSUS_END = "===KLT_STA_MIN_PERIOD_CENSUS_END==="
 #: The census protocol: one summary row, up to :data:`_UNLIMITED_SAMPLE_SIZE`
-#: sample rows, and a closing sentinel. ``KLT_LIMIT_CENSUS_UNSUPPORTED``
-#: replaces all three when the census raised, so a partial census can never
-#: read as a complete one.
+#: sample rows, one minimum-slack row for minimum limits with evaluated
+#: checks, and a closing sentinel. A raised census emits only the
+#: unsupported sentinel.
 _LIMIT_CENSUS = "KLT_LIMIT_CENSUS"
 _LIMIT_UNLIMITED = "KLT_LIMIT_UNLIMITED"
+_LIMIT_MIN_SLACK = "KLT_LIMIT_MIN_SLACK"
 _LIMIT_CENSUS_OK = "KLT_LIMIT_CENSUS_OK"
 _LIMIT_CENSUS_UNSUPPORTED = "KLT_LIMIT_CENSUS_UNSUPPORTED"
 #: ``report_check_types`` caps its table at ``-max_count`` rows (one without
@@ -77,6 +80,10 @@ _CENSUS_SUMMARY_RE = re.compile(
     + r"\s+".join(rf"{name}=(?P<{name}>\d{{1,18}})" for name in _CENSUS_FIELDS)
     + r"$"
 )
+# OpenSTA prints decimal or scientific notation. Tcl's native double check
+# also accepts hex, Inf and NaN, which are invalid in this table.
+_REPORT_NUMBER = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+_MIN_SLACK_RE = re.compile(rf"{_LIMIT_MIN_SLACK} ({_REPORT_NUMBER}) (\S+)")
 
 
 def _empty_census(unit: str) -> dict[str, Any]:
@@ -92,7 +99,7 @@ def _empty_census(unit: str) -> dict[str, Any]:
     }
 
 
-def _limit_census_table_lines(edges: bool) -> list[str]:
+def _limit_census_table_lines(edges: bool, with_slack: bool) -> list[str]:
     """Collect the keys of every check the engine reported: the pin name of
     each row, plus its ``(low)`` / ``(high)`` edge for the pulse-width class,
     whose unit is the check rather than the pin.
@@ -105,7 +112,15 @@ def _limit_census_table_lines(edges: bool) -> list[str]:
     raw row: a pin name with an unbalanced brace must not raise here
     (issue #9599)."""
     unreadable = 'error "limit census: unreadable report row"'
-    lines = [
+    lines = []
+    invalid_number = "![string is double -strict $klt_number]"
+    if with_slack:
+        lines.append("  set klt_min_slack Inf")
+        invalid_number = (
+            f"![regexp {{^{_REPORT_NUMBER}$}} $klt_number] "
+            "|| abs(double($klt_number)) == Inf"
+        )
+    lines += [
         "  unset -nocomplain klt_limited",
         "  array set klt_limited {}",
         "  set klt_in_rows 0",
@@ -127,12 +142,20 @@ def _limit_census_table_lines(edges: bool) -> list[str]:
         f"      {unreadable}",
         "    }",
         "    foreach klt_number [lrange $klt_fields end-3 end-1] {",
-        "      if {![string is double -strict $klt_number]} {",
+        f"      if {{{invalid_number}}} {{",
         f"        {unreadable}",
         "      }",
         "    }",
         "    set klt_key [lindex $klt_fields 0]",
     ]
+    if with_slack:
+        lines += [
+            "    set klt_slack [lindex $klt_fields end-1]",
+            "    if {$klt_slack < $klt_min_slack} {",
+            "      set klt_min_slack $klt_slack",
+            "      set klt_min_pin $klt_key",
+            "    }",
+        ]
     if edges:
         lines += [
             "    if {[lindex $klt_fields 1] ni {(low) (high)}} {",
@@ -258,6 +281,14 @@ def _limit_census_lines(begin: str, end: str, flag: str, population: str) -> lis
     add up -- ends the redirect and prints ``KLT_LIMIT_CENSUS_UNSUPPORTED``
     instead; the closing ``KLT_LIMIT_CENSUS_OK`` sits outside the ``catch``
     so it is printed for a complete census only."""
+    with_slack = flag in ("-min_pulse_width", "-min_period")
+    margin_lines = []
+    if with_slack:
+        margin_lines = [
+            "  if {$klt_limited_count > 0} {",
+            f'    puts "{_LIMIT_MIN_SLACK} $klt_min_slack $klt_min_pin"',
+            "  }",
+        ]
     return [
         f'puts "{begin}"',
         "set klt_census_rep {}",
@@ -266,7 +297,7 @@ def _limit_census_lines(begin: str, end: str, flag: str, population: str) -> lis
         f"  report_check_types {flag} -max_count {_CENSUS_MAX_COUNT} "
         "-no_line_splits -digits 5",
         "  set klt_census_rep [sta::redirect_string_end]",
-        *_limit_census_table_lines(population == "clock_end_edges"),
+        *_limit_census_table_lines(population == "clock_end_edges", with_slack),
         *_limit_census_population_lines(population),
         "  set klt_limited_count [array size klt_limited]",
         "  if {$klt_limited_count + $klt_unlimited + $klt_skipped "
@@ -279,6 +310,7 @@ def _limit_census_lines(begin: str, end: str, flag: str, population: str) -> lis
         'skipped=$klt_skipped"',
         f"  foreach klt_name $klt_unlimited_sample {{ puts "
         f'"{_LIMIT_UNLIMITED} $klt_name" }}',
+        *margin_lines,
         "} klt_census_msg]} {",
         # A throw after redirect_string_begin leaves the redirect active
         # and would swallow every later puts (issue #9589).
@@ -302,7 +334,7 @@ def _parse_census_summary(line: str) -> dict[str, int] | None:
     return {name: int(match.group(name)) for name in _CENSUS_FIELDS}
 
 
-def _parse_limit_census(stdout: str, begin: str, end: str, unit: str) -> dict[str, Any]:
+def _parse_limit_census(lines: list[str], unit: str) -> dict[str, Any]:
     """The ``limit_census`` member of one class.
 
     ``not_run``-like states -- no markers, a raised census
@@ -311,14 +343,10 @@ def _parse_limit_census(stdout: str, begin: str, end: str, unit: str) -> dict[st
     counts that do not add up to ``population`` -- all give the
     :func:`_empty_census` members (``null``, never ``0``)."""
     result = _empty_census(unit)
-    block = _extract_block(stdout, begin, end)
-    if block is None:
-        return result
     summary: dict[str, int] | None = None
     sample: list[str] = []
     closed = False
-    for raw in block.splitlines():
-        line = raw.strip()
+    for line in lines:
         # Whole line only: a pin name may contain the sentinel's text.
         if line == _LIMIT_CENSUS_UNSUPPORTED:
             return result
@@ -345,20 +373,30 @@ def _parse_limit_census(stdout: str, begin: str, end: str, unit: str) -> dict[st
     }
 
 
-def _limit_census_by_class(stdout: str) -> dict[str, dict[str, Any]]:
-    """The ``limit_census`` member of each of the four ``electrical_checks``
-    classes, parsed from that corner session's own census blocks."""
-    return {
-        "max_transition": _parse_limit_census(
-            stdout, _MAX_SLEW_CENSUS_BEGIN, _MAX_SLEW_CENSUS_END, "pins"
-        ),
-        "max_capacitance": _parse_limit_census(
-            stdout, _MAX_CAP_CENSUS_BEGIN, _MAX_CAP_CENSUS_END, "pins"
-        ),
-        "min_pulse_width": _parse_limit_census(
-            stdout, _MIN_PULSE_CENSUS_BEGIN, _MIN_PULSE_CENSUS_END, "checks"
-        ),
-        "min_period": _parse_limit_census(
-            stdout, _MIN_PERIOD_CENSUS_BEGIN, _MIN_PERIOD_CENSUS_END, "pins"
-        ),
-    }
+def _parse_min_slack(
+    lines: list[str], sample_size: int
+) -> tuple[float | None, str | None]:
+    """Expect the validated summary and samples, one margin, then the sentinel."""
+    if len(lines) == sample_size + 3 and lines[-1] == _LIMIT_CENSUS_OK:
+        match = _MIN_SLACK_RE.fullmatch(lines[-2])
+        if match and math.isfinite(slack := float(match[1])):
+            return slack, match[2]
+    return None, None
+
+
+def _limit_report_fields(
+    stdout: str, begin: str, end: str, unit: str, *, with_slack: bool = False
+) -> dict[str, Any]:
+    """The census and (for minimum limits) its optional all-check minimum."""
+    block = _extract_block(stdout, begin, end, whole_lines=True) or ""
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    census = _parse_limit_census(lines, unit)
+    fields: dict[str, Any] = {"limit_census": census}
+    if with_slack:
+        slack, pin = (
+            _parse_min_slack(lines, len(census["unlimited_sample"]))
+            if census["limited_count"]
+            else (None, None)
+        )
+        fields.update(min_slack_ns=slack, min_slack_pin=pin)
+    return fields

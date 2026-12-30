@@ -10,6 +10,7 @@ The fake engine and request helpers come from
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,10 @@ def test_live_failed_repair_keeps_a_clean_pass_zero_and_finishes_from_it(
     path = _live_request(tmp_path)
     with pytest.raises(PlaceAndRouteError) as caught:
         run_place_and_route(path, pdk_variant="sky130A")
+    repair = caught.value.details["antenna_repair"]
+    assert repair["failed_step"] == "repair_antennas" and repair["candidate_nets"] == [
+        "n1"
+    ]
     (only,) = caught.value.details["route_checkpoints"]
     assert only["pass_index"] == 0 and only["drc_violation_count"] == 0
     odb = Path(only["odb_path"])
@@ -359,7 +364,7 @@ def test_live_repair_and_reroute_resume_from_pass_zero(tmp_path, monkeypatch):
         "y_um": 69.0,
         "halo": 1.0,
     }
-    path = _live_request(tmp_path, macros=[macro])
+    path = _live_request(tmp_path, macros=[macro], max_antenna_repair_iterations=5)
     full = run_place_and_route(path, pdk_variant="sky130A")
     assert full["status"] == "ok"
     assert full["antenna_violation_count"] == 0
@@ -374,7 +379,17 @@ def test_live_repair_and_reroute_resume_from_pass_zero(tmp_path, monkeypatch):
     )
     assert resumed["antenna_violation_count"] == full["antenna_violation_count"]
     assert _listed(resumed) == _listed(full)
-    lines = _route_lines(path, "top")
-    assert not any(line.startswith("global_route") for line in lines)
-    assert sum(line.startswith("repair_antennas ") for line in lines) == 1
-    assert sum(line.startswith("detailed_route ") for line in lines) == 1
+    for report in (full, resumed):
+        assert report["stages"][-1]["antenna_repair_early_exit"] == {
+            "reason": "zero_antenna_violations",
+            "last_pass": 1,
+            "skipped_passes": 4,
+        }
+    logs = _out_dir(path) / "openroad-logs"
+    operations = []
+    for meta in logs.glob("*/invocation.json"):
+        if json.loads(meta.read_text())["script_name"] == "pnr_top_route.tcl":
+            stdout = meta.with_name("stdout.log").read_text()
+            operations.append(re.findall(r"^KLT_ROUTE_OP_BEGIN (\S+) ", stdout, re.M))
+    repair = ["repair_antennas:1", "detailed_route:1"]
+    assert sorted(operations) == [["global_route", "detailed_route:0", *repair], repair]

@@ -166,6 +166,14 @@ def test_non_object_value_is_request_error():
         parse_layout_short_nets({"layout_short_nets": "junk"}, "klayout")
 
 
+@pytest.mark.parametrize("extra", [{}, {"nets": [["vsubs", "VGND"]]}])
+def test_tap_selectors_are_refused_not_ignored(tmp_path, extra):
+    """``taps`` (issue #12166) belongs to ``klayout-runset``."""
+    spec = {"taps": [{"rail": "VGND", "device_class": "ptap1"}], **extra}
+    with pytest.raises(LvsError, match="only supported for engine 'klayout-runset'"):
+        run_lvs(_request(tmp_path, {"layout_short_nets": spec}))
+
+
 def test_netgen_engine_is_application_error(tmp_path):
     with pytest.raises(LvsError, match="engine 'klayout'"):
         run_lvs(_request(tmp_path, _HINT, engine="netgen"))

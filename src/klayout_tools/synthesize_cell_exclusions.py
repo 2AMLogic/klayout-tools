@@ -14,8 +14,9 @@ cells out of the library instead, and says so with the block's additive
 registers. Issue #11930: the patterns that match a sequential Liberty cell are
 also handed to ``dfflibmap`` (:func:`dfflibmap_dont_use_globs`), and the block
 is then checked against the written netlist
-(:func:`report_sequential_exclusions`) so ``effective`` never names a pattern
-a sequential cell there still matches.
+(:func:`check_exclusions_against_netlist`) so ``effective`` never names a
+pattern a sequential cell there still matches, and so a delay cell there is
+named in a warning (issue #12036).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from typing import Any
 
 from .liberty_parse import LibertyParseError, parse_liberty
 from .synthesize_abc_stages import SynthesizeError
-from .synthesize_driving_cell import DONT_USE_PATTERN_RE
+from .synthesize_driving_cell import ABC_DONT_USE_GLOBS, DONT_USE_PATTERN_RE
 
 #: ``warnings.by_category`` key of the dropped-exclusion disclosure.
 DONT_USE_UNSUPPORTED_CATEGORY = "dont_use_unsupported"
@@ -34,6 +35,10 @@ DONT_USE_UNSUPPORTED_CATEGORY = "dont_use_unsupported"
 #: ``warnings.by_category`` key for a requested exclusion that a sequential
 #: cell in the written netlist still matches.
 DONT_USE_NOT_APPLIED_CATEGORY = "dont_use_not_applied"
+
+#: ``warnings.by_category`` key for a delay cell in the written netlist while
+#: the synthesis-only delay-cell default is active.
+DELAY_CELL_MAPPED_CATEGORY = "delay_cell_mapped"
 
 #: Liberty cell groups that make a cell sequential.
 _SEQUENTIAL_GROUPS = ("ff", "latch", "ff_bank", "latch_bank", "statetable")
@@ -180,6 +185,29 @@ def resolve_dont_use_request(
     return patterns, mode
 
 
+#: Exclusions ``klt synthesize`` adds to the shared ``ABC_DONT_USE_GLOBS``
+#: table and ``klt place-and-route`` must **not** read (issue #12036): that
+#: table also becomes OpenROAD ``set_dont_use``, which binds
+#: ``repair_timing -hold``, the step delay cells exist for.
+#:
+#: gf180mcu's ``__dly*`` cells (``dlya``..``dlyd`` at ``_1``/``_2``/``_4``, 12
+#: per track variant) are logically buffers, so ABC could take one as an
+#: ordinary buffer. The PDK's LibreLane ``synth_exclude.cells`` does not list
+#: them; its sky130_fd_sc_hd counterpart does exclude that library's delay
+#: buffers from synthesis.
+SYNTH_ONLY_DONT_USE_GLOBS: dict[str, tuple[str, ...]] = {
+    library: (f"{library}__dly*",)
+    for library in ("gf180mcu_fd_sc_mcu7t5v0", "gf180mcu_fd_sc_mcu9t5v0")
+}
+
+
+def synthesis_library_defaults(cell_library: str) -> tuple[str, ...]:
+    """The built-in exclusions of a ``klt synthesize`` run on
+    ``cell_library``: the shared table's, then the synthesis-only ones."""
+    shared = ABC_DONT_USE_GLOBS.get(cell_library, ())
+    return shared + SYNTH_ONLY_DONT_USE_GLOBS.get(cell_library, ())
+
+
 def resolve_cell_exclusions(
     *,
     requested: tuple[str, ...],
@@ -247,6 +275,43 @@ def dont_use_unsupported_warning(cell_exclusions: dict[str, Any]) -> dict[str, s
             "request.constraints.dont_use was not applied: "
             + ", ".join(cell_exclusions["requested"])
             + ". The netlist may still contain those cells."
+        )
+    }
+
+
+def delay_cell_warning(
+    cell_exclusions: dict[str, Any], instance_counts: dict[str, int]
+) -> dict[str, str]:
+    """A warning naming the delay cells in the written netlist
+    (``instance_counts``) while the :data:`SYNTH_ONLY_DONT_USE_GLOBS` default
+    is active, i.e. in ``additive`` mode (issue #12036).
+
+    The exclusion does not reach the netlist on a Yosys build without ``abc
+    -dont_use`` (where the default otherwise drops silently), nor for a cell
+    the source or ``request.latch_map`` instantiates by name.
+    """
+    if cell_exclusions["mode"] != "additive":
+        return {}
+    synth_only = {g for globs in SYNTH_ONLY_DONT_USE_GLOBS.values() for g in globs}
+    globs = [g for g in cell_exclusions["library_defaults"] if g in synth_only]
+    found = [
+        f"{name} ({count})"
+        for name, count in sorted(instance_counts.items())
+        if any(fnmatchcase(name, glob) for glob in globs)
+    ]
+    if not found:
+        return {}
+    reason = (
+        "The resolved Yosys build's abc pass does not support -dont_use, so the "
+        "default was not applied."
+        if cell_exclusions["engine_supports_dont_use"] is False
+        else "The source or request.latch_map instantiates them by name, and an "
+        "exclusion only binds mapping."
+    )
+    return {
+        DELAY_CELL_MAPPED_CATEGORY: (
+            f"The netlist contains delay cells that the built-in {', '.join(globs)} "
+            f"exclusion is meant to keep out: {', '.join(found)}. {reason}"
         )
     }
 
@@ -344,6 +409,27 @@ def report_sequential_exclusions(
             "request.constraints.dont_use was not applied to sequential cells "
             f"that are in the netlist: {'; '.join(requested)}. {reason}"
         )
+    }
+
+
+def check_exclusions_against_netlist(
+    cell_exclusions: dict[str, Any],
+    *,
+    liberty_path: str,
+    instance_counts: dict[str, int],
+    supports_dont_use: Callable[[], bool],
+) -> dict[str, str]:
+    """Every warning that needs the written netlist's cell types:
+    :func:`report_sequential_exclusions` (which also corrects
+    ``cell_exclusions`` in place), then :func:`delay_cell_warning`."""
+    return {
+        **report_sequential_exclusions(
+            cell_exclusions,
+            liberty_path=liberty_path,
+            instance_counts=instance_counts,
+            supports_dont_use=supports_dont_use,
+        ),
+        **delay_cell_warning(cell_exclusions, instance_counts),
     }
 
 
