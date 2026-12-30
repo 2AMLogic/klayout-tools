@@ -208,8 +208,8 @@ from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_alter_rejection import alterparam_failures as _alterparam_failures
+from .sim_alter_scan import AlterNetlistScan as AlterNetlistScan
 from .sim_alter_scan import (
-    AlterNetlistScan,
     _included_elements,
     _netlist_declarations,
     _top_level_waveform_sources,
@@ -4398,13 +4398,6 @@ _BACKENDS: dict[str, Callable[..., ShardResult]] = {
 # --------------------------------------------------------------------------- #
 # Per-corner ngspice invocation
 # --------------------------------------------------------------------------- #
-
-
-def _param_only_targets(netlist_path: str, targets: list[str]) -> dict[str, list[str]]:
-    """``alter`` targets that name a top-level ``.param`` and no element (#2867).
-    The contract lives on :meth:`AlterNetlistScan.param_only_targets`; this reads
-    the netlist for a single question (the validators share one scan, #8618)."""
-    return AlterNetlistScan(netlist_path).param_only_targets(targets)
 
 
 def _resolve_stimulus(
