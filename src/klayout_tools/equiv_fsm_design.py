@@ -31,7 +31,7 @@ what that proof needs:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 #: The paired module of the analysis.
@@ -92,6 +92,9 @@ class ProofPlan:
     """The clock edges a synchronous reset is held through; ``0`` for an
     asynchronous reset or declared initial values."""
 
+    autoidx: int = 1
+    """The next private-name index from the analysis that exported the design."""
+
     @property
     def start_step(self) -> int:
         """The ``sat`` step the mapped registers are defined at: one cycle
@@ -106,6 +109,29 @@ class ProofPlan:
 
 #: Why there is no plan: ``("inconclusive", reason)``.
 NoPlan = tuple[str, str]
+
+
+def proof_autoidx(stdout: str, document: dict[str, Any]) -> int | str:
+    """The producer's RTLIL counter, or why the proof cannot resume it."""
+    counters = re.findall(r"^autoidx (-?[0-9]+)$", stdout, re.MULTILINE)
+    if len(counters) != 1:
+        return "the analysis did not report a unique Yosys auto-name counter"
+    counter = int(counters[0])
+    # clk2fflogic creates sampling wires and cells per control and data port,
+    # and can expand set/reset logic bit by bit. Reserve 64 IDs per connected
+    # bit and cell in both proof modules before starting either Yosys process.
+    connections = (
+        cell["connections"]
+        for module in document["modules"].values()
+        for cell in module["cells"].values()
+    )
+    reserve = 64 * sum(1 + sum(map(len, ports.values())) for ports in connections)
+    if not 1 <= counter <= 2**31 - 1 - reserve:
+        return (
+            f"insufficient Yosys auto-name counter space for clk2fflogic "
+            f"(next index {counter}, reserving {reserve} signed 32-bit IDs)"
+        )
+    return counter
 
 
 def _netname(bits: list[Any]) -> dict[str, Any]:
@@ -413,3 +439,17 @@ def plan_proof(
         isolated[1],
         _aliased(module, "klt_implied", dict(others)),
     )
+
+
+def plan_from_analysis(
+    document: dict[str, Any], signals: tuple[str, ...], stdout: str
+) -> ProofPlan | NoPlan:
+    """Plan from the paired design and the encoder names and counter Yosys logged."""
+    encoders = re.findall(r"^Creating encoder/decoder for signal (.+)\.$", stdout, re.M)
+    plan = plan_proof(document, signals, encoders)
+    if not isinstance(plan, ProofPlan):
+        return plan
+    counter = proof_autoidx(stdout, document)
+    if isinstance(counter, str):
+        return "inconclusive", counter
+    return replace(plan, autoidx=counter)

@@ -43,7 +43,7 @@ A ``match`` is derived only when every input that could refute it holds:
   cell's pins are supplies (``VDDPE``), so
   :func:`ungraded_device_less_cells` lists every cell whose expansion holds
   no device and that declares at least one pin filed as neither a rail
-  (:data:`klayout_tools.verilog_netlist._RAIL_PIN_NAMES`) nor an entry of
+  (:data:`klayout_tools.verilog_netlist.RAIL_PIN_NAMES`) nor an entry of
   ``options.supply_nets``, with all of its pins. Such a cell keeps the
   verdict ``unchecked``, with a ``reason`` naming each cell and its pins.
 
@@ -61,7 +61,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .lvs_base import POWER_STATUS_MATCH
-from .verilog_netlist import _RAIL_PIN_NAMES
+from .verilog_netlist import RAIL_PIN_NAMES
 
 
 def paired_supply_names(net_correspondence: Any, supply_nets: list[str]) -> list[str]:
@@ -113,7 +113,7 @@ def ungraded_device_less_cells(
     A cell is listed when its **expansion** -- itself and, recursively, every
     circuit it instantiates -- holds no device, and it declares at least one
     pin that is neither a rail name
-    (:data:`klayout_tools.verilog_netlist._RAIL_PIN_NAMES`, the pins
+    (:data:`klayout_tools.verilog_netlist.RAIL_PIN_NAMES`, the pins
     ``convert_gate_level_verilog_expanded`` ties to the module-level net of
     the same name) nor an entry of ``supply_nets`` (the resolved
     ``options.supply_nets`` allowlist, compared case-insensitively like
@@ -146,7 +146,7 @@ def ungraded_device_less_cells(
             continue
         pins = [pin.name() for pin in circuit.each_pin()]
         if any(
-            pin.upper() not in _RAIL_PIN_NAMES and pin.upper() not in supplies
+            pin.upper() not in RAIL_PIN_NAMES and pin.upper() not in supplies
             for pin in pins
         ):
             ungraded.append({"cell": circuit.name, "pins": pins})

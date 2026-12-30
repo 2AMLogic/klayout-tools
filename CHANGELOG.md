@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.16 (2026-12-29)
+
 - **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
   `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
   report's `schema_version` unchanged). A new verb takes the request that
