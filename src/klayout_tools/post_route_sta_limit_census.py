@@ -388,7 +388,7 @@ def _limit_report_fields(
     stdout: str, begin: str, end: str, unit: str, *, with_slack: bool = False
 ) -> dict[str, Any]:
     """The census and (for minimum limits) its optional all-check minimum."""
-    block = _extract_block(stdout, begin, end) or ""
+    block = _extract_block(stdout, begin, end, whole_lines=True) or ""
     lines = [line.strip() for line in block.splitlines() if line.strip()]
     census = _parse_limit_census(lines, unit)
     fields: dict[str, Any] = {"limit_census": census}

@@ -40,15 +40,12 @@ def _slack_block(begin, end, body):
 def test_parse_electrical_slack_check_violating_issue_5241():
     """Row format captured from OpenROAD 26Q3 `report_check_types
     -min_pulse_width -violators` (see the fixture README)."""
-    result = electrical._parse_electrical_slack_check(
-        _slack_block(
-            electrical._MIN_PULSE_BEGIN,
-            electrical._MIN_PULSE_END,
-            _PULSE_REPORT,
-        ),
-        electrical._MIN_PULSE_BEGIN,
-        electrical._MIN_PULSE_END,
+    stdout = _slack_block(
+        electrical._MIN_PULSE_BEGIN, electrical._MIN_PULSE_END, _PULSE_REPORT
     )
+    result = electrical._electrical_checks_block(stdout, has_spef=True)[
+        "min_pulse_width"
+    ]
 
     assert result == {
         "coverage": "checked",
@@ -57,26 +54,31 @@ def test_parse_electrical_slack_check_violating_issue_5241():
         "violation_count": 2,
         "worst_slack_ns": -0.07557,
         "worst_pin": "ff1/CLK",
+        "limit_census": _empty_census("checks"),
+        "min_slack_ns": None,
+        "min_slack_pin": None,
     }
 
 
 def test_parse_electrical_slack_check_clean_unsupported_not_run_issue_5241():
     begin, end = electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END
-    clean = electrical._parse_electrical_slack_check(
-        _slack_block(begin, end, "\nKLT_ELECTRICAL_OK\n"), begin, end
-    )
+    clean = electrical._electrical_checks_block(
+        _slack_block(begin, end, "\nKLT_ELECTRICAL_OK\n"), has_spef=False
+    )["min_period"]
     assert clean["coverage"] == "checked"
     assert clean["violation_count"] == 0
     assert clean["worst_slack_ns"] is None
 
-    unsupported = electrical._parse_electrical_slack_check(
-        _slack_block(begin, end, "KLT_ELECTRICAL_UNSUPPORTED"), begin, end
-    )
+    unsupported = electrical._electrical_checks_block(
+        _slack_block(begin, end, "KLT_ELECTRICAL_UNSUPPORTED"), has_spef=False
+    )["min_period"]
     assert unsupported["coverage"] == "unsupported"
     assert unsupported["violation_count"] is None
     assert unsupported["worst_slack_ns"] is None
 
-    not_run = electrical._parse_electrical_slack_check("nothing", begin, end)
+    not_run = electrical._electrical_checks_block("nothing", has_spef=False)[
+        "min_period"
+    ]
     assert not_run["coverage"] == "not_run"
     assert not_run["violation_count"] is None
     assert not_run["worst_slack_ns"] is None
@@ -84,11 +86,10 @@ def test_parse_electrical_slack_check_clean_unsupported_not_run_issue_5241():
 
 def test_parse_electrical_slack_check_unparseable_row_is_unsupported():
     begin, end = electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END
-    result = electrical._parse_electrical_slack_check(
+    result = electrical._electrical_checks_block(
         _slack_block(begin, end, "weird row format (VIOLATED)\nKLT_ELECTRICAL_OK"),
-        begin,
-        end,
-    )
+        has_spef=False,
+    )["min_period"]
     assert result["coverage"] == "unsupported"
     assert result["violation_count"] is None
 
@@ -248,6 +249,28 @@ def test_complete_margin_is_independent_of_unreadable_violator(key, begin, end):
     assert (check["min_slack_ns"], check["min_slack_pin"]) == (-0.125, "ff2/CLK")
     assert (check["coverage"], check["violation_count"]) == ("unsupported", None)
     assert check["unparsed_row_count"] == 1
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+@pytest.mark.parametrize("margin", [-0.000008, 0.5])
+def test_readable_violation_bounds_margin_in_damaged_violator_table(
+    key, begin, end, margin
+):
+    edge = " (low)" if key == "min_pulse_width" else ""
+    rows = (
+        f"ff1/CLK{edge} 1.0 0.999992 -8e-6 (VIOLATED)\n"
+        "bad (VIOLATED)\nKLT_ELECTRICAL_OK"
+    )
+    stdout = (
+        _slack_block(begin, end, rows)
+        + "\n"
+        + _census_block(key, (2, 2, 0, 0), margin=(margin, "ff1/CLK"))
+    )
+    check = electrical._electrical_checks_block(stdout, has_spef=False)[key]
+    assert check["coverage"] == "unsupported"
+    assert (check["readable_violation_count"], check["unparsed_row_count"]) == (1, 1)
+    expected = (margin, "ff1/CLK") if margin == -0.000008 else (None, None)
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == expected
 
 
 #: Corrupted the way issue #9589's max-slew rows were: a spliced tail, a

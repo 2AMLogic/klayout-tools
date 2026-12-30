@@ -237,6 +237,29 @@ def test_all_check_minimum(tmp_path, key, slacks, minimum, worst_row, violations
     assert check["limit_census"]["limited_count"] == len(rows)
 
 
+@needs_tclsh
+@pytest.mark.parametrize("key", ["min_period", "min_pulse_width"])
+@pytest.mark.parametrize("remaining_slack", [0.8, -0.125])
+def test_missing_worst_row_in_all_check_table(tmp_path, key, remaining_slack):
+    edge = " (low)" if key == "min_pulse_width" else ""
+    worst = f"ff1/CLK{edge} 1.00000 0.75000 -0.25000 (VIOLATED)"
+    status = "(VIOLATED)" if remaining_slack < 0 else "(MET)"
+    actual = 1 + remaining_slack
+    remaining = f"lat1/GATE{edge} 1.00000 {actual:.5f} {remaining_slack:.5f} {status}"
+    violators = [row for row in (worst, remaining) if row.endswith("(VIOLATED)")]
+    flag = "-" + key
+    result = _run_census_tcl(
+        tmp_path,
+        tables={flag: _table(*violators)},
+        census_tables={flag: _table(remaining)},
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    check = electrical._electrical_checks_block(result.stdout, has_spef=False)[key]
+    assert (check["coverage"], check["violation_count"]) == ("checked", len(violators))
+    assert (check["worst_slack_ns"], check["worst_pin"]) == (-0.25, "ff1/CLK")
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (None, None)
+
+
 #: Ways a census table can be damaged, applied to its last row.
 _DAMAGE = {
     "trailing_junk": lambda table: table + " {x",

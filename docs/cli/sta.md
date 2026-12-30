@@ -804,7 +804,9 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
   no checks (`limited_count: 0`) or the margin could not be read. A failed
   census leaves its counts and the margin `null`. The separate violator
   report determines `coverage`, `violation_count`, `worst_slack_ns` and
-  `worst_pin`. Each report can succeed independently. These two new fields
+  `worst_pin`. Each report can succeed independently. If a readable violator
+  has less slack than the all-check minimum, both margin fields are `null`
+  because the all-check report missed that shortfall. These two new fields
   are additive in both DEF and netlist mode.
 
 - **Unreadable rows (issue #9589).** When a class is `"unsupported"` because

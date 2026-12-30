@@ -248,30 +248,6 @@ def _electrical_class(
     return result
 
 
-def _electrical_slack_class(
-    coverage: str,
-    rows: list[tuple[str, float]],
-    unparsed: list[str] | None = None,
-) -> dict[str, Any]:
-    """One slack-reported limit class (``min_pulse_width`` / ``min_period``,
-    issue #5241). Counts, slack and pin are ``null`` unless
-    ``coverage == "checked"``. ``unparsed`` adds the diagnostics members to an
-    ``"unsupported"`` class exactly as in :func:`_electrical_class`."""
-    checked = coverage == "checked"
-    worst = min(rows, key=lambda row: row[1], default=None) if checked else None
-    result = {
-        "coverage": coverage,
-        "limit_source": "liberty",
-        "unit": "ns",
-        "violation_count": len(rows) if checked else None,
-        "worst_slack_ns": round(worst[1], 5) if worst is not None else None,
-        "worst_pin": worst[0] if worst is not None else None,
-    }
-    if unparsed:
-        result.update(_unparsed_diagnostics(len(rows), unparsed))
-    return result
-
-
 def _electrical_slack_row(line: str) -> tuple[str, float] | None:
     """``(pin, slack)`` of one ``-min_pulse_width`` / ``-min_period`` row, or
     ``None`` unless every numeric column is a finite number (issue #9589: a
@@ -289,18 +265,17 @@ def _electrical_slack_row(line: str) -> tuple[str, float] | None:
     return match.group("pin"), values[2]
 
 
-def _parse_electrical_slack_check(stdout: str, begin: str, end: str) -> dict[str, Any]:
-    """Parse one ``-min_pulse_width`` / ``-min_period`` ``-violators`` block
-    (issue #5241); coverage semantics match :func:`_parse_electrical_check`.
-    If the sentinel closed the block but a violator line could not be parsed
-    into a pin and slack, the class is ``"unsupported"`` rather than a
-    guessed count, and carries the readable/unparsed diagnostics (issue
-    #9589)."""
-    block = _extract_block(stdout, begin, end)
+def _slack_violator_rows(
+    stdout: str, begin: str, end: str
+) -> tuple[str, list[tuple[str, float]], list[str]]:
+    """Coverage, readable pin/slack pairs and malformed rows for one minimum
+    limit. A damaged violator table retains its observations for diagnostics
+    even when the full violation count is unknown (issue #9589)."""
+    block = _extract_block(stdout, begin, end, whole_lines=True)
     if block is None:
-        return _electrical_slack_class("not_run", [])
+        return "not_run", [], []
     if _ELECTRICAL_UNSUPPORTED in block or _ELECTRICAL_OK not in block:
-        return _electrical_slack_class("unsupported", [])
+        return "unsupported", [], []
     rows: list[tuple[str, float]] = []
     unparsed: list[str] = []
     for line in block.splitlines():
@@ -313,9 +288,41 @@ def _parse_electrical_slack_check(stdout: str, begin: str, end: str) -> dict[str
             unparsed.append(line.strip())
         else:
             rows.append(row)
+    coverage = "unsupported" if unparsed else "checked"
+    return coverage, rows, unparsed
+
+
+def _electrical_slack_check(
+    stdout: str,
+    begin: str,
+    end: str,
+    census_begin: str,
+    census_end: str,
+    count_unit: str,
+) -> dict[str, Any]:
+    """Combine the violators and all-check census for one minimum-limit class."""
+    coverage, rows, unparsed = _slack_violator_rows(stdout, begin, end)
+    report = _limit_report_fields(
+        stdout, census_begin, census_end, count_unit, with_slack=True
+    )
+    worst = min(rows, key=lambda row: row[1], default=None)
+    minimum = report["min_slack_ns"]
+    # A missing whole row can pass the census population check as an unlimited
+    # pin or edge. Every readable violation bounds the all-check minimum.
+    if worst is not None and minimum is not None and minimum > worst[1]:
+        report.update(min_slack_ns=None, min_slack_pin=None)
     if unparsed:
-        return _electrical_slack_class("unsupported", rows, unparsed)
-    return _electrical_slack_class("checked", rows)
+        report.update(_unparsed_diagnostics(len(rows), unparsed))
+    checked = coverage == "checked"
+    return {
+        "coverage": coverage,
+        "limit_source": "liberty",
+        "unit": "ns",
+        "violation_count": len(rows) if checked else None,
+        "worst_slack_ns": round(worst[1], 5) if checked and worst else None,
+        "worst_pin": worst[0] if checked and worst else None,
+        **report,
+    }
 
 
 def _electrical_limit_row(line: str) -> tuple[str, float, float] | None:
@@ -408,24 +415,20 @@ def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
                 stdout, _MAX_CAP_CENSUS_BEGIN, _MAX_CAP_CENSUS_END, "pins"
             ),
         },
-        "min_pulse_width": {
-            **_parse_electrical_slack_check(stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END),
-            **_limit_report_fields(
-                stdout,
-                _MIN_PULSE_CENSUS_BEGIN,
-                _MIN_PULSE_CENSUS_END,
-                "checks",
-                with_slack=True,
-            ),
-        },
-        "min_period": {
-            **_parse_electrical_slack_check(stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
-            **_limit_report_fields(
-                stdout,
-                _MIN_PERIOD_CENSUS_BEGIN,
-                _MIN_PERIOD_CENSUS_END,
-                "pins",
-                with_slack=True,
-            ),
-        },
+        "min_pulse_width": _electrical_slack_check(
+            stdout,
+            _MIN_PULSE_BEGIN,
+            _MIN_PULSE_END,
+            _MIN_PULSE_CENSUS_BEGIN,
+            _MIN_PULSE_CENSUS_END,
+            "checks",
+        ),
+        "min_period": _electrical_slack_check(
+            stdout,
+            _MIN_PERIOD_BEGIN,
+            _MIN_PERIOD_END,
+            _MIN_PERIOD_CENSUS_BEGIN,
+            _MIN_PERIOD_CENSUS_END,
+            "pins",
+        ),
     }

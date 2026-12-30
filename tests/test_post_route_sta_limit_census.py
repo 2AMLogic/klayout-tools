@@ -311,6 +311,25 @@ def test_a_pin_name_holding_the_unsupported_sentinel_is_data(key):
     assert result["unlimited_sample"] == [name]
 
 
+@pytest.mark.parametrize("key", ["min_pulse_width", "min_period"])
+def test_marker_text_in_a_pin_keeps_the_passing_margin_and_census(key):
+    begin, end, unit = _CLASSES[key]
+    pin = f"ff{end}/CLK"
+    # A pin in an earlier class also contains the upcoming class's begin marker.
+    stdout = _session_stdout(
+        {
+            "max_transition": _census_block(
+                "max_transition", (1, 0, 1, 0), f"ff{begin}/Y"
+            ),
+            key: _census_block(key, (2, 2, 0, 0), margin=(0.80452, pin)),
+        }
+    )
+    check = electrical._electrical_checks_block(stdout, has_spef=False)[key]
+    assert (check["coverage"], check["violation_count"]) == ("checked", 0)
+    assert check["limit_census"] == _census(unit, 2, 2, 0, [], 0)
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (0.80452, pin)
+
+
 @pytest.mark.parametrize("key", _CLASSES)
 def test_an_oversized_count_is_unknown_not_an_error(key):
     """Past Python's integer-string limit ``int`` raises; the rest of the
