@@ -180,7 +180,7 @@ def _mim_digest_devices(
 ) -> dict:
     return {
         (name, _MIM_CAP_CLASS): {
-            "terminals": {"A": "RC", "B": "GND"},
+            "terminals": {"A": "GND", "B": "RC"},
             "params": {"C": 0.0, "A": area, "P": perimeter},
         }
     }

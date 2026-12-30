@@ -186,6 +186,12 @@ from .signoff_envelopes import _EvidenceEnvelope
 from .signoff_envelopes import (
     _FunctionalVerificationEnvelope as _FunctionalVerificationEnvelope,
 )
+from .signoff_erc import (
+    _erc_antenna_only,
+    _erc_antenna_only_detail,
+    _erc_connectivity_state,
+    _erc_passed,
+)
 from .signoff_evidence_pin import (
     PIN_STALE,
     PIN_UNVERIFIABLE,
@@ -1693,71 +1699,6 @@ def _functional_verification_passed(envelope: _FunctionalVerificationEnvelope) -
     return all(counts[f"{status}_count"] == count for status, count in observed.items())
 
 
-def _erc_connectivity_state(envelope: dict[str, Any]) -> str | None:
-    """The `klt erc` connectivity scope's own rollup row (issue #2179), or
-    ``None`` when this envelope states no connectivity verdict at all.
-
-    ``None`` for every envelope written before #2179 -- and for any that
-    carries ``erc_status`` without the ``erc_coverage`` block backing it,
-    or whose block is malformed/zero/unknown. That is the same "absence of
-    the field is absence of evidence" rule
-    :mod:`klayout_tools.coverage` applies everywhere else: an old `klt erc`
-    report must keep grading byte-identically, so a *missing* connectivity
-    scope can never be the thing that turns a refusal into a pass.
-
-    The block is read through :func:`~klayout_tools.coverage.coverage_state`
-    exactly as a top-level ``coverage`` block is, by handing it over as one
-    -- so the second scope is validated by the same code as the first, and
-    an unreadable one degrades to ``None`` rather than to a guess.
-    """
-    block = envelope.get("erc_coverage")
-    if not isinstance(block, dict):
-        return None
-    state = coverage_state({"coverage": block})
-    return state if state not in ("legacy", "malformed", "zero", "unknown") else None
-
-
-def _erc_passed(envelope: dict[str, Any]) -> bool:
-    """:func:`_check_passed`'s ``"erc"`` branch (issue #2025/#2179).
-
-    ``status == "clean"`` is the verdict this kind has always been graded
-    on, and it is unchanged: it means both of the envelope's independent
-    violation signals came back clean *and* at least one antenna level was
-    actually graded.
-
-    The second clause exists because that verdict is **structurally
-    unreachable** on a PDK whose antenna-ratio limits `klt erc` does not
-    carry -- every PDK but sky130 today, and every run that omits ``--pdk``
-    (``docs/cli/erc.md``, "Sky130 antenna-ratio limits"). There, *every*
-    level comes back ``"unchecked"`` for *every* layout, so the common
-    rollup rule correctly refuses to call the antenna question a pass and
-    ``status`` is ``"not_checked"`` no matter what the design does. Grading
-    that as a plain failure would mean the connectivity rules
-    (``erc.unconnected_net``/``erc.supply_short``/
-    ``erc.multiply_driven_net``/``erc.floating_gate``/``erc.missing_tie``)
-    -- which need no PDK at all, and are the only thing `klt erc` can
-    report on such a PDK -- could never back a citation, however clean.
-
-    So a ``"not_checked"`` envelope passes on its *connectivity* roll-up
-    alone, and only when that roll-up is a real, positively-stated one:
-    ``erc_status == "clean"`` **and** an ``erc_coverage`` block that reached
-    a verdict of its own (:func:`_erc_connectivity_state`). What this is
-    deliberately not: a way for an antenna *violation* to pass (that is
-    ``status == "violations"``, which matches neither clause), and not a
-    way for a pre-#2179 envelope to start passing (it states no
-    connectivity verdict, so the second clause cannot fire).
-    """
-    status = envelope.get("status")
-    if status == "clean":
-        return True
-    if status != "not_checked":
-        return False
-    return (
-        envelope.get("erc_status") == "clean"
-        and _erc_connectivity_state(envelope) is not None
-    )
-
-
 def _coverage_refusal(kind: str, envelope: dict[str, Any]) -> str | None:
     """Why ``envelope`` reached no usable verdict at all, or ``None``.
 
@@ -2121,6 +2062,8 @@ def _reports_partial_status(kind: str, envelope: dict[str, Any]) -> bool:
     expected = _PARTIAL_STATUS_BY_KIND.get(kind)
     if expected is None:
         return False
+    if kind == "erc" and _erc_antenna_only(envelope):  # issue #12120
+        return envelope.get("status") in ("clean", expected)
     if kind == "power":
         em_verdict = envelope.get("em_verdict")
         return isinstance(em_verdict, dict) and em_verdict.get("status") == expected
@@ -3081,8 +3024,8 @@ def build_tier_report(
       #2049, never having recorded) that run's own
       ``provenance.spec.content_hash``. See
       :func:`_erc_supply_spec_hash_reason`.
-    - ``"layout_stream_mismatch"`` (issue #9884, item 2 only) -- see
-      :mod:`.signoff_layout_stream`.
+    - ``"layout_stream_mismatch"`` (issues #9884, #11758: items 2 and 11) --
+      see :mod:`.signoff_layout_stream`.
     - ``"nothing_checked"`` (issue #1996) -- the evidence resolved to a
       recognised, *passing* envelope whose own ``coverage`` block states that
       the run checked nothing at all (``coverage.nothing_checked: true``,
@@ -4157,6 +4100,7 @@ def _grade_check_outcome(
         return {}, None
     failure_detail = _critical_metric_detail(envelope)
     failure_detail.update(sta_failure_detail(kind, spec, envelope))
+    failure_detail.update(_erc_antenna_only_detail(kind, envelope))
     exceptions = spec.get("foundry_cell_exceptions")
     if exceptions and _foundry_cell_exception_eligible(kind, envelope):
         applied, lapsed = foundry_cell.evaluate(envelope, exceptions)

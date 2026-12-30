@@ -13,7 +13,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._dont_use import effective_patterns
+from ._dont_use import dont_use_lines as _dont_use_lines
+from ._dont_use import hold_repair_exclusions
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
@@ -85,6 +86,7 @@ from .place_and_route_stage_root import route_guides_path
 from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
+    global_placement_line,
     resizer_pass_lines,
     run_is_unconstrained,
 )
@@ -608,25 +610,6 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     ]
 
 
-def _dont_use_lines(
-    cell_library: str, library: dict[str, Any] | None = None
-) -> list[str]:
-    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
-    return [
-        f"set_dont_use {{{glob}}}" for glob in effective_patterns(cell_library, library)
-    ]
-
-
-def _global_placement_call(
-    density: float | None, default_density: float, seed: int, *, unconstrained: bool
-) -> str:
-    """Build the placement command using the requested or default density."""
-    used = default_density if density is None else density
-    timing = "" if unconstrained else " -timing_driven"
-    flags = f"-routability_driven{timing} -random_seed {seed}"
-    return f"global_placement -density {used} {flags}"
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -740,6 +723,7 @@ def _stage_script_lines(
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
     # the first resizer-driven step, and is re-emitted in each OpenROAD process.
     lines += _dont_use_lines(cell_library, library)
+    hold = hold_repair_exclusions(cell_library, library)  # lifted for hold repair
     lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
@@ -756,14 +740,15 @@ def _stage_script_lines(
         lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
             *_wire_rc_lines(io_spec, library),
-            _global_placement_call(
+            global_placement_line(
                 placement_density,
                 _GLOBAL_PLACEMENT_DENSITY,
                 seed,
-                unconstrained=unconstrained,
+                unconstrained,
+                timing_margins,
             ),
             "estimate_parasitics -placement",
-            *resizer_pass_lines(unconstrained, timing_margins),
+            *resizer_pass_lines(unconstrained, timing_margins, hold),
             *audit.before_legalization,
             "detailed_placement",
         ]
@@ -783,6 +768,7 @@ def _stage_script_lines(
             hdl_toplevel,
             timing_margins,
             fence=audit,
+            hold=hold,
         )
     else:  # stage == "route"
         routing_range = _required_signal_layer_range(cell_library, library)

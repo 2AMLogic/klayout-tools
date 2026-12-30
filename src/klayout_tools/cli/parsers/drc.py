@@ -14,6 +14,7 @@ from .._drc_parser_args import (
     add_rule_listing_args,
     add_timeout_and_batch_args,
 )
+from .abut_check import add_abut_check_parser
 
 
 def add_drc_parser(
@@ -25,7 +26,8 @@ def add_drc_parser(
     _require_one_input: Callable[..., Any],
     _REQUEST_ARGV_FLAG_EXCLUDE: tuple[str, ...],
 ) -> None:
-    """Register the ``drc`` verb: run a headless DRC deck against a layout."""
+    """Register ``drc`` (run a headless DRC deck against a layout) and its
+    pairwise-abutment sibling ``abut-check``."""
     drc_parser = subparsers.add_parser(
         "drc",
         help="run a headless DRC deck against a GDSII/OASIS stream",
@@ -448,3 +450,4 @@ def add_drc_parser(
             exclusive=("list_rules", "list_rule_categories"),
         ),
     )
+    add_abut_check_parser(subparsers, _add_pdk_args, _add_format_arg)

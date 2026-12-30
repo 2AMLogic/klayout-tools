@@ -50,6 +50,29 @@ def job_records(remote: Any) -> list[dict[str, Any] | None]:
     return [remote] if isinstance(job_id, str) and job_id else []
 
 
+#: ``environment.remote.run.jobs[].record_status`` (issue #12137).
+RECORD_STATUS = "record_status"
+RECORD_OBSERVED = "observed"
+RECORD_UNKNOWN = "unknown"
+
+
+def comparison_blocks(remote: dict[str, Any]) -> list[dict[str, Any]]:
+    """The blocks of ``environment.remote`` a per-job comparison is written
+    onto: this invocation's job records -- each ``fleet[]`` object, else the
+    block itself -- and the retained records of ``run.jobs[]`` (issue #12137),
+    so an earlier round's job reads as it did then. A job with no record gets
+    none: there is nothing to compare."""
+    fleet = remote.get("fleet")
+    blocks = [remote]
+    if isinstance(fleet, list):
+        blocks = [entry for entry in fleet if isinstance(entry, dict)]
+    run = remote.get("run")
+    listed = run.get("jobs") if isinstance(run, dict) else None
+    return blocks + [
+        job for job in listed or () if job.get(RECORD_STATUS) == RECORD_OBSERVED
+    ]
+
+
 # --- sharded-report top-level roll-ups (issue #5522) ---
 
 #: Worst-of precedence for the sharded ``runner_compatibility`` roll-up: a

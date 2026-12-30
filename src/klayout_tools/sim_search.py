@@ -13,15 +13,13 @@ smallest drive that still flips the cell" -- as one scalar::
      "unit": "A", "limits": {"min": 1e-6}}
 
 The bisection runs *inside the corner's one ngspice process*, as a ``while``
-loop in the generated ``.control`` block (so it behaves identically on every
-backend and composes with corners, ``monte_carlo``, ``limits`` and
-``klt yield``, which all read the ordinary measurement result). Each probe is
-``alter <source> = <x>`` (or the ``param`` form), the declared analysis, and
-the predicate evaluated at the last point of its vector. Both bracket ends are
-probed first; the endpoint outcomes must differ. The loop's state lives in the
-``const`` plot (every probe starts from ``setplot const`` so a failed analysis
-can never be read as the previous probe's plot) and is printed once at the end
-(see :mod:`.sim_search_progress` for the begin marker ahead of each loop)::
+loop in the generated ``.control`` block (the same on every backend, under
+corners, ``monte_carlo``, ``limits`` and ``klt yield``, which read the ordinary
+measurement result). Each probe is ``alter <source> = <x>`` (or the ``param``
+form) and the declared analysis; a completed one evaluates the predicate at its
+last point. Both bracket ends are probed first and their outcomes must differ.
+The loop's state lives in the ``const`` plot and is printed once at the end
+(:mod:`.sim_search_progress` has the begin marker)::
 
     klt_s<k>_lo = ...   klt_s<k>_hi = ...   klt_s<k>_n = ...
     klt_s<k>_st = ...   klt_s<k>_x = ...
@@ -32,9 +30,8 @@ carries ``{iterations, lo, hi, converged}``. Every failure is
 ``status: "error"``, ``value: null`` with a ``code: "measurement"`` diagnostic
 whose message starts with a ``[<reason>]`` token from :data:`ERROR_CODES`.
 
-ngspice expands ``$&name`` in a command with 6 significant digits, so the
-value handed to ``alter`` is rounded to that; :func:`validate_search_spec`
-therefore refuses a ``tol`` finer than that resolution.
+ngspice expands ``$&name`` to 6 significant digits, so ``alter`` receives that,
+and :func:`validate_search_spec` refuses a finer ``tol``.
 """
 
 from __future__ import annotations
@@ -51,6 +48,7 @@ from .sim_forms import other_forms, validate_exclusive_form
 from .sim_search_analysis import no_control_chars, validate_analysis
 from .sim_search_param import TARGET_KEYS, target_name
 from .sim_search_progress import begin_line, is_complete, parse_state
+from .sim_search_tline import rebuilt_probe
 
 #: Reason tokens a failed ``search`` entry's diagnostic message leads with.
 ERROR_CODES = (
@@ -262,11 +260,10 @@ def validate_search_targets(
     supply_targets: set[str],
     axis_params: set[str] | None = None,
 ) -> None:
-    """Pre-dispatch netlist check: an ``alter`` aimed at a corner supply
-    source, or at one declared with an explicit waveform, has no effect (every
-    probe would run the same circuit and the search would report a boundary
-    of nothing). A ``param`` target may not be a ``corners.params`` axis
-    (an unknown ``.param`` is a runtime ``search_probe_failed`` error)."""
+    """Pre-dispatch netlist check: an ``alter`` of a corner supply source, or of
+    one with an explicit waveform, has no effect (the search would report a
+    boundary of nothing). A ``param`` target may not be a ``corners.params``
+    axis (an unknown ``.param`` is a runtime ``search_probe_failed`` error)."""
     for spec in search_measurements(measurements_spec):
         if sim_search_param.check_axis(spec, axis_params):
             continue
@@ -308,30 +305,32 @@ def _probe_lines(
     kind = body["analysis"]["kind"].lower()
     args = body["analysis"].get("args", "").strip()
     expr = predicate_expr(body["predicate"]["expr"])
+    vector = f"{pre}_p"
+    # ngspice refuses to index the scalar result of an `op` probe.
+    last = vector if kind == "op" else f"{vector}[length({vector})-1]"
     return [
         "setplot const",
+        f"let {pre}_f = -1",
         *sim_search_param.probe_target_lines(body, x_vec, reset_prefix),
         f"{kind} {args}".strip(),
-        f"set {pre}_fv = -1",
-        f"let {pre}_p = {expr}",
-        # An `op` result is a scalar, which ngspice refuses to index.
-        f"let {pre}_l = ({pre}_p ne 0)"
-        if kind == "op"
-        else f"let {pre}_l = ({pre}_p[length({pre}_p)-1] ne 0)",
-        f"set {pre}_fv = $&{pre}_l",
+        # An aborted analysis can leave a partial plot with a readable last point.
+        "if $sim_status eq 0",
+        f"  let {vector} = {expr}",
+        f"  let const.{pre}_f = ({last} ne 0)",
+        "end",
         "setplot const",
-        f"let {pre}_f = ${pre}_fv",
     ]
 
 
 def control_lines(
     measurements_spec: list[dict[str, Any]],
     reset_prefix: list[str] | None = None,
+    rebuild: list[str] | None = None,
 ) -> list[str]:
     """The bisection loop of every search entry plus one ``print`` of its
     state. Empty without a search entry (deck byte-identical to before).
-    ``reset_prefix`` is the corner's control prefix, which a ``param`` probe
-    re-applies after ngspice's ``reset``."""
+    ``reset_prefix`` is the corner's control prefix, which a ``param`` probe,
+    or a ``rebuild`` one (:mod:`.sim_search_tline`), re-applies after ``reset``."""
     reset_prefix = sim_search_param.reset_prefix(reset_prefix)
     lines: list[str] = []
     for k, spec in enumerate(search_measurements(measurements_spec)):
@@ -352,6 +351,7 @@ def control_lines(
             ]
         )
         probe = _probe_lines(k, body, f"{pre}_x", reset_prefix)
+        probe = rebuilt_probe(probe, body, reset_prefix, rebuild)
         lines.extend(probe)
         lines.extend(
             [

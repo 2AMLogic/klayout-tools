@@ -32,7 +32,7 @@ from test_gen_compose_well_tap import (
 from test_gen_compose_well_tap import (
     _request as _well_request,
 )
-from test_layout_plan_mixed_sky130_block import _request, _top_texts
+from test_layout_plan_mixed_sky130_block import _bottom_plate_rc_request, _top_texts
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
@@ -41,7 +41,7 @@ pytestmark = pytest.mark.usefixtures("pdk_isolation")
 def plan(tmp_path):
     root = tmp_path / "pdk"
     _make_install(root, "sky130A")
-    return _request(tmp_path, root)
+    return _bottom_plate_rc_request(tmp_path, root)
 
 
 def test_netlist_sized_cap_uses_a_verified_route(tmp_path, plan, monkeypatch):

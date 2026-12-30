@@ -169,6 +169,35 @@ def test_recording_window_and_startup_violation(
     assert corner["status"] == report["status"] == run_status
 
 
+def test_terminal_voltage_uses_the_primary_transient_with_a_line_search(tmp_path):
+    netlist = (
+        "Vdrive gate 0 0.25\nM1 0 gate 0 0 nm\n.model nm nmos level=1\n"
+        "R1 gate a 50\nT1 a 0 out 0 Z0=50 TD=1n\nR2 out 0 50\n"
+    )
+    search = {
+        "source": "Vdrive",
+        "lo": 0,
+        "hi": 2,
+        "tol": 0.01,
+        "max_iter": 10,
+        "analysis": _TRAN,
+        "predicate": {"expr": "v(out) > 0.5", "at": "end"},
+    }
+    path = _write(
+        tmp_path,
+        netlist,
+        {
+            "measurements": [{"name": "trip", "search": search}],
+            "checks": _checks({"nm": _all(0.5)}),
+        },
+    )
+    report = sim.run_sim(str(path), backend="local")
+    (corner,) = report["corners"]
+    assert report["status"] == corner["terminal_voltage"]["status"] == "pass"
+    assert _peaks(_devices(corner)["M1"])["vgs"] == pytest.approx(0.25)
+    assert corner["measurements"][0]["value"] == pytest.approx(1.0, abs=0.01)
+
+
 def test_every_kind_of_device_is_listed_once(fixture_report):
     for corner in fixture_report["corners"]:
         devices = _devices(corner)

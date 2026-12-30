@@ -213,7 +213,7 @@ def test_a_floorplan_only_run_reports_the_pins_and_the_opt_in_fails(
     monkeypatch.setattr(
         place_and_route,
         "preflight_tap_gap",
-        lambda *args: (["tap-gap warning"], None),
+        lambda *args, **kwargs: (["tap-gap warning"], None),
     )
     _stub_openroad_success(monkeypatch)
     inner = place_and_route.subprocess.run

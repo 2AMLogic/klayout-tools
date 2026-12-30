@@ -81,7 +81,7 @@ def primitives(runset) -> Path:
     return path
 
 
-def _layout(path: Path, primitives: Path, *, wells: bool) -> None:
+def _layout(path: Path, primitives: Path, *, wells: bool, labels: bool = True) -> None:
     """``TOP``: one ``npn13G2`` (C on ``c``, B on ``b``, E on ``vss``), one or
     two ``ptap1`` from ``vss`` to the substrate, and with ``wells`` a PMOS in
     ``WELL1`` and an ``ntap1`` each on ``WELL1`` and an empty ``WELL2``, both
@@ -111,18 +111,21 @@ def _layout(path: Path, primitives: Path, *, wells: bool) -> None:
         place("ptap1", 2000 + 1200 * i, -2000)
     box(M1, 2140, -1910, 3840, -1310)
     box(M1, 2140, -1910, 2640, -200)
-    # Name the substrate: a plain p+ tap under metal labelled sub.
-    box(ACT, -6000, -2000, -5200, -1200)
-    box(PSD, -6030, -2030, -5170, -1170)
-    box(CONT, -5800, -1800, -5400, -1400)
-    box(M1, -6000, -2000, -5200, -1200)
-    text(M1T, "sub", -5600, -1600)
+    # Name the substrate: a plain p+ tap under metal labelled sub. Without
+    # labels the substrate and both wells stay unnamed (issue #12166).
+    if labels:
+        box(ACT, -6000, -2000, -5200, -1200)
+        box(PSD, -6030, -2030, -5170, -1170)
+        box(CONT, -5800, -1800, -5400, -1400)
+        box(M1, -6000, -2000, -5200, -1200)
+        text(M1T, "sub", -5600, -1600)
     if wells:
         for i in range(2):
             x = 8000 + i * 8000
             place("ntap1", x, 0)
             box(NWELL, x - 3000, -3000, x + 4000, 4000)
-            text(NWELLT, f"WELL{i + 1}", x - 2000, 3000)
+            if labels:
+                text(NWELLT, f"WELL{i + 1}", x - 2000, 3000)
             box(M1, x + 140, 90, x + 640, 5000)
         box(M1, 8140, 4600, 16640, 5000)
         text(M1T, "vdd", 8400, 4800)
@@ -139,9 +142,17 @@ def _layout(path: Path, primitives: Path, *, wells: bool) -> None:
     ly.write(str(path))
 
 
-def _request(tmp_path: Path, runset: Path, primitives: Path, *, wells, hints=None):
+def _request(
+    tmp_path: Path,
+    runset: Path,
+    primitives: Path,
+    *,
+    wells,
+    hints=None,
+    labels=True,
+):
     gds = tmp_path / "top.gds"
-    _layout(gds, primitives, wells=wells)
+    _layout(gds, primitives, wells=wells, labels=labels)
     sp = tmp_path / "reference.sp"
     sp.write_text(MULTI_WELL if wells else MINIMAL)
     request = {
@@ -247,3 +258,57 @@ def test_rerun_replays_the_ties(tmp_path, runset, primitives):
     path = tmp_path / "lvs.json"
     path.write_text(json.dumps(report))
     assert lvs.rerun_lvs_report(str(path))["drift"] == []
+
+
+def _taps(*pairs: tuple[str, str]) -> dict:
+    taps = [{"rail": rail, "device_class": cls} for rail, cls in pairs]
+    return {"layout_short_nets": {"taps": taps}}
+
+
+def test_unlabelled_bodies_are_selected_from_the_extraction(
+    tmp_path, runset, primitives
+):
+    """Issue #12166: no substrate contact and no nwell text, so the three body
+    nets carry no stored name and only the tap devices identify them."""
+    request = _request(tmp_path, runset, primitives, wells=True, labels=False)
+    plain = run_lvs(json.dumps(request))
+    assert plain["status"] == "mismatch"
+    hints = _taps(("vss", "ptap1"), ("vdd", "ntap1"))
+    tied = run_lvs(json.dumps({**request, "hints": hints}))
+    assert tied["status"] == "match", [m["description"] for m in tied["mismatches"]]
+    assert tied["mismatches"] == _warnings(tied)
+    details = [w["details"] for w in tied["mismatches"]]
+    assert [(d["circuit"], d["members"][0], d["taps"]) for d in details] == [
+        ("TOP", "vss", {"ptap1": 1}),
+        ("TOP", "vdd", {"ntap1": 1}),
+        ("TOP", "vdd", {"ntap1": 1}),
+    ]
+    bodies = [d["members"][1] for d in details]
+    assert len(set(bodies)) == 3 and all(b.startswith("$") for b in bodies)
+    assert tied["hints"] == hints
+    for key, path in (
+        ("layout_sha256", request["layout"]["file"]),
+        ("reference_sha256", request["reference"]["netlist"]),
+    ):
+        assert tied["environment"][key] == sha256_file(path)
+    path = tmp_path / "lvs.json"
+    path.write_text(json.dumps(tied))
+    rerun = lvs.rerun_lvs_report(str(path))
+    assert rerun["drift"] == []
+    assert rerun["fresh"]["mismatches"] == tied["mismatches"]
+
+
+def test_an_unselected_or_unbridged_unlabelled_body_is_not_joined(
+    tmp_path, runset, primitives
+):
+    request = _request(tmp_path, runset, primitives, wells=True, labels=False)
+    report = run_lvs(json.dumps({**request, "hints": _taps(("vss", "ptap1"))}))
+    assert report["status"] == "mismatch"
+    assert report["device_census"]["layout"]["ntap1"] == 2
+    assert len(_warnings(report)) == 1
+    # No ptap1 reaches vdd, and no ntap1 reaches vss.
+    for rail, cls in (("vdd", "ptap1"), ("vss", "ntap1")):
+        with pytest.raises(
+            lvs.LvsError, match=f"no '{cls}' tap device .* connects rail '{rail}'"
+        ):
+            run_lvs(json.dumps({**request, "hints": _taps((rail, cls))}))

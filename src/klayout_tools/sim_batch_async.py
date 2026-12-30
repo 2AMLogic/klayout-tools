@@ -54,6 +54,7 @@ from .sim_batch_job_identity import status_fields
 from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
 from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
@@ -71,7 +72,7 @@ from .sim_batch_submit_plan import (
     submit_batch_shards,
 )
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
-from .sim_batch_unstarted import unstarted_fields
+from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
 from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
@@ -313,9 +314,8 @@ def launch_prepared_job(
     submit_token: str | None = None,
     before_upload: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
-    """Submit a prepared corner or deck job (#3958), recording it before the
-    paid launch (#10591). Keep the submit record until launch succeeds and
-    the receipt names this job (#10745)."""
+    """Upload a corner or deck job. Keep its submit record until launch succeeds
+    and the receipt names the job (#10591, #10745)."""
     sim_batch_submit_record.check_submit_token(
         submit_token, submit_only=True, dry_run=False
     )
@@ -336,6 +336,7 @@ def launch_prepared_job(
             launch.pop("on_phase", None),
         )
     before_upload()  # the staged inputs and submit record are ready
+    staged_identity = None
     try:
         submit_job(
             config,
@@ -346,12 +347,17 @@ def launch_prepared_job(
             submit_token=submit_token,
             **(submit_extra or {}),
         )
+        staged_identity = {"job_id": job_id, "region": config.region}
         if recorded is None:
             launch_single_job(config, job_id, runner=runner, **launch)
         else:
             recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        error = SimError(f"batch backend failed: {exc}", code=exc.code)
+        if staged_identity is not None and exc.code in RETRYABLE_LAUNCH_CODES:
+            prefix = config.jobs_prefix.replace(config.bucket, "<bucket>")
+            error.details = {**staged_identity, "jobs_prefix": prefix}
+        raise error from exc
     launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if recorded is not None:
         recorded.launched()  # never raises: the job is paid for, its id returned
@@ -359,9 +365,8 @@ def launch_prepared_job(
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",
-        "job_id": job_id,
+        **staged_identity,
         "bucket": config.bucket,
-        "region": config.region,
         "jobs_prefix": config.jobs_prefix,
         "job_uri": job_uri(config, job_id),
         "launched_at": launched_at,
@@ -410,6 +415,7 @@ def read_job_status(
     *,
     runner: remote_transport.CommandRunner | None = None,
     now: datetime | None = None,
+    request_path: str | None = None,
 ) -> dict[str, Any]:
     """One status read for ``job_id``: ``status.json`` fields as JSON.
 
@@ -429,7 +435,8 @@ def read_job_status(
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
     Return the request digest, unit count, shard position and submit token
     when present in the staged object metadata.
-    ``now`` is for tests.
+    ``request_path`` is named in the text-only never-started commands; ``now``
+    is for tests.
     """
     _check_job_id(job_id)
     # Resolved at call time so a patched default transport is honoured.
@@ -445,6 +452,7 @@ def read_job_status(
         status, job_head = _read_status_and_head(config, job_id, run)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    status, never_s = confirm_unstarted(config, job_id, status, job_head, now, run)
 
     state = PENDING_STATE if status is None else str(status.get("state") or "")
     document = status or {}
@@ -466,12 +474,11 @@ def read_job_status(
     if state == "failed":
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
-    payload.update(unstarted_fields(job_id, status, job_head, now))
     payload.update(status_fields(config, job_id, job_head, run))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance
-    return payload
+    return with_unstarted_fields(payload, config, job_id, never_s, request_path)
 
 
 def _read_status_and_head(

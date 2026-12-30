@@ -74,7 +74,7 @@ def test_gf180_7t_activates_constraints_and_constant_mapping(tmp_path, monkeypat
     assert " -constr " in script
     assert " -D 81380" in script
     assert "regression_abc.log abc -liberty" in script
-    assert " -dont_use " not in script  # gf180's omission is intentional.
+    assert f" -dont_use {_LIBRARY}__dly*" in script  # delay cells only (#12036).
     assert (
         "clean\nsetundef -zero\n"
         f"hilomap -hicell {_LIBRARY}__tieh Z -locell {_LIBRARY}__tiel ZN\n"

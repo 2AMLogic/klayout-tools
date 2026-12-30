@@ -19,6 +19,7 @@ import pytest
 
 from helpers.artifact_envelope import env as _envelope
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
+from helpers.sdf_cell_arcs import whole_vector_arcs
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
 from klayout_tools import functional_verification_sdf as fvs
@@ -152,18 +153,18 @@ def _write(path: Path, text: str) -> str:
 
 
 def test_whole_vector_arcs_are_the_bus_only_arcs():
-    arcs = fvs._verilog_cell_whole_vector_arcs("klt_mac", [_CELL_MODELS_V])
+    arcs = whole_vector_arcs("klt_mac", [_CELL_MODELS_V])
     assert ("CLK", "DOUT") in arcs
     # A scalar output is never a bus arc.
     assert ("CLK", "FLAG") not in arcs
 
 
 def test_whole_vector_arcs_exclude_a_bus_with_a_bit_indexed_path():
-    assert fvs._verilog_cell_whole_vector_arcs("klt_mix", [_CELL_MODELS_V]) == set()
+    assert whole_vector_arcs("klt_mix", [_CELL_MODELS_V]) == set()
 
 
 def test_whole_vector_arcs_empty_without_the_model():
-    assert fvs._verilog_cell_whole_vector_arcs("nope", [_CELL_MODELS_V]) == set()
+    assert whole_vector_arcs("nope", [_CELL_MODELS_V]) == set()
 
 
 def test_whole_vector_arcs_empty_on_an_unparseable_path():
@@ -172,7 +173,7 @@ def test_whole_vector_arcs_empty_on_an_unparseable_path():
         "  specify\n    (CLK *> DOUT) = (1.0,1.0);\n    (CLK *> ) = (1.0,1.0);\n"
         "  endspecify\nendmodule\n"
     )
-    assert fvs._verilog_cell_whole_vector_arcs("klt_mac", [model]) == set()
+    assert whole_vector_arcs("klt_mac", [model]) == set()
 
 
 def test_whole_vector_arcs_handle_an_ansi_header():
@@ -180,7 +181,7 @@ def test_whole_vector_arcs_handle_an_ansi_header():
         "module klt_mac (input CLK, output reg [3:0] DOUT, output FLAG);\n"
         "  specify\n    (CLK *> DOUT) = (1.0,1.0);\n  endspecify\nendmodule\n"
     )
-    assert fvs._verilog_cell_whole_vector_arcs("klt_mac", [model]) == {("CLK", "DOUT")}
+    assert whole_vector_arcs("klt_mac", [model]) == {("CLK", "DOUT")}
 
 
 # --------------------------------------------------------------------------- #

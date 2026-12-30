@@ -168,7 +168,8 @@ class _Manifest:
     ) -> dict[str, Any]:
         """Freeze a member and return the recorded state at that instant.
         ``extra_job_ids`` -- ids seen elsewhere (the shard tracker) but not
-        yet recorded -- are appended before the freeze (issue #8567).
+        yet recorded -- are appended before the freeze (issue #8567), to a new
+        list: the recorded one may be a worker's own (issue #12160).
         Issue #8585: the scalar ``job_id`` is then derived from the final id
         list, as ``_unfinished_entry`` does for the envelope -- ``_record_job``
         writes the list and the scalar in two flushed steps, so a freeze
@@ -178,8 +179,8 @@ class _Manifest:
             entry = self._entries[index]
             entry.update(fields)
             ids = entry["job_ids"]
-            added = [job_id for job_id in extra_job_ids if job_id not in ids]
-            ids.extend(added)
+            ids = ids + [job_id for job_id in extra_job_ids if job_id not in ids]
+            entry["job_ids"] = ids
             entry["job_id"] = ids[0] if len(ids) == 1 else None
             self._frozen.add(index)
             self._flush()

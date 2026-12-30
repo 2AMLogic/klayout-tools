@@ -172,16 +172,16 @@ def _res_sab_head_len_um(family: str, flavor: str, metal_level: int = 0) -> floa
     ``space`` of poly sits between the cut and the body (where the SAB ends)
     and one beyond the cut, which also keeps the poly's far-side contact
     enclosure at ``space``. ``cut`` is the side the cut is finally clamped to
-    (:func:`~klayout_tools.gen_layer_params._res_contact_fixed_size_um`); a layer with
-    no fixed size leaves nothing to size the head from, so ``0.0``."""
-    from .gen_layer_params import _PDK_RES_FLAVOR_LAYERS, _res_contact_fixed_size_um
+    (:func:`~klayout_tools.gen_layer_params._square_contact_fixed_size_um`). A layer
+    with no fixed size leaves nothing to size the head from, so ``0.0``."""
+    from .gen_layer_params import _PDK_RES_FLAVOR_LAYERS, _square_contact_fixed_size_um
 
     entry = _PDK_RES_SAB_UM.get(family)
     if entry is None or metal_level or "contact_exact_space_um" not in entry:
         return 0.0
     if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
         return 0.0
-    cut_um = _res_contact_fixed_size_um(family)
+    cut_um = _square_contact_fixed_size_um(family)
     if cut_um <= 0.0:
         return 0.0
     return round(cut_um + 2 * entry["contact_exact_space_um"], 9)

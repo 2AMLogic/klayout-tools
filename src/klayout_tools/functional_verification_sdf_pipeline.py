@@ -54,6 +54,7 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
+from .functional_verification_sdf_bounds import BOUND_REASONS, prepare_iopath_bounds
 from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
 from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
@@ -163,6 +164,7 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "this run. An IOPATH onto a bus with a bit-indexed model path, a scalar port, "
         "or a cell with no model is left in place and still fails loudly"
     ),
+    **BOUND_REASONS,
     **SDF_IOPATH_SYNTAX_REASONS,
     **SDF_COND_UNSUPPORTED_REASONS,
     **SDF_INTERNAL_BUS_NET_REASONS,
@@ -265,6 +267,7 @@ def _write_annotation_shim(
     sdf: dict[str, Any],
     annotate_source_path: str,
     ports: list[tuple[str, str, str]],
+    timescale: tuple[str, str] | None,
 ) -> tuple[list[str], str]:
     """Write what ``$sdf_annotate`` reads and the module calling it; return
     ``(sdf_paths, shim_path)``. ``ports`` are the SDF root (scope) module's (#8380).
@@ -296,6 +299,7 @@ def _write_annotation_shim(
         shim_path,
         sdf_paths=sdf_paths,
         scope=_sdf_annotate_scope(verilog_tb, sdf.get("scope")),
+        timescale=timescale,
     )
     return sdf_paths, shim_path
 
@@ -307,6 +311,7 @@ def prepare_sdf_annotation(
     sources: list[str],
     hdl_toplevel: str,
     verilog_tb: dict[str, Any] | None,
+    timescale: tuple[str, str] | None = None,
     parameters: dict[str, Any],
     user_build_args: list[str],
     output_dir: str,
@@ -352,6 +357,14 @@ def prepare_sdf_annotation(
             SDF_IOPATH_DROPPED_CLASS,
             pre_dropped_counts,
         )
+    annotate_source_path, sources = prepare_iopath_bounds(
+        sdf,
+        annotate_source_path,
+        sources,
+        output_dir,
+        pre_dropped_counts,
+        pre_dropped_arcs,
+    )
     annotate_source_path = _write_sdf_drop_step(
         _drop_sdf_unsupported_edge_modpath_iopaths(annotate_source_path, sources),
         annotate_source_path,
@@ -424,7 +437,7 @@ def prepare_sdf_annotation(
         _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs),
     )
     sdf_paths, shim_path = _write_annotation_shim(
-        output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports
+        output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports, timescale
     )
     sources, build_hdl_toplevel = _sdf_extend_sources(
         verilog_tb,

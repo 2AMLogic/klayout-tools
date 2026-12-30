@@ -23,12 +23,21 @@ compare's own answer, to a netlist the report discloses: one
 ``hints.layout_short_nets_applied`` warning per applied tie naming the
 circuit, the nets and the tap classes removed.
 
+A body net the layout leaves unlabelled has no name to put in a group, so
+``taps`` selects ties from the extraction instead (issue #12166): each
+``{"rail": ..., "device_class": ...}`` selector takes every net a tap device of
+that class connects to that rail, in every circuit, as one more ``[rail,
+body_net]`` tie restricted to that class. All ties of a circuit are resolved
+against the netlist as extracted, before any join.
+
 Two rules keep a typo or a wrong assertion visible rather than silent, both
 raised after the runset ran and before its database is graded: a net name
 that resolves in no circuit of the extracted layout netlist, and a pair no
 tap device bridges anywhere. The request cannot join arbitrary layout nets or
 hide a real open: nothing is joined that a tap device does not already
 connect, and a tap no asserted pair covers is left for the compare to report.
+A selector that no tap device answers, and ties of one circuit whose result
+would depend on their order, are errors of the same kind.
 
 :mod:`klayout_tools.lvs_layout_short_nets` is the ``klayout`` engine's own
 hint of that name (an unconditional in-memory join); this module imports its
@@ -39,10 +48,15 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from .lvs_base import LvsError
 from .lvs_layout_short_nets import CATEGORY_HINTS_LAYOUT_SHORT_NETS_APPLIED
+from .lvs_runset_layout_ties_script import LAYOUT_TIES_SECTION
+
+#: The keys of one ``hints.layout_short_nets.taps`` selector (issue #12166).
+TAP_SELECTOR_KEYS = ("rail", "device_class")
 
 #: The JSON file the wrapper reads from the run directory (the application's
 #: working directory) and the one it writes there with the ties it applied
@@ -54,73 +68,6 @@ LAYOUT_TIES_RECORD = "layout_ties.json"
 #: included, unmodified, behind a klt wrapper (the name-binding overlay's own
 #: value, :mod:`klayout_tools.lvs_runset_name_binding`).
 COMPARISON_MODE_OVERLAY = "foundry_runset_plus_overlay"
-
-#: The body of the comparison wrapper's ``compare``: run before the foundry
-#: compare, with ``%(input)s`` and ``%(record)s`` the two file names above.
-#: Nets are compared by ``cluster_id`` -- the Ruby binding compares wrapper
-#: objects, not the nets they hold. A name carried by two nets of one circuit
-#: is left to the compare and recorded, not guessed.
-_SECTION = """  ties = JSON.parse(File.read(%(input)s))
-  applied = []
-  failed = []
-  # Which names the netlist carries, read before any join folds a body net.
-  seen = {}
-  netlist.each_circuit do |circuit|
-    ties["pairs"].each do |pair|
-      pair.each do |name|
-        seen[name] = true unless circuit.net_by_name(name).nil?
-      end
-    end
-  end
-  ties["pairs"].each do |pair|
-    pair.each do |name|
-      failed << [nil, pair, "net_not_found", name] unless seen[name]
-    end
-  end
-  netlist.each_circuit do |circuit|
-    ties["pairs"].each do |pair|
-      found = pair.map { |name| circuit.nets_by_name(name) }
-      if found.any? { |nets| nets.size != 1 }
-        if found.any? { |nets| nets.size > 1 }
-          failed << [circuit.name, pair, "ambiguous_layout_net"]
-        end
-        next
-      end
-      rail = found[0][0]
-      body = found[1][0]
-      ids = [rail.cluster_id, body.cluster_id]
-      bridges = []
-      circuit.each_device do |device|
-        cls = device.device_class
-        next unless cls.is_a?(RBA::DeviceClassResistor) &&
-          cls.terminal_definitions.size == 2
-        dids = cls.terminal_definitions.map { |t| device.net_for_terminal(t.id) }
-        next unless dids.all? { |n| !n.nil? }
-        dids = dids.map { |n| n.cluster_id }
-        if dids.uniq.size == 2 && ids.include?(dids[0]) && ids.include?(dids[1])
-          bridges << [device, cls.name]
-        end
-      end
-      if bridges.empty?
-        failed << [circuit.name, pair, "no_tap_device"]
-        next
-      end
-      taps = {}
-      bridges.each do |device, name|
-        circuit.remove_device(device)
-        taps[name] = (taps[name] || 0) + 1
-      end
-      circuit.join_nets(rail, body)
-      rail.name = pair[0]
-      rail.each_pin do |ref|
-        pin = ref.pin
-        circuit.rename_pin(pin.id, pair[0]) if pin.name != pair[0]
-      end
-      applied << [circuit.name, pair, taps]
-    end
-  end
-  File.write(%(record)s, JSON.generate({"applied" => applied, "failed" => failed}))
-"""
 
 
 class LayoutTies(NamedTuple):
@@ -188,68 +135,225 @@ def validated_tie_groups(nets: Any) -> list[list[str]]:
     return groups
 
 
-def parse_layout_ties(hints: Any, engine: str) -> list[list[str]]:
-    """The ``hints.layout_short_nets.nets`` groups a ``klayout-runset`` request
-    may carry, or ``[]`` without the hint (issue #11557).
+def validated_tap_selectors(taps: list[Any]) -> list[dict[str, str]]:
+    """``hints.layout_short_nets.taps`` as plain ``{"rail", "device_class"}``
+    selectors, or :class:`LvsError` naming the bad one.
 
-    ``layout_short_nets`` must be an object whose only key is a non-empty
-    ``nets`` list; every other shape is a request error, raised before the
-    runset is launched.
+    Each is an object of exactly those two non-empty strings, and no selector
+    is repeated (case-insensitively, like SPICE names).
+    """
+    selectors: list[dict[str, str]] = []
+    seen: set[tuple[str, ...]] = set()
+    for selector in taps:
+        if (
+            not isinstance(selector, dict)
+            or set(selector) != set(TAP_SELECTOR_KEYS)
+            or not all(isinstance(v, str) and v for v in selector.values())
+        ):
+            raise LvsError(
+                "hints.layout_short_nets.taps entries must be an object with "
+                "exactly the non-empty strings 'rail' and 'device_class' -- got "
+                f"{selector!r}"
+            )
+        key = tuple(selector[name].lower() for name in TAP_SELECTOR_KEYS)
+        if key in seen:
+            raise LvsError(
+                f"hints.layout_short_nets.taps repeats the selector {selector!r}"
+            )
+        seen.add(key)
+        selectors.append({name: selector[name] for name in TAP_SELECTOR_KEYS})
+    return selectors
+
+
+def parse_tie_request(
+    hints: Any, engine: str
+) -> tuple[list[list[str]], list[dict[str, str]]]:
+    """``(nets groups, tap selectors)`` of the ``hints.layout_short_nets`` a
+    ``klayout-runset`` request may carry, each ``[]`` when not given (issues
+    #11557, #12166).
+
+    ``layout_short_nets`` must be an object holding ``nets``, ``taps`` or both
+    and no other key, each a non-empty list; every other shape is a request
+    error, raised before the runset is launched.
     """
     if not isinstance(hints, dict) or "layout_short_nets" not in hints:
-        return []
+        return [], []
     spec = hints["layout_short_nets"]
     if not isinstance(spec, dict):
         raise LvsError(
-            "hints.layout_short_nets must be a JSON object with a 'nets' key"
+            "hints.layout_short_nets must be a JSON object with a 'nets' key "
+            "and/or a 'taps' key"
         )
-    for key in sorted(str(key) for key in spec if key != "nets"):
+    for key in sorted(str(key) for key in spec if key not in ("nets", "taps")):
         raise LvsError(
             f"hints.layout_short_nets.{key} is not supported by engine "
-            f"{engine!r} -- only nets is accepted here (see docs/cli/lvs.md, "
-            '"klayout-runset")'
+            f"{engine!r} -- only nets and taps are accepted here (see "
+            'docs/cli/lvs.md, "klayout-runset")'
         )
-    nets = spec.get("nets")
-    if not isinstance(nets, list) or not nets:
-        raise LvsError(
-            "hints.layout_short_nets must declare a non-empty 'nets' key "
-            "(layout net-name groups to merge)"
-        )
-    return validated_tie_groups(nets)
+    for key in ("nets", "taps"):
+        value = spec.get(key)
+        if (key in spec or not spec) and not (isinstance(value, list) and value):
+            raise LvsError(
+                f"hints.layout_short_nets must declare a non-empty {key!r} key "
+                "('nets': layout net-name groups to merge; 'taps': tap "
+                "selectors)"
+            )
+    return (
+        validated_tie_groups(spec.get("nets", [])),
+        validated_tap_selectors(spec.get("taps", [])),
+    )
+
+
+def parse_layout_ties(hints: Any, engine: str) -> list[list[str]]:
+    """:func:`parse_tie_request`'s ``nets`` groups alone."""
+    return parse_tie_request(hints, engine)[0]
 
 
 def hints_echo(
-    net_ties_echo: dict[str, Any], groups: list[list[str]]
+    net_ties_echo: dict[str, Any],
+    groups: list[list[str]],
+    selectors: Sequence[dict[str, str]] = (),
 ) -> dict[str, Any]:
     """The report's top-level ``hints`` echo: the request's own
     ``short_nets.nets`` (``net_ties_echo``, the reference-tie echo) and
-    ``layout_short_nets.nets`` groups as given, replayed by ``--check
-    --rerun``; ``{}`` when the request declared neither."""
+    ``layout_short_nets`` groups and selectors as given, replayed by ``--check
+    --rerun``; ``{}`` when the request declared none."""
     hints: dict[str, Any] = dict(net_ties_echo.get("hints") or {})
+    ties: dict[str, Any] = {}
     if groups:
-        hints["layout_short_nets"] = {"nets": [list(g) for g in groups]}
+        ties["nets"] = [list(g) for g in groups]
+    if selectors:
+        ties["taps"] = [dict(s) for s in selectors]
+    if ties:
+        hints["layout_short_nets"] = ties
     return {"hints": hints} if hints else {}
 
 
-def layout_tie_section(work_dir: str, groups: list[list[str]]) -> str:
+def layout_tie_section(
+    work_dir: str,
+    groups: list[list[str]],
+    selectors: Sequence[dict[str, str]] = (),
+) -> str:
     """Ruby for the comparison wrapper's ``compare``, or ``""`` without a
-    hint. The pairs the wrapper reads are written into ``work_dir``, the
-    application's working directory."""
-    if not groups:
+    hint. The pairs and selectors the wrapper reads are written into
+    ``work_dir``, the application's working directory."""
+    if not groups and not selectors:
         return ""
+    ties: dict[str, Any] = {"pairs": tie_pairs(groups)}
+    if selectors:
+        ties["taps"] = list(selectors)
     with open(os.path.join(work_dir, LAYOUT_TIES_INPUT), "w", encoding="utf-8") as h:
-        json.dump({"pairs": tie_pairs(groups)}, h)
-    return _SECTION % {
+        json.dump(ties, h)
+    return LAYOUT_TIES_SECTION % {
         "input": json.dumps(LAYOUT_TIES_INPUT),
         "record": json.dumps(LAYOUT_TIES_RECORD),
     }
 
 
-def read_layout_ties(work_dir: str, groups: list[list[str]]) -> LayoutTies:
+def _raise_unapplied(
+    groups: list[list[str]],
+    selectors: Sequence[dict[str, str]],
+    applied: list[dict[str, Any]],
+    failed: list[list[Any]],
+    resolved: set[int],
+) -> None:
+    """Raise :class:`LvsError` for the first requested tie the wrapper's
+    record shows was not applied."""
+    _raise_blocked(failed)  # first: a conflicted circuit applied nothing
+    ambiguous = {
+        json.dumps(row[1], sort_keys=True): row[0]
+        for row in failed
+        if row[2] == "ambiguous_layout_net"
+    }
+    _raise_unanswered_pairs(groups, applied, ambiguous)
+    _raise_unanswered_selectors(selectors, resolved, ambiguous)
+
+
+def _raise_blocked(failed: list[list[Any]]) -> None:
+    """A name no circuit carries, then ties whose result depends on order."""
+    for row in failed:
+        if row[2] != "net_not_found":
+            continue
+        if isinstance(row[1], dict):
+            raise LvsError(
+                f"hints.layout_short_nets.taps: rail {row[3]!r} of selector "
+                f"{row[1]!r} names no net of the extracted layout netlist"
+            )
+        raise LvsError(
+            f"hints.layout_short_nets.nets: layout net {row[3]!r} in group "
+            f"{list(row[1])!r} names no net of the extracted layout netlist"
+        )
+    for row in failed:
+        if row[2] == "conflicting_ties":
+            raise LvsError(
+                f"hints.layout_short_nets: in layout circuit {row[0]!r} the tie "
+                f"of {row[1][0]!r} to {row[1][1]!r} conflicts with another -- a "
+                "body net would join two rails, or a net is both a rail and a "
+                "body net -- so no tie was applied there"
+            )
+
+
+def _raise_unanswered_pairs(
+    groups: list[list[str]],
+    applied: list[dict[str, Any]],
+    ambiguous: dict[str, str],
+) -> None:
+    """A ``nets`` pair applied in no circuit."""
+    applied_pairs = {tuple(row["members"]) for row in applied}
+    for pair in tie_pairs(groups):
+        if tuple(pair) in applied_pairs:
+            continue
+        circuit = ambiguous.get(json.dumps(pair))
+        if circuit is not None:
+            raise LvsError(
+                f"hints.layout_short_nets.nets: a net of group {pair!r} is carried "
+                f"by more than one net of layout circuit {circuit!r}, so the "
+                "tie names no single net -- the tie was not applied"
+            )
+        raise LvsError(
+            f"hints.layout_short_nets.nets: no tap device (a two-terminal "
+            f"resistor-class device) bridges layout nets {pair[0]!r} and "
+            f"{pair[1]!r} in any circuit of the extracted layout netlist "
+            "-- the tie was not applied; name the rail and the body net a "
+            "tap cell connects"
+        )
+
+
+def _raise_unanswered_selectors(
+    selectors: Sequence[dict[str, str]],
+    resolved: set[int],
+    ambiguous: dict[str, str],
+) -> None:
+    """A ``taps`` selector that found no body net in any circuit."""
+    for index, selector in enumerate(selectors):
+        if index in resolved:
+            continue
+        circuit = ambiguous.get(json.dumps(selector, sort_keys=True))
+        if circuit is not None:
+            raise LvsError(
+                f"hints.layout_short_nets.taps: rail {selector['rail']!r} is "
+                f"carried by more than one net of layout circuit {circuit!r}, so "
+                "the selector names no single rail -- nothing was joined"
+            )
+        raise LvsError(
+            f"hints.layout_short_nets.taps: no {selector['device_class']!r} tap "
+            "device (a two-terminal resistor-class device of that class) "
+            f"connects rail {selector['rail']!r} to another net in any circuit "
+            "of the extracted layout netlist -- the selector resolved nothing "
+            "and nothing was joined"
+        )
+
+
+def read_layout_ties(
+    work_dir: str,
+    groups: list[list[str]],
+    selectors: Sequence[dict[str, str]] = (),
+) -> LayoutTies:
     """The wrapper's record as :class:`LayoutTies`, or :class:`LvsError`
-    naming the net or the pair when a name resolved in no circuit or no tap
-    bridged a pair anywhere. ``groups`` empty is the no-hint case."""
-    if not groups:
+    naming the net, pair or selector when a name resolved in no circuit, no
+    tap answered a pair or selector anywhere, or ties conflicted. ``groups``
+    and ``selectors`` both empty is the no-hint case."""
+    if not groups and not selectors:
         return LayoutTies([], [])
     from .lvs_mismatch import _mismatch
 
@@ -262,42 +366,13 @@ def read_layout_ties(work_dir: str, groups: list[list[str]]) -> LayoutTies:
             for circuit, pair, taps in record["applied"]
         ]
         failed = [list(row) for row in record["failed"]]
+        resolved = set(record["resolved"]) if selectors else set()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise LvsError(
             "the layout-tie overlay left no usable record of the ties it "
             f"applied ({path}: {exc})"
         ) from exc
-    applied_pairs = {tuple(row["members"]) for row in applied}
-    for row in failed:
-        if row[2] == "net_not_found":
-            raise LvsError(
-                f"hints.layout_short_nets.nets: layout net {row[3]!r} in group "
-                f"{list(row[1])!r} names no net of the extracted layout netlist"
-            )
-    for pair in tie_pairs(groups):
-        if tuple(pair) in applied_pairs:
-            continue
-        ambiguous = next(
-            (
-                row
-                for row in failed
-                if row[1] == pair and row[2] == "ambiguous_layout_net"
-            ),
-            None,
-        )
-        if ambiguous is not None:
-            raise LvsError(
-                f"hints.layout_short_nets.nets: a net of group {pair!r} is carried "
-                f"by more than one net of layout circuit {ambiguous[0]!r}, so the "
-                "tie names no single net -- the tie was not applied"
-            )
-        raise LvsError(
-            f"hints.layout_short_nets.nets: no tap device (a two-terminal "
-            f"resistor-class device) bridges layout nets {pair[0]!r} and "
-            f"{pair[1]!r} in any circuit of the extracted layout netlist "
-            "-- the tie was not applied; name the rail and the body net a "
-            "tap cell connects"
-        )
+    _raise_unapplied(groups, selectors, applied, failed, resolved)
     warnings = [
         _mismatch(
             CATEGORY_HINTS_LAYOUT_SHORT_NETS_APPLIED,

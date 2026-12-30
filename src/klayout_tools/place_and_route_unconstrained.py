@@ -1,5 +1,7 @@
 """Unconstrained-run policy for ``klt place-and-route`` (issue #5672) plus
-the ``cts``-stage Tcl assembly both of its shapes share.
+the timing-gated Tcl of ``place`` and ``cts``: the passes a clock turns on
+and ``request.timing_driven_placement``/``resizer_repair`` turn off (issue
+#11833).
 
 With neither ``constraints.clock_port`` nor ``constraints.clock_period_ns``,
 a run past ``floorplan`` is unconstrained, not an error: every timing-driven
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import os
 
+from ._dont_use import NO_HOLD_LIFT, HoldRepairExclusions
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_clock import CLOCK_MODE_LINE, ClockConstraints
 from .place_and_route_feedback import (
@@ -33,17 +36,41 @@ def run_is_unconstrained(clock_port: str | None, clock_period_ns: float | None) 
     return clock_port is None and clock_period_ns is None
 
 
+def global_placement_line(
+    density: float | None,
+    default_density: float,
+    seed: int,
+    unconstrained: bool,
+    margins: TimingRepairMargins | None = None,
+) -> str:
+    """The ``place`` stage's ``global_placement`` call, at the requested or
+    default density. ``-timing_driven`` needs a clock and
+    ``request.timing_driven_placement`` (issue #11833);
+    ``-routability_driven`` is unconditional."""
+    used = default_density if density is None else density
+    timed = (margins or TimingRepairMargins()).timing_driven_placement
+    timing = " -timing_driven" if timed and not unconstrained else ""
+    flags = f"-routability_driven{timing} -random_seed {seed}"
+    return f"global_placement -density {used} {flags}"
+
+
 def resizer_pass_lines(
-    unconstrained: bool, margins: TimingRepairMargins | None = None
+    unconstrained: bool,
+    margins: TimingRepairMargins | None = None,
+    hold: HoldRepairExclusions = NO_HOLD_LIFT,
 ) -> list[str]:
     """The ``place`` stage's timing-driven resizer passes. They have nothing
     to work from when no ``create_clock`` was emitted above, so under an
-    unconstrained run (issue #5672) they are skipped. ``repair_timing``
+    unconstrained run (issue #5672) they are skipped, as they are under
+    ``request.resizer_repair: false`` (issue #11833). ``repair_timing``
     carries the requested ``-setup_margin``/``-hold_margin`` flags (issue
-    #8464); with neither requested the line is the bare ``repair_timing``."""
-    if unconstrained:
+    #8464); with neither requested the line is the bare ``repair_timing``.
+    A ``hold`` that lifts a default splits it into its two phases (issue
+    #11927)."""
+    repair = margins or TimingRepairMargins()
+    if unconstrained or not repair.resizer_repair:
         return []
-    return ["repair_design", (margins or TimingRepairMargins()).repair_timing_line()]
+    return ["repair_design", *repair.setup_and_hold_lines(hold)]
 
 
 def unconstrained_warnings(
@@ -78,6 +105,7 @@ def cts_stage_lines(
     hdl_toplevel: str,
     margins: TimingRepairMargins | None = None,
     fence: FenceAuditTcl | None = None,
+    hold: HoldRepairExclusions = NO_HOLD_LIFT,
 ) -> list[str]:
     """Only clock nets with registered fanout are candidates for TritonCTS (#1506).
 
@@ -107,6 +135,8 @@ def cts_stage_lines(
     hold-only pass stays last: hold repair refuses to create a setup
     violation unless asked to, so it never undoes the setup repair. With
     neither margin requested the lines are the bare calls.
+    ``request.resizer_repair: false`` (issue #11833) drops both calls and
+    nothing else: the tree, the parasitics estimate and the reports stay.
 
     With a generated clock declared, both repairs and every later session
     run under propagated clocks (issue #10707). A generated clock is late
@@ -116,7 +146,11 @@ def cts_stage_lines(
     mode: with no tree the two agree, and their scripts are unchanged.
 
     ``fence`` (issue #11303) splices a hard fence's repeater binder in before
-    ``detailed_placement``; it defaults to nothing."""
+    ``detailed_placement``; it defaults to nothing.
+
+    ``hold`` (issue #11927) names the exclusions lifted while hold is being
+    repaired: with any, the first repair is split into ``-setup`` and
+    ``-hold`` and only the hold calls run with them lifted."""
     bind = fence.before_legalization if fence else []
     if unconstrained:
         return [
@@ -136,6 +170,9 @@ def cts_stage_lines(
     generated_names = " ".join(row["name"] for row in clocks.generated)
     repair = margins or TimingRepairMargins()
     propagated = ["set_propagated_clock [all_clocks]"] if clocks.generated else []
+    repairs = [*repair.setup_and_hold_lines(hold), *repair.hold_lines(hold)]
+    if not repair.resizer_repair:
+        repairs = []
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -172,8 +209,7 @@ def cts_stage_lines(
         "estimate_parasitics -placement",
         *feedback_after_lines(clocks.generated),
         *propagated,
-        repair.repair_timing_line(),
-        repair.repair_timing_line("-hold"),
+        *repairs,
         *feedback_report_lines(clocks.generated),
         "} else {",
         'puts "klt place-and-route: declared clocks have no '

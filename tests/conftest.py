@@ -221,6 +221,10 @@ def _no_host_sim_backend_default(monkeypatch):
         sim_batch_runner_version, "warn_unknown_runner", lambda *_: None
     )
     monkeypatch.delenv("KLT_SIM_BACKEND", raising=False)
+    # Those hosts also name a real provision script, which a test whose request
+    # omits `batch.provision_script_path` would silently fall back to: it would
+    # pass there and fail in CI. The tests about the variable set it themselves.
+    monkeypatch.delenv("KLT_BATCH_PROVISION_SCRIPT", raising=False)
     # Keep implicit ngspice pins independent of concurrent work on this host.
     monkeypatch.setattr(os, "getloadavg", lambda: (0.0, 0.0, 0.0), raising=False)
     # The same for `klt netlist`'s host default (issue #3182): a host that
