@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 from .sim_batch_contract import BATCH_TERMINAL_STATES
 from .sim_batch_observer import (
@@ -17,28 +17,11 @@ from .sim_batch_observer import (
     FleetAllocations,
     JobObserver,
 )
-from .sim_batch_refusal import LAUNCH_UNKNOWN
 from .sim_errors import ShardDispatchClosed, SimError
+from .sim_set_stall import RetrySignal, _Stall, _unallocated_pending
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
-
-RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
-
-
-class _Stall(NamedTuple):
-    job_id: str
-    held: bool
-    failure: tuple[str, dict[str, Any]] | None
-
-
-def _unallocated_pending(job: dict[str, Any]) -> bool:
-    """A timed-out paid launch can still start despite a missing status."""
-    return (
-        job["last_state"] == "pending"
-        and not job.get("allocation_confirmed")
-        and job.get("launch_error") != LAUNCH_UNKNOWN
-    )
 
 
 class _ShardTracker:
@@ -61,6 +44,7 @@ class _ShardTracker:
         self._stall_request: tuple[str, float] | None = None
         self._outstanding: list[str] = []
         self._closed = False
+        self._settled = False
 
     def observer(
         self,
@@ -76,6 +60,7 @@ class _ShardTracker:
             self.on_failure,
             self.on_awaiting_retry,
             on_launch_error=self.on_launch_error,
+            on_launch_queued=self.on_launch_queued,
             on_launched=partial(
                 self.on_launched, defer_unconfirmed=bool(capacity_retries)
             ),
@@ -226,6 +211,14 @@ class _ShardTracker:
             if not awaiting:
                 job["since"] = self._clock()
 
+    def on_launch_queued(self, job_id: str, queued: bool) -> None:
+        """A job queued behind this process's other launches has not asked the
+        fleet yet: before a first refusal its pending budget waits (#11975)."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None and "launch_error" not in job:
+                job.update(launch_queued=queued, since=self._clock())
+
     def _failed_job(self) -> tuple[str, dict[str, Any]] | None:
         first_failed = None
         for job_id, job in self._active_jobs():
@@ -252,7 +245,7 @@ class _ShardTracker:
                 since = max(since, since_floor)
             if (
                 _unallocated_pending(job)
-                and not job.get("awaiting_retry")
+                and not (job.get("awaiting_retry") or job.get("launch_queued"))
                 and (include_acknowledged or not job.get("defer_unconfirmed"))
                 and now - since > budget_s
             ):
@@ -285,7 +278,7 @@ class _ShardTracker:
         """Decide whether to hold or close a member at one instant under the lock."""
         with self._lock:
             now = self._clock()
-            job_id = self._stalled_job(now, budget_s)
+            job_id = None if self._settled else self._stalled_job(now, budget_s)
             if job_id is None:
                 self._stall_request = None
                 return None
@@ -297,6 +290,11 @@ class _ShardTracker:
                     return _Stall(job_id, True, None)
             self._closed = True
             return _Stall(job_id, False, failure)
+
+    def settle(self) -> None:
+        """The worker has its outcome: no later scan may end it as stalled."""
+        with self._lock:
+            self._settled = True
 
     def capacity_retry(
         self, limit: int, signal: RetrySignal, budget_s: float | None = None

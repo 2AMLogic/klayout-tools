@@ -111,14 +111,22 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   of which must fit the fleet's whole-job ceiling on its own). Omitted, each
   testbench request's own `batch` block applies, unchanged
   ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)).
-- `--hosts`, `--resume` — backend `batch` fleet sharding and re-attach, same
-  semantics as the `klt sim` flags of the same name, forwarded to every
-  `klt sim` call (schematic, extracted and device-only legs). With
-  `--hosts >= 2` each leg writes its shard job ids to
-  `<outdir>/<testbench>/<leg>/batch-shards.json`. **Recovery:** if the client
-  is interrupted (`batch_client_interrupted`; the fleet has no cancel), re-run
-  the *same* `klt pex` command with `--resume` and each leg re-attaches to its
-  recorded jobs instead of re-submitting. An interrupted `--attach` keeps every
+- `--hosts`, `--resume` — PEX forwards these Batch options to each testbench's
+  schematic, extracted and device-only legs. `--hosts N` shards each leg's
+  simulation units across hosts.
+  **Recovery.** After a client interruption or a launch timeout on a blocking
+  run, repeat the command with the same inputs and `--outdir`, adding
+  `--resume`. Each leg reads its own record from
+  `<outdir>/<testbench>/<leg>/`. A matching `batch-receipt.json` lets a
+  single-job leg reuse its recorded job while the job and its output are
+  available. A sharded leg uses its matching `batch-shards.json` to reattach
+  to recorded jobs. If the extracted launch timed out, a resume can recover
+  the completed schematic measurements. While the extracted launch remains
+  unconfirmed, PEX reports `batch_launch_unknown` and retains the job ID. Once its
+  result is available, repeat `--resume` to compare both legs without another
+  paid launch. See the [Batch receipt recovery rules](sim.md#submit-receipt-and-client-termination-3065).
+
+  An interrupted `--attach` keeps every
   leg's `batch-shards.json`; they are removed only after the whole attach
   succeeds -- that is, only when every leg of the manifest was collected with
   no failure, no lost shard and no corner that never ran
@@ -162,11 +170,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   stamp. If an older map lacks that requirement, the changed fingerprint
   still produces `resume_fingerprint_mismatch`. Use the job IDs in the kept
   map with `klt sim --attach <job id>` on that leg's request and output directory.
-  For a run that must not block its
-  caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
-  cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with
-  `--hosts >= 2`; a plain single-job leg is not guaranteed to re-attach. Omitted, the flags are not passed and behavior is unchanged
-  ([#4624](https://github.com/2AMLogic/klayout-tools/issues/4624)).
+  For a non-blocking run use `--submit-only` / `--attach MANIFEST` below.
+  The manifest identifies every leg of the run.
 - `--wait-for-capacity SECONDS` — with backend `batch`, wait up to SECONDS
   (>= 0) for fleet capacity when a launch is refused (`batch_no_capacity` /
   `batch_concurrency_cap`), re-launching with jittered backoff; same semantics
@@ -178,6 +183,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   submit command verbatim ([#5683](https://github.com/2AMLogic/klayout-tools/issues/5683)).
   Omitted, behavior is
   unchanged ([#5280](https://github.com/2AMLogic/klayout-tools/issues/5280)).
+  To change how long the client waits for **one paid launch command**, set
+  `batch.launch_timeout_s` in the testbench JSON (for example,
+  `{"batch": {"launch_timeout_s": 1800}}`). This request-only limit defaults
+  to 900 seconds. `--wait-for-capacity` governs retries after a capacity
+  refusal, and `--timeout-s` limits the simulator time per corner. Changing
+  only `batch.launch_timeout_s` preserves the job identity on `--resume`.
 - `--submit-only`, `--attach MANIFEST` — asynchronous batch runs, the pex
   counterpart of `klt sim --submit-only` / `--attach`
   ([#4619](https://github.com/2AMLogic/klayout-tools/issues/4619)).
@@ -2580,9 +2591,35 @@ Put the label on the pin's conductor on a listed layer, or read its layer
 with `--label-layer <role>=<layer>/<datatype>` (role `poly` for a text on a
 gate line, e.g. `--label-layer poly=5/25`). The flag **replaces** that role's
 label layer rather than adding to it, so names drawn only on the replaced
-layer are no longer read. A label does not make a net with no metal (a bare
-poly gate line) a port on a merged leg: the correspondence has nothing to
-probe there, and the leg refuses it with `no unique runset correspondence`.
+layer are no longer read.
+
+A net with no metal (a bare poly gate line) can be a port on a merged leg
+(issue #11841). With nothing in the metal stack to probe, the
+correspondence probes the runset net on its **own poly layer**, strictly
+inside the poly it draws and outside the diffusion (the deck's active
+layer), and binds the port when that layer is identified and the match is
+unique. Device layers are never probed — the channel zone under a gate bar
+belongs to the substrate and source/drain clusters — so a source or drain
+net is never merged with or matched to the gate. The poly layer is
+identified by its GDS layer/datatype or, for an anonymous runset layer, by
+reproducing the complete islands of the source poly and of no other source
+layer. A layer that merely lies inside the poly mask (a derived gate strip)
+is not guessed at. A second source layer with exactly the poly islands
+leaves poly ambiguous until
+[`correspondence_ignore_layers`](#a-source-layer-that-repeats-a-conductor-issue-11907)
+sets the copy aside. The join is not limited to ports: every metal-less net
+it matches also receives the curated leg's parasitic cards for that net.
+When the poly layer cannot be identified, or the runset's poly does not
+agree with the source, the net stays unmatched and the leg refuses the pin
+with `merged_pin_unresolved`: `no unique runset correspondence: no probe
+reached this net from the runset side …` — the cause, and no
+`--label-layer` hint, because the label was read. A split or merge keeps the
+bare `no unique runset correspondence`. Every refusal happens before
+simulation and leaves an existing output file untouched; whether the port's
+net receives parasitic cards is the curated leg's own parasitics for it. A
+runset that leaves a gate's poly apart from its contact now has that gate
+reported as a **merge** (the poly bar and the gate metal each reach the
+curated gate net) rather than matched through the metal alone.
 
 Merged port binding requires per-net label positions. With a FinFET deck
 such as ASAP7, the error reports that these positions are unavailable.
@@ -2652,7 +2689,7 @@ the route existed; `schema_version` stays `2`):
 | `extraction.engine` | `"klayout-runset"`. |
 | `extraction.parasitics_carried` | `false` for a plain runset leg (no R/C cards). For a merged leg (`--deck`, issue #6606): `true` exactly when the net correspondence attached at least one parasitic card; `klt signoff` refuses a `false` for item 7 (`no_parasitics`). |
 | `extraction.net_correspondence` | Merged legs only. Each `matched[]` row gives the runset node and `runset_cluster_id`, plus the curated label and `cluster_id` (the curated parasitic row’s `net_id`). `unmatched_runset_nets` and `unmatched_curated_nets` list names. `unmatched_curated_clusters[]` identifies each unmatched parasitic island by `{curated, cluster_id}`. Split disagreements include `curated_cluster_ids` in the same order as `curated_nets`. Merge disagreements include the curated `cluster_id`. `incomplete_geometry[]` names each affected `runset_net` and the reason (`ambiguous_layer`, `unidentified_layer`, `no_interior_probe`, `unresolved_probe` or `coordinate_mismatch`). Layer-specific entries also give the runset database's `layer_index` and `candidate_roles`, plus `coincident_layers` (source `layer/datatype` strings) when two or more stream layers fit the unnamed runset layer exactly ([see above](#a-source-layer-that-repeats-a-conductor-issue-11907)). These nets receive no parasitic cards. The block also gives `probe_count`, `deck` and `attached_card_count`, and `correspondence_ignore_layers` when the parasitics file declares any. |
-| `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (no signal crosses it), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. A leg of a [group of parallel units](#parallel-units-pair-as-a-group) ([#11908](https://github.com/2AMLogic/klayout-tools/issues/11908)) also carries `group`: `{resistance_rule, resistance_ohm, curated_devices[], runset_devices[]}`. Its `resistance_rule` is `"even_share"`: the leg’s `resistance_ohm` is `group.resistance_ohm` (the sum of the curated legs of `curated_devices[]` on this net and terminal) divided by the number of `runset_devices[]`, and `curated_device` only names the leg slot, not the device this unit is. A leg without `group` was paired uniquely. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` identifies each unmapped terminal and gives the reason: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: more than one pairing fits and the devices do not form [groups that pair](#parallel-units-pair-as-a-group), so none is taken; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals. Under `star`, an unmapped curated leg contributes to `unwritten_resistance_ohm`. Under `shielding`, the full net resistance is written on the capacitor branch. |
+| `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (no signal crosses it), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. A leg of a [group of parallel units](#parallel-units-pair-as-a-group) ([#11908](https://github.com/2AMLogic/klayout-tools/issues/11908)) also carries `group`: `{resistance_rule, resistance_ohm, curated_devices[], runset_devices[]}`. Its `resistance_rule` is `"even_share"`: the leg’s `resistance_ohm` is `group.resistance_ohm` (the sum of the curated legs of `curated_devices[]` on this net and terminal) divided by the number of `runset_devices[]`, and `curated_device` only names the leg slot, not the device this unit is. A leg without `group` was paired uniquely. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` identifies each unmapped terminal and gives the reason: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: a pairing fits but none can be singled out, and the devices do not move as [groups that pair](#parallel-units-pair-as-a-group); the row's [`ambiguity`](#why-a-terminal-is-ambiguous_device) says why; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals, whether or not the evidence allows them. An `ambiguous_device` row on either side also carries [`ambiguity`](#why-a-terminal-is-ambiguous_device) ([#12072](https://github.com/2AMLogic/klayout-tools/issues/12072)). Under `star`, an unmapped curated leg contributes to `unwritten_resistance_ohm`. Under `shielding`, the full net resistance is written on the capacitor branch. |
 | `extraction.params_not_carried` | `{class: [PARAM, …]}` — the measured parameters the `X` cards do **not** carry, per device class, copied from `klt extract`'s own `params_not_carried`. `{}` once every parameter is declared with `--device-param`. |
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
 | `extraction.device_count` | The total of `extraction.device_counts` — under this engine it replaces the echo of `klt extract`'s selected-circuit `device_count`, so the two never disagree. |
@@ -2851,6 +2888,49 @@ paired as a group instead:
 Class names and parameters are compared within each extraction only: the two
 engines name device classes their own way. Fingers that read source and drain
 mirrored differ in a terminal net, so they form groups of their own.
+
+### Why a terminal is `ambiguous_device`
+
+Each such row carries `ambiguity`
+([#12072](https://github.com/2AMLogic/klayout-tools/issues/12072)), which
+describes the set of [groups](#parallel-units-pair-as-a-group) that the allowed
+pairings link to the row's device, over all matched nets:
+
+```json
+{
+  "cause": "multiple_partner_groups",
+  "curated_groups": [["A1", "A2", "A3"], ["A4"]],
+  "runset_groups": [["$2", "$4", "$6"], ["$8"]],
+  "unverified_nets": [
+    {"side": "curated", "net": "X", "cluster_id": 7, "reason": "unmatched_net"}
+  ]
+}
+```
+
+- `curated_groups[]` / `runset_groups[]` are the devices the join could not
+  tell apart. Devices in one inner list are interchangeable within that
+  extraction. A list of one can also be a device with a dangling terminal or
+  a net that cannot be identified.
+- `cause` is one of:
+
+  | `cause` | Meaning |
+  |---|---|
+  | `multiple_partner_groups` | More than one group on at least one side is linked, so no group has one exclusive partner. |
+  | `group_size_mismatch` | One group on each side, with different device counts (a unit missing or reported combined, or some units' terminals disagreeing with the other extraction). |
+  | `group_not_whole` | One group on each side, with equal counts, but on this net and terminal they cannot move as a whole (for example a curated unit has no leg with resistance there). |
+
+- `unverified_nets[]` names the nets that could not check one of these devices
+  against another: `{side, net, cluster_id, reason}`. `unmatched_net` is a
+  curated net the correspondence left unmatched, listed when one side's devices
+  sit on different nets on that terminal. `ambiguous_label` is a name on
+  several nets of the `side` extraction (`cluster_id` is `null`). A net that
+  all of a side's devices share is not listed when it is merely unmatched.
+
+To resolve a refusal, start with `unverified_nets[]`: a net that becomes
+matched, or uniquely labelled, is checked again. Parameters such as `w_um` are
+**not** compared between the two extractions, so units that differ only in size
+on the same nets (`multiple_partner_groups` with an empty `unverified_nets[]`)
+stay refused; only a difference in the nets they reach separates them.
 
 ## ASAP7: the extracted legs are adapted to BSIM-CMG automatically (issue #5128)
 

@@ -6,7 +6,9 @@ well. Nets are then withheld, naming both pairs, unless the parasitics file
 declares the copy in ``correspondence_ignore_layers``.
 
 The layout and coefficient file are ``tests/test_parasitics_file_pex.py``'s,
-whose docstring carries the hand-computed R and C.
+whose docstring carries the hand-computed R and C. Its gate is bare poly, so
+it is joined through its poly (issue #11841) whatever becomes of the metal0
+nets ``D`` and ``S``.
 """
 
 from __future__ import annotations
@@ -42,6 +44,9 @@ from test_parasitics_file_pex import (
 )
 
 IGNORE = "correspondence_ignore_layers"
+#: The bare-poly gate's ``(runset, curated)`` pairing and its hand-computed cards.
+GATE = ("G", "\\$3")
+GATE_R, GATE_C = {"G": 20.0, "vsubs": 1e12}, {"G": 0.088e-15}
 
 
 def _runset(
@@ -147,19 +152,22 @@ def merged(tmp_path, fake_klayout, monkeypatch):
     return run
 
 
+def _pairs(correspondence):
+    return [(m["runset"], m["curated"]) for m in correspondence["matched"]]
+
+
 def _assert_control_parasitics(report, netlist):
     extraction = report["extraction"]
     correspondence = extraction["net_correspondence"]
-    pairs = [(m["runset"], m["curated"]) for m in correspondence["matched"]]
-    assert pairs == [("D", "D"), ("S", "S")]
+    assert _pairs(correspondence) == [("D", "D"), GATE, ("S", "S")]
     assert correspondence["incomplete_geometry"] == []
-    assert correspondence["attached_card_count"] == 5  # R + C for S and D, the tie
+    assert correspondence["attached_card_count"] == 7  # R + C for S, D, G; the tie
     assert extraction["parasitics_carried"] is True
     assert _cards(netlist, "R") == pytest.approx(
-        {"D": 1.0, "S": 4.75, "vsubs": 1e12}, rel=1e-5
+        {**GATE_R, "D": 1.0, "S": 4.75}, rel=1e-5
     )
     assert _cards(netlist, "C") == pytest.approx(
-        {"D": 0.072e-15, "S": 0.312e-15}, rel=1e-5
+        {**GATE_C, "D": 0.072e-15, "S": 0.312e-15}, rel=1e-5
     )
     assert "warnings" not in report
 
@@ -167,10 +175,10 @@ def _assert_control_parasitics(report, netlist):
 def _assert_withheld(report, netlist, pairs: list[str]):
     extraction = report["extraction"]
     correspondence = extraction["net_correspondence"]
-    assert correspondence["matched"] == []
-    assert correspondence["attached_card_count"] == 0
-    assert extraction["parasitics_carried"] is False
-    assert _cards(netlist, "R") == {} and _cards(netlist, "C") == {}
+    assert _pairs(correspondence) == [GATE]
+    assert correspondence["attached_card_count"] == 3  # G's R + C and the tie
+    assert _cards(netlist, "R") == pytest.approx(GATE_R, rel=1e-5)
+    assert _cards(netlist, "C") == pytest.approx(GATE_C, rel=1e-5)
     gaps = correspondence["incomplete_geometry"]
     assert sorted((g["runset_net"], g["reason"]) for g in gaps) == [
         ("D", "unidentified_layer"),
@@ -214,10 +222,11 @@ def test_only_the_declared_copy_is_set_aside(merged):
 def test_a_declaration_does_not_hide_a_real_disagreement(merged):
     report, netlist = merged(7, ignore=["102/7"], join_metal0=True)
     correspondence = report["extraction"]["net_correspondence"]
-    assert correspondence["matched"] == []
+    assert _pairs(correspondence) == [GATE]
     (split,) = [d for d in correspondence["disagreements"] if d["kind"] == "split"]
     assert split["curated_nets"] == ["D", "S"]
-    assert _cards(netlist, "R") == {} and _cards(netlist, "C") == {}
+    assert set(_cards(netlist, "R")) == set(GATE_R)
+    assert set(_cards(netlist, "C")) == set(GATE_C)
 
 
 def test_a_declaration_the_runset_database_contradicts_is_refused(tmp_path):

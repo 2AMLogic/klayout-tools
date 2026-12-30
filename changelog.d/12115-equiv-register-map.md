@@ -3,5 +3,5 @@
   as after a flat standard-cell mapping: a flip-flop is named by its cell
   instance or by a net on its Q. The map is only a hint; the register-transition
   SAT proof must still succeed. An incomplete map with nameless registers now
-  lists the flip-flops left to pair. Storage inverted on one side cannot be
-  stated (#12115).
+  lists the flip-flops left to pair. Inverted storage can be stated only for
+  a flip-flop with a reset value (#12115).

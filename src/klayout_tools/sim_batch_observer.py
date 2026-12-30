@@ -150,6 +150,9 @@ class JobObserver:
     on_job_planned: Callable[[str], None] | None = None
     #: Keep the launch result separate from the job's last observed fleet state.
     on_launch_error: Callable[[str, str | None], None] | None = None
+    #: Called as ``on_launch_queued(job_id, queued)`` around a wait at this
+    #: process's launch gate (issue #11975).
+    on_launch_queued: Callable[[str, bool], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -345,6 +348,14 @@ def report_launch_error(job_id: str, code: str | None) -> None:
     observer = current_job_observer()
     if observer is not None and observer.on_launch_error is not None:
         observer.on_launch_error(job_id, code)
+
+
+def report_launch_queued(job_id: str, queued: bool) -> None:
+    """Tell this thread's observer that a launcher command for ``job_id`` is
+    queued at the launch gate, or no longer is."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_launch_queued is not None:
+        observer.on_launch_queued(job_id, queued)
 
 
 def report_launched(job_id: str, allocated: bool) -> None:

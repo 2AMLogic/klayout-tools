@@ -33,9 +33,11 @@ a pair that is equivalent. This stage proves such a pair from the
    members, so a map that needs a join is made on a second export of both
    sides without it, holding the registers as stored. A proof on such a map
    also asserts that no flip-flop input can be ``x``, since its states are
-   taken to be 0 or 1. What is not
-   established, and anything else the map cannot handle, is unsupported and the
-   existing fallback (stage 2) runs unchanged.
+   taken to be 0 or 1. A register no name pairs -- one stored inverted keeps
+   no name on its Q (issue #12065) -- is paired by simulation
+   (:mod:`klayout_tools.equiv_transition_inversion`), also only as a hint.
+   What is not established, and anything else the map cannot handle, is
+   unsupported and the existing fallback (stage 2) runs unchanged.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
    and assert case-equality of every primary output bit and every flip-flop
    input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
@@ -43,6 +45,8 @@ a pair that is equivalent. This stage proves such a pair from the
    preserve the correspondence at the next clock edge, so by induction the
    designs are equivalent from every corresponding initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
+   For a pair differing in reset value alone, gate's Q and D are complemented
+   instead, so the same induction preserves ``gate == ~gold``.
    For an uninitialized group the shared bit can take the initial value of
    its sole reader-visible member. Every unread member can then differ from
    the shared bit without affecting outputs or any flip-flop's inputs.
@@ -78,15 +82,17 @@ from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
 from .equiv_transition_groups import progress, proof_summary, prove
-from .equiv_transition_map import duplicate_groups, plan
-from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
+from .equiv_transition_inversion import SimulatedPairing
+from .equiv_transition_map import Plan, duplicate_groups, plan
+from .equiv_transition_miter import MODULE, Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
-    _block,
     _details,
     _diagnostic,
     _fallback,
     _outcome,
+    proven_block,
+    proven_message,
 )
 from .equiv_transition_startup import (
     require_defined,
@@ -279,7 +285,8 @@ def _map(
     :func:`_prove` charges an established one. Before the first join,
     ``document`` is replaced by ``read_stored``'s: ``opt -noff`` merges
     registers which may start apart, so a map that needs a join is made,
-    proven and checked on the registers as the designs store them."""
+    proven and checked on the registers as the designs store them. A map with
+    no duplicate to prove is last tried with registers paired by simulation."""
 
     sharing = Sharing()
     stated = {"register_map": register_map} if register_map else {}
@@ -287,13 +294,24 @@ def _map(
     stored = False
     while True:
         mapped = plan(document, sharing, **stated)
-        if not isinstance(mapped, str):
-            problem = startup_problem(mapped)
-            if problem is None:
-                return "planned", mapped._replace(as_stored=stored), budget.elapsed
-            mapped, readings = problem, []
-        else:
-            readings = duplicate_groups(document, sharing, **stated)
+        readings = (
+            duplicate_groups(document, sharing, **stated)
+            if isinstance(mapped, str)
+            else []
+        )
+        if isinstance(mapped, str) and not readings:  # no duplicate proof left
+            pairer = SimulatedPairing(
+                os.path.join(output_dir, STORED_JSON if stored else ANALYSIS_JSON),
+                output_dir=output_dir,
+                yosys_binary=yosys_binary,
+                run_yosys=run_yosys,
+                budget=budget,
+            )
+            mapped = plan(document, sharing, pairer, **stated)
+        problem = mapped if isinstance(mapped, str) else startup_problem(mapped)
+        if problem is None and not isinstance(mapped, str):
+            return "planned", mapped._replace(as_stored=stored), budget.elapsed
+        mapped = str(problem)
         expired = budget.spent("mapping the registers")
         if expired:
             return "inconclusive", expired, budget.elapsed
@@ -395,28 +413,11 @@ def _prove(
     status, violations, reason = verdict.status, verdict.violations, verdict.reason
     details |= progress(comparisons, verdict.proven)
     if status == "equivalent":
-        joined = sum(
-            len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
-        )
-        names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
-        names += " and request.register_map" if stated else ""
-        how = (
-            f"mapped one-to-one by {names}"
-            if not joined
-            else f"mapped by {names}, {joined} of them joining flip-flops "
-            f"proven duplicates ({details['registers']['gold']} gold and "
-            f"{details['registers']['gate']} gate flip-flops)"
-        )
-        message = (
-            f"register-transition correspondence proof succeeded: {len(pairs)} "
-            f"register pair(s) {how}; all {compared['output_bits']} primary output "
-            f"bit(s) and {compared['register_input_bits']} flip-flop input bit(s) "
-            "proven equal for every state and input"
-        )
+        message = proven_message(pairs, details, normalised=normalised, stated=stated)
         return _outcome(
             "proven",
             elapsed,
-            _block("proven", details, None, []),
+            proven_block(pairs, details),
             _diagnostic("info", "equiv_transition_proven", message),
             paths,
         )

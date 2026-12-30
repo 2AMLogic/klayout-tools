@@ -152,6 +152,16 @@ def cancel_job(
     return payload
 
 
+def provisioner_owns_store(config: sim_batch.BatchConfig) -> bool:
+    """Whether ``config``'s job store is the one the provisioner reads. Its
+    cancel verb has no bucket or prefix argument, so it can reach no other."""
+    fleet = sim_batch._read_fleet_config(config.provision_script)
+    return (fleet.get("BATCH_JOB_BUCKET"), fleet.get("BATCH_JOBS_PREFIX")) == (
+        config.bucket,
+        config.jobs_prefix,
+    )
+
+
 def _run_cancel(
     request: dict[str, Any],
     job_id: str,
@@ -173,13 +183,8 @@ def _run_cancel(
         check_runner=False,
         check_budget_ceiling=False,
     )
-    # The provisioner reads the job store from its own fleet config. Its
-    # cancel verb has no bucket or prefix argument.
-    fleet = sim_batch._read_fleet_config(config.provision_script)
-    if (fleet.get("BATCH_JOB_BUCKET"), fleet.get("BATCH_JOBS_PREFIX")) != (
-        config.bucket,
-        config.jobs_prefix,
-    ):
+    # The provisioner reads the job store from its own fleet config.
+    if not provisioner_owns_store(config):
         raise SimError(
             "cannot cancel: the job store must match BATCH_JOB_BUCKET and "
             "BATCH_JOBS_PREFIX in batch-fleet.env beside the provision script; "

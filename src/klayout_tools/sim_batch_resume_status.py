@@ -17,7 +17,8 @@ from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
-from .sim_batch_launch_record import shard_launch_unconfirmed
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
+from .sim_batch_launch_record import instance_listed, shard_launch_unconfirmed
 from .sim_batch_launch_seen import observed_state
 from .sim_batch_resume_map import _entry_index, observe_resume_state
 
@@ -74,6 +75,21 @@ def expired_interruption(config: sim_batch.BatchConfig, entry: dict[str, Any]) -
     )
 
 
+def _replace_cancelled(
+    config: sim_batch.BatchConfig, entry: dict[str, Any], replacement_jobs: set[str]
+) -> bool:
+    """Clear a shard job read ``cancelled`` for replacement; the fleet never
+    launches it again. ``cancelled`` is only a marker on ``status.json``
+    (#9375), so ``False`` -- nothing cleared -- while the inventory lists an
+    instance for the job, or cannot show that it does not."""
+    job_id = str(entry["job_id"])
+    if instance_listed(config, job_id, sim_batch._run_subprocess) is not False:
+        return False
+    replacement_jobs.add(job_id)
+    _skip_notice(entry, "cancelled; planning a replacement")
+    return True
+
+
 def terminal_resume_status(
     config: sim_batch.BatchConfig,
     entry: dict[str, Any],
@@ -82,7 +98,8 @@ def terminal_resume_status(
     replacement_jobs: set[str],
     read_status: Callable[[sim_batch.BatchConfig, str], dict[str, Any] | None],
 ) -> dict[str, Any] | None:
-    """Return a status to collect, or leave the outstanding job for dispatch."""
+    """Return a status to collect, or leave the outstanding job for dispatch.
+    Raises for a cancelled job that cannot be replaced yet."""
     job_id = str(entry["job_id"])
     recheck = expired_interruption(config, entry)
     if recheck:
@@ -92,9 +109,17 @@ def terminal_resume_status(
     status = read_status(config, job_id)
     state = observed_state(status)
     observe_resume_state(entry, state, probed, publish_map)
-    if state in sim_batch.BATCH_TERMINAL_STATES:
+    if state == CANCELLED_STATE:
+        if not _replace_cancelled(config, entry, replacement_jobs):
+            raise sim_batch.BatchError(
+                f"job {job_id} was cancelled, but the fleet inventory still lists "
+                "an instance for it or could not be read, so it was not replaced. "
+                "Repeat --resume once `klt sim <request> --list-jobs` shows none",
+                code=BATCH_JOB_CANCELLED_CODE,
+            )
+    elif state in sim_batch.BATCH_TERMINAL_STATES:
         return status
-    if recheck and state == "interrupted":
+    elif recheck and state == "interrupted":
         replacement_jobs.add(job_id)
         _skip_notice(entry, "still interrupted after its grace; planning a replacement")
     elif status is None:

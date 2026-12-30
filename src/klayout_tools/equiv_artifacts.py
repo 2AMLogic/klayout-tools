@@ -16,6 +16,7 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_rtlil_names import resolve_names
 from .equiv_stage import write_stage_record
 from .equiv_yosys import OPAQUE_CUT_READY
 from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
@@ -53,11 +54,12 @@ def publish_cut_design(path: str, output_dir: str, label: str) -> tuple[str, str
     stages and the resume fingerprint refer to exactly this one.
 
     The digest ignores source-location attributes and source directories: the
-    same request checked out elsewhere must still resume.
+    same request checked out elsewhere must still resume. It is taken with any
+    name table spelled out, as a directory inside one could not be found.
     """
     try:
         with open(path, encoding="utf-8") as handle:
-            lines = handle.read().split("\n")
+            lines = resolve_names(handle.read()).split("\n")
         text = "\n".join(
             _RTLIL_DIR_RE.sub("", line)
             for line in lines

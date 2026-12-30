@@ -83,12 +83,13 @@ RERUN_BOOKKEEPING_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: run, so against a report committed from another one (the default
 #: ``.klt/sta/`` included) the location is bookkeeping, not evidence drift. Only
 #: ``path``/``scope`` go: whether an ``sdf`` exists at all, its ``time_unit``,
-#: and a derived LEF's ``filename``/``content_hash`` are still compared.
+#: and a derived LEF's or netlist copy's ``content_hash`` are still compared.
 RELOCATED_OUTPUT_PATHS: frozenset[tuple[str, ...]] = frozenset(
     (*prefix, field)
     for prefix in (
         ("sdf",),
         ("corners", LIST_ITEM, "sdf"),
+        ("engine_netlist",),
         ("provenance", "derived_macro_lefs", LIST_ITEM),
     )
     for field in ("path", "scope")

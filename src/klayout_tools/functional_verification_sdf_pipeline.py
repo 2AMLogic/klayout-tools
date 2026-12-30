@@ -24,6 +24,7 @@ import os
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from ._digest import sha256_file_required
@@ -53,6 +54,7 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
+from .functional_verification_sdf_bounds import BOUND_REASONS, prepare_iopath_bounds
 from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
 from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
@@ -162,6 +164,7 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "this run. An IOPATH onto a bus with a bit-indexed model path, a scalar port, "
         "or a cell with no model is left in place and still fails loudly"
     ),
+    **BOUND_REASONS,
     **SDF_IOPATH_SYNTAX_REASONS,
     **SDF_COND_UNSUPPORTED_REASONS,
     **SDF_INTERNAL_BUS_NET_REASONS,
@@ -264,6 +267,7 @@ def _write_annotation_shim(
     sdf: dict[str, Any],
     annotate_source_path: str,
     ports: list[tuple[str, str, str]],
+    timescale: tuple[str, str] | None,
 ) -> tuple[list[str], str]:
     """Write what ``$sdf_annotate`` reads and the module calling it; return
     ``(sdf_paths, shim_path)``. ``ports`` are the SDF root (scope) module's (#8380).
@@ -272,9 +276,8 @@ def _write_annotation_shim(
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
     so those entries are deferred to their own, later call
     (:func:`_split_sdf_bus_port_interconnects`; the scalar-ports-only no-op
-    of #1069 keeps ``sdf_paths`` single-element). The files are frozen and
-    their net delays counted before the run (#11383), then stashed into
-    ``sdf``, so a later refusal resolves against what Icarus reads (#5769)."""
+    of #1069 keeps ``sdf_paths`` single-element). Net delays are counted from
+    the frozen files (#11383); ``sdf`` keeps their paths for refusals (#5769)."""
     vector_ports = {name for _, width, name in ports if width}
     split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
     if split is None:
@@ -291,10 +294,12 @@ def _write_annotation_shim(
     sdf.update(_sdf_refusal_attribution(sdf_paths, ports))
     sdf["interconnect_delays"] = interconnect_delays(sdf_paths)
     shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
+    sdf["own_paths"] = [*sdf_paths, shim_path, os.path.realpath(shim_path)]  # cocotb
     _write_sdf_annotate_shim(
         shim_path,
         sdf_paths=sdf_paths,
         scope=_sdf_annotate_scope(verilog_tb, sdf.get("scope")),
+        timescale=timescale,
     )
     return sdf_paths, shim_path
 
@@ -306,6 +311,7 @@ def prepare_sdf_annotation(
     sources: list[str],
     hdl_toplevel: str,
     verilog_tb: dict[str, Any] | None,
+    timescale: tuple[str, str] | None = None,
     parameters: dict[str, Any],
     user_build_args: list[str],
     output_dir: str,
@@ -351,6 +357,14 @@ def prepare_sdf_annotation(
             SDF_IOPATH_DROPPED_CLASS,
             pre_dropped_counts,
         )
+    annotate_source_path, sources = prepare_iopath_bounds(
+        sdf,
+        annotate_source_path,
+        sources,
+        output_dir,
+        pre_dropped_counts,
+        pre_dropped_arcs,
+    )
     annotate_source_path = _write_sdf_drop_step(
         _drop_sdf_unsupported_edge_modpath_iopaths(annotate_source_path, sources),
         annotate_source_path,
@@ -423,7 +437,7 @@ def prepare_sdf_annotation(
         _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs),
     )
     sdf_paths, shim_path = _write_annotation_shim(
-        output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports
+        output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports, timescale
     )
     sources, build_hdl_toplevel = _sdf_extend_sources(
         verilog_tb,
@@ -458,20 +472,19 @@ def verify_sdf_diagnostics(
     the shared refusal on any actionable diagnostic, with that accounting as ``details``
     (issue #5854) and the #5769 attribution suffix from the context stashed in ``sdf``.
 
-    Icarus exits 0 even when annotation fails, so every transcript is scanned: the build
-    log and ``test_logs``, one per seed; benign drops are counted from the first test
-    log only, actionable diagnostics from every one. The dropped-class sources are
-    disjoint: the scan counts diagnostic *lines* Icarus emitted, ``pre_dropped_counts``
-    the SDF *entries* removed before the run (issue #2285), for which Icarus emits
-    nothing. Two classes are not the scan's alone (:func:`_reconcile_sdf_dropped`): its
-    ``iopath_cond_unsupported`` count *replaces* the recorded one (issue #9917), and
-    ``timingcheck`` is the SDF's section count, never below the scan's (issue #10257).
+    Icarus exits 0 even when annotation fails, so the build log and every ``test_logs``
+    (one per seed) are scanned; benign drops are counted from the first test log only.
+    The scan counts Icarus's diagnostic lines, ``pre_dropped_counts`` the SDF entries
+    removed before the run (issue #2285), which Icarus never reports. Two classes are
+    not the scan's alone (:func:`_reconcile_sdf_dropped`): the recorded count replaces
+    ``iopath_cond_unsupported`` (#9917), ``timingcheck`` has an SDF floor (#10257).
     """
     if sdf is None:
         return {}
-    diagnostics, scanned = _scan_sdf_diagnostics(build_log, *test_logs[:1])
+    scan = partial(_scan_sdf_diagnostics, own_paths=sdf.get("own_paths", ()))
+    diagnostics, scanned = scan(build_log, *test_logs[:1])
     for test_log in test_logs[1:]:
-        diagnostics.extend(_scan_sdf_diagnostics(test_log)[0])
+        diagnostics.extend(scan(test_log)[0])
     merged = _reconcile_sdf_dropped(sdf, pre_dropped_counts, scanned)
     if diagnostics:
         raise _sdf_refusal_error(

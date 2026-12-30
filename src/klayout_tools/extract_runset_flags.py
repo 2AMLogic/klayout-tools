@@ -163,6 +163,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "resistance_ports": "--resistance-port",
     "resistance_subcircuit": "--resistance-subcircuit",
     "on_resistance": "--on-resistance-port",
+    "load_solve": "--load-solve",
     "emit_selected_resistance": "--emit-selected-resistance",
     "emit_resistance_network": "--resistance-network",
     "distributed_rc": "--distributed-rc",

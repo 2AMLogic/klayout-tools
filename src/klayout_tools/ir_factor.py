@@ -47,8 +47,23 @@ from .ir_solver import (
 _Rows = dict[int, dict[int, float]]
 
 
+class EliminationBudgetError(IRSolverError):
+    """The elimination passed the caller's ``max_work``: the network fills in
+    too much to factorise directly."""
+
+
+def _charge(work: int, max_work: int | None) -> None:
+    """Refuse an elimination that has made more than ``max_work`` updates."""
+    if max_work is not None and work > max_work:
+        raise EliminationBudgetError(f"elimination passed {max_work} updates")
+
+
 def _eliminate(
-    rows: _Rows, ground: dict[int, float], last: set[int], every: bool = False
+    rows: _Rows,
+    ground: dict[int, float],
+    last: set[int],
+    every: bool = False,
+    max_work: int | None = None,
 ) -> tuple[list[int], list[float], list[list[tuple[int, float]]], int] | None:
     """Eliminate every node of ``rows``, those in ``last`` after all others and
     lowest degree first within each group (ties by node number).
@@ -92,6 +107,7 @@ def _eliminate(
                 pivots.append(pivot)
                 columns.append(column)
             work += len(row) * (len(row) - 1) // 2
+            _charge(work, max_work)
     return order, pivots, columns, work
 
 
@@ -111,7 +127,8 @@ class FactoredNetwork:
     finite positive number (a node joined only through infinite resistances).
     ``work`` is the number of link updates the elimination made, its cost.
     Raises :class:`~klayout_tools.ir_solver.IRSolverError` for a malformed
-    network.
+    network, and :class:`EliminationBudgetError` once the elimination has made
+    more than ``max_work`` link updates.
     """
 
     def __init__(
@@ -122,6 +139,7 @@ class FactoredNetwork:
         grounded: Iterable[str],
         keep: Iterable[str],
         read: Iterable[str] = (),
+        max_work: int | None = None,
     ) -> None:
         pads = dict.fromkeys(grounded, 0.0)
         node_list, index = _index_nodes(node_ids, pads, {})
@@ -147,7 +165,8 @@ class FactoredNetwork:
 
         kept = {self._super_of[node_id] for node_id in keep}
         wanted = {self._super_of[node_id] for node_id in read}
-        factors = _eliminate(rows, ground, kept, every=bool(wanted - kept))
+        every = bool(wanted - kept)
+        factors = _eliminate(rows, ground, kept, every=every, max_work=max_work)
         self.singular = factors is None
         order, self._pivots, columns, self.work = factors or ([], [], [], 0)
         position = {u: k for k, u in enumerate(order)}
@@ -164,6 +183,44 @@ class FactoredNetwork:
             )
         return self._position[u]
 
+    def _substitute(self, values: list[float], start: int, first: int) -> None:
+        """Turn the right-hand side ``values``, zero before ``start``, into the
+        voltages at positions ``first`` and after, in place."""
+        for k in range(start, len(values)):  # forward substitution
+            checkpoint()
+            if values[k]:
+                for j, share in self._columns[k]:
+                    values[j] += share * values[k]
+        for k in range(len(values) - 1, first - 1, -1):  # back substitution
+            checkpoint()
+            value = values[k] / self._pivots[k]
+            for j, share in self._columns[k]:
+                value += share * values[j]
+            values[k] = value
+
+    def solve(self, injections: Mapping[str, float]) -> dict[str, float] | None:
+        """The voltage of every node with a path to ground, for the currents
+        ``injections`` puts *into* their nodes all at once (amps): one load
+        vector, one substitution. Grounded nodes read ``0.0`` and nodes with no
+        path to ground are absent. Every column must have been stored (``read``
+        covering all nodes). ``None`` when the network is singular or a voltage
+        is not finite."""
+        if self.singular:
+            return None
+        values = [0.0] * len(self._pivots)
+        for node_id, current in injections.items():
+            start = self._locate(node_id)
+            if start is not None:
+                values[start] += current
+        self._substitute(values, 0, 0)
+        if not all(map(math.isfinite, values)):
+            return None
+        return {
+            node_id: 0.0 if (k := self._position[u]) is None else values[k]
+            for node_id, u in self._super_of.items()
+            if u in self._position
+        }
+
     def transfer(self, source: str, targets: Sequence[str]) -> list[float] | None:
         """The voltage at each of ``targets`` for one amp injected at
         ``source``, or ``None`` when the network is singular or a voltage is
@@ -176,17 +233,7 @@ class FactoredNetwork:
             return [0.0] * len(wanted)
         values = [0.0] * len(self._pivots)
         values[start] = 1.0
-        for k in range(start, len(values)):  # forward substitution
-            checkpoint()
-            if values[k]:
-                for j, share in self._columns[k]:
-                    values[j] += share * values[k]
         first = min((k for k in wanted if k is not None), default=len(values))
-        for k in range(len(values) - 1, first - 1, -1):  # back substitution
-            checkpoint()
-            value = values[k] / self._pivots[k]
-            for j, share in self._columns[k]:
-                value += share * values[j]
-            values[k] = value
+        self._substitute(values, start, first)
         out = [0.0 if k is None else values[k] for k in wanted]
         return out if all(map(math.isfinite, out)) else None

@@ -15,11 +15,14 @@ analysis export, given as
   when that instance holds exactly one flip-flop.
 
 A listed gate flip-flop is paired as its entries say and no longer by its own
-names; every other one is still paired by name. An entry is a hint like a name
+names; every other one is still paired by name, or failing that by simulation
+(issue #12065). An entry is a hint like a name
 is: the map must still be total, each pair the same flip-flop type, ports and
 ``init``, and the SAT proof must still succeed, so a wrong entry proves
-nothing. A pair holds one value on both sides: storage inverted on one side
-cannot be stated here (issue #12065).
+nothing. As for a name, two flip-flop types that differ in reset value alone
+are one bit stored inverted, with complementary ``init`` (issue #12065), so an
+entry can state such a pair. Inverted storage without a reset value cannot be
+stated.
 """
 
 from __future__ import annotations

@@ -5,12 +5,15 @@ The gate side is a netlist mapped onto a small liberty, its registers named
 only by generated instance names and listed in another order than gold's; one
 is a ``QN``-only cell followed by an inverter. The real-Yosys tests pin the
 incomplete map without the field, the proof with it, and that a changed next
-state, a wrong entry or a missing one never reads ``equivalent``.
+state or a wrong entry never reads ``equivalent``. A missing entry leaves the
+map incomplete where only the request can pair the flip-flop: with no reset
+value (the two refusals here), simulation cannot (issue #12065).
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -20,6 +23,7 @@ from klayout_tools.equiv import check_equiv_report, run_equiv
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_transition_map import Sharing, duplicate_groups, plan
 from klayout_tools.equiv_transition_register_map import resolve_register_map
+from test_equiv_transition_inversion import _resetting
 from test_equiv_transition_map import (
     _document,
     _dut,
@@ -94,9 +98,20 @@ _MAP = {"_20_": "r", "_21_": "q", "_22_": "p"}
 _WHERE = "; pair them in request.register_map as {gate: gold}"
 
 
-def _request(tmp_path: Path, gate: str = _GATE, **fields: object) -> str:
-    (tmp_path / "cells.lib").write_text(_LIBERTY, encoding="utf-8")
-    (tmp_path / "gold.v").write_text(_GOLD, encoding="utf-8")
+def _request(
+    tmp_path: Path,
+    gate: str = _GATE,
+    *,
+    gold: str = _GOLD,
+    resettable: bool = True,
+    **fields: object,
+) -> str:
+    liberty = _LIBERTY
+    if not resettable:  # the same design on flip-flops with no reset value
+        gold = re.sub(r" or negedge rn\) if \(!rn\) \w <= 1'b0; else", ")", gold)
+        liberty = liberty.replace(' clear : "!RN";', "")
+    (tmp_path / "cells.lib").write_text(liberty, encoding="utf-8")
+    (tmp_path / "gold.v").write_text(gold, encoding="utf-8")
     (tmp_path / "gate.v").write_text(gate, encoding="utf-8")
     request = {
         "engine": "yosys-sequential",
@@ -119,7 +134,7 @@ def _refused(report: dict) -> str:
 
 @needs_yosys
 def test_without_a_map_the_reason_lists_the_registers_to_pair(tmp_path):
-    report = run_equiv(_request(tmp_path))
+    report = run_equiv(_request(tmp_path, resettable=False))
 
     assert report["status"] == "inconclusive"
     assert "register_map" not in report
@@ -183,13 +198,57 @@ def test_a_wrong_correspondence_does_not_prove(tmp_path):
 
 @needs_yosys
 def test_a_partial_map_names_what_is_left(tmp_path):
-    report = run_equiv(_request(tmp_path, register_map={"_20_": "r", "_21_": "q"}))
+    partial = {"_20_": "r", "_21_": "q"}
+
+    report = run_equiv(_request(tmp_path, resettable=False, register_map=partial))
 
     assert _refused(report) == (
         "incomplete register map: 2 of 3 gold and 3 gate registers are paired "
         "by a shared stable RTL name or request.register_map (1 carry no stable "
         "name at all); unpaired gold: p[0]; unpaired gate: _22_" + _WHERE
     )
+
+
+@needs_yosys
+def test_simulation_pairs_what_a_partial_map_leaves_over(tmp_path):
+    report = run_equiv(_request(tmp_path, register_map={"_20_": "r"}))
+
+    assert report["status"] == "equivalent"
+    check = report["transition_check"]
+    # A pair simulation guessed lists gate's stable names, of which none.
+    assert [(pair["names"], pair["gate"]) for pair in check["mapping"]] == [
+        (["p[0]"], [[]]),
+        (["q[0]"], [[]]),
+        (["r[0]"], [["_20_"]]),
+    ]
+    message = report["diagnostics"][-1]["message"]
+    assert "1 by stable RTL names and request.register_map and 2 by sim" in message
+
+
+@needs_yosys
+def test_a_stated_pair_stored_inverted_is_proven_complemented(tmp_path):
+    gold = _GOLD.replace("p <= 1'b0", "p <= 1'b1")
+    gate = _GATE.replace(
+        "DFFQ _22_ (.CLK(clk), .D(_0_), .RN(rn), .Q(_5_));",
+        "INV _18_ (.A(_0_), .Y(_30_));\n"
+        "  DFFQ _22_ (.CLK(clk), .D(_30_), .RN(rn), .Q(_31_));\n"
+        "  INV _19_ (.A(_31_), .Y(_5_));",
+    ).replace("wire _0_,", "wire _30_, _31_, _0_,")
+
+    report = run_equiv(_request(tmp_path, gate, gold=gold, register_map=_MAP))
+
+    assert report["status"] == "equivalent"
+    assert report["transition_check"]["complemented_registers"] == ["p[0]"]
+
+
+def test_a_stated_pair_of_opposite_reset_values_is_inverted_storage():
+    gate = _dut({"_7_.IQ": [70]}, 70, 71, 69, "$_DFF_PP0_", reset=68)
+
+    mapped = plan(_document(_resetting(1, 10), gate), register_map={"_7_.IQ": "state"})
+
+    assert [(gold.type, stored.type) for gold, stored, _ in mapped.pairs] == [
+        ("$_DFF_PP1_", "$_DFF_PP0_")
+    ]
 
 
 @needs_yosys

@@ -147,12 +147,14 @@ def test_a_derived_clock_is_not_ticked():
 def test_the_search_asks_for_an_undefined_start_at_every_edge_count():
     lines = equiv_fsm_sync.search_lines("design.json", _planned([6, 10]))
 
-    assert lines[:2] == ["read_json design.json", "clk2fflogic"]
-    assert len(lines) == 2 + 2 * equiv_fsm_sync.MAX_EDGES
+    load_end = lines.index("clk2fflogic")
+    assert lines[load_end - 1] == "read_json design.json"
+    queries = lines[load_end + 1 :]
+    assert len(queries) == 2 * equiv_fsm_sync.MAX_EDGES
     assert (
         "sat -seq 2 -set-init-undef -enable_undef -set-def-inputs -set klt_reset_0 1'b1"
         " -set-at 1 klt_clock_0 1'b0 -set-at 2 klt_clock_0 1'b1"
-        " -set-any-undef-at 2 klt_states -show-ports equiv_reset" == lines[2]
+        " -set-any-undef-at 2 klt_states -show-ports equiv_reset" == queries[0]
     )
     assert "-seq 8" in lines[-1] and "-set klt_reset_0 1'b0" in lines[-1]
 
