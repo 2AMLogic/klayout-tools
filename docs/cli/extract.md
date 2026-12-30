@@ -8685,7 +8685,10 @@ klt extract cell.gds --deck sky130 --parasitics --critical-net VOUT --critical-n
   "separation"` rules already use) finds every same-layer neighbour within
   that level's own minimum-spacing DRC rule — the tightest legal routing
   configuration, and thus the dominant real same-layer coupling case. The
-  summed facing-edge length becomes the coupling term.
+  coupling length is the **mean of the two nets' summed facing-edge
+  lengths**. The sides differ where the facing edges are unequal (a short
+  stub beside a long wire), and using both keeps the value independent of
+  which net the extractor happens to visit first.
 - **Coefficient.** `facing_length_um × PARASITICS.metal_sidewalls[i]`, the
   PDK's own `defaultsidewall` value for that level (fF/µm), transcribed the
   same way `metal_overlaps` was. `metal_sidewalls`/its lookback distance are
@@ -8780,7 +8783,9 @@ against another — each with its own fF/µm coefficient and lookback in µm:
   report is unchanged.
 - **Geometry.** `Region.separation_check` at the row's lookback, the
   primitive the same-layer pass uses: the summed facing-edge length between
-  the two nets' shapes on the two roles, times the row's coefficient.
+  the two nets' shapes on the two roles, times the row's coefficient. A row
+  using only `"poly"` and metal indices measures that length on its first
+  role's side (`"poly"` first, then the lower metal index).
 - **Poly is field poly.** The poly side is the gate-subtracted region the
   ground pass already measures (issue #226), so a poly edge running along a
   transistor's gate over diffusion is never a facing edge.

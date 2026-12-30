@@ -236,12 +236,20 @@ def _lateral_facing_length_um(
     halo_bbox: kdb.Box,
     lookback_dbu: int,
     dbu: float,
+    *,
+    first_side_only: bool = False,
 ) -> float | None:
     """The facing-edge length in micrometres between two same-level regions
     within ``lookback_dbu`` of each other (``halo_bbox`` is ``region_a``'s
     bounding box already enlarged by it), or ``None`` when the pair is
     excluded (the same net -- the vertical pass's own edge case; two nets
-    sharing a label are a genuine pair, issue #9516) or faces nothing."""
+    sharing a label are a genuine pair, issue #9516) or faces nothing.
+
+    The length is the mean of each region's own facing length: unequal edges
+    give the two sides different lengths, and which same-layer net is
+    ``net_a`` follows extraction order (issue #12311). ``first_side_only``
+    measures ``region_a``'s alone, for the cross-layer rows, whose operand
+    order is fixed by their roles."""
     if net_a is net_b:
         # Same edge case the vertical pass excludes (a via
         # stack tying one net's own geometry together is
@@ -249,10 +257,13 @@ def _lateral_facing_length_um(
         return None
     if not halo_bbox.overlaps(region_b.bbox()):
         return None
-    edge_pairs = region_a.separation_check(region_b, lookback_dbu)
-    if edge_pairs.is_empty():
-        return None
-    facing_length_um = edge_pairs.first_edges().length() * dbu
+    length = region_a.separation_check(region_b, lookback_dbu).first_edges().length()
+    if not first_side_only:
+        # A second check, not the first one's `second_edges`: KLayout's
+        # shielding is not symmetric under an operand swap.
+        reverse = region_b.separation_check(region_a, lookback_dbu)
+        length += reverse.first_edges().length()
+    facing_length_um = length * dbu / (1 if first_side_only else 2)
     if facing_length_um <= 0.0:
         return None
     return facing_length_um
@@ -335,9 +346,10 @@ def compute_lateral_coupling(
     ``parasitics_deck.metal_sidewall_lookback_um[i]`` lookback distance, and
     each qualifying pair of *distinct* nets with geometry on that level,
     ``net_a``'s region and ``net_b``'s region are checked with KLayout's own
-    ``Region.separation_check`` at that lookback distance; the summed length
-    of the facing edge pairs it reports (``EdgePairs.first_edges().length()``)
-    becomes a coupling capacitance between the two nets (``facing_length_um
+    ``Region.separation_check`` at that lookback distance, once each way; the
+    mean of the two nets' summed facing-edge lengths
+    (``EdgePairs.first_edges().length()``) becomes a coupling capacitance
+    between the two nets (``facing_length_um
     * metal_sidewalls[i]``). Unlike the vertical pass, **this charge is not
     deducted from either net's substrate fringe term** -- a known
     simplification (magic's own fringe-shielding model needs its
