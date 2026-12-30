@@ -2356,7 +2356,7 @@ it. These steps are passes of the same record and the same stderr lines, after
 | --- | --- | --- |
 | `pin_connectivity_audit` | Every `route` run | The [pin connectivity audit](#pin-audit-time-limit), within its time limit. |
 | `well_overlap_check` | Every `route` run | [`physical_only_well_overlap`](#response); returns at once when it is `"skipped"`. |
-| `spef_extraction` | `post_route_spef` | `klt extract --parasitics` on the merged GDS, with its own `klt extract: <stage> started` / `finished` lines and heartbeats ([stages](extract.md#progress-and-timing-issue-3181)). |
+| `spef_extraction` | `post_route_spef` | `klt extract --parasitics` on the merged GDS, with its own `klt extract: <stage> started` / `finished` lines and heartbeats ([stages](extract.md#progress-and-timing-issue-3181)). A `parasitics_compute` heartbeat names its [phase and completed/total count](extract.md#phases-inside-parasitics_compute-issue-12168). |
 | `spef_sta` | `post_route_spef` | The second OpenROAD session: `read_spef`, the reports and any `sdf_time_unit` conversion. |
 | `sdf_write` | `post_route_sdf` | `write_sdf`, inside `spef_sta`, including the delay calculation it triggers. It finishes, and is listed, before `spef_sta`. |
 | `split_cuts_drc` | `power.split_cuts_drc` applies | The split-cut DRC rules on the merged GDS. |

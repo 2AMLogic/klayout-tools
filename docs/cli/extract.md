@@ -123,7 +123,10 @@ two disagree, this document (and the code) win.
   carries `-- done/total instances` on its heartbeat and `finished` line
   (issue #10075), and while `--resistance-graph` is on a net the heartbeat
   ends with that net's name and terminal count, plus its node count once the
-  graph is built (issue #11175); `--no-progress` writes nothing. Unset (the
+  graph is built (issue #11175), and a `parasitics_compute` heartbeat names the
+  [phase](#phases-inside-parasitics_compute-issue-12168) running, with a
+  completed/total count where the phase has one (issue #12168);
+  `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -1746,6 +1749,45 @@ binding alone. On the generated block of `benchmarks/abstract-cells/README.md`
 both passes are a small, linear share of the run (measured there, 2026-12-27);
 the time after the count fills on a real block is attributable from these two
 stages and the enclosing `netlist_postprocess` one.
+
+#### Phases inside `parasitics_compute` (issue #12168)
+
+`parasitics_compute` is one `timing.stages` entry but several passes, and on a
+large routed block it can run for tens of minutes. Its heartbeat ends with the
+phase running and, where that phase walks a list known up front, how much of it
+is done:
+
+```
+klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels
+klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase unmodelled_overlaps
+```
+
+| Phase, in order | Count | What runs |
+| --- | --- | --- |
+| *(none named)* | — | Net selection and reading the drawn layers. |
+| `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
+| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
+| `shielded_landings` | — | Capacitor landing deductions. |
+| `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
+| `coupling_merge` | — | Measuring the deducted areas and merging the coupled pairs. |
+| `gate_reference_geometry` | `nets` | Geometry of the reference nets of the deck's gate-sidewall rows. |
+| `cross_layer_coupling` | — | Cross-layer and gate-sidewall coupling. |
+| `ground_entries` | `nets` | The per-net report rows, including `--resistance-graph` solves. |
+| `unmodelled_overlaps` | — | The [non-adjacent overlap](#non-adjacent-metal-overlap-issue-10570) diagnostic. |
+| `substrate_globals` | — | Tagging the nets a substrate tap joins. |
+
+A count is a fraction of **the current phase's work items**, not of the stage or
+of the extraction, and not of time: items differ in cost (a supply net is far
+more work than a two-pin stub, and a `net-levels` item costs more the more nets
+the level above holds, so the upper levels' items can finish many times faster
+than the first ones). It never carries into a later phase, and the stage's
+`finished` line states neither a phase nor a count. A phase with no work returns
+at once, so a heartbeat is unlikely ever to name it. Phases are stderr only:
+the response's `timing.stages`, the SPEF and every extracted value are
+unchanged. `klt place-and-route`'s `post_route_spef` extraction prints the same
+lines. A FinFET (`asap7`) deck has no separate `parasitics_compute` stage: the
+same phases follow its `device_extraction` heartbeat. Where the time goes on a routed SG13G2 block is measured in
+`docs/design/sg13g2-parasitics-compute-profile.md`.
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long

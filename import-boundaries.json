@@ -563,6 +563,7 @@
         "klayout_tools.extract_passive_regions",
         "klayout_tools.extract_probes",
         "klayout_tools.extract_progress",
+        "klayout_tools.extract_progress_phases",
         "klayout_tools.extract_progress_wrapper",
         "klayout_tools._stall_heartbeat",
         "klayout_tools.extract_dead_metal",
