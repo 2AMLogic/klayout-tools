@@ -267,8 +267,8 @@ def layer_roles(
     found = _stream_masks(layout, top_cell, role_by_gds, ignored)
     masks = _with_inductors(layout, top_cell, *found, metals, inductors)
     regions = {layer: union_of_net_regions(lvs, nets, layer) for layer in anonymous}
-    found = _compare(regions, masks, metals, poly)
-    return found._replace(roles=roles | found.roles)
+    compared = _compare(regions, masks, metals, poly)
+    return compared._replace(roles=roles | compared.roles)
 
 
 _COINCIDENCE_REMEDY = (

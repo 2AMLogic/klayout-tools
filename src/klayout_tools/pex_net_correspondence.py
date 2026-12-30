@@ -122,7 +122,9 @@ def _layer_probes(
     incomplete = []
     if not certain:
         reason = "ambiguous_layer" if len(roles) > 1 else "unidentified_layer"
-        extra = {"coincident_layers": list(coincident)} if coincident else {}
+        extra: dict[str, Any] = {}
+        if coincident:
+            extra["coincident_layers"] = list(coincident)
         if lone_outline and not missing_point:
             extra[LONE_OUTLINE] = True
         incomplete.append({**details, "reason": reason, **extra})
