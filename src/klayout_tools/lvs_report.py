@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -68,6 +69,9 @@ def prepare_report_checkout(
         return None  # The layout/reference stages diagnose malformed requests.
     layout_path = resolve_relative(layout_name, request_dir)
     reference_path = resolve_relative(reference_name, request_dir)
+    if not (os.path.isfile(layout_path) and os.path.isfile(reference_path)):
+        # Git path discovery assumes valid paths. Leave input errors to LVS validation.
+        return None
     root = common_repo_root(
         [layout_path, reference_path], find_repo_root=env_provenance.find_checkout_root
     )

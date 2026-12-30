@@ -122,6 +122,32 @@ def test_lvs_warns_before_inline_extraction(repo, capfd):
     assert json.loads(captured.err)["error"]["command"] == "lvs"
 
 
+@pytest.mark.parametrize(
+    ("side", "invalid_path"),
+    [
+        ("reference", "ref\0.spice"),
+        ("reference", "bad\0dir/ref.spice"),
+        ("layout", "bad\0dir/layout.spice"),
+    ],
+)
+def test_lvs_invalid_input_path_keeps_json_error(repo, side, invalid_path, capfd):
+    netlists = {"layout": "layout.spice", "reference": "ref.spice"}
+    for name in netlists.values():
+        (repo / name).write_text(_SPICE)
+    netlists[side] = invalid_path
+    request = repo / "lvs.json"
+    request.write_text(
+        json.dumps({field: {"netlist": path} for field, path in netlists.items()})
+    )
+
+    assert main(["lvs", str(request), "--format", "json"]) == 1
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "lvs"
+    assert error["message"] == f"{side} netlist not found: {repo / invalid_path}"
+
+
 @pytest.mark.parametrize("kind", ["ignored", "unignored", "force-added", "external"])
 def test_sta_def_report_and_check(repo, kind, capfd, monkeypatch):
     geometry = _input(repo, kind, "placed.def", "# placed design\n")
