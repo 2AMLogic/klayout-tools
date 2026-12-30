@@ -251,7 +251,7 @@
     },
     "device_parameter_coverage": {
       "type": ["array", "null"],
-      "description": "Per resistor/capacitor class parameter coverage; null for the netgen engine.",
+      "description": "Parameter comparison scope per participating resistor, capacitor, diode or MOS class. Null for the netgen engine.",
       "items": {"$ref": "#/$defs/device_parameter_coverage_entry"}
     },
     "reference_parameter_coverage": {
@@ -1026,7 +1026,7 @@
       "required": ["class", "device_kind", "layout_devices", "reference_devices", "compared", "not_compared"],
       "properties": {
         "class": {"type": "string"},
-        "device_kind": {"enum": ["resistor", "capacitor", "mos"]},
+        "device_kind": {"enum": ["resistor", "capacitor", "diode", "mos"]},
         "layout_devices": {"type": "integer", "minimum": 0},
         "reference_devices": {"type": "integer", "minimum": 0},
         "compared": {"type": "array", "items": {"type": "string"}},
@@ -1037,8 +1037,16 @@
             "required": ["parameter", "reason"],
             "properties": {
               "parameter": {"type": "string"},
-              "reason": {"enum": ["secondary", "placeholder_value", "compare_parameters", "deck"]}
+              "reason": {"enum": ["secondary", "placeholder_value", "compare_parameters", "deck", "varies_by_layout_class"]},
+              "by_layout_class": {
+                "type": "object",
+                "minProperties": 2,
+                "description": "For varies_by_layout_class (the parameter is not guaranteed compared for any device of the group), each layout diode class grouped by device_class_pairs maps to its configured scope. The value not_declared means the class has no definition for this parameter.",
+                "additionalProperties": {"enum": ["compared", "secondary", "placeholder_value", "compare_parameters", "deck", "not_declared"]}
+              }
             },
+            "if": {"properties": {"reason": {"const": "varies_by_layout_class"}}},
+            "then": {"required": ["by_layout_class"]},
             "additionalProperties": true
           }
         },

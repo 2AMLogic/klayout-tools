@@ -7,11 +7,12 @@ per-file size ceiling.
 from __future__ import annotations
 
 import fnmatch
-import glob
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 from .lvs_composite_reference import is_composite
+from .netlist_normalize_scan import spice_name_key
+from .verilog_cell_models import POWER_PINS
 from .verilog_netlist import RAIL_PIN_NAMES
 
 
@@ -51,8 +52,8 @@ def layout_keep(
     netlist: Any,
     reference_spec: Mapping[str, Any],
     flatten_reference: bool | list[str],
-) -> list[str] | None:
-    """The keep-list ``options.flatten_layout`` applies (issue #12209): the
+) -> set[str] | None:
+    """The circuits ``options.flatten_layout`` keeps (issue #12209): the
     layout's instantiated black boxes when :func:`keeps_black_boxes`, else
     ``None``, as when there are none.
 
@@ -66,15 +67,47 @@ def layout_keep(
     """
     if not keeps_black_boxes(reference_spec, flatten_reference):
         return None
-    keep = [
-        glob.escape(circuit.name)
+    keep = {
+        circuit.name
         for circuit in netlist.each_circuit()
         if _is_pin_only(circuit)
         and any(True for _ in circuit.each_ref())
         and any(True for _ in circuit.each_pin())
         and all(net.pin_count() <= 1 for net in circuit.each_net())
-    ]
+    }
     return keep or None
+
+
+def _holds_devices(netlist: Any, top: str | None) -> bool:
+    """Whether the compared ``top`` of a layout netlist, or anything beneath
+    it, holds a device."""
+    from .lvs import _reachable_circuits
+
+    return any(
+        any(True for _ in circuit.each_device())
+        for circuit in _reachable_circuits(netlist, top, "layout")
+    )
+
+
+def _stands_for_a_cell(
+    circuit: Any, supplies: Collection[str], master_pins: list[str] | None
+) -> bool:
+    """An instantiated signal-bearing stub with no feed-through wiring.
+
+    The planar converter emits only connected pins. A library master reveals
+    the signal pins of a spare even when every instance leaves them open.
+    For a design module or an expanded CDL cell, inspect its own interface.
+    """
+    pins = (
+        master_pins
+        if master_pins is not None
+        else (p.name() for p in circuit.each_pin())
+    )
+    return (
+        any(circuit.each_ref())
+        and any(pin.upper() not in supplies for pin in pins)
+        and all(net.pin_count() <= 1 for net in circuit.each_net())
+    )
 
 
 def flatten_reference(
@@ -82,41 +115,48 @@ def flatten_reference(
     top: str | None,
     flatten: bool | list[str],
     layout_netlist: Any,
+    *,
     gate_level: bool,
     supply_nets: list[str],
     expanded_subckts: frozenset[str],
+    layout_top: str | None,
+    layout_reachable: Collection[str],
+    master_pin_orders: Mapping[str, list[str]] | None = None,
+    composite: bool = False,
 ) -> dict[str, Any] | None:
     """Apply the same keep rule before comparison or after stack normalization."""
     from .lvs import _flatten_netlist_safely
 
     root_selected_circuit(netlist, top)
-    return _flatten_netlist_safely(
-        netlist,
-        "reference",
-        keep=resolved_keep(
-            flatten, netlist, layout_netlist, gate_level, supply_nets, expanded_subckts
-        ),
-        top=top,
-    )
+    keep: list[str] | set[str] | None = flatten if isinstance(flatten, list) else None
+    if flatten is True and gate_level:
+        keep = _automatic_keep(
+            netlist,
+            layout_netlist,
+            layout_top,
+            layout_reachable,
+            supply_nets,
+            expanded_subckts,
+            master_pin_orders or {},
+            composite,
+        )
+    return _flatten_netlist_safely(netlist, "reference", keep=keep, top=top)
 
 
-def resolved_keep(
-    flatten: bool | list[str],
+def _automatic_keep(
     reference_netlist: Any,
     layout_netlist: Any,
-    gate_level: bool,
+    layout_top: str | None,
+    layout_reachable: Collection[str],
     supply_nets: list[str],
     expanded_subckts: frozenset[str],
-) -> list[str] | None:
-    """The keep-list ``options.flatten_reference`` resolves to on the reference
-    side (issue #9935).
+    master_pin_orders: Mapping[str, list[str]],
+    composite: bool,
+) -> set[str]:
+    """The reference circuits to preserve under boolean flattening (issue #9935).
 
-    A keep-list is taken as given. A boolean ``True`` spares the pin-only
-    stubs that pair with a black box the layout kept -- a reference circuit
-    with nothing in it whose name the layout holds as a pin-only circuit too
-    -- so they still pair after the design's own module hierarchy is
-    flattened. Flattening such a stub merges nothing: it only deletes the
-    instance, after which nothing on the layout side has a counterpart.
+    Preserve a pin-only reference stub when its namesake is a layout black
+    box, so the instances still pair after the design hierarchy is flattened.
 
     ``expanded_subckts`` contains the declarations in the FinFET reference
     read by KLayout. For a declared, empty circuit with only rail or supply
@@ -127,45 +167,71 @@ def resolved_keep(
     planar stubs whenever the layout declares their namesake, so a missing
     instance still produces a mismatch.
 
-    The automatic keep rule applies to ``gate-level-verilog`` references.
-    Return ``None`` for a bare ``Netlist.flatten()`` when nothing qualifies.
+    Keep an absent cell when the layout hierarchy is device-free. For a
+    composite reference only its Verilog library cells qualify, regardless
+    of devices on the SPICE side. ``layout_reachable`` identifies the
+    compared hierarchy before flattening could erase its instances (#11995).
     """
 
-    if isinstance(flatten, list):
-        return flatten
-    if not flatten or not gate_level:
-        return None
     declared: set[str] = set()
     instantiated: set[str] = set()
     for circuit in layout_netlist.each_circuit():
         if _is_pin_only(circuit):
-            name = circuit.name.upper()
+            name = spice_name_key(circuit.name)
             declared.add(name)
             if any(True for _ in circuit.each_ref()):
                 instantiated.add(name)
     rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
-    keep: list[str] = []
-    for circuit in reference_netlist.each_circuit():
-        if not _is_pin_only(circuit):
-            continue
-        name = circuit.name.upper()
+    supplies = rails | POWER_PINS
+    master_pins = {
+        spice_name_key(name): pins for name, pins in master_pin_orders.items()
+    }
+    stubs = {
+        spice_name_key(circuit.name): circuit
+        for circuit in reference_netlist.each_circuit()
+        if _is_pin_only(circuit)
+    }
+    if composite:
+        candidates = set(master_pins)
+    elif _holds_devices(layout_netlist, layout_top):
+        candidates = set()
+    else:
+        candidates = set(stubs)
+    missing = candidates.difference(layout_reachable)
+    keep: set[str] = set()
+    for name, circuit in stubs.items():
         needs_instance = name in expanded_subckts and all(
             pin.name().upper() in rails for pin in circuit.each_pin()
         )
         eligible = instantiated if needs_instance else declared
-        if name in eligible:
-            keep.append(circuit.name)
-    return keep or None
+        if name in eligible or (
+            name in missing
+            and _stands_for_a_cell(circuit, supplies, master_pins.get(name))
+        ):
+            keep.add(circuit.name)
+    return keep
 
 
-def flatten_keeping(netlist: Any, keep: list[str] | None) -> tuple[int, int, str]:
+def _keep_matcher(keep: list[str] | set[str] | None) -> Callable[[str], bool]:
+    """A set holds exact KLayout names. A user list holds case-insensitive globs."""
+    if isinstance(keep, set):
+        return keep.__contains__
+    patterns = [pattern.lower() for pattern in keep or ()]
+    return lambda name: any(
+        fnmatch.fnmatchcase(name.lower(), pattern) for pattern in patterns
+    )
+
+
+def flatten_keeping(
+    netlist: Any, keep: list[str] | set[str] | None
+) -> tuple[int, int, str]:
     """Flatten ``netlist`` in place, optionally sparing circuits named by ``keep``.
 
     With no ``keep`` this is exactly ``netlist.flatten()``. Otherwise every
     circuit that is *called* by another circuit is flattened into its callers,
-    except those whose name matches a ``keep`` glob (case-insensitive
-    ``fnmatch``) -- e.g. pin-only stubs of abstracted cells. Top circuits are
-    never flattened away (there is nothing to inline them into).
+    except those in an inferred set of names or matching a caller-supplied
+    glob (case-insensitive ``fnmatch``). Top circuits always survive because
+    they have no callers to inline them into.
 
     Returns ``(circuits_before, circuits_after, note)``; the counts exclude
     the kept circuits, so they say how much hierarchy was actually removed.
@@ -177,11 +243,11 @@ def flatten_keeping(netlist: Any, keep: list[str] | None) -> tuple[int, int, str
     if not keep:
         netlist.flatten()
         return before, sum(1 for _ in netlist.each_circuit()), ""
-    patterns = [g.lower() for g in keep]
+    is_kept = _keep_matcher(keep)
     kept: list[str] = []
     doomed = []
     for circuit in netlist.each_circuit():
-        if any(fnmatch.fnmatchcase(circuit.name.lower(), g) for g in patterns):
+        if is_kept(circuit.name):
             kept.append(circuit.name)
         elif any(True for _ in circuit.each_ref()):
             doomed.append(circuit)  # called by someone: not a top circuit
@@ -193,7 +259,7 @@ def flatten_keeping(netlist: Any, keep: list[str] | None) -> tuple[int, int, str
 
 
 def uncalled_survivors(
-    netlist: Any, keep: list[str] | None, top: str | None
+    netlist: Any, keep: list[str] | set[str] | None, top: str | None
 ) -> list[tuple[str, bool]]:
     """The circuits nothing instantiates that a flatten leaves beside the
     selected ``top``, as ``(name, has_devices)`` sorted by name (issue
@@ -211,13 +277,13 @@ def uncalled_survivors(
     selected = netlist.circuit_by_name(top) if top is not None else None
     if selected is None:
         return []
-    patterns = [g.lower() for g in keep or []]
+    is_kept = _keep_matcher(keep)
     return sorted(
         (circuit.name, any(True for _ in circuit.each_device()))
         for circuit in netlist.each_circuit()
         if circuit.name != selected.name
         and not any(True for _ in circuit.each_ref())
-        and not any(fnmatch.fnmatchcase(circuit.name.lower(), g) for g in patterns)
+        and not is_kept(circuit.name)
     )
 
 
@@ -245,7 +311,7 @@ def uncalled_note(survivors: list[tuple[str, bool]]) -> str:
 
 
 def flatten_and_describe(
-    netlist: Any, side: str, keep: list[str] | None, top: str | None
+    netlist: Any, side: str, keep: list[str] | set[str] | None, top: str | None
 ) -> str | None:
     """Flatten ``netlist`` in place (:func:`flatten_keeping`) and return the
     ``topology.flattened`` description for ``side``, or ``None`` when nothing

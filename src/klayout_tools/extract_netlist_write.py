@@ -36,6 +36,7 @@ from .extract_substrate_global import (
     unshadow_global_ports_in_file,
 )
 from .extract_top_cell_pins import spice_net_aliases, spice_port_names
+from .parasitics_temperature import netlist_temperature_note
 from .pdk_models import create_model_binding_delegate
 from .spice_safe_names import (
     SafeSpiceRenames,
@@ -242,6 +243,7 @@ def write_flat_netlist(
             "\n* parasitic coefficients from --parasitics-file "
             f"{coefficient_file.comment_name} (sha256 {coefficient_file.sha256})"
         )
+    netlist_description += netlist_temperature_note(parasitics_report, "\n* parasitic ")
     if parasitics_report is not None:
         netlist_description += "\n" + _parasitic_model_header_comment(
             substrate_tie_requested

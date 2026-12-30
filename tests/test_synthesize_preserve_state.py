@@ -81,8 +81,7 @@ module top(input clk, input rst, input set, input en, input d,
 endmodule
 """
 
-# Every kind of variable `proc` gives a flip-flop although it is no register,
-# beside two registers and two 4x4 memory words.
+# User-declared state alongside the frontend's private memory-write wires.
 _TEMPORARIES = """\
 module top(input clk, input we, input a, input [3:0] d,
            output reg [3:0] s, output reg [3:0] rd);
@@ -193,6 +192,8 @@ def test_option_changes_only_its_own_script_lines(tmp_path, monkeypatch, mapping
     assert not any(
         "-nofsm" in text or "chtype" in text for text in scripts["off"].values()
     )
+    assert "netlist_name_map" not in reports["absent"]
+    assert "netlist_name_map" not in reports["off"]
     assert "preserve_state" not in reports["off"]["synthesis"]
     assert reports["on"]["synthesis"]["preserve_state"] is True
     assert reports["on"]["fsm_encoding_path"] is None
@@ -299,17 +300,24 @@ def test_latches_and_control_tied_flip_flops_survive(tmp_path, target, mapping):
 
 
 @pytest.mark.parametrize("target", _TARGETS)
-def test_temporaries_are_not_registers_and_memories_are_disclosed(tmp_path, target):
+def test_clocked_variables_survive_but_memory_write_temporaries_do_not(
+    tmp_path, target
+):
     report = _synthesize(
         tmp_path, _TEMPORARIES, target, {"preserve_state": True}, name="top.sv"
     )
     bits = _state_bits(tmp_path, report, target)["top"]
     words = [bit for bit in bits if bit.startswith("mem")]
     assert len(words) == 8, bits
-    assert sorted(set(bits) - set(words)) == sorted(
-        f"{name}[{index}]" for name in ("rd", "s") for index in range(4)
+    # write_verilog gives the private for-header wire a numbered name.
+    header = next(bit.split("[")[0] for bit in bits if re.fullmatch(r"_\d+_\[0\]", bit))
+    result = next(
+        bit.removesuffix(".$result[0]") for bit in bits if bit.endswith(".$result[0]")
     )
-    assert len(bits) == 16, bits
+    assert result.startswith("inv$func$top.sv:")
+    vectors = ["rd", "s", *(f"{result}.{var}" for var in ("$result", "x", "loc"))]
+    expected = [f"{name}[{i}]" for name in vectors for i in range(4)]
+    assert bits == sorted(words + expected + [f"{header}[{i}]" for i in range(32)])
     assert report["warnings"]["by_category"] == {MEMORY_WARNING_CATEGORY: 1}
 
 

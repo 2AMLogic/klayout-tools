@@ -258,4 +258,4 @@ def test_which_requests_keep_the_black_boxes(reference_spec, flatten_reference, 
 
     keep = layout_keep(netlist, reference_spec, flatten_reference)
 
-    assert keep == (["LEAF"] if kept else None)
+    assert keep == ({"LEAF"} if kept else None)

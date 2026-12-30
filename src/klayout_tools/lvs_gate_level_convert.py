@@ -61,6 +61,8 @@ def _convert_gate_level_reference(
     pin_orders: Mapping[str, Any],
     finfet: bool,
     port_case_folds: list[dict[str, str]] | None = None,
+    *,
+    master_pin_orders: dict[str, list[str]] | None = None,
 ) -> str:
     """Gate-level Verilog -> SPICE: pin-only stubs, or (issue #4462, FinFET
     deck extracting transistors with exact `nfin`) each library cell expanded
@@ -73,7 +75,10 @@ def _convert_gate_level_reference(
             port_case_folds=port_case_folds,
         )
     return convert_gate_level_verilog(
-        text, pin_order_lookup=pin_orders.get, port_case_folds=port_case_folds
+        text,
+        pin_order_lookup=pin_orders.get,
+        port_case_folds=port_case_folds,
+        master_pin_orders=master_pin_orders,
     )
 
 

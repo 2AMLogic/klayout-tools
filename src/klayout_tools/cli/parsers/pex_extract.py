@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 
-from .._extract_passthrough_args import add_shared_arg
+from .._extract_passthrough_args import add_resistance_temperature_args, add_shared_arg
 from .pex_runset_engine import add_pex_runset_engine_args
 
 
@@ -415,4 +415,5 @@ def add_pex_extraction_args(
             "'Parasitic coefficients from a file'"
         ),
     )
+    add_resistance_temperature_args(pex_parser)
     add_pex_runset_engine_args(pex_parser)

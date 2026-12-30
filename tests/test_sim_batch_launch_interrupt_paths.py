@@ -134,6 +134,39 @@ def test_interrupted_split_deck_list_launches_nothing_more(fleet, signum, submit
     shard_map = json.loads((out_dir / "batch-shards.json").read_text())
     states = sorted(shard["state"] for shard in shard_map["shards"])
     assert states.count("launching") == 2 and "launched" not in states
+    if submit_only:
+        _assert_repeat_submit_explains_recovery(
+            fleet, client_args=[*args, "--submit-only"], first_output=out + err
+        )
+
+
+def _assert_repeat_submit_explains_recovery(fleet, client_args, first_output):
+    """Both the interrupted submit and its repeat say a ``launching`` shard is
+    not retried and name every such job (issue #12192); the repeat launches
+    the eligible shards alone."""
+    map_path = fleet.root / "out" / "batch-shards.json"
+
+    def rows(*states: str) -> list[str]:
+        shards = json.loads(map_path.read_text())["shards"]
+        return [shard["job_id"] for shard in shards if shard["state"] in states]
+
+    launched = fleet.launches()
+    unconfirmed, eligible = rows("launching"), rows("pending", "submitted")
+    status, out, err = _Client(fleet, client_args, mode="ok").finish()
+
+    assert status == 1, err
+    assert fleet.launches()[: len(launched)] == launched
+    assert sorted(fleet.launches()[len(launched) :]) == sorted(eligible)
+    assert rows("launching") == unconfirmed and rows("launched") == eligible
+    error = json.loads(err[err.index("{\n") :])["error"]
+    assert error["code"] == "batch_launch_unknown"
+    assert error["job_id"] == unconfirmed[0]
+    for text in (first_output, error["message"]):
+        assert "launches nothing for a launching row" in text
+        assert f"Unconfirmed job(s): {', '.join(unconfirmed)}." in text
+        assert str(map_path) in text
+        assert all(f"--cancel {job}" in text for job in unconfirmed)
+        assert "--resume in place of" in text
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])

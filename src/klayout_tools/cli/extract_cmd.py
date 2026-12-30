@@ -54,6 +54,7 @@ from . import _request_document as reqdoc
 from . import extract_openrcx_cmd as openrcx
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
+    _coefficient_args,
     _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
@@ -244,9 +245,7 @@ def run(args: argparse.Namespace) -> int:
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
             parasitics=args.parasitics,
-            # `--parasitics-file` (issue #11236): the JSON coefficient file
-            # whose tables replace the deck's. `None` when never given.
-            parasitics_file=args.parasitics_file,
+            **_coefficient_args(args),
             top_cell_pins_only=args.top_cell_pins,
             declared_pins=declared_pins,
             # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of the
@@ -409,17 +408,12 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
-    """The ``--backend batch`` run (issue #4613): the request document is
-    forwarded whole; the argv form forwards ``extract_batch.ARGV_FORWARDED``
-    plus ``--deck-option`` and refuses any other flag, since the runner's
-    request is built from exactly what is shipped."""
-    if getattr(args, "parasitics_file", None):
-        _refuse_batch_coefficient_file("--parasitics-file")
+    """Forward the request document or build one from the supported argv fields."""
+    _refuse_batch_coefficient_inputs(vars(args), argv=True)
     if args.file is not None and looks_like_request_document(args.file):
         request, base_dir = load_request_arg(args.file)
         openrcx.refuse_batch(request)
-        if request.get("parasitics_file"):
-            _refuse_batch_coefficient_file("parasitics_file")
+        _refuse_batch_coefficient_inputs(request)
         reqdoc.check_schema(
             request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
         )
@@ -452,9 +446,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
             {**vars(args), "deck_options": _parse_deck_options(args.deck_options)}
         )
         base_dir, output = os.getcwd(), args.output
-    # The request document was not read when `run()` checked the argv engine,
-    # so re-check the engine the request itself declares -- the one a
-    # `--backend batch` run actually honours.
+    # The request document can select an engine independently of argv.
     refuse_batch(request.get("engine", DEFAULT_ENGINE), request.get("deck_file"))
     if not request.get("deck"):
         raise ExtractError("argument --deck is required")
@@ -469,15 +461,22 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def _refuse_batch_coefficient_file(field: str) -> None:
-    """Issue #11236: the batch runner executes on another host, which the
-    coefficient file does not reach, so the flag (argv form) and the request
-    field are each refused by name rather than forwarded."""
-    raise ExtractError(
-        f"{field} cannot be used with --backend batch: the coefficient file "
-        "would have to reach the executing host. Run it locally "
-        "(--backend local)"
+def _refuse_batch_coefficient_inputs(
+    fields: dict[str, Any], *, argv: bool = False
+) -> None:
+    """Batch extraction cannot stage the coefficient files used by these options."""
+    local_only = (
+        "parasitics_file",
+        "resistance_tempco_file",
+        "resistance_temperature_c",
     )
+    for key in local_only:
+        if fields.get(key) is not None:
+            name = "--" + key.replace("_", "-") if argv else key
+            raise ExtractError(
+                f"{name} cannot be used with --backend batch: the coefficient file "
+                "is a local input. Use --backend local"
+            )
 
 
 def _run_check(args: argparse.Namespace) -> int:

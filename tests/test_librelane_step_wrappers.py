@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -77,11 +78,6 @@ _YOSYS_CASES = (
     "004-tristate",
     "005-extra_excluded_cells",
 )
-
-#: The ``place_pins`` failure on a DEF whose signal pins are already placed
-#: (#8293): the live ``openroad.globalplacement`` replay is an ``xfail``
-#: citing it until the ``place`` stage can skip IO placement.
-PLACE_PINS_ISSUE = "#8293"
 
 #: The stubbed-OpenROAD tests patch ``subprocess.run`` wholesale; keep
 #: provenance's git probes on the real runner (as ``test_place_and_route`` does).
@@ -342,10 +338,12 @@ def test_yosys_chparam_is_the_upstream_chparam_line(tmp_path, monkeypatch):
 
 @requires_corpus(CORPUS)
 def test_yosys_verilog_defines_reach_read_verilog(tmp_path, monkeypatch):
-    """``VERILOG_DEFINES: ["REMOVER"]`` -> ``read_verilog -D REMOVER``:
-    LibreLane's global ``verilog_defines -DREMOVER``, attached to the read."""
+    """``VERILOG_DEFINES: ["REMOVER"]`` -> ``read_verilog ... -D REMOVER``:
+    LibreLane's global ``verilog_defines -DREMOVER``, attached to the read.
+    The pair may follow other read flags, so its position is not asserted."""
     lines = _generated_yosys_script(tmp_path, monkeypatch, "003-defines")
-    assert _one_line(lines, "read_verilog").split()[1:3] == ["-D", "REMOVER"]
+    args = _one_line(lines, "read_verilog").split()
+    assert ("-D", "REMOVER") in pairwise(args), args
 
 
 @requires_corpus(CORPUS)

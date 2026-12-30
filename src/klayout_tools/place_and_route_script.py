@@ -90,6 +90,7 @@ from .place_and_route_unconstrained import (
     resizer_pass_lines,
     run_is_unconstrained,
 )
+from .place_and_route_wire_rc import _layer_rc_lines, _wire_rc_lines
 
 # --------------------------------------------------------------------------- #
 # Tcl script generation
@@ -343,22 +344,6 @@ def _power_physical_only_masters(
     tap_master, endcap_master, _distance_um = _tapcell_masters(cell_library, library)
     masters = [master for master in (tap_master, endcap_master) if master is not None]
     return masters + list(_filler_masters(cell_library, library))
-
-
-def _wire_rc_lines(
-    io_spec: dict[str, Any], library: dict[str, Any] | None
-) -> list[str]:
-    """``set_wire_rc`` line(s): the caller's ``request.library.wire_rc``
-    (issue #4086) as explicit signal/clock RC, else the tech-LEF layer RC
-    of ``io.layer_v`` exactly as before."""
-    if library is not None and "wire_rc" in library:
-        resistance, capacitance = library["wire_rc"]
-        return [
-            f"set_wire_rc -{kind} -resistance {resistance:g} "
-            f"-capacitance {capacitance:g}"
-            for kind in ("signal", "clock")
-        ]
-    return [f"set_wire_rc -layer {io_spec['layer_v']}"]
 
 
 def _power_delivery_lines(
@@ -795,6 +780,7 @@ def _stage_script_lines(
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
         if row_rail_active and route_from_pass is None:
             lines += _row_rail_lines(cell_library)
+        lines += _layer_rc_lines(library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
         lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
         if route_from_pass is None:

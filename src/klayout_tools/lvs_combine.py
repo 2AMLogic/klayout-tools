@@ -1219,7 +1219,7 @@ def _correct_combine_parameters(
 def _flatten_netlist_safely(
     netlist: kdb.Netlist,
     side: str,
-    keep: list[str] | None = None,
+    keep: list[str] | set[str] | None = None,
     top: str | None = None,
 ) -> dict[str, Any] | None:
     """Call ``netlist.flatten()``, in-process, on ``side``'s netlist (issue
@@ -1241,8 +1241,8 @@ def _flatten_netlist_safely(
     top circuits will remain"): every subcircuit-call instance is
     substituted in-place. Called here, before :func:`select_circuit`, so a
     caller-declared ``top`` still resolves if it named a genuine top
-    circuit. ``keep`` (#5322) globs spare matching circuits; ``top`` (issue
-    #10816) names the circuit the compare will select, so the uncalled
+    circuit. ``keep`` accepts caller-supplied globs or inferred literal names.
+    ``top`` (issue #10816) names the circuit the compare will select, so the uncalled
     circuits the flatten leaves beside it are named as pruned before the
     compare instead of counted as further top-level circuits (lvs_flatten).
 
