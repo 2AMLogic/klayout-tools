@@ -67,12 +67,13 @@ def _script_lines(
     multicycle exceptions: those constrain paths, and the model
     characterises arcs (verified live: the file is byte-identical). No
     boundary data constraints either (issue #11785): those describe one
-    parent, and ``write_timing_model`` would bake them into the arcs."""
+    parent, and ``write_timing_model`` would bake them into the arcs. Nor
+    clock uncertainty (issue #12204): the parent applies its own."""
     lines = [f"read_db {tcl_literal(checkpoint_in)}"]
     lines += [
         f"read_liberty {tcl_literal(path)}" for path in (corner["path"], *macro_libs)
     ]
-    lines += clocks.declaration_lines()
+    lines += clocks.for_timing_model().declaration_lines()
     if spef_path is not None:
         lines.append(f"read_spef {tcl_literal(spef_path)}")
     else:

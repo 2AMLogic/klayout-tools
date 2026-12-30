@@ -67,7 +67,6 @@ from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .openroad_verilog import engine_netlist
-from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_artifacts import _validate_outputs as _validate_outputs
 from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
@@ -130,6 +129,7 @@ from .place_and_route_cell_libraries import (
 )
 
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
+from .place_and_route_corner_decks import resolve_run_decks
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
 from .place_and_route_dont_touch import validate_dont_touch
@@ -162,7 +162,6 @@ from .place_and_route_layers import _signal_routing_layers as _signal_routing_la
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
 from .place_and_route_macro_gap_probe import macro_gap_fields
 from .place_and_route_macro_halo import _macro_blockage_regions
-from .place_and_route_macro_lib import check_output_transition_tables
 from .place_and_route_macro_pin_tracks import pin_track_fields
 
 # The joint preflight compares the PDN strap minimum with the requested core.
@@ -898,21 +897,16 @@ def _run_single_corner(
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
-    macro_liberty_paths = _sweep_macro_libs(macros, corner)
-    corners = list_sweep_corners(
-        cell_library, pdk_info, PlaceAndRouteError, sweep_corners
+    macro_liberty_paths, corners, repair_corners = resolve_run_decks(
+        checks, pdk_info, corner, liberty_path
     )
-    swept_macro_libs = [
-        path for swept in corners for path in _sweep_macro_libs(macros, swept["name"])
-    ]
-    check_output_transition_tables(macro_liberty_paths + swept_macro_libs)
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks.boundary
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -984,6 +978,7 @@ def _run_single_corner(
         liberty_path,
         macro_liberty_paths,
         views,
+        repair_corners,
     )
     route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
 
@@ -997,21 +992,23 @@ def _run_single_corner(
 
         files = _resume.input_files(
             [netlist_path, tech_lef, cell_lef, liberty_path],
-            macro_liberty_paths,
+            macro_liberty_paths + repair_corners.input_paths(stage),
             macros,
             floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
         )
+        ids = repair_corners.stage_digests(stage, [liberty_path, *macro_liberty_paths])
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
             request=request,
             script_lines=lines,
             input_files=files,
+            identities=ids,
         )
         stage_artifacts = _resume.stage_artifacts(
             hdl_toplevel, stage, next_checkpoint, metrics_path, groups
         ) + views.stage_artifacts(stage)
-        resumed = route_stage.prepare(stage, checks, previous_hash, request, files)
+        resumed = route_stage.prepare(stage, checks, previous_hash, request, files, ids)
         if resumed is not None:
             lines = compose(stage, clocks, resumed["odb_path"], route_checkpoint)
         write_script(
@@ -1048,7 +1045,8 @@ def _run_single_corner(
         )
         route_stage.before_launch(stage)
 
-        with _checkpoints.failure_recorded(route_stage, stage):  # issue #11979
+        failures = _checkpoints.failure_recorded(route_stage, stage)  # issue #11979
+        with failures, repair_corners.unchanged_decks(stage):
             completed, script_path, lines = _fence_release.run_stage_releasing(
                 run_stage,
                 stage,
@@ -1155,39 +1153,37 @@ def _run_single_corner(
             # just wrote -- `_run_corner_sweep`/`_corner_sweep_script_lines` explain why
             # this is a separate session rather than more Tcl appended above.
             assert io_spec is not None  # required to reach "route" (validated above)
-            (
-                worst_setup_slack_ns,
-                worst_hold_slack_ns,
-                corner_breakdown,
-                # Issue #1709: the design-rule-check verdict measured in that
-                # same sweep invocation -- no extra OpenROAD launch of its own.
-                max_transition_violation_count,
-                max_capacitance_violation_count,
-                # Issue #2357: the same verdict's library-only counterpart --
-                # against whatever the loaded liberty decks declare, before
-                # any caller-stated constraint is applied.
-                max_transition_violation_count_vs_library,
-                max_capacitance_violation_count_vs_library,
-                library_limit_report_path,
-            ) = _run_corner_sweep(
-                threads=threads,
-                engine_logs=engine_logs,
-                checkpoint_in=next_checkpoint,
-                corners=corners,
-                io_spec=io_spec,
-                clocks=clocks,
-                max_transition_ns=max_transition_ns,
-                max_capacitance_pf=max_capacitance_pf,
-                max_fanout=max_fanout,
-                input_delay_ns=input_delay_ns,
-                output_delay_ns=output_delay_ns,
-                multicycle=multicycle,
-                output_dir=output_dir,
-                hdl_toplevel=hdl_toplevel,
-                library=library,
-                macros=macros,
-                repo_root=out_root,
-            )
+            with repair_corners.unchanged_sweep(corners, macros):
+                (
+                    worst_setup_slack_ns,
+                    worst_hold_slack_ns,
+                    corner_breakdown,
+                    # Issues #1709/#2357: the design-rule verdicts, effective then
+                    # library-only, both from that same sweep (see its docstring).
+                    max_transition_violation_count,
+                    max_capacitance_violation_count,
+                    max_transition_violation_count_vs_library,
+                    max_capacitance_violation_count_vs_library,
+                    library_limit_report_path,
+                ) = _run_corner_sweep(
+                    threads=threads,
+                    engine_logs=engine_logs,
+                    checkpoint_in=next_checkpoint,
+                    corners=corners,
+                    io_spec=io_spec,
+                    clocks=clocks,
+                    max_transition_ns=max_transition_ns,
+                    max_capacitance_pf=max_capacitance_pf,
+                    max_fanout=max_fanout,
+                    input_delay_ns=input_delay_ns,
+                    output_delay_ns=output_delay_ns,
+                    multicycle=multicycle,
+                    output_dir=output_dir,
+                    hdl_toplevel=hdl_toplevel,
+                    library=library,
+                    macros=macros,
+                    repo_root=out_root,
+                )
 
         stages.append(
             _extract_stage_metrics(
@@ -1297,53 +1293,55 @@ def _run_single_corner(
             "path": merge_info["path"],
             "resolution": merge_info["resolution"],
         }
-        # Extract SPEF from the merged GDS and read it in a fresh timing session.
-        if post_route_spef:
-            with explain_spef_layer_map(layer_map_info):
-                spef_sta = _post_route_spef_metrics(
-                    threads=threads,
-                    engine_logs=engine_logs,
-                    output_dir=output_dir,
-                    hdl_toplevel=hdl_toplevel,
-                    gds_path=gds_path,
-                    def_path=def_path,
-                    cell_library=cell_library,
-                    library=library,
-                    liberty_path=liberty_path,
-                    macro_liberty_paths=macro_liberty_paths,
-                    clocks=clocks,
-                    max_transition_ns=max_transition_ns,
-                    max_capacitance_pf=max_capacitance_pf,
-                    max_fanout=max_fanout,
-                    input_delay_ns=input_delay_ns,
-                    output_delay_ns=output_delay_ns,
-                    multicycle=multicycle,
-                    checkpoint_in=checkpoint_path,
-                    macros=macros,
-                    pdk_info=pdk_info,
-                    cell_lef=cell_lef,
-                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
-                    write_sdf=post_route_sdf,
-                    **post_route_sdf_options._asdict(),
-                    trailing_lines=views.spef_lines(),
-                    repo_root=out_root,
-                )
-        # Issue #11290: a Liberty timing model per swept corner, from the routed
-        # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
-        assert checkpoint_path is not None and io_spec is not None  # at "route"
-        timing_models = _macro_models.write_timing_models(
-            views,
-            checkpoint_in=checkpoint_path,
-            spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
-            macros=macros,
-            clocks=clocks,
-            io_spec=io_spec,
-            library=library,
-            run_corner={"name": corner, "path": liberty_path},
-            threads=threads,
-            engine_logs=engine_logs,
-            repo_root=out_root,
-        )
+        model_corners = corners if views.requested else []
+        with repair_corners.post_route_sessions(model_corners, macros):
+            # Extract SPEF from the merged GDS and read it in a fresh timing session.
+            if post_route_spef:
+                with explain_spef_layer_map(layer_map_info):
+                    spef_sta = _post_route_spef_metrics(
+                        threads=threads,
+                        engine_logs=engine_logs,
+                        output_dir=output_dir,
+                        hdl_toplevel=hdl_toplevel,
+                        gds_path=gds_path,
+                        def_path=def_path,
+                        cell_library=cell_library,
+                        library=library,
+                        liberty_path=liberty_path,
+                        macro_liberty_paths=macro_liberty_paths,
+                        clocks=clocks,
+                        max_transition_ns=max_transition_ns,
+                        max_capacitance_pf=max_capacitance_pf,
+                        max_fanout=max_fanout,
+                        input_delay_ns=input_delay_ns,
+                        output_delay_ns=output_delay_ns,
+                        multicycle=multicycle,
+                        checkpoint_in=checkpoint_path,
+                        macros=macros,
+                        pdk_info=pdk_info,
+                        cell_lef=cell_lef,
+                        # Issues #1002/#8332/#12089: that session's `write_sdf`.
+                        write_sdf=post_route_sdf,
+                        **post_route_sdf_options._asdict(),
+                        trailing_lines=views.spef_lines(),
+                        repo_root=out_root,
+                    )
+            # Issue #11290: a Liberty timing model per swept corner, from the routed
+            # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
+            assert checkpoint_path is not None and io_spec is not None  # at "route"
+            timing_models = _macro_models.write_timing_models(
+                views,
+                checkpoint_in=checkpoint_path,
+                spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
+                macros=macros,
+                clocks=clocks,
+                io_spec=io_spec,
+                library=library,
+                run_corner={"name": corner, "path": liberty_path},
+                threads=threads,
+                engine_logs=engine_logs,
+                repo_root=out_root,
+            )
     else:
         def_path = None
 
@@ -1460,7 +1458,7 @@ def _run_single_corner(
         # computed under, as in `klt sta`.
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
-        "timing_repair": timing_margins.response_block(target_stage),
+        "timing_repair": timing_margins.response_block(target_stage, repair_corners),
         "applied": checks.applied_fields(liberty_path, last_stage.get("corners")),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
@@ -1581,7 +1579,9 @@ def _run_single_corner(
         # and `status`/exit codes are unchanged unless its `require_connected_supplies`
         # opt-in (issue #10923) fails the floorplan stage.
         "warnings": warnings,
-        "provenance": {**provenance, **bindings},
+        "provenance": repair_corners.stamp_provenance(
+            {**provenance, **bindings}, target_stage
+        ),
     }
     _resume.annotate_response(response, resume, resumed_stages, route_checkpoint)
     return _finish_response(

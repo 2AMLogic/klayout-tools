@@ -24,7 +24,6 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from . import macros as macro_spec
 from . import sdf_export as _sdf_export
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
@@ -57,6 +56,7 @@ from .place_and_route_base import (
     reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_corner_decks import _sweep_macro_libs
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_post_route import (
     post_route_marked_pass,
@@ -80,20 +80,6 @@ def _write_stage_script(script: str, lines: list[str]) -> None:
 
 def _read_stage_metrics(path: str, stage: str) -> dict[str, Any]:
     return read_metrics(path, label=f"'{stage}' stage", error_cls=PlaceAndRouteError)
-
-
-def _sweep_macro_libs(macros: list[dict[str, Any]] | None, corner: str) -> list[str]:
-    """The ``request.macros[].lib`` paths to read at swept corner ``corner``, in
-    request order (issue #9340) -- ``macro_lib_for_corner``'s own resolution, so a
-    ``lib`` with no entry for it (and no ``default``) is that helper's hard error."""
-    paths: list[str] = []
-    for macro in macros or []:
-        lib = macro_spec.macro_lib_for_corner(
-            {**macro, "cell": macro["cell_name"]}, corner, error_cls=PlaceAndRouteError
-        )
-        if lib is not None:
-            paths.append(lib)
-    return paths
 
 
 def _corner_sweep_script_lines(

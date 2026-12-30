@@ -159,9 +159,9 @@ def test_input_under_a_fixed_mount_keeps_its_access_mode(tmp_path, off_tmp, moun
     assert _file_mounts(argv) == []
 
 
-def _run_driver(tmp_path, cwd, files, **extra):
+def _run_driver(tmp_path, cwd, files, command="read_lef", **extra):
     (cwd / "stage.tcl").write_text(
-        "".join(f"read_lef {tcl_literal(str(file))}\n" for file in files) + "exit\n"
+        "".join(f"{command} {tcl_literal(str(file))}\n" for file in files) + "exit\n"
     )
     env = _input_env(tmp_path, None, **extra)
     env["PATH"] = f"{tmp_path / 'dest'}{os.pathsep}{env['PATH']}"
@@ -198,6 +198,22 @@ def test_installed_launcher_mounts_uncovered_sibling_file(
     )
     assert f"{cwd}:{cwd}" in _mounts(argv)
     assert _file_mounts(argv) == ([_bind(lef)] if cwd == route else [])
+
+
+@pytest.mark.parametrize("parent_dir", ["views", "route"])
+def test_installed_launcher_mounts_a_fragment_in_a_sibling_directory(
+    tmp_path, off_tmp, parent_dir
+):
+    views, route = _sibling_layout(off_tmp)
+    fragment = views / "arcs.inc"
+    fragment.touch()
+    deck = off_tmp / "work" / parent_dir / "slow.lib"
+    # As the engine reads it: relative to the working directory, not the deck.
+    deck.write_text("library (a) { include_file(../views/arcs.inc); }\n")
+    _install_wrapper(tmp_path)
+    argv = _run_driver(tmp_path, route, [deck], command="read_liberty")
+    expected = [deck, fragment] if parent_dir == "views" else [fragment]
+    assert _file_mounts(argv) == [_bind(file) for file in expected]
 
 
 @pytest.mark.parametrize("layout", ["home", "link-to-home", "link-to-top-level"])
