@@ -396,6 +396,7 @@ from .extract_passive_regions import (
 from .extract_passive_regions import resistor_body_region as resistor_body_region
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_pin_clusters import _promoted_pin_nets_by_cluster
+from .extract_pin_source import _apply_declared_pins as _apply_declared_pins
 from .extract_pin_source import (
     declared_pin_hits,
     declared_pin_short_finding,
@@ -403,6 +404,7 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_pin_split import pin_label_scope, retie_split_pins
+from .extract_port_labels import record_port_labels
 from .extract_port_network import require_port_pins, write_port_network_deck
 from .extract_preflight import (
     preflight_layout,
@@ -498,7 +500,7 @@ from .extract_substrate_nets import (
 # by this path).
 from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
-from .extract_top_cell_pins import _reconcile_below_top_pins
+from .extract_top_cell_pins import _reconcile_below_top_pins, _top_cell_label_nets
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
 from .extract_user_deck import user_deck_run
 from .extract_validate import validate_run_extract_args
@@ -2343,6 +2345,7 @@ def run_extract(
         extractor_out=extractors,
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
+        capture_port_labels=not no_netlist,
     )
     require_measured_nets(declared_ports, parasitic_nets)
 
@@ -3148,6 +3151,7 @@ def extract_netlist_from_layout(
     resistance_ports: Sequence[ResistancePort] = (),
     hierarchical: bool = False,
     parasitics_exclude_mom_cap_metal: bool = False,
+    capture_port_labels: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3628,6 +3632,7 @@ def extract_netlist_from_layout(
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
         extractor_out=extractor_out,
+        capture_port_labels=capture_port_labels,
         ignore_devices_in_cells=ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells_out,
     )
@@ -4672,73 +4677,6 @@ def _hierarchical_extractor(deck_name: str) -> Callable[..., Any]:
     return extract
 
 
-def _apply_declared_pins(
-    netlist: kdb.Netlist,
-    top_name: str,
-    declared_pins: frozenset[str],
-    warnings: list[str],
-    *,
-    report_duplicates: bool = True,
-) -> None:
-    """Issue #514 declared-interface reconciliation: demote every promoted
-    top-circuit pin whose net carries no declared name, appending the
-    resulting ``warnings``. Shared by the planar and FinFET extractors.
-
-    ``report_duplicates=False`` withholds the issue #2000 duplicate-name
-    warning: ``pin_source_cells`` demotes further after this pass, so
-    :func:`_extract_netlist` reports it once that has run (issue #8807)."""
-    top_circuit = netlist.circuit_by_name(top_name)
-    promoted_names: set[str] = set()
-    if top_circuit is not None:
-        for pin in top_circuit.each_pin():
-            pin_net = top_circuit.net_for_pin(pin.id())
-            if pin_net is not None and pin_net.name:
-                promoted_names.add(pin_net.name)
-
-    matched_declared_pins: set[str] = set()
-    non_matching_declared_pins: set[str] = set()
-    for name in promoted_names:
-        hit = set(name.split(",")) & declared_pins
-        if hit:
-            matched_declared_pins |= hit
-        else:
-            non_matching_declared_pins.add(name)
-
-    demoted_by_declared_pins = _reconcile_top_pins(
-        netlist, top_name, non_matching_declared_pins, demote=True
-    )
-    if demoted_by_declared_pins:
-        joined = ", ".join(demoted_by_declared_pins)
-        warnings.append(
-            f"kept {len(demoted_by_declared_pins)} net(s) internal: not in "
-            f"the declared pin set (--pins / layout.declared_pins) "
-            f"({joined}) -- issue #514"
-        )
-
-    unmatched_declared_pins = sorted(declared_pins - matched_declared_pins)
-    if unmatched_declared_pins:
-        joined = ", ".join(unmatched_declared_pins)
-        count = len(unmatched_declared_pins)
-        plural = "s" if count != 1 else ""
-        warnings.append(
-            f"{count} declared pin name{plural} (--pins / "
-            f"layout.declared_pins) matched no promoted net in the "
-            f"layout: {joined}"
-        )
-
-    # Issue #2000: a declared name can also match *more than one*
-    # promoted net -- two physically disconnected islands that happen to
-    # carry the identical drawn label. Both stay pins (see
-    # `_duplicated_declared_pin_names`'s own docstring for why demoting
-    # either is unsafe), so `pin_count` can exceed `len(declared_pins)`
-    # with no other signal short of diffing the written `.SUBCKT` port
-    # list -- surface it explicitly instead.
-    if report_duplicates:
-        warnings.extend(
-            duplicate_pin_warnings(netlist, top_name, declared_pins, kind="declared")
-        )
-
-
 def _pfet_only_islands(
     layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck, active: kdb.Region
 ) -> kdb.Region:
@@ -4768,6 +4706,30 @@ def _extract_connected_netlist(
         l2n.join_net_names("*")
     with stage("l2n_extract_netlist", note="no further output until it returns"):
         l2n.extract_netlist()
+
+
+def _record_flat_port_labels(
+    enabled: bool,
+    circuit: kdb.Circuit | None,
+    selected: dict[int, set[str]] | None,
+    declared_pins: frozenset[str] | None,
+    def_pins: frozenset[str] | None,
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    poly: kdb.Region,
+    nwell: kdb.Region,
+    tap: kdb.Region,
+    metals: list[kdb.Region],
+) -> None:
+    if not enabled or circuit is None:
+        return
+    if selected is None:
+        selected = _top_cell_label_nets(
+            l2n, layout, top_cell, deck, poly, nwell, tap, metals
+        )
+    record_port_labels(circuit, selected, declared_pins, def_pins)
 
 
 def _extract_netlist(
@@ -4820,6 +4782,7 @@ def _extract_netlist(
     resistance_ports: Sequence[ResistancePort] = (),
     *,
     parasitics_exclude_mom_cap_metal: bool = False,
+    capture_port_labels: bool = False,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -6838,6 +6801,22 @@ def _extract_netlist(
     # Nothing below mutates the netlist before this function returns, so the
     # parasitics pass and the label geometry below all read this same object.
     final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
+
+    _record_flat_port_labels(
+        capture_port_labels,
+        final_circuit_for_labels,
+        selected_by_cluster,
+        declared_pins,
+        def_pins,
+        l2n,
+        layout,
+        top_cell,
+        deck,
+        poly,
+        nwell,
+        tap,
+        metals,
+    )
 
     # `--probe` (issue #2986): point-to-net queries against this same live
     # `l2n`, after every rename/purge pass. Evaluated once, here -- before

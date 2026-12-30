@@ -8,7 +8,7 @@ from collections.abc import Sequence
 
 def _apply_pin_order_to_spice(
     netlist_path: str, top_name: str, order: Sequence[str]
-) -> None:
+) -> list[int] | None:
     """Issue #5255: reorder ``top_name``'s ``.SUBCKT`` header pins so the
     names in ``order`` (``--pins``, case-insensitive) come first in the given
     order; every other pin keeps its existing relative order. A no-op when
@@ -22,15 +22,16 @@ def _apply_pin_order_to_spice(
 
     The pin's token text is never rewritten -- only its position moves -- and a
     pin matching several declared names is emitted once, at the position of the
-    earliest name it matches (it leaves ``pool`` on that first hit)."""
+    earliest name it matches (it leaves ``pool`` on that first hit). Return
+    the permutation of the original port slots when a header was found."""
     if not order:
-        return
+        return None
     with open(netlist_path, encoding="utf-8") as handle:
         lines = handle.read().split("\n")
     header_re = re.compile(rf"^\.subckt\s+{re.escape(top_name)}(\s|$)", re.IGNORECASE)
     start = next((i for i, line in enumerate(lines) if header_re.match(line)), None)
     if start is None:
-        return
+        return None
     last = start
     while last + 1 < len(lines) and lines[last + 1].startswith("+"):
         last += 1
@@ -38,19 +39,20 @@ def _apply_pin_order_to_spice(
         [lines[start]] + [line[1:] for line in lines[start + 1 : last + 1]]
     ).split()
     head, pins = tokens[:2], tokens[2:]
-    pool = list(pins)
-    first: list[str] = []
+    pool = list(range(len(pins)))
+    first: list[int] = []
     for name in order:
         wanted = name.lower()
         written_label = wanted.replace("|", r"\x7c")
-        matches = [p for p in pool if written_label in p.lower().split("|")]
+        matches = [p for p in pool if written_label in pins[p].lower().split("|")]
         if not matches and "|" in wanted:
             # The joined spelling is a fallback for an already promoted port.
-            matches = [p for p in pool if wanted == p.lower()]
+            matches = [p for p in pool if wanted == pins[p].lower()]
         for pin in matches:
             pool.remove(pin)
             first.append(pin)
-    rebuilt = head + first + pool
+    permutation = first + pool
+    rebuilt = head + [pins[index] for index in permutation]
     new_lines: list[str] = []
     current = ""
     for tok in rebuilt:
@@ -63,3 +65,4 @@ def _apply_pin_order_to_spice(
     lines[start : last + 1] = new_lines
     with open(netlist_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines))
+    return permutation

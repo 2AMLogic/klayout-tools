@@ -36,7 +36,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._layout import load_layout, resolve_top_cell
 from .decks import get_extraction_deck
-from .decks.finfet import FinFETExtractionDeck
 from .extract_core_connectivity import connect_metal_stack
 from .extract_label_scope import top_cell_texts
 from .lvs_base import STATUS_INCONCLUSIVE, LvsError
@@ -63,6 +62,34 @@ class LayoutPortLabels:
     shorts: list[dict[str, Any]] = field(default_factory=list)
     # One list of texts per top pin, in SPICE declaration order.
     pin_texts: list[list[str]] | None = None
+    _spice: str | None = None
+
+    def read_extracted(self, circuit: kdb.Circuit | None) -> None:
+        from .extract_port_labels import selected_port_labels
+
+        if self.pin_texts is not None and circuit is not None:
+            self.pin_texts = selected_port_labels(circuit) or []
+
+    def read_spice(self, text: str) -> None:
+        if self.pin_texts is not None:
+            self._spice = text
+
+    def by_pin_id(self, circuit: kdb.Circuit) -> dict[int, list[str]] | None:
+        """Resolve port slots against the unmodified top circuit."""
+        from .extract_port_labels import read_spice_port_labels
+
+        texts = self.pin_texts
+        if self._spice is not None:
+            texts = read_spice_port_labels(self._spice, circuit)
+            self._spice = None
+        if texts is None:
+            return None
+        if len(texts) != circuit.pin_count():
+            return {}
+        return {
+            pin.id(): names
+            for pin, names in zip(circuit.each_pin(), texts, strict=True)
+        }
 
 
 def _label_key(label: Mapping[str, Any]) -> _LabelKey:
@@ -105,42 +132,6 @@ def _conductor(l2n: kdb.LayoutToNetlist, role: str) -> kdb.Region:
 
     index = l2n.layer_index(role)
     return kdb.Region() if index is None else l2n.layer_by_index(index)
-
-
-def _top_pin_texts(
-    l2n: kdb.LayoutToNetlist,
-    circuit: kdb.Circuit,
-    anchors: list[_Anchor],
-    deck: ExtractionDeck,
-) -> list[list[str]]:
-    """Actual top-cell labels on the conductor of each declared layout pin."""
-    roles = {a.role for a in anchors}
-    layers = {role: _pin_conductor(l2n, role, deck) for role in roles}
-    texts: dict[int, set[str]] = {}
-    for anchor in anchors:
-        region = layers[anchor.role]
-        if not region.is_deep():
-            continue
-        net = l2n.probe_net(region, anchor.point)
-        if net is not None:
-            texts.setdefault(net.cluster_id, set()).add(anchor.key[0])
-    pin_nets = (circuit.net_for_pin(pin.id()) for pin in circuit.each_pin())
-    return [sorted(texts.get(net.cluster_id, ())) if net else [] for net in pin_nets]
-
-
-def _pin_conductor(
-    l2n: kdb.LayoutToNetlist, role: str, deck: ExtractionDeck
-) -> kdb.Region:
-    """FinFET extraction registers gate and one-based metal roles."""
-    if not isinstance(deck, FinFETExtractionDeck):
-        return _conductor(l2n, role)
-    if role == "poly":
-        return _conductor(l2n, "gate")
-    metal = f"metal{int(role.removeprefix('metal')) + 1}"
-    terminals = f"{metal}_terminals"
-    return _conductor(
-        l2n, terminals if l2n.layer_index(terminals) is not None else metal
-    )
 
 
 def _routing_islands(
@@ -193,8 +184,6 @@ def port_label_nets(
     label_positions: Mapping[int, list[dict[str, Any]]],
     layout_path: str,
     deck: ExtractionDeck,
-    *,
-    pin_texts_out: list[list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """``[{"net": <name>, "labels": [...]}, ...]``: one entry per piece of
     routing carrying two or more distinct top-cell label strings (without
@@ -203,22 +192,19 @@ def port_label_nets(
 
     ``l2n`` is the extractor that built the layout top ``circuit`` and
     ``label_positions`` its drawn labels per ``Net.cluster_id``. The layout is
-    read again if pin texts are requested for wire grouping, or when some net
-    carries two or more strings. The routing graph is built only when two of
-    those strings come from top-cell routing labels.
+    read again when some net carries two or more strings. The routing graph is
+    built only when two of those strings come from top-cell routing labels.
     """
     candidates = [
         labels
         for net in circuit.each_net()
         if len(_distinct(labels := label_positions.get(net.cluster_id, ()))) > 1
     ]
-    if not candidates and pin_texts_out is None:
+    if not candidates:
         return []
     layout = load_layout(layout_path, LvsError)
     cell = resolve_top_cell(layout, circuit.name, LvsError)
     anchors = _top_routing_labels(layout, cell, deck)
-    if pin_texts_out is not None:
-        pin_texts_out.extend(_top_pin_texts(l2n, circuit, anchors, deck))
     drawn = {anchor.key for anchor in anchors}
     if not any(
         len(_distinct([label for label in labels if _label_key(label) in drawn])) > 1
@@ -250,8 +236,6 @@ def stage_port_label_nets(
     deck_name: str,
     deck_options: Mapping[str, str] | None,
     label_layers: Mapping[str, tuple[int, int] | None] | None,
-    *,
-    pin_texts_out: list[list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """:func:`port_label_nets` as inline extraction runs it: ``[]`` for every
     engine but ``"klayout"``, and without a retained extractor."""
@@ -262,9 +246,7 @@ def stage_port_label_nets(
     if circuit is None:
         return []
     deck = get_extraction_deck(deck_name, deck_options, label_layers)
-    return port_label_nets(
-        l2n, circuit, label_positions, layout_path, deck, pin_texts_out=pin_texts_out
-    )
+    return port_label_nets(l2n, circuit, label_positions, layout_path, deck)
 
 
 def _distinct(labels: Any) -> dict[str, dict[str, Any]]:

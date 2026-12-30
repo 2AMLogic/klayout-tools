@@ -69,6 +69,7 @@ from .extract_abstract import (
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
 from .extract_net_locations import extracted_netlist
+from .extract_port_labels import record_finfet_port_labels
 from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
 
@@ -123,9 +124,7 @@ def reject_unsupported_options(deck_name: str, **options: Any) -> None:
         )
 
 
-# --------------------------------------------------------------------------- #
 # Device class + combination
-# --------------------------------------------------------------------------- #
 
 #: Python-side combiners must outlive every netlist that references them --
 #: KLayout holds a raw pointer, and a collected combiner is a hard crash.
@@ -377,9 +376,7 @@ def _make_extractor(
     return _FinFETExtractor()
 
 
-# --------------------------------------------------------------------------- #
 # Layer-level checks
-# --------------------------------------------------------------------------- #
 
 
 def _region_findings(
@@ -594,9 +591,7 @@ def _passive_findings(layers: _Layers, dbu: float) -> list[dict[str, Any]]:
     return findings
 
 
-# --------------------------------------------------------------------------- #
 # Devices + connectivity
-# --------------------------------------------------------------------------- #
 
 
 def _vt_parts(
@@ -843,6 +838,7 @@ def _extract_with_parasitics(
     join_same_named_nets: bool = False,
     ignore_devices: tuple[tuple[str, ...], list[dict[str, Any]] | None] = ((), None),
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    capture_port_labels: bool = False,
     probes: Sequence[Mapping[str, Any]] = (),
     probe_results: list[dict[str, Any]] | None = None,
     **parasitics_options: Any,
@@ -892,6 +888,16 @@ def _extract_with_parasitics(
     if declared_pins is not None:
         _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
     _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
+    record_finfet_port_labels(
+        capture_port_labels,
+        netlist.circuit_by_name(top_cell.name),
+        declared_pins,
+        l2n,
+        layout,
+        top_cell,
+        deck,
+        layers,
+    )
     _extend_finfet_probes(l2n, netlist, top_cell, probes, probe_results, layout, layers)
 
     has_devices = any(
@@ -921,9 +927,6 @@ def _extract_with_parasitics(
         )
     )
     return extracted_netlist(l2n, extractor_out), warnings, parasitic_nets
-
-
-# --- Integration points used by extract.py / klt lvs ----------------------- #
 
 
 def _deck_or_none(deck_name: str) -> object:
@@ -989,16 +992,12 @@ def extract_netlist_tuple(
             options.get("ignored_device_cells_out"),
         ),
         extractor_out=options.get("extractor_out"),
+        capture_port_labels=options.get("capture_port_labels", False),
         **_finfet_probes(_extract_with_parasitics, layout, top_cell, deck, options),
         **parasitics_options,
     )
     tail: tuple[Any, ...] = ([], 0, [], [], [], None, {}, {}, None, None, None)
     return (netlist, warnings, parasitic_nets) + tail
-
-
-# --------------------------------------------------------------------------- #
-# SPICE card
-# --------------------------------------------------------------------------- #
 
 
 def finfet_card(device: kdb.Device, format_name: Any, net_to_string: Any) -> str | None:

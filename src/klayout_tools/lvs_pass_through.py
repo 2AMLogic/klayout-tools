@@ -12,14 +12,12 @@ them, so under ``options.anchor_top_level_pins`` they are paired here by their
 * :func:`pass_through_findings`, after the compare: the grouping verdict,
   which replaces the refused anchors of the groups it judges.
 
-Pre-extracted netlists have no drawn label evidence. Their joined SPICE
-port names are read on wire-only nets (and see :func:`_add_wired_shorts`).
+Extracted SPICE can carry the same label evidence as inline extraction.
+Without it, only literal declared SPICE port names identify reference ports.
 """
 
 from __future__ import annotations
 
-import re
-from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Set
 from typing import Any, NamedTuple
 
@@ -34,11 +32,6 @@ CATEGORY_PIN_GROUPING = "pin.grouping"
 #: decide its grouping (always a warning; never moves ``status``).
 CATEGORY_PIN_GROUPING_UNCHECKED = "pin.grouping_unchecked"
 
-#: ``,`` joins the labels of one extracted net; the SPICE writer spells it ``|``.
-_JOINED_NAMES = re.compile(r"[,|]")
-#: The SPICE writer's ``$k`` on the second and later nets of one name.
-_REPEATED_NAME = re.compile(r"^(.+)\$\d+$")
-
 
 class _PinNet(NamedTuple):
     """One top-level net that carries named pins."""
@@ -47,10 +40,7 @@ class _PinNet(NamedTuple):
     #: ``[(pin id, pin name)]``, in pin order.
     pins: list[tuple[int, str]]
 
-    @property
-    def is_wire_only(self) -> bool:
-        """No device terminal and no subcircuit pin."""
-        return self.net.terminal_count() + self.net.subcircuit_pin_count() == 0
+    is_wire_only: bool
 
 
 class _Ports(NamedTuple):
@@ -69,35 +59,37 @@ class _Grouping(NamedTuple):
 
     reference_net: str
     ports: frozenset[str]
-    #: ``{name: layout net indices}`` for the ports the layout names at all.
-    carried: Mapping[str, set[int]]
     #: Ports on no layout pin.
     missing: list[str]
     #: Ports named on more than one layout net.
     repeated: list[str]
-    #: The names of the layout nets the singly named ports sit on.
+    #: The names of all candidate layout nets.
     layout_nets: list[str]
     #: The reference pin names on each of those nets.
     layout_groups: list[list[str]]
-    #: A port of a group of two or more sits on a wired layout net.
     wired: bool
-
-    @property
-    def differs(self) -> bool:
-        """The named ports are wired to something, split over nets, or share
-        one with other ports."""
-        return (
-            self.wired
-            or len(self.layout_groups) > 1
-            or any(not self.ports.issuperset(names) for names in self.layout_groups)
-        )
+    differs: bool
 
     @property
     def confirmed(self) -> bool:
         return not (self.differs or self.missing or self.repeated)
 
 
-def _pin_nets(circuit: Any) -> Iterator[_PinNet]:
+def wired_pin_ids(circuit: Any, flatten: bool) -> frozenset[int]:
+    """Trace subcircuit attachments through flattening by top-level pin ID."""
+    if not flatten:
+        return frozenset()
+    return frozenset(
+        pin.id()
+        for pin in circuit.each_pin()
+        if (net := circuit.net_for_pin(pin.id())) is not None
+        and net.subcircuit_pin_count()
+    )
+
+
+def _pin_nets(
+    circuit: Any, wired_before_flatten: Set[int] = frozenset()
+) -> Iterator[_PinNet]:
     """Every net of ``circuit`` with named pins, read by walking the net's own
     pins: two KLayout wrappers of one net do not compare equal."""
     for net in circuit.each_net():
@@ -107,7 +99,9 @@ def _pin_nets(circuit: Any) -> Iterator[_PinNet]:
             if pin.name():
                 pins.append((pin.id(), pin.name()))
         if pins:
-            yield _PinNet(net, pins)
+            has_terminals = net.terminal_count() + net.subcircuit_pin_count() > 0
+            was_wired = any(pin_id in wired_before_flatten for pin_id, _ in pins)
+            yield _PinNet(net, pins, not (has_terminals or was_wired))
 
 
 def _reference_ports(circuit: Any) -> _Ports:
@@ -122,38 +116,10 @@ def _reference_ports(circuit: Any) -> _Ports:
     return _Ports(spelled, groups, wire_only)
 
 
-def _split_names(name: str) -> list[str]:
-    return [part for part in _JOINED_NAMES.split(name) if part]
-
-
-def _port_names(name: str, entry: _PinNet, ports: _Ports) -> list[str]:
-    """The reference pin names the layout pin ``name`` (upper-cased) stands
-    for on ``entry``; ``[]`` when it stands for none. A joined name is read on
-    a wire-only net that lists a wire-only reference pin; its other labels
-    name no pin and are not counted."""
-    if name in ports.spelled:
-        return [name]
-    if not entry.is_wire_only:
-        return []
-    known = [part for part in _split_names(name) if part in ports.spelled]
-    return known if not ports.wire_only.isdisjoint(known) else []
-
-
-def _family_names(entries: list[_PinNet]) -> dict[str, str]:
-    """``{upper-cased pin name: BASE}`` for every name of a repeated-label
-    family (``BASE``, ``BASE$1``, ... on different nets). A lone ``X$1`` with
-    no sibling is a name of its own and is not listed."""
-    names = {name.upper() for entry in entries for _, name in entry.pins}
-    bases = {name: _REPEATED_NAME.sub(r"\1", name) for name in names}
-    counts = Counter(bases.values())
-    return {name: base for name, base in bases.items() if counts[base] > 1}
-
-
 class _LayoutNames(NamedTuple):
     """Which layout nets name which reference pins."""
 
     entries: list[_PinNet]
-    families: dict[str, str]
     #: ``{reference pin name: indices into entries}``.
     carried: dict[str, set[int]]
     #: ``{index into entries: reference pin names}``.
@@ -167,80 +133,50 @@ class _LayoutNames(NamedTuple):
             self.held.setdefault(index, set()).add(name)
 
 
-def _base_name(name: str, families: Mapping[str, str], ports: _Ports) -> str:
-    """``name`` without a repeat suffix, unless a reference pin is so named."""
-    return name if name in ports.spelled else families.get(name, name)
-
-
 def _layout_names(
     layout_circuit: Any,
     ports: _Ports,
     top_pin_texts: Mapping[int, list[str]] | None,
+    wired_before_flatten: Set[int],
 ) -> _LayoutNames:
-    entries = list(_pin_nets(layout_circuit))
-    families = _family_names(entries) if top_pin_texts is None else {}
-    layout = _LayoutNames(entries, families, {}, {}, {})
+    entries = list(_pin_nets(layout_circuit, wired_before_flatten))
+    layout = _LayoutNames(entries, {}, {}, {})
     for index, entry in enumerate(entries):
         for pin_id, spelling in entry.pins:
-            if top_pin_texts is None:
-                name = _base_name(spelling.upper(), families, ports)
-                names = set(_port_names(name, entry, ports))
-            else:
-                names = {
-                    name
-                    for text in top_pin_texts.get(pin_id, ())
-                    if (name := text.upper()) in ports.spelled
-                }
+            texts = (
+                (spelling,) if top_pin_texts is None else top_pin_texts.get(pin_id, ())
+            )
+            names = {name for text in texts if (name := text.upper()) in ports.spelled}
             layout.pin_ports[pin_id] = names
             layout.add(index, names)
-    if top_pin_texts is None:
-        _add_wired_shorts(layout, ports)
     return layout
 
 
-def _add_wired_shorts(layout: _LayoutNames, ports: _Ports) -> None:
-    """A wire-only pair no open layout net names, listed *with other reference
-    pins* on a wired net: the layout shorts the pair into logic. A joined name
-    on a wired net is read in no other case."""
-    unnamed = {
-        name: group
-        for _, group in ports.groups
-        if len(group) > 1 and not any(name in layout.carried for name in group)
-        for name in group
+def _grouping(
+    layout: _LayoutNames, reference_net: str, group: frozenset[str]
+) -> _Grouping:
+    own = {name: layout.carried[name] for name in group if name in layout.carried}
+    candidates = sorted({index for found in own.values() for index in found})
+    common = set.intersection(*own.values()) if own else set()
+    wired_nets = {
+        index
+        for index in candidates
+        if len(group) > 1 and not layout.entries[index].is_wire_only
     }
-    if not unnamed:
-        return
-    for index, entry in enumerate(layout.entries):
-        if entry.is_wire_only:
-            continue
-        for _, spelling in entry.pins:
-            parts = _split_names(_base_name(spelling.upper(), layout.families, ports))
-            known = {part for part in parts if part in ports.spelled}
-            if any(known > unnamed[name] for name in known if name in unnamed):
-                layout.add(index, sorted(known))
-
-
-def _groupings(layout: _LayoutNames, ports: _Ports) -> list[_Grouping]:
-    groupings = []
-    for reference_net, group in ports.groups:
-        own = {name: layout.carried[name] for name in group if name in layout.carried}
-        singly = sorted(
-            {index for found in own.values() if len(found) == 1 for index in found}
-        )
-        groupings.append(
-            _Grouping(
-                reference_net,
-                group,
-                own,
-                missing=sorted(group - own.keys()),
-                repeated=sorted(name for name, found in own.items() if len(found) > 1),
-                layout_nets=[str(_name_or_none(layout.entries[i].net)) for i in singly],
-                layout_groups=[sorted(layout.held[i]) for i in singly],
-                wired=len(group) > 1
-                and not all(layout.entries[i].is_wire_only for i in singly),
-            )
-        )
-    return groupings
+    viable = any(group.issuperset(layout.held[index]) for index in common - wired_nets)
+    wired = bool(common and common <= wired_nets) or any(
+        found <= wired_nets for found in own.values()
+    )
+    return _Grouping(
+        reference_net,
+        group,
+        missing=sorted(group - own.keys()),
+        repeated=sorted(name for name, found in own.items() if len(found) > 1),
+        layout_nets=[str(_name_or_none(layout.entries[i].net)) for i in candidates],
+        layout_groups=[sorted(layout.held[i]) for i in candidates],
+        wired=wired,
+        differs=bool(own) and not viable,
+    )
 
 
 def _split_pins(layout_circuit: Any, layout: _LayoutNames, ports: _Ports) -> None:
@@ -276,6 +212,7 @@ def prepare_pass_through(
     *,
     enabled: bool,
     top_pin_texts: Mapping[int, list[str]] | None,
+    wired_before_flatten: Set[int] = frozenset(),
 ) -> _PassThrough | None:
     """Read the layout evidence once, then split pins before comparing."""
     if not enabled:
@@ -283,8 +220,8 @@ def prepare_pass_through(
     ports = _reference_ports(reference_circuit)
     if not ports.groups:
         return None
-    layout = _layout_names(layout_circuit, ports, top_pin_texts)
-    groupings = _groupings(layout, ports)
+    layout = _layout_names(layout_circuit, ports, top_pin_texts, wired_before_flatten)
+    groupings = [_grouping(layout, net, group) for net, group in ports.groups]
     _split_pins(layout_circuit, layout, ports)
     return _PassThrough(ports, groupings, reference_circuit.name)
 

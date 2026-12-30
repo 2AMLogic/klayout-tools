@@ -9,6 +9,7 @@ never matched at all.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pytest
 
 import test_lvs as base
 from klayout_tools.cli import main
+from klayout_tools.extract_port_labels import append_spice_port_labels
 from klayout_tools.lvs import run_lvs
 from klayout_tools.lvs_net_identity import NULL_NET_IDENTITY
 
@@ -69,17 +71,28 @@ def _request(tmp_path: Path, layout: dict, verilog: str, **options) -> dict:
     }
 
 
-def _spice(tmp_path: Path, header: str, body: str = "X1 a y mylib__inv_1") -> dict:
+def _spice(
+    tmp_path: Path,
+    header: str,
+    body: str = "X1 a y mylib__inv_1",
+    *,
+    labels: list[list[str]] | None = None,
+) -> dict:
     path = tmp_path / "layout.spice"
     path.write_text(
         f".subckt top {header}\n{body}\n.ends\n.subckt mylib__inv_1 A Y\n.ends\n"
     )
+    if labels is not None:
+        append_spice_port_labels(str(path), "top", labels)
     return {"netlist": str(path)}
 
 
 def _compare(tmp_path: Path, header: str, **kwargs) -> dict:
     options = kwargs.pop("options", {})
-    layout = _spice(tmp_path, header, **kwargs)
+    # These synthetic decks model the extractor's separate record of the
+    # individual texts. Legacy decks without that record are tested below.
+    labels = [re.split(r"[,|]", token) for token in header.split()]
+    layout = _spice(tmp_path, header, labels=labels, **kwargs)
     return run_lvs(json.dumps(_request(tmp_path, layout, _LANES, **options)))
 
 
@@ -208,14 +221,6 @@ def test_too_few_names_is_said_not_to_be_checked(tmp_path, header, unchecked):
         } == NULL_NET_IDENTITY
 
 
-def test_a_name_on_two_layout_nets_is_not_checked(tmp_path):
-    report = _compare(tmp_path, "a y i0|o0 i0|o0$1 i1|o1")
-
-    (warning,) = _of(report, _UNCHECKED)
-    assert warning["details"]["repeated_ports"] == ["I0", "O0"]
-    assert report["status"] == "mismatch"
-
-
 def test_anchoring_off_leaves_the_compare_to_topology(tmp_path):
     report = _compare(
         tmp_path, "a y i0 i1 o0 o1", options={"anchor_top_level_pins": False}
@@ -240,6 +245,7 @@ def test_internal_nets_named_like_lane_ports_are_not_read(tmp_path):
         tmp_path,
         "in out A|Y A|Y$1",
         "X1 in A|Y mylib__inv_1\nX2 A|Y out mylib__inv_1",
+        labels=[["in"], ["out"], [], ["a", "y"]],
     )
 
     report = run_lvs(json.dumps(_request(tmp_path, layout, verilog)))
@@ -249,23 +255,32 @@ def test_internal_nets_named_like_lane_ports_are_not_read(tmp_path):
 
 
 def _gds(
-    tmp_path: Path, wires: list[list[str]], *, child_labels: Sequence[str] = ()
+    tmp_path: Path,
+    wires: list[list[str]],
+    *,
+    child_labels: Sequence[str] = (),
+    in_pad_cells: bool = False,
+    layers: tuple[tuple[int, int], tuple[int, int]] = ((68, 20), (68, 5)),
 ) -> dict:
-    """One sky130 met1 wire per entry, carrying that entry's labels."""
+    """One sky130 conductor per entry, carrying that entry's labels."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("top")
+    conductor, labels_layer = (layout.layer(*layer) for layer in layers)
     for row, labels in enumerate(wires):
         y = row * 2.0
         wire = kdb.DBox(0, y, 10, y + 0.3).to_itype(layout.dbu)
-        top.shapes(layout.layer(68, 20)).insert(wire)
+        top.shapes(conductor).insert(wire)
         for place, label in enumerate(labels):
             text = kdb.DText(label, 0.5 + 4 * place, y + 0.15).to_itype(layout.dbu)
-            top.shapes(layout.layer(68, 5)).insert(text)
+            owner = layout.create_cell(f"pad_{label}") if in_pad_cells else top
+            owner.shapes(labels_layer).insert(text)
+            if in_pad_cells:
+                top.insert(kdb.CellInstArray(owner.cell_index(), kdb.Trans()))
         if row < len(child_labels):
             child = layout.create_cell(f"child{row}")
             text = kdb.DText(child_labels[row], 9.5, y + 0.15).to_itype(layout.dbu)
-            child.shapes(layout.layer(68, 5)).insert(text)
+            child.shapes(labels_layer).insert(text)
             top.insert(kdb.CellInstArray(child.cell_index(), kdb.Trans()))
     layout.write(str(tmp_path / "wires.gds"))
     return {"file": str(tmp_path / "wires.gds"), "deck": "sky130"}
@@ -276,12 +291,11 @@ _SWAPPED = [["i0", "o1"], ["i1", "o0"]]
 _OPEN = [["i0"], ["o0"], ["i1", "o1"]]
 
 
-def _extracted(tmp_path: Path, capsys, wires: list[list[str]]) -> dict:
+def _extracted(tmp_path: Path, capsys, layout: dict, *extra: str) -> dict:
     """The same GDS through ``klt extract``, as a ``layout.netlist``."""
-    layout = _gds(tmp_path, wires)
     netlist = str(tmp_path / "extracted.spice")
     argv = ["extract", layout["file"], "--deck", "sky130", "--top", "top"]
-    assert main([*argv, "-o", netlist, "--format", "json"]) == 0
+    assert main([*argv, *extra, "-o", netlist, "--format", "json"]) == 0
     capsys.readouterr()
     return {"netlist": netlist}
 
@@ -291,10 +305,9 @@ def _extracted(tmp_path: Path, capsys, wires: list[list[str]]) -> dict:
     "wires, status", [(_CORRECT, "match"), (_SWAPPED, "mismatch"), (_OPEN, "mismatch")]
 )
 def test_labelled_wires_from_gds(tmp_path, capsys, route, wires, status):
-    if route == "inline":
-        layout = _gds(tmp_path, wires)
-    else:
-        layout = _extracted(tmp_path, capsys, wires)
+    layout = _gds(tmp_path, wires)
+    if route == "netlist":
+        layout = _extracted(tmp_path, capsys, layout)
 
     report = run_lvs(json.dumps(_request(tmp_path, layout, _WIRES_ONLY)))
 
@@ -306,8 +319,13 @@ def test_labelled_wires_from_gds(tmp_path, capsys, route, wires, status):
 
 
 @pytest.mark.parametrize("separator", ["|", ","])
-def test_literal_layout_label_does_not_name_two_ports(tmp_path, separator):
+@pytest.mark.parametrize("route", ["inline", "netlist"])
+def test_literal_layout_label_does_not_name_two_ports(
+    tmp_path, capsys, separator, route
+):
     layout = _gds(tmp_path, [[f"i0{separator}o0"], [f"i1{separator}o1"]])
+    if route == "netlist":
+        layout = _extracted(tmp_path, capsys, layout)
 
     report = run_lvs(json.dumps(_request(tmp_path, layout, _WIRES_ONLY)))
 
@@ -332,8 +350,11 @@ def test_child_labels_do_not_change_top_cell_wire_grouping(tmp_path, top_cell_pi
     assert report["counts"]["pins"]["layout"] == 4
 
 
-def test_child_labels_cannot_supply_missing_top_cell_ports(tmp_path):
+@pytest.mark.parametrize("route", ["inline", "netlist"])
+def test_child_labels_cannot_supply_missing_top_cell_ports(tmp_path, capsys, route):
     layout = _gds(tmp_path, [["i0"], ["i1"]], child_labels=["o0", "o1"])
+    if route == "netlist":
+        layout = _extracted(tmp_path, capsys, layout)
 
     report = run_lvs(json.dumps(_request(tmp_path, layout, _WIRES_ONLY)))
 
@@ -396,7 +417,7 @@ def test_checkpoint_without_top_pin_evidence_is_extracted_again(tmp_path):
     run_lvs(str(path))
     sidecar = tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json"
     record = json.loads(sidecar.read_text())
-    del record["state"]["top_pin_label_texts"]
+    del record["state"]["selected_pin_label_texts"]
     sidecar.write_text(json.dumps(record))
     request["options"] = {"resume_extract": True}
     path.write_text(json.dumps(request))
@@ -404,7 +425,7 @@ def test_checkpoint_without_top_pin_evidence_is_extracted_again(tmp_path):
     report = run_lvs(str(path))
 
     assert report["layout_checkpoint"]["resumed"] is False
-    assert "no top-cell pin label evidence" in report["layout_checkpoint"]["reason"]
+    assert "no selected pin label evidence" in report["layout_checkpoint"]["reason"]
     assert len(_of(report, _UNCHECKED)) == 2
 
 
@@ -416,7 +437,7 @@ def test_incomplete_checkpoint_pin_evidence_cannot_bind_to_the_wrong_wire(tmp_pa
     run_lvs(str(path))
     sidecar = tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json"
     record = json.loads(sidecar.read_text())
-    del record["state"]["top_pin_label_texts"][0]
+    del record["state"]["selected_pin_label_texts"][0]
     sidecar.write_text(json.dumps(record))
     request["options"] = {"resume_extract": True}
     path.write_text(json.dumps(request))

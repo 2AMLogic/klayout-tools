@@ -1351,8 +1351,7 @@ def _run_loaded_lvs(
         progress,
         layout_coverage,
         extractor_out=extractors,
-        capture_pin_texts="file" in layout_spec
-        and engine == "klayout"
+        capture_pin_texts=engine == "klayout"
         and (
             opts.keep_extracted
             or _anchor_top_level_pins_enabled(
@@ -1390,6 +1389,7 @@ def _run_loaded_lvs(
         layout_checkpoint,
         port_label_nets,
         top_pin_texts,
+        wired_pin_ids,
     ) = layout_stage
     ref_stage = _read_reference_stage(
         reference_spec,
@@ -1454,6 +1454,7 @@ def _run_loaded_lvs(
             layout_placeholder_classes=layout_placeholder_classes,
             layout_net_locations=layout_net_locations,
             top_pin_texts=top_pin_texts,
+            wired_before_flatten=wired_pin_ids,
         )
     else:
         (
@@ -2481,6 +2482,7 @@ def _resolve_layout(
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
                 hierarchical=hierarchical,
+                capture_port_labels=labels.pin_texts is not None,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -2497,8 +2499,8 @@ def _resolve_layout(
             deck_name,
             deck_options,
             label_layers,
-            pin_texts_out=labels.pin_texts,
         )
+        labels.read_extracted(netlist.circuit_by_name(top_cell_name))
 
         extracted_netlist_path: str | None = None
         if keep_extracted:
@@ -2542,6 +2544,8 @@ def _resolve_layout(
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
+    if port_labels is not None:
+        port_labels.read_spice(layout_netlist_text)
     cards: CardLog = []
     # Issue #10568: which source card each converted one is; unused unconverted.
     card_sources: dict[tuple[str, str], str | None] = {}

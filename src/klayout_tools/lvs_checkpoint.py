@@ -46,7 +46,7 @@ SIDECAR_SUFFIX = ".checkpoint.json"
 #: (:func:`~klayout_tools.lvs_port_short.port_label_nets`), which the netlist
 #: cannot carry and ``pin.short`` needs.
 PORT_LABELS_STATE = "port_label_nets"
-TOP_PIN_LABELS_STATE = "top_pin_label_texts"
+TOP_PIN_LABELS_STATE = "selected_pin_label_texts"
 
 
 class Checkpoint(NamedTuple):
@@ -152,6 +152,7 @@ def publish_checkpoint(
 
     from .decks import deck_content_hash
     from .extract_netlist_write import write_spice_netlist
+    from .extract_port_labels import append_spice_port_labels
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
     writer = kdb.NetlistSpiceWriter()
@@ -160,6 +161,7 @@ def publish_checkpoint(
     with checkpoint_destination(path) as staged:
         try:
             write_spice_netlist(netlist, staged, writer, description)
+            append_spice_port_labels(staged, top, state.get(TOP_PIN_LABELS_STATE) or [])
         except Exception as exc:
             raise LvsError(
                 f"could not write extracted netlist '{path}': {exc}"
@@ -369,7 +371,7 @@ def resume_layout_checkpoint(
             reason = "it was written before the drawn port labels were recorded"
         if reason is None and require_top_pin_labels:
             if found.record["state"].get(TOP_PIN_LABELS_STATE) is None:
-                reason = "it has no top-cell pin label evidence for wire grouping"
+                reason = "it has no selected pin label evidence for wire grouping"
         if reason is None:
             netlist, error = read_checkpoint_netlist(
                 found.path, deck_name, deck_options, found.record.get("netlist_sha256")

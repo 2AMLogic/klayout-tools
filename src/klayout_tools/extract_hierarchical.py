@@ -263,6 +263,23 @@ def _reconcile_occurrence_names(
     return [(net.cluster_id, text, x, y) for net, text, x, y in records]
 
 
+def _occurrence_port_labels(
+    enabled: bool,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    roles: Sequence[LabelRole],
+    resolver: OccurrenceResolver,
+) -> dict[int, set[str]] | None:
+    if not enabled:
+        return None
+    selected: dict[int, set[str]] = {}
+    for net, text, _, _ in _label_records(
+        layout, top_cell, label_scope=LABEL_SCOPE_TOP, roles=roles, resolver=resolver
+    ):
+        selected.setdefault(net.cluster_id, set()).add(text)
+    return selected
+
+
 def extract_hierarchical_netlist(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
@@ -276,6 +293,7 @@ def extract_hierarchical_netlist(
     tie_declared_pins: bool = False,
     dotted_renames_out: list[tuple[str, str, str]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    capture_port_labels: bool = False,
 ) -> tuple[Any, ...]:
     """Hierarchical sky130 extraction, flattened to the flat contract.
 
@@ -301,6 +319,7 @@ def extract_hierarchical_netlist(
     )
     from .extract_dotted_rename_warnings import _dotted_rename_warnings
     from .extract_net_locations import extracted_netlist
+    from .extract_port_labels import record_port_labels
 
     advance("region_preparation")
     l2n, label_roles = prepare_hierarchical_layers(
@@ -326,6 +345,9 @@ def extract_hierarchical_netlist(
         label_scope=label_scope,
         roles=label_roles,
         resolver=resolver,
+    )
+    port_labels = _occurrence_port_labels(
+        capture_port_labels, layout, top_cell, label_roles, resolver
     )
     labelled = _reconcile_occurrence_names(records)
     # Every other pin the extractor left unbound on some instance too, so no
@@ -395,6 +417,8 @@ def extract_hierarchical_netlist(
         dotted_renames_out.extend(dotted_renames)
     warnings.extend(_dotted_rename_warnings(dotted_renames))
     final_circuit = netlist.circuit_by_name(top_cell.name)
+    if port_labels is not None and final_circuit is not None:
+        record_port_labels(final_circuit, port_labels, declared_pins)
     net_label_positions: dict[int, list[dict[str, Any]]] = {}
     device_instance_paths: dict[int, list[dict[str, Any]]] = {}
     if final_circuit is not None:

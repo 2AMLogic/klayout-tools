@@ -2741,33 +2741,38 @@ set of top-level pin names. No separate option is needed, and
 `options.anchor_top_level_pins: false` turns this off with anchoring. The
 `"netgen"` and `"klayout-runset"` engines do not run this check.
 
-**Reading a wire with two labels.** With `layout.file`, LVS reads the texts
-drawn directly in the top cell on each labeled conductor. A literal `in|out`
-text is one label, and repeated spellings such as `in` and `IN` count once.
-With `layout.netlist`, LVS reads the declared pin names, including the joined
-names (`in|out`) that `klt extract` writes to SPICE. On a layout net with no
-device or subcircuit pin, `klt lvs` creates one pin per named reference port
-before comparing, so `counts.pins.layout` counts both ports of a labeled pair.
-Other labels stay in the net's display name.
+For `layout.file`, extraction resolves the top-cell texts on each conductor.
+When `layout.pin_source_cells` is set, the texts come from the selected cells.
+Only promoted pins contribute, and `layout.declared_pins` and `layout.def_pins`
+limit which labels count toward the interface. A literal `in|out` text is a
+single label. Repeated spellings such as `in` and `IN` count once.
+
+For `layout.netlist`, decks written by `klt extract` carry the selected texts in
+a SPICE comment tied to the exported deck. Older or edited decks provide the
+literal names in their pin declarations. A combined spelling such as `in|out`
+or `in,out` is ambiguous without the extraction comment. Rerunning extraction
+restores the label evidence.
+
+On a wire carrying multiple selected reference ports, LVS creates one pin per
+named port before comparing, so `counts.pins.layout` counts both ports of a
+labeled pair. The wire-only check uses cell attachments recorded before
+`options.flatten_layout` removes them.
 
 **Verdict.**
 
 | The layout netlist has | Result |
 |---|---|
 | each reference group on one net, and nothing else of the reference's on it | the compare's own verdict (`match` for an otherwise clean design) |
-| a group's names on two or more nets (an open lane) | [`pin.grouping`](#pingrouping-wire-joined-ports-are-grouped-differently) error, `status: "mismatch"` |
-| a group's names sharing a net with other reference pins (swapped or shorted lanes) | the same |
-| a port of a two-pin (or larger) group on a net wired to devices or cells | the same |
-| too few names to decide: a port on no pin, or one name on two or more nets | [`pin.grouping_unchecked`](#pingrouping_unchecked-the-grouping-of-wire-joined-ports-was-not-checked) warning; `status` is the compare's own |
+| a group's named ports have no common candidate conductor (an open lane) | [`pin.grouping`](#pingrouping-wire-joined-ports-are-grouped-differently) error, `status: "mismatch"` |
+| every common candidate conductor also carries other reference pins (shorted lanes) | the same |
+| no candidate conductor can hold the named ports together on a wire free of devices and cells | the same |
+| a valid grouping is possible but a port is missing or has multiple candidates | [`pin.grouping_unchecked`](#pingrouping_unchecked-the-grouping-of-wire-joined-ports-was-not-checked) warning; `status` is the compare's own |
 
 For a group of two or more pins that gets either entry, that entry replaces the
 `hints.rejected` entries its anchors would otherwise leave.
 
 **Limits.**
 
-- In a pre-extracted netlist, LVS reads a joined name on a wired net only
-  when it contains an otherwise unnamed wire-only group and additional
-  reference pins (a lane shorted into logic).
 - A netlist that writes one name per net (`in` for the whole wire, `out`
   nowhere) cannot show that `out` is connected, and is reported as not checked.
 - A constant output (`assign tie = 1'b0;`) is not a wire between two ports and
@@ -10237,7 +10242,7 @@ effect.
 | other `net` fields | `null` (the finding names the nets) |
 | `details.reference_ports` | the sorted pin names on the reference net |
 | `details.layout_groups` | for each layout net carrying one of them, the sorted reference pin names on that net |
-| `details.layout_wired` | `true` when a port of a two-pin (or larger) group sits on a layout net wired to devices or cells |
+| `details.layout_wired` | `true` when a multi-port group has a named port with only wired candidates, or every common candidate is wired to devices or cells |
 
 Two swapped lanes give one entry per reference net:
 

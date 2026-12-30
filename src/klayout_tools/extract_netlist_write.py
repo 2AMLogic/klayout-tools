@@ -29,6 +29,7 @@ from .extract_base import (
 )
 from .extract_detect_block import refuse_case_equivalent_nodes, refuse_case_fold_cards
 from .extract_netlist_target import OutputPathError, _finish_netlist_write
+from .extract_port_labels import append_spice_port_labels, selected_port_labels
 from .extract_substrate_global import (
     GlobalPortRenames,
     global_substrate_nets,
@@ -298,8 +299,11 @@ def write_flat_netlist(
     _apply_pin_ties_if_circuit(netlist_path, circuit, pin_ties)
 
     # Issue #5255: `--pins` order defines the top `.SUBCKT` pin order.
-    if circuit is not None:
+    pin_permutation = (
         _apply_pin_order_to_spice(netlist_path, circuit.name, pin_order)
+        if circuit is not None
+        else None
+    )
 
     # Issue #9207: strictly last, after every other post-pass (pin ties, pin
     # order) and before the hash, so `netlist_sha256` covers the renamed deck.
@@ -310,6 +314,15 @@ def write_flat_netlist(
     )
     # Issue #11838: a child or stub port must not be spelled like a global.
     global_port_renames = unshadow_global_ports_in_file(netlist_path)
+
+    if circuit is not None and (labels := selected_port_labels(circuit)):
+        append_spice_port_labels(
+            netlist_path,
+            circuit.name,
+            labels,
+            pin_permutation,
+            [pin for tie in pin_ties for pin in tie["tied_pins"]],
+        )
 
     if deck_names is not None:
         from .extract_deck_net_names import resolve_deck_net_names

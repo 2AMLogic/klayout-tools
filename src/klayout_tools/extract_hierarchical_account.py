@@ -24,6 +24,7 @@ _HIERARCHICAL_PASSTHROUGH = (
     "tie_declared_pins",
     "dotted_renames_out",
     "extractor_out",
+    "capture_port_labels",
 )
 
 

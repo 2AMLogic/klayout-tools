@@ -36,6 +36,7 @@ from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
 from .lvs_mos_options import split_layout_mos_flavours
+from .lvs_pass_through import wired_pin_ids
 from .lvs_pin_interface import (
     _CellPins,
     _declared_cell_pins,
@@ -102,8 +103,9 @@ class _LayoutStage(NamedTuple):
     #: Issue #11759: the layout top's nets carrying two or more top-cell
     #: labels, for `pin.short` (`[]` for every engine but `"klayout"`).
     port_label_nets: list[dict[str, Any]]
-    #: Actual top-cell text per layout pin ID. None for a pre-extracted netlist.
+    #: Selected layout texts per pin ID. None when the SPICE has no evidence.
     top_pin_texts: dict[int, list[str]] | None
+    wired_pin_ids: frozenset[int]
 
 
 @crash_stage("layout resolution")
@@ -194,7 +196,7 @@ def _resolve_layout_stage(
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
     layout_top = select_circuit(layout_netlist, layout_spec.get("top"), "layout")
-    top_pin_texts = _pin_texts_by_id(layout_top, port_labels.pin_texts)
+    top_pin_texts = port_labels.by_pin_id(layout_top)
     supply_findings = supply_fragmentation_findings(
         layout_top, opts.supply_nets, layout_net_label_positions
     )
@@ -351,6 +353,7 @@ def _resolve_layout_stage(
         if opts.flatten_layout
         else None
     )
+    attached_pins = wired_pin_ids(layout_top, opts.flatten_layout and capture_pin_texts)
     # Issue #9160: what each abstracted cell's circuit declares, taken before
     # the flatten below can remove it -- the layout half of what
     # `_abstract_cell_pin_findings` reads for a cell both flattens removed.
@@ -402,20 +405,8 @@ def _resolve_layout_stage(
         checkpoint,
         port_labels.shorts,
         top_pin_texts,
+        attached_pins,
     )
-
-
-def _pin_texts_by_id(
-    circuit: kdb.Circuit, texts: list[list[str]] | None
-) -> dict[int, list[str]] | None:
-    """Resolve extracted or replayed SPICE port slots before modifying the circuit."""
-    if texts is None:
-        return None
-    if len(texts) != circuit.pin_count():
-        return {}
-    return {
-        pin.id(): names for pin, names in zip(circuit.each_pin(), texts, strict=True)
-    }
 
 
 def _apply_finfet_bulk_policy(

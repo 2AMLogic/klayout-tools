@@ -1223,7 +1223,11 @@ Issue #12104's `klt lvs` categories `pin.grouping` (with
 way. `pin.grouping` **forces** `status: "mismatch"`, so a layout that left or
 swapped wire-joined ports and reported `"match"` now fails, while one carrying
 both labels of each wire on one net changes from `"mismatch"` to `"match"`
-(see `docs/cli/lvs.md`, "Pins joined only by a wire").
+(see `docs/cli/lvs.md`, "Pins joined only by a wire"). Grouping uses the
+individual port labels selected by extraction. An older SPICE deck with only
+a combined pin spelling can produce `pin.grouping_unchecked`. A repeated port
+label still permits a grouping error when the named ports share no candidate
+conductor.
 
 `klt lvs`'s `body_verification` block gains an `inspected_count` integer
 (issue #5749): how many MOS devices the body check actually examined, across
