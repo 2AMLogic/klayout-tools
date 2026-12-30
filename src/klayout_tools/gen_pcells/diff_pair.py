@@ -23,6 +23,7 @@ from ._common_params import (
     declare_mos_stack_params,
     declare_ring_implant_params,
     declare_ring_well_margin,
+    declare_tap_clearance_param,
     declare_voltage_flavor_mark_params,
     declare_well_present,
     union_box,
@@ -84,7 +85,7 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         strap_splits=pcell.strap_splits,
         strap_grid_um=pcell.mfg_grid_um,
         dummy=pcell.dummy,
-        min_reach_below_um=pcell.min_reach_below_um,
+        tap_poly_space_um=pcell.tap_poly_space_um,
     )
 
 
@@ -349,6 +350,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             declare_ring_well_margin(self, WELL_ENCLOSURE_MARGIN_UM)
             declare_device_well_enclosure(self, WELL_ENCLOSURE_MARGIN_UM)
+            declare_tap_clearance_param(self)  # must stay last
 
         def display_text_impl(self) -> str:
             return f"diff_pair(w={self.w_um},l={self.l_um},splits={self.splits})"

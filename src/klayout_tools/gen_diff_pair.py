@@ -50,7 +50,7 @@ def _diff_pair_layout(
     strap_grid_um: float = 0.0,
     dummy: int = 0,
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
-    min_reach_below_um: float = 0.0,
+    tap_poly_space_um: float = 0.0,
 ) -> dict[str, Any]:
     """Two matched devices (``"A"``/``"B"``), each split into ``splits``
     unit sub-instances, interleaved in a true common-centroid cross-quad
@@ -133,6 +133,7 @@ def _diff_pair_layout(
         _optional_tap_pads,
         _ring_layout,
         _snap_offset_um,
+        _tap_side_paddings,
     )
 
     if ring_padding_um is None:
@@ -222,15 +223,19 @@ def _diff_pair_layout(
             pad_half_um,
         )
 
+    sides = _tap_side_paddings(
+        unit, 0.0, core_h, ring_padding_um, tap_poly_space_um, cells + dummy_cells
+    )
+
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
         padding = ring_padding_um
         ring_w = GUARD_RING_DEFAULT_WIDTH_UM
-        below = max(padding, min_reach_below_um)
+        below, above = sides
         ring = _ring_layout(
             core_w + 2 * padding,
-            core_h + padding + below,
+            core_h + above + below,
             ring_w,
             GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
             ring_gap_side,
@@ -245,7 +250,7 @@ def _diff_pair_layout(
         (0.0, 0.0, core_w, core_h),
         ring_padding_um,
         tap_pad_um,
-        min_reach_below_um,
+        sides,
     )
 
     return {

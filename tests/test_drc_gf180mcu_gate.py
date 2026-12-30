@@ -19,7 +19,12 @@ from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.decks import get_deck, get_unmodeled_rules
 from klayout_tools.drc import list_deck_rules, run_drc
-from klayout_tools.gen import _diff_pair_layout, generate
+from klayout_tools.gen import _diff_pair_layout, _pcell_library, generate
+from klayout_tools.gen_layer_params import (
+    _diff_pair_layer_params,
+    _esd_device_layer_params,
+    _mos_array_layer_params,
+)
 from klayout_tools.gen_tap_pads import _esd_clearance_params, _ring_clearance_params
 from test_drc_gf180mcu_cut_containment import COMP, POLY2, SRAMCORE, _layout
 
@@ -253,13 +258,13 @@ def test_ringless_diff_pair_tap_pads_clear_the_end_caps(tmp_path, splits):
     assert {rule: n for rule, n in counts.items() if rule in GATE_RULES} == {}
 
 
-def test_bottom_clearance_follows_the_family_not_the_end_cap_length():
+def test_clearance_follows_the_family_not_the_end_cap_length():
     """A family sharing gf180mcu's end-cap length inherits none of its
     spacing."""
-    assert _ring_clearance_params("gf180mcu") == {"min_reach_below_um": 0.55}
-    assert _ring_clearance_params("sky130") == {"min_reach_below_um": 0.0}
+    assert _ring_clearance_params("gf180mcu") == {"tap_poly_space_um": 0.3}
+    assert _ring_clearance_params("sky130") == {"tap_poly_space_um": 0.0}
     assert _esd_clearance_params("sky130") == {
-        "min_reach_below_um": 0.0,
+        "tap_poly_space_um": 0.0,
         "gate_pad_clearance_um": 0.0,
     }
     shared_cap = _diff_pair_layout(2.0, 0.7, 2, True, bottom_endcap_um=0.25)
@@ -310,6 +315,81 @@ def test_mos_array_ring_and_tap_pads_clear_the_end_caps(tmp_path, extra):
         ]
         assert bottom == pytest.approx([-0.55] * len(bottom))
         assert len(bottom) > 2
+
+
+_PARALLEL = {
+    "rows": 1,
+    "cols": 5,
+    "dummy": 0,
+    "fingers": 3,
+    "finger_topology": "parallel",
+    "ring_padding_um": 0.1,
+}
+
+
+@pytest.mark.parametrize(
+    "generator, extra",
+    [
+        ("mos_array", {**_PARALLEL, "add_guard_ring": False}),
+        ("mos_array", {**_PARALLEL, "add_guard_ring": True}),
+        ("diff_pair", {"splits": 13, "add_guard_ring": False, "ring_padding_um": 0.0}),
+        ("diff_pair", {"splits": 13, "add_guard_ring": True, "ring_padding_um": 0.0}),
+        ("esd_device", {"add_guard_ring": True, "ring_padding_um": 0.0}),
+    ],
+    ids=["mos-ringless", "mos-ringed", "pair-ringless", "pair-ringed", "esd"],
+)
+def test_ring_and_tap_pads_clear_the_gate_poly_above(tmp_path, generator, extra):
+    """No end cap on top: the poly comb or gate pad itself is what the top
+    ring side or tap pads must keep `PL.5a_MV` away from."""
+    root = tmp_path / "pdk"
+    make_install(root, "gf180mcuD", assets=())
+    gds = tmp_path / "device.gds"
+    report = generate(
+        {
+            "generator": generator,
+            "pdk": {"variant": "gf180mcuD", "root": str(root)},
+            "params": {"l_um": 0.7, "voltage_flavor": "medium_voltage", **extra},
+            "options": {"output": str(gds)},
+        }
+    )
+    counts = run_drc(str(gds), "gf180mcu")["rule_counts"]
+    assert {rule: n for rule, n in counts.items() if rule in GATE_RULES} == {}
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    drawn = layout.top_cell().dbbox()
+    assert [report["bbox_um"][k] for k in ("x0", "y0", "x1", "y1")] == pytest.approx(
+        [drawn.left, drawn.bottom, drawn.right, drawn.top]
+    )
+
+
+@pytest.mark.parametrize(
+    "name, layer_params, added",
+    [
+        ("mos_array", _mos_array_layer_params, ["tap_poly_space_um"]),
+        ("diff_pair", _diff_pair_layer_params, ["tap_poly_space_um"]),
+        (
+            "esd_device",
+            _esd_device_layer_params,
+            ["gate_pad_clearance_um", "tap_poly_space_um"],
+        ),
+    ],
+)
+def test_pcell_vector_saved_without_the_new_params_replays(name, layer_params, added):
+    """KLayout replays a saved PCell's values by position, so a parameter
+    declared anywhere but last shifts every value after it."""
+    lib = _pcell_library()
+    decl = lib.layout().pcell_declaration(name)
+    names = [p.name for p in decl.get_parameters()]
+    assert names[-len(added) :] == added
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    resolved = layer_params({"variant": "gf180mcuD"}, {"flavor": "nfet"})
+    values = {**resolved, **dict.fromkeys(added, 0.0)}
+    current = layout.cell(layout.add_pcell_variant(lib, decl.id(), values))
+    saved = list(current.pcell_parameters())[: -len(added)]
+    replayed = layout.cell(layout.add_pcell_variant(lib, decl.id(), saved))
+    assert not replayed.dbbox().empty()
+    assert replayed.dbbox() == current.dbbox()
 
 
 def test_list_rules_names_the_sramcore_selection():

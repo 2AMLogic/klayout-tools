@@ -45,7 +45,6 @@ if TYPE_CHECKING:
         metal_label_present: bool
         metal_layer: kdb.LayerInfo
         mfg_grid_um: float
-        min_reach_below_um: float
         mirror: bool
         npc_layer: kdb.LayerInfo
         npc_margin_um: float
@@ -65,6 +64,7 @@ if TYPE_CHECKING:
         sd_implant_present: bool
         share_sd: bool
         tap_layer: kdb.LayerInfo
+        tap_poly_space_um: float
         tap_pad_um: float
         top_endcap_um: float
         topology: str

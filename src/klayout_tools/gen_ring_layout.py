@@ -156,7 +156,7 @@ def _mos_array_ring_layout(
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
         dummy_rows=params["dummy_rows"],
-        min_reach_below_um=layer["min_reach_below_um"],
+        tap_poly_space_um=layer["tap_poly_space_um"],
     )
 
 

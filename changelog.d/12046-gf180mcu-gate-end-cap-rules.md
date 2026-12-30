@@ -14,9 +14,9 @@
 - **gf180mcu `esd_device` and `diff_pair` geometry changes to meet `PL.5a`**
   (#12046). `esd_device`'s gate landing pad abutted the diffusion; it
   now stands 0.35 um off, so the device is taller and `M1_G` moves up. The
-  bottom side of either generator's guard ring, and a ring-less `diff_pair`'s
-  bottom tap pads, sit at least 0.55 um from the device body (0.05 um further
-  out at the default `ring_padding_um`). `mos_array`'s ring and ring-less
-  bottom tap pads keep the same distance; its geometry moves only when
-  `ring_padding_um` is below 0.4 um.
+  guard ring (or ring-less tap pads) of `esd_device`, `diff_pair` and
+  `mos_array` keeps at least 0.3 um from the gate Poly2 above and below. For
+  `esd_device` and `diff_pair` the bottom side is therefore at least 0.55 um
+  from the device body (0.05 um further out at the default `ring_padding_um`);
+  `mos_array` geometry moves only when `ring_padding_um` is below 0.4 um.
   `--list-rules` reports a derived operand's `outside_layers` when set.

@@ -256,14 +256,6 @@ def declare_mos_stack_params(pcell: Any, kdb: Any) -> None:
         hidden=True,
     )
     pcell.param(
-        "min_reach_below_um",
-        pcell.TypeDouble,
-        "Harness-resolved least core-to-ring/tap-pad distance below "
-        "(see _PDK_MIN_REACH_BELOW_UM)",
-        default=0.0,
-        hidden=True,
-    )
-    pcell.param(
         "top_endcap_um",
         pcell.TypeDouble,
         "Harness-resolved gate-stripe top-edge endcap neck "
@@ -276,6 +268,19 @@ def declare_mos_stack_params(pcell: Any, kdb: Any) -> None:
         pcell.TypeLayer,
         "Source/drain implant drawing layer (only used when sd_implant_present)",
         default=kdb.LayerInfo(0, 0),
+        hidden=True,
+    )
+
+
+def declare_tap_clearance_param(pcell: Any) -> None:
+    """Declare ``tap_poly_space_um`` (issue #12046). Call it after every other
+    declaration: KLayout replays a saved PCell's values by position."""
+    pcell.param(
+        "tap_poly_space_um",
+        pcell.TypeDouble,
+        "Harness-resolved least Poly2 to ring/tap-pad space "
+        "(see _PDK_TAP_POLY_SPACE_UM)",
+        default=0.0,
         hidden=True,
     )
 

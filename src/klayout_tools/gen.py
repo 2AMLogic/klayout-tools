@@ -274,6 +274,7 @@ from .gen_spiral_inductor_spec import SPIRAL_INDUCTOR_SPEC
 from .gen_tap_pads import (  # noqa: F401 -- re-exported (gen_snap.py pattern)
     _optional_tap_pads,
     _tap_pad_layout,
+    _tap_side_paddings,
 )
 from .pdk import PdkNotFoundError, find_pdk
 
@@ -1147,7 +1148,7 @@ def _mos_array_layout(
     gate_contacts: str = "single",
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
     dummy_rows: int = 0,
-    min_reach_below_um: float = 0.0,
+    tap_poly_space_um: float = 0.0,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
     with ``dummy`` extra unit-device columns flanking each side and
@@ -1251,10 +1252,8 @@ def _mos_array_layout(
     ring band's width by default, so a ring-less cell that draws no pads
     and every ring-drawn cell are unchanged.
 
-    ``min_reach_below_um`` (issue #12046, ``0.0`` by default) is the least
-    distance from the lowest unit's diffusion edge, where the gate end caps
-    start, down to the ring or tap pads. It deepens the bottom side only when
-    the ``well_box_um`` margin plus ``ring_padding_um`` falls short of it."""
+    ``tap_poly_space_um`` (#12046; ``0.0`` = off) is the least unit Poly2 to
+    ring or tap-pad space, deepening a side only where the margins fall short."""
     unit = _mos_unit_layout(
         w_um,
         l_um,
@@ -1383,19 +1382,19 @@ def _mos_array_layout(
             max(well_box[3], tap_box[3] + tap_margin),
         )
 
-    # #12046: `well_box` already covers part of `min_reach_below_um`.
-    min_below_um = min_reach_below_um - (min_y0 - well_box[1])
+    sides = _tap_side_paddings(
+        unit, well_box[1], well_box[3], ring_padding_um, tap_poly_space_um, all_cells
+    )
 
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
-        padding = ring_padding_um
-        below = max(padding, min_below_um)
+        padding, (below, above) = ring_padding_um, sides
         ring_w = GUARD_RING_DEFAULT_WIDTH_UM
         inner_x0 = well_box[0] - padding
         inner_y0 = well_box[1] - below
         inner_w = (well_box[2] - well_box[0]) + 2 * padding
-        inner_h = (well_box[3] - well_box[1]) + padding + below
+        inner_h = (well_box[3] - well_box[1]) + above + below
         ring = _ring_layout(
             inner_w,
             inner_h,
@@ -1413,7 +1412,7 @@ def _mos_array_layout(
         well_box,
         ring_padding_um,
         tap_pad_um,
-        min_below_um,
+        sides,
     )
 
     return {
@@ -2273,20 +2272,19 @@ def _esd_device_layout(
     top_endcap_um: float = 0.0,
     voltage_flavor_mark_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
     gate_pad_clearance_um: float = 0.0,
-    min_reach_below_um: float = 0.0,
+    tap_poly_space_um: float = 0.0,
 ) -> dict[str, Any]:
     """Grounded-gate multi-finger ESD MOS clamp (issue #569): one
     :func:`_mos_unit_layout` unit with ``fingers`` gate stripes across a shared
     diffusion strip (the ggNMOS idiom), optionally enclosed by a sized tap ring.
 
-    Composes exactly the way :func:`_diff_pair_layout` composes families 1
-    and 3: it calls :func:`_mos_unit_layout` (the same unit-device helper
-    ``mos_array``/``diff_pair`` already use, here with its own ``fingers``
-    parameter doing double duty as the ESD device's own multi-finger count)
-    and :func:`_ring_layout` (the same ring helper ``guard_ring``/
-    ``diff_pair``/``bjt_array`` already use) directly -- no second, private
-    layout mechanism, and no sub-cell instantiation of ``_GuardRingPCell``
-    itself (``diff_pair`` doesn't either; see that class's own docstring).
+    Composes like :func:`_diff_pair_layout`: it calls :func:`_mos_unit_layout`
+    (the unit-device helper ``mos_array``/``diff_pair`` use, here with its
+    ``fingers`` doubling as the ESD device's own multi-finger count) and
+    :func:`_ring_layout` (the ring helper ``guard_ring``/``diff_pair``/
+    ``bjt_array`` use) directly -- no second, private layout mechanism, and no
+    sub-cell instantiation of ``_GuardRingPCell`` (``diff_pair`` doesn't
+    either; see that class's own docstring).
 
     ``contact_gate_offset_um``/``bottom_endcap_um``/``sd_implant_margin_um``
     (issue #1577) go to :func:`_mos_unit_layout` unchanged; see its docstring.
@@ -2318,10 +2316,12 @@ def _esd_device_layout(
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
         padding, ring_w = ring_padding_um, GUARD_RING_DEFAULT_WIDTH_UM
-        below = max(padding, min_reach_below_um)
+        below, above = _tap_side_paddings(
+            unit, 0.0, unit["bbox_height_um"], padding, tap_poly_space_um
+        )
         ring = _ring_layout(
             unit["total_len_um"] + 2 * padding,
-            unit["bbox_height_um"] + padding + below,
+            unit["bbox_height_um"] + above + below,
             ring_w,
             GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
             ring_gap_side,
