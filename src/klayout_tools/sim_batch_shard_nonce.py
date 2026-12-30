@@ -34,6 +34,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: includes (issue #11581): the include-closure key, nonces included, that
 #: its fingerprint was computed with, so an attach can re-key a later run.
 CLOSURE_KEY = "netlist_closure"
+#: Top-level key of a shard map written for a deck with a worker-resolved
+#: ``.lib`` (#10632): those files. A ``.lib`` is outside the closure key, so
+#: this is all a later report has to say ``--resume`` refuses the map (#12042).
+WORKER_LIBRARIES_KEY = "worker_libraries"
 
 
 def host_resolved(closure: Any) -> tuple[dict[str, str], ...]:

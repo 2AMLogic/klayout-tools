@@ -22,7 +22,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_set, sim_set_member, sim_set_runtime
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_async import read_job_status
-from klayout_tools.sim_batch_cancel import cancel_job
+from klayout_tools.sim_batch_cancel import cancel_job_with_destination
 from klayout_tools.sim_batch_observer import current_job_observer
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
@@ -467,14 +467,14 @@ def test_fleet_cancellation_releases_only_its_ended_members_slot(tmp_path, monke
         # ended member's observer is called by the test.
         request = sim.load_request(paths[1])
         assert read_job_status(request, first)["state"] == "pending"
-        assert cancel_job(request, first)["state"] == "cancelled"
+        assert cancel_job_with_destination(request, first)[0]["state"] == "cancelled"
         assert read_job_status(request, first)["state"] == "cancelled"
         _wait_until(lambda: "req3" in fleet.live)
         _settle()
         assert "req4" not in fleet.jobs and worker.is_alive()
         request = sim.load_request(paths[2])
         assert read_job_status(request, second)["state"] == "pending"
-        assert cancel_job(request, second)["state"] == "cancelled"
+        assert cancel_job_with_destination(request, second)[0]["state"] == "cancelled"
         _wait_until(lambda: "req4" in fleet.jobs)
     finally:
         release.set()

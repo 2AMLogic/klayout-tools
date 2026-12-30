@@ -7,8 +7,8 @@ one row input of the sky130 or gf180mcu family. Values the curated deck of the
 family transcribes are read from it by rule id and scaled like
 ``cmos_row_strip_rules`` scales the strip rules; the rest are cited literals:
 
-* sky130: ``sky130A.lydrc`` (open-pdks ``f6eeac7d``) and Magic's
-  ``sky130A.tech`` of the same install, which hold the same ids and numbers.
+* sky130: ``sky130A.lydrc`` (open-pdks ``f6eeac7d``) for the design rules
+  and the row contract for tap reach.
 * gf180mcu: the 3.3V rules of the foundry KLayout runset the same open-pdks
   revision installs (``libs.tech/klayout/tech/drc/rule_decks``).
 
@@ -28,7 +28,6 @@ from .cmos_row_strip_rules import Rules, _decimal, _unit, strip_rules
 from .decks import TapDistanceSpec, get_deck, get_nominal_dbu
 
 _SKY130_LYDRC = "sky130A.lydrc (open-pdks f6eeac7d)"
-_SKY130_TECH = "sky130A.tech (open-pdks f6eeac7d)"
 _GF_RUNSET = "gf180mcu_fd_pv rule_decks (open-pdks f6eeac7d): "
 
 #: Deck rule ids of the values each curated deck transcribes.

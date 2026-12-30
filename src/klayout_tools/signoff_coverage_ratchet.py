@@ -157,20 +157,6 @@ def _read_bool_key(manifest: dict[str, Any], key: str) -> tuple[bool, bool]:
     return raw, False
 
 
-def read_require_coverage_disclosure(manifest: dict[str, Any]) -> tuple[bool, bool]:
-    """``(require, invalid)`` for a block manifest's optional top-level
-    ``require_coverage_disclosure``.
-
-    Absent, ``null`` or ``false`` is ``(False, False)`` -- grading is
-    exactly what it was before the key existed, and no new report key is
-    emitted. A non-boolean value is ``(False, True)``, which degrades item
-    3 alone to ``invalid_evidence``; like a malformed ``coverage_disclosed``
-    it never raises, so one bad key cannot fail the whole report. Mirrors
-    :func:`.signoff_derived_rows.read_require_derived_rows`.
-    """
-    return _read_bool_key(manifest, "require_coverage_disclosure")
-
-
 #: The manifest keys :func:`read_coverage_ratchet` reads, in the order a
 #: malformed one is named: the base ratchet, the full ratchet, redaction.
 REQUIRE_COVERAGE_KEY = "require_coverage_disclosure"

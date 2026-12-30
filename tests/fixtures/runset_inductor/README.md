@@ -36,3 +36,19 @@ common horizontal reflection and the per-file transform above. Re-capture
 klayout -b -r <pdk>/libs.tech/klayout/tech/lvs/sg13g2.lvs \
   -rd input=ind2_mirrored.gds -rd schematic=ind2.cdl -rd report=mirrored.lvsdb
 ```
+
+## TopMetal1-lead databases (issue #12242)
+
+`tm1_leads.lvsdb` and `tm1_leads_mim.lvsdb` are the databases the same pinned
+runset (digest `sha256:e01bcb1e...`, KLayout 0.30.12, `run_mode=deep`) wrote for
+a hand-drawn `inductor2` whose leads and pins are on TopMetal1, alone and beside
+a `cap_cmim`. Their geometry is not committed as GDS: it is
+`coil()` / `coil(mim=True)` in `tests/helpers/inductor_tm1_leads.py`, which
+`tests/test_pex_inductor_tm1_leads.py` writes at run time. Re-capture after
+changing it with
+
+```
+klayout -b -r <pdk>/libs.tech/klayout/tech/lvs/sg13g2.lvs \
+  -rd input=coil.gds -rd report=tm1_leads.lvsdb -rd run_mode=deep \
+  -rd topcell=COIL -rd net_only=true
+```

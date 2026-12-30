@@ -23,12 +23,14 @@ Transcribed from IHP-Open-PDK ``5cccb161f7492697cfa52eb14dc03beb00bdca9e``
   (Upstream's ``ind3_core`` line tests ``ind_lb_tm1`` twice; the evident
   intent -- the core touching all three restricted pins -- is what is
   transcribed.)
-* ``ind_connections.lvs`` -- ``connect(ind_pin, topmetal2_con)`` for
-  ``inductor2`` and ``connect(ind_pin, topmetal1_con)`` for ``inductor3``:
-  external routing reaches a terminal by touching its pin on that metal.
-  Beyond the rule, a port the derivation ties to one winding layer also joins
-  routing on that layer: the PCell declares ``inductor3``'s tap pin on
-  ``TopMetal2.pin``, so a lead to the tap on TopMetal2 must reach it too.
+* ``ind_connections.lvs`` -- ``connect(ind_pin, topmetal2_con)`` in its
+  ``inductor2`` section and ``connect(ind_pin, topmetal1_con)`` in its
+  ``inductor3`` one. KLayout's ``connect`` is global and both families read
+  the one ``ind_pin`` layer, so the two statements are not per family: every
+  inductor pin joins routing on **both** top metals
+  (``pins_join_every_winding``). The ``inductor2`` PCell draws its leads and
+  pins on TopMetal1, except the one-turn ``type2`` on TopMetal2, and the
+  ``inductor3`` tap pin is on TopMetal2.
 * ``general_derivations.lvs`` -- ``topmetal{1,2}_con`` exclude ``ind_drw``:
   the winding is not conductor, which is what the extraction's winding cut
   reproduces (for recognised windings only).
@@ -54,6 +56,7 @@ INDUCTOR = InductorDevice(
     device_text=(63, 0),  # TEXT_0 (`inductor2`)
     windings=((126, 0), (134, 0)),  # TopMetal1.drawing, TopMetal2.drawing
     port_metal=(134, 0),  # TopMetal2.drawing
+    pins_join_every_winding=True,  # and TopMetal1: connect() is global
     provenance=RuleProvenance(
         source_repo="IHP-GmbH/IHP-Open-PDK",
         source_path=_RULE_DECK + "ind_derivations.lvs",
@@ -70,6 +73,7 @@ INDUCTOR3 = InductorDevice(
     device_text=(63, 0),  # TEXT_0 (`inductor3`)
     windings=((126, 0), (134, 0)),  # TopMetal1.drawing, TopMetal2.drawing
     port_metal=(126, 0),  # TopMetal1.drawing (connect(ind_pin, topmetal1_con))
+    pins_join_every_winding=True,  # and TopMetal2: connect() is global
     device_text_glob="inductor3*",
     centre_tap=True,
     port_a_metal=(126, 0),  # ind_la_tm1 = ind_port_la.and(topmetal1)

@@ -1,12 +1,16 @@
 """The ``--resume --adopt-legacy-fingerprint`` rewrite of a pre-#8390 shard map
 and checkpoint (issue #11555), split out of
-:mod:`sim_batch_legacy_fingerprint` (size ratchet).
+:mod:`sim_batch_legacy_fingerprint` (size ratchet), and of a map and checkpoint
+from before #11270 that cannot say which init lines ran (issue #11960,
+:mod:`sim_batch_init_lines`): that one's fingerprint already matches, so the
+flag is the user's assertion that its jobs ran without declared lines.
 
 Nothing is written until the resume has passed every check it makes on what it
 would reuse (:func:`_admit`): the map, the fleet location, the circuit inputs
-and any completion record. The checkpoint is written first: interrupted before
-the map, the map is still a legacy one and the flag adopts it again, while the
-checkpoint already loads as it stands.
+and any completion record. The map is written first, carrying which checkpointed
+units were kept or set aside, and the checkpoint is then rewritten to match:
+interrupted between the two, the next ``--resume`` applies the recorded verdicts
+(:func:`_finish_adoption`).
 
 A legacy ``checkpoint.json`` sits beside the map but nothing ties it to the
 map's jobs, and that scheme's hash does not tell apart requests that differ
@@ -20,6 +24,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_init_lines as init_lines
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_checkpoint_file import (
@@ -28,6 +33,7 @@ from .sim_checkpoint_file import (
     LEGACY_FINGERPRINT_SCHEME,
     _Checkpoint,
     _load_checkpoint,
+    _LoadedCheckpoint,
 )
 from .sim_errors import SimError
 
@@ -47,18 +53,20 @@ def adopt_for_resume(
     timeout_s: float,
     netlist: Any,
     report_netlist: Any,
-) -> legacy.LegacyAdoption | None:
-    """``--resume``'s hook, run before the checkpoint is opened.
+) -> legacy.LegacyAdoption | init_lines.InitAdoption | None:
+    """``--resume``'s hook, run before the checkpoint is opened. An adoption
+    the map already records is finished first.
 
     ``active`` is the harvest's own gate (``--resume`` on ``batch``, neither
     dry run, submit-only nor attach). Returns ``None`` when there is nothing
-    to adopt: no map, one already under the current fingerprint, or one of
-    any other scheme -- the harvest's own refusal then follows. A legacy map
-    is refused unless ``requested``, its provenance verifies and the resume
-    could reuse it (``netlist`` and ``report_netlist`` are the run's captured
-    netlist identities); then the map and checkpoint are rewritten under the
-    current fingerprint, so the rest of the run needs no flag, and the adoption
-    is returned."""
+    to adopt: no map, one of another request or scheme, or one already under
+    the current fingerprint -- unless ``requested`` and its init lines are
+    unknown (:func:`_adopt_unkeyed`). The harvest's own refusal then follows.
+    A legacy map is refused unless ``requested``, its provenance verifies and
+    the resume could reuse it (``netlist`` and ``report_netlist`` are the run's
+    captured netlist identities); then the map and checkpoint are rewritten
+    under the current fingerprint, so the rest of the run needs no flag, and
+    the adoption is returned."""
     from . import sim_batch
     from .sim_batch_launch_seen import publish_shard_map
     from .sim_checkpoint import _checkpoint_path
@@ -67,8 +75,29 @@ def adopt_for_resume(
         return None
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     document = legacy.read_map(path)
-    if document is None or not legacy.is_legacy(document, current):
+    if document is None:
         return None
+    admission: dict[str, Any] = {
+        "artifacts_dir": artifacts_dir,
+        "timeout_s": timeout_s,
+        "netlist": netlist,
+        "report_netlist": report_netlist,
+    }
+    if not legacy.is_legacy(document, current):
+        adopted = any(
+            isinstance(document.get(key), dict)
+            for key in (legacy.ADOPTED_KEY, init_lines.ADOPTED_KEY)
+        )
+        if not (adopted or requested):
+            return None
+        now = str(current() if callable(current) else current)
+        if document.get("fingerprint") != now:
+            return None
+        rest = (path, document, request, now, corner_points)
+        if adopted:
+            _finish_adoption(*rest, **admission)
+            return None
+        return _adopt_unkeyed(*rest, **admission)
     legacy.require_provenance("--resume", path, document, request)
     legacy.require_resolvable_circuit("--resume", path, current)
     stored = str(document["fingerprint"])
@@ -81,21 +110,10 @@ def adopt_for_resume(
             f"{legacy.FLAG}, or delete it or drop --resume",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
-    _admit(
-        path,
-        document,
-        request,
-        now,
-        corner_points,
-        artifacts_dir=artifacts_dir,
-        timeout_s=timeout_s,
-        netlist=netlist,
-        report_netlist=report_netlist,
-    )
+    _admit(path, document, request, now, corner_points, **admission)
     adoption = legacy.LegacyAdoption(path, stored, now)
-    kept = _adopt_checkpoint(
-        _checkpoint_path(artifacts_dir), request, now, corner_points, adoption
-    )
+    checkpoint_path = _checkpoint_path(artifacts_dir)
+    loaded = _judge_checkpoint(checkpoint_path, request, corner_points, adoption)
     document["fingerprint"] = now
     document[FINGERPRINT_SCHEME_KEY] = FINGERPRINT_SCHEME
     record: dict[str, Any] = {
@@ -108,6 +126,13 @@ def adopt_for_resume(
         record[legacy.CHECKPOINT_VERIFIED_KEY] = sorted(adoption.verified)
     document[legacy.ADOPTED_KEY] = record
     publish_shard_map(path, document)
+    kept = _rewrite_checkpoint(
+        checkpoint_path,
+        now,
+        loaded,
+        set(adoption.verified),
+        _request_digest(request),
+    )
     print_diagnostic(
         f"klt sim: --resume: shard map {path} was written under "
         f"{legacy.LEGACY_SCHEME}; its fingerprint ({stored[:12]}) is this "
@@ -169,45 +194,162 @@ def _admit(
     )
 
 
-def _adopt_checkpoint(
-    path: str,
-    request: dict[str, Any],
-    now: str,
-    corner_points: list[CornerPoint],
-    adoption: legacy.LegacyAdoption,
-) -> int:
-    """Rewrite a legacy ``checkpoint.json`` under ``now``, keeping the corners
-    whose worker evidence matches this request -- only from a file that
-    records this request's digest. Returns how many were kept; nothing is
-    written when none were."""
+def _request_digest(request: dict[str, Any]) -> str:
     from . import sim_batch_shards
 
+    return sim_batch_shards.resume_request_sha256(request)
+
+
+def _judge_checkpoint(
+    path: str,
+    request: dict[str, Any],
+    corner_points: list[CornerPoint],
+    adoption: legacy.LegacyAdoption,
+) -> _LoadedCheckpoint:
+    """Record on ``adoption`` which corners of a legacy ``checkpoint.json`` have
+    worker evidence matching this request -- only from a file that records this
+    request's digest. Returns the file as read; nothing is written."""
     loaded = _load_checkpoint(path, adoption.stored)
-    digest = sim_batch_shards.resume_request_sha256(request)
-    if loaded.completed and loaded.request_sha256 != digest:
+    if loaded.completed and loaded.request_sha256 != _request_digest(request):
         print_diagnostic(
             f"klt sim: notice: --resume: {path} does not record that its "
             f"{len(loaded.completed)} unit(s) were collected for this request, so none "
             "is taken from it; they are collected again from their shard jobs, "
             "or run again"
         )
-        return 0
+        return loaded
     by_id = {point.corner_id: point for point in corner_points}
-    verified: dict[str, dict[str, Any]] = {}
+    verified: list[str] = []
     unverified: dict[str, str] = {}
     for corner_id, corner in loaded.completed.items():
         reason = legacy.bound_evidence(corner_id, corner, by_id.get(corner_id))
         if reason is None:
-            verified[corner_id] = corner
+            verified.append(corner_id)
         else:
             unverified[corner_id] = reason
-    adoption.record(list(verified), unverified)
+    adoption.record(verified, unverified)
+    return loaded
+
+
+def _rewrite_checkpoint(
+    path: str,
+    now: str,
+    loaded: _LoadedCheckpoint,
+    keep: set[str],
+    request_sha256: str | None = None,
+) -> int:
+    """Rewrite the checkpoint read as ``loaded`` under ``now`` with the corners
+    in ``keep``. Returns how many were kept; nothing is written when none were."""
+    kept = [
+        (corner_id, corner)
+        for corner_id, corner in loaded.completed.items()
+        if corner_id in keep and not legacy.never_ran(corner)
+    ]
     checkpoint = _Checkpoint(path, now)
-    checkpoint.request_sha256 = digest
+    checkpoint.request_sha256 = request_sha256
     checkpoint.record_many(
-        verified.items(),
+        kept,
         loaded.engine_version,
         loaded.models_lib,
         dict(loaded.ngspice_init),
     )
-    return len(verified)
+    return len(kept)
+
+
+def _finish_adoption(
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    now: str,
+    corner_points: list[CornerPoint],
+    **admission: Any,
+) -> None:
+    """Apply a recorded adoption to a checkpoint the run that recorded it did
+    not get to rewrite. A checkpoint already rewritten is left alone."""
+    from .sim_checkpoint import _checkpoint_path
+
+    checkpoint_path = _checkpoint_path(admission["artifacts_dir"])
+    entry = document.get(init_lines.ADOPTED_KEY)
+    if isinstance(entry, dict):
+        loaded = _load_checkpoint(checkpoint_path, now)
+        pending = not loaded.init_keyed and loaded.request_sha256 is None
+        fields: tuple[str, ...] = ("worker_verified_units", "asserted_units")
+        digest = None
+    else:
+        entry = document[legacy.ADOPTED_KEY]
+        loaded = _load_checkpoint(checkpoint_path, str(entry.get("fingerprint")))
+        digest = _request_digest(request)
+        pending = loaded.request_sha256 == digest
+        fields = (legacy.CHECKPOINT_VERIFIED_KEY,)
+    keep = {unit for field in fields for unit in entry.get(field) or ()}
+    if pending and keep & loaded.completed.keys():
+        _admit(path, document, request, now, corner_points, **admission)
+        _rewrite_checkpoint(checkpoint_path, now, loaded, keep, digest)
+
+
+def _adopt_unkeyed(
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    now: str,
+    corner_points: list[CornerPoint],
+    **admission: Any,
+) -> init_lines.InitAdoption | None:
+    """Adopt a map that matches this request's fingerprint ``now`` but records
+    nothing about the init lines (issue #11960): record the adoption in the
+    map, then rewrite the checkpoint. ``None`` for any other map."""
+    from .sim_batch_launch_seen import publish_shard_map
+    from .sim_checkpoint import _checkpoint_path
+
+    if not document.get("shards") or not init_lines.adoptable(document, request):
+        return None
+    _admit(path, document, request, now, corner_points, **admission)
+    entry = {
+        "job_ids": [
+            str(shard["job_id"])
+            for shard in document["shards"]
+            if shard.get("state") != "pending"  # never uploaded by that client
+        ]
+    }
+    adoption = init_lines.InitAdoption(path, entry)
+    checkpoint_path = _checkpoint_path(admission["artifacts_dir"])
+    loaded = _judge_unkeyed_checkpoint(checkpoint_path, now, adoption)
+    document[init_lines.ADOPTED_KEY] = entry
+    publish_shard_map(path, document)
+    kept = _rewrite_checkpoint(
+        checkpoint_path, now, loaded, adoption.verified | adoption.asserted
+    )
+    print_diagnostic(
+        f"klt sim: --resume: shard map {path} does not record which "
+        "options.ngspice_init lines its jobs ran; adopted on your assertion "
+        f"that they declared none ({legacy.FLAG}); {kept} checkpointed unit(s) "
+        "kept"
+    )
+    legacy.notice_unverified(adoption, "--resume")
+    return adoption
+
+
+def _judge_unkeyed_checkpoint(
+    path: str, now: str, adoption: init_lines.InitAdoption
+) -> _LoadedCheckpoint:
+    """Record on ``adoption`` which corners of a checkpoint of this fingerprint
+    that predates the init-line key have recorded worker evidence that does not
+    contradict the assertion. One already marked, or naming a request, is left
+    to the ordinary reuse rule. Returns the file as read; nothing is written."""
+    loaded = _load_checkpoint(path, now)
+    if loaded.init_keyed or loaded.request_sha256 is not None:
+        return loaded
+    verified: list[str] = []
+    unverified: dict[str, str] = {}
+    for corner_id, corner in loaded.completed.items():
+        if legacy.never_ran(corner):
+            continue
+        init = loaded.ngspice_init.get(corner_id)
+        observed = {"worker_environment": {"ngspice_init": init}}
+        reason = adoption.judge(corner_id, corner, None, observed)
+        if reason is None:
+            verified.append(corner_id)
+        else:
+            unverified[corner_id] = reason
+    adoption.record(verified, unverified)
+    return loaded

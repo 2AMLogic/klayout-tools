@@ -6,11 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .sim_batch_contract import BatchError
-from .sim_batch_transport import (
-    BATCH_COLLECT_CREDENTIALS_CODE,
-    BATCH_LAUNCH_CREDENTIALS_CODE,
-    BatchCredentialError,
-)
+from .sim_batch_transport import BatchCredentialError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
@@ -19,16 +15,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: ``BatchError.code`` when the lookup of a recorded job's ``job.json`` failed
 #: for a reason other than a missing object or credentials.
 BATCH_JOB_LOOKUP_FAILED_CODE = "batch_job_lookup_failed"
-
-#: Failures that do not say what became of a recorded job. It may be running or
-#: finished, so a resume must not pay for another one in its place.
-JOB_UNKNOWN_CODES = frozenset(
-    {
-        BATCH_LAUNCH_CREDENTIALS_CODE,
-        BATCH_COLLECT_CREDENTIALS_CODE,
-        BATCH_JOB_LOOKUP_FAILED_CODE,
-    }
-)
 
 
 def require_recorded_job(

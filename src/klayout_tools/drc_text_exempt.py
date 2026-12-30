@@ -40,6 +40,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .drc_sg13g2_implant import implanted_active
+
 
 @dataclass(frozen=True)
 class TextMarkerDeviceSpec:
@@ -142,11 +144,12 @@ def device_region(spec: TextMarkerDeviceSpec, cell: Any) -> Any:
     activ = _cell_region(cell, spec.activ)
     well = _cell_region(cell, spec.well)
     gate = activ & _cell_region(cell, spec.gate_poly)
-    # `nSD_drv = nSD | (Activ - (nSD_block | pSD))`, then `NAct = Activ & it`.
-    blocked = _cell_region(cell, spec.n_implant_block) + _cell_region(
-        cell, spec.p_implant
+    n_activ = implanted_active(
+        cell,
+        activ,
+        _cell_region(cell, spec.n_implant),
+        (spec.n_implant_block, spec.p_implant),
     )
-    n_activ = activ & (_cell_region(cell, spec.n_implant) + (activ - blocked))
     stack = gate.not_outside(n_activ).not_outside(well)
     stack = stack.not_outside(_cell_region(cell, spec.buried_layer))
 

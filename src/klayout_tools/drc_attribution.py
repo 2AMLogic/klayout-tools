@@ -186,27 +186,16 @@ def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
     def owns(candidate: _Candidate) -> bool:
         return _owns_shapes(candidate[1], candidate[2].inverted() * bbox, layers)
 
-    innermost = next(
-        (
-            candidate
-            for candidate in sorted(
-                (c for c in touching if _holds(c, bbox)), key=_innermost
-            )
-            if owns(candidate)
-        ),
-        None,
-    )
-    if innermost is not None and not _single_owner_chain(
-        cell, innermost, touching, bbox, layers, owns
-    ):
-        return innermost[0][-1], innermost[0]  # nothing below it owns all alone
-    chain = _single_owner_chain(cell, None, touching, bbox, layers, owns)
-    if innermost is not None and not _same_placement(
-        _chain_hop(chain, len(innermost[0])), innermost
-    ):
-        # A source shape lies outside `innermost`'s subtree (a top-level wire
-        # over a macro's via, say): it stays the container, as before.
-        return innermost[0][-1], innermost[0]
+    chain = _single_owner_chain(cell, touching, bbox, layers, owns)
+    # An implant mask may touch the marker without changing the measured Activ.
+    # Only a placement owning *all* potential sources is proven in that case.
+    if rule.derived_layer is None or rule.derived_layer.mode != "implicit_implant":
+        containing = sorted((c for c in touching if _holds(c, bbox)), key=_innermost)
+        innermost = next((c for c in containing if owns(c)), None)
+        if innermost is not None and not _same_placement(
+            _chain_hop(chain, len(innermost[0])), innermost
+        ):
+            return innermost[0][-1], innermost[0]
     if not chain:
         return None, None
     return chain[-1][0][-1], chain[-1][0]
@@ -214,8 +203,8 @@ def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
 
 def _derived_geometry_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
     """Drawn layers that supply geometry to a derived region."""
-    layers = {derived.base}
-    if derived.mode in ("sized_intersection", "union") and (
+    layers = {derived.base, *derived.implicit_exclude}
+    if derived.mode in ("sized_intersection", "union", "implicit_implant") and (
         derived.intersect_with is not None
     ):
         layers.add(derived.intersect_with)
@@ -317,26 +306,21 @@ def _same_placement(first: _Candidate | None, second: _Candidate | None) -> bool
 
 
 def _single_owner_chain(
-    top_cell: Any,
-    start: _Candidate | None,
+    cell: Any,
     touching: list[_Candidate],
     bbox: Any,
     layers: list[int],
     owns: Callable[[_Candidate], bool],
 ) -> list[_Candidate]:
-    """One placement per level below ``start`` (the checked cell itself when
-    ``None``): the single child whose subtree owns a source shape touching
-    ``bbox``, then the single such child below it, and so on.
+    """Descend while a single child owns every possible source at the marker.
 
-    The walk stops where the owners fork -- no single child owns, or the cell draws
-    a source shape of its own -- so every placement it returns has a subtree
-    holding *all* of the marker's source shapes that lie below ``start``.
+    Stop at the first placement that draws a source shape itself or whose
+    children split the sources. An empty chain means no placed owner is proven.
     """
     import klayout.db as kdb
 
-    cell = top_cell if start is None else start[1]
-    names: list[str] = [] if start is None else start[0]
-    parent = kdb.Trans() if start is None else start[2]
+    names: list[str] = []
+    parent = kdb.Trans()
     chain: list[_Candidate] = []
     while True:
         owning = [

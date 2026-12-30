@@ -72,7 +72,9 @@ def _status_of(tmp_path, runner):
 
 
 def _cancel(tmp_path, runner):
-    return sbc.cancel_job(_batch_request(tmp_path), JOB, runner=runner)
+    return sbc.cancel_job_with_destination(
+        _batch_request(tmp_path), JOB, runner=runner
+    )[0]
 
 
 def test_a_spent_budget_runs_nothing_more(clock):

@@ -132,9 +132,10 @@ from .sim_batch_failure import (
 from .sim_batch_failure import (
     _annotate_preflight_rejection,
     _annotate_unrecovered_preflight_reject,
-    _poll_status_reader,
     _poll_timeout_corners,
+    check_matched_units,
     classify_collected_report,
+    poll_source,
     read_stderr_envelope,
 )
 from .sim_batch_failure import read_collected_report as read_collected_report
@@ -228,7 +229,6 @@ from .sim_batch_unstarted import (
     _check_never_started,
     _format_never_started,  # noqa: F401
     _pending_poll_interval,
-    _poll_waiting_states,
     _report_if_unstarted,
 )
 from .sim_batch_upload import submit_job
@@ -485,6 +485,8 @@ class BatchConfig(JobIdentityFields):
     capacity_backoff_cap_s: float | None = None
     launch_timeout_s: float = _BATCH_LAUNCH_TIMEOUT_S  #: Per paid launch (#11162).
     capacity_spent: bool = False  #: A run-wide budget ran out: send nothing (#12243).
+
+    reuse_matching: bool = False  #: Strict store reads and exact collected unit IDs.
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -1266,27 +1268,21 @@ def poll_status(
     """Poll ``status.json`` until the job reaches a terminal state
     (:data:`BATCH_TERMINAL_STATES`) and return that status document.
 
-    ``running`` and ``interrupted`` both mean *wait*
-    (:data:`BATCH_WAITING_STATES`). ``interrupted`` specifically is **not**
-    re-submitted here: Spot reclaimed the instance and 2am's own scheduled
-    ``reconcile`` re-launches the job -- a client that also re-launched
-    would double-spend the shared fleet budget. The wait is bounded, though:
-    a job continuously ``interrupted`` for longer than
+    Both ``running`` and ``interrupted`` wait. After Spot reclamation the
+    fleet reconciler owns the relaunch. A job continuously interrupted beyond
     ``config.interrupted_grace_s`` (``0`` = unbounded) raises
     :class:`BatchJobInterrupted`; returning to ``running`` resets that clock,
     and only a readable ``interrupted`` observation can confirm its expiry.
 
-    Unless ``progress=False``, progress goes to stderr (:func:`_progress`): a
-    line on every state change and one per :data:`_POLL_PROGRESS_EVERY` polls
-    otherwise (state, elapsed, the instance id when ``status.json`` has one).
+    Progress reports state, elapsed time and the instance id to stderr on changes
+    and every :data:`_POLL_PROGRESS_EVERY` polls unless ``progress=False``.
 
     ``on_state`` receives each observed state change. With ``failed_receipt_path``,
     unreadable polls check the local receipt every time and remote errors periodically.
 
-    ``unstarted_grace_s`` (issue #4291; ``--attach`` sets it) prints one
-    stderr diagnostic once that many seconds pass with no ``status.json``
-    ever observed (a ``job.json`` but no launch): it only reports -- polling
-    continues, a slow boot being indistinguishable from a refused launch.
+    After ``unstarted_grace_s``, an attach still awaiting its first status emits
+    one diagnostic and keeps polling. Both a slow boot and a refused launch
+    can leave just a descriptor.
 
     Raises :class:`BatchPollTimeout` once ``config.poll_timeout_s`` elapses
     (the caller reports unrun corners rather than a failed sweep), or once
@@ -1295,16 +1291,12 @@ def poll_status(
     :class:`BatchError` on unknown states and ``batch_job_cancelled`` on a
     fleet-cancelled job (issue #4351).
 
-    With ``heartbeat=True`` (opt-in; ``klt sim`` sets it, with
-    ``progress=False`` so the two stderr streams do not duplicate each other;
-    ``klt netlist`` does not, so its stderr stays a bare JSON envelope), a
-    heartbeat line
-    (job id, last observed state, elapsed) goes to **stderr** on every state
-    change and otherwise every :data:`BATCH_HEARTBEAT_INTERVAL_S`
-    (issue #2978).
+    With ``heartbeat=True``, emit the job id, state and elapsed time on changes
+    and every :data:`BATCH_HEARTBEAT_INTERVAL_S` on stderr (issue #2978).
+    For content-matched jobs, a failed status read raises and an allocated
+    pending job waits under the same poll timeout.
     """
     run = runner if runner is not None else _run_subprocess
-    waiting_states = _poll_waiting_states()
     on_state = on_state or sim_batch_observer.observed_state_hook(job_id)
     started = monotonic()
     last_state: str | None = None
@@ -1314,7 +1306,7 @@ def poll_status(
     interrupted_since: float | None = None
     polls = 0
     unstarted_reported = False
-    read_status = _poll_status_reader(
+    waiting_states, read_status = poll_source(
         config, job_id, run, failed_receipt_path, monotonic
     )
     while True:
@@ -1374,7 +1366,12 @@ def poll_status(
         ):
             _heartbeat(job_id, last_state, elapsed)
             beat_state, beat_at = last_state, elapsed
-        sleep(_pending_poll_interval(config, job_id, last_state, run))
+        interval = _pending_poll_interval(config, job_id, last_state, run)
+        sleep(
+            min(interval, config.poll_timeout_s - elapsed)
+            if getattr(config, "reuse_matching", False)
+            else interval
+        )
 
 
 def collect_outputs(
@@ -2502,6 +2499,8 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
+        if getattr(config, "reuse_matching", False):
+            check_matched_units(report, corner_points)
         # An error envelope has nothing to echo. Otherwise these diagnoses outrank
         # the coverage check: they never permit replacement.
         if classify_collected_report(report)[0] != "error":

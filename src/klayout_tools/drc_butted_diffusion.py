@@ -149,7 +149,7 @@ def select_not_butted(
     derived = rule.derived_layer
     assert derived is not None and derived.intersect_with is not None  # validated
     shared = _joined_region(cell, layout, (derived.intersect_with,))
-    own = _derived_region_unscoped(rule, base_region, shared, layout.dbu)
+    own = _derived_region_unscoped(rule, base_region, shared, cell)
     return other_region.not_interacting(
         (shared & other_region.merged()).interacting(own)
     )

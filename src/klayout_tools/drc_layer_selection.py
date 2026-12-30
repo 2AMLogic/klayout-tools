@@ -156,10 +156,7 @@ def scope_other(
 
 def _cell_region_or_empty(cell: Any, layer_index: int | None) -> Any:
     """``cell``'s recursive shapes on ``layer_index`` as a ``kdb.Region``,
-    or an empty ``kdb.Region`` when the layer is absent (``None``) -- only
-    reachable for a ``"union"`` input or an unused ``intersect_with``; see
-    ``drc._derived_inputs_absent``. Moved here from :mod:`klayout_tools.drc`
-    unchanged for its size ratchet (#11665)."""
+    or an empty ``kdb.Region`` when the layer is absent (``None``)."""
     import klayout.db as kdb
 
     if layer_index is None:
@@ -250,6 +247,7 @@ def derived_layer_dependencies(derived: DerivedLayer) -> set[tuple[int, int]]:
     if derived.intersect_with is not None:
         layers.add(derived.intersect_with)
     layers.update(derived.subtract)
+    layers.update(derived.implicit_exclude)
     layers.update(derived.outside_layers)
     return layers
 
@@ -298,7 +296,7 @@ def derived_other_region(rule: DrcRule, cell: Any, layout: Any) -> Any:
             if derived.intersect_with is not None
             else None,
         ),
-        layout.dbu,
+        cell,
         _context_region(cell, layout, scoped),
         _context_region(cell, layout, scoped, stage=2),
     )
@@ -366,8 +364,16 @@ def selection_is_empty(rule: DrcRule, region: Any, other_region: Any) -> bool:
     is vacuous only for the checks above: required containment, for example,
     still reports cuts when their selected enclosing conductor is empty.
     """
-    if rule.derived_layer is not None and rule.derived_layer.mode == "scope_other":
+    derived = rule.derived_layer
+    if derived is not None and derived.mode == "scope_other":
         return other_region.is_empty()
+    if derived is not None and derived.mode == "implicit_implant":
+        if rule.check in _TWO_LAYER_CHECKS:
+            # A missing declaration still goes through the check's own validation.
+            return other_region is not None and (
+                region.is_empty() or other_region.is_empty()
+            )
+        return rule.check in SELECTION_VACUOUS_CHECKS and region.is_empty()
     return (
         rule.layer_selection is not None
         and rule.check in SELECTION_VACUOUS_CHECKS
@@ -399,10 +405,17 @@ def voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
     return layers
 
 
-def validate_derived_contexts(rule_id: str, derived: DerivedLayer, field: str) -> None:
-    """Validate both context stages of either derived operand."""
+def validate_derived_filters(rule_id: str, derived: DerivedLayer, field: str) -> None:
+    """Validate the implicit implant exclusions and context stages of either operand."""
     from .drc import DrcError  # local: `drc` imports this module
 
+    if bool(derived.implicit_exclude) != (derived.mode == "implicit_implant"):
+        raise DrcError(
+            f"rule '{rule_id}': {field} implicit_implant and implicit_exclude "
+            "must be set together"
+        )
+    if derived.mode == "implicit_implant" and derived.sized_by_um != 0:
+        raise DrcError(f"rule '{rule_id}': implicit_implant requires sized_by_um=0")
     for name, context, layers in (
         ("context", derived.context, derived.context_layers),
         ("context2", derived.context2, derived.context2_layers),
@@ -445,4 +458,4 @@ def validate_other_derived_layer(rule: DrcRule) -> None:
             f"rule '{rule.id}': other_derived_layer replaces other_layer on a "
             "two-layer check"
         )
-    validate_derived_contexts(rule.id, other, "other_derived_layer")
+    validate_derived_filters(rule.id, other, "other_derived_layer")

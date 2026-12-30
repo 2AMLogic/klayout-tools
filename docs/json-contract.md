@@ -3882,6 +3882,7 @@ its handle in an ordinary checkout.
 | `functional-verification` | `trace.path` (absolute waveform filename, which can trigger a provenance lint finding) | 4 (`coverage.info_path` moved to the envelope table in #6005) |
 | `yield-campaign` | `campaign.sim_report_path`, `campaign.request_path` | 1 (`yield_analysis.py`) |
 | `characterize` | `liberty.path`, `liberty.roundtrip.probe_netlist`, `simulation.{testbench,request,report}`, `cells[].simulation.{testbench,request,report}`, `comparison.{ours,reference}` | 1 |
+| `device-limits` | `netlist` (the input path as given); `file` on `findings[]`, `not_evaluated[]`, `unread_includes[]` and `unfollowed_libs[]` (relative to the netlist) | 1 |
 
 A field moving from this table to the envelope table above is a breaking
 change to that field (a retype, `dict` in place of `str`) and earns a
@@ -5003,7 +5004,7 @@ and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 as does the `klt sim: notice:` line naming a runner-resolved
 `options.osdi_preload` entry, which has to reach the submitter before the
-result (issue #11825), and so do the `--resume` recovery hints (`_warn_unlaunched`,
+result (issue #11825), and so do the batch recovery hints (`warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
@@ -6012,6 +6013,21 @@ corner grades, measurements and exit codes do not change. A new code in an
 existing diagnostics list is additive, so there is **no `schema_version`
 bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
 partition".
+
+### `klt sim` `environment.remote.recovery_action` (issue #12042)
+
+**An additive field, so no `schema_version` bump.** An incomplete sharded
+`batch` corner run keeps `unrun_units`, `resumable: true` and `shard_map` as
+before, plus `unlaunched_shards` / `unfinished_shards` where they applied.
+When `--resume` would refuse that shard map (a worker-read `.include` or a
+worker-resolved `.lib`) and at least one shard was lost, `environment.remote`
+also carries `recovery_action: "attach_shard_map"`: rerun the same request and
+`-o` with a plain `--attach <shard_map>`. It is the only value. An absent
+field leaves `--resume` as the command for a `resumable` report. The stderr
+hint changes with it. A new shard-map key, `worker_libraries`, lists the
+deck's worker-resolved `.lib` files so that a later report can tell. See
+[`cli/sim.md`](cli/sim.md), "Which command finishes an incomplete sharded
+run".
 
 ### `klt sim` worker-skipped corners and `unrun_units` (issue #10998)
 

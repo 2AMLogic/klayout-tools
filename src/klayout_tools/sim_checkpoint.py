@@ -361,11 +361,13 @@ def resume_fingerprint(
     # #8390 changed the hash of a drawn Monte Carlo schedule only. Without one
     # the two schemes coincide, so an older client's map is not evidently ours.
     drawn = any(point.mc_seed for point in inputs["corner_points"])
+    staged = None if snapshot is None else snapshot.staged
     fingerprint = RunFingerprint(
         keyed,
         inputs["pdk_requirement"],
         closure_key,
         legacy=as_before_8390 if drawn else None,
+        worker_libraries=() if staged is None else staged.worker_libraries,
     )
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.

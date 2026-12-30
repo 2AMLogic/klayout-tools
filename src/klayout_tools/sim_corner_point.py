@@ -19,7 +19,7 @@ from typing import Any
 from ._jsonnum import is_finite_number
 from .sim_echo_messages import zipped_length_message
 from .sim_errors import SimError
-from .sim_slug import _readable_slug, _slugify_corner_id
+from .sim_slug import _slugify_corner_id, _slugify_label
 
 
 class CornerPoint:
@@ -219,7 +219,7 @@ class CornerPoint:
     @property
     def readable_slug(self) -> str:
         """The unbounded :attr:`slug` (before the long-name hash fallback)."""
-        return _readable_slug(self.corner_id)
+        return _slugify_label(self.corner_id)
 
 
 def _params_report_field(point: CornerPoint) -> dict[str, Any]:

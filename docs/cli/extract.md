@@ -3265,7 +3265,7 @@ winding, underpass and port metal:
 
 | Deck | Marker | Pin | Labels and device text | Winding / port metal | Recognised by |
 | ---- | ------ | --- | ---------------------- | -------------------- | ------------- |
-| `sg13g2` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal2 134/0 winding, TopMetal1 126/0 underpass; `inductor2` ports on TopMetal2, `inductor3` on TopMetal1 | the PDK's `ind_derivations.lvs`/`ind_connections.lvs` |
+| `sg13g2` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal2 134/0 winding, TopMetal1 126/0 underpass and leads; every port on either top metal | the PDK's `ind_derivations.lvs`/`ind_connections.lvs` |
 | `sg13cmos5l` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal1 126/0 winding, Metal4 50/0 and Metal3 30/0 crossings; `inductor2` ports on TopMetal1, `inductor3` on Metal4 | the PDK's own rule: the same `ind_*.lvs` files, with `sg13cmos5l.lvs` rebinding the coil to `topmetal1` over `metal4.join(metal3)` |
 | `sky130` | `inductor.drawing` 82/24 | `inductor.term1` 82/26 | `inductor.label` 82/25, both | met5 72/20 winding, met4 71/20 underpass; `inductor2` ports on met5, `inductor3` on met4 | **klt's convention**, not a sky130 device rule |
 | `gf180mcu` | `IND_MK` 151/5 | 151/6 | 151/10, both | Metal5 81/0 winding, Metal4 46/0 underpass; `inductor2` ports on Metal5, `inductor3` on Metal4 | **klt's convention**, not a gf180mcu device rule |
@@ -3288,10 +3288,13 @@ with `recognition_marker: true` draws exactly these shapes
 ([`gen.md`](gen.md)); its defaults are the winding and underpass of the table.
 
 **Terminals.** Each pin is conductor in its own right: external routing joins
-it by touching the pin on the family's port metal -- TopMetal2 for
-`inductor2`, TopMetal1 for `inductor3` (`ind_connections.lvs`'s
-`connect(ind_pin, ...)` lines) -- and a net label on that metal's text layer
-over the pin names the terminal's net. A pin needs positive-area overlap with
+it by touching the pin on the family's port metal, and a net label on that
+metal's text layer over the pin names the terminal's net. On sg13g2 that is
+**both** top metals for both families (issue #12242):
+`ind_connections.lvs`'s `connect(ind_pin, ...)` lines name TopMetal2 under
+`inductor2` and TopMetal1 under `inductor3`, but `connect` is global and both
+families read the one `IND.pin` layer. So the `inductor2` PyCell's TopMetal1
+leads and pins reach their terminals. A pin needs positive-area overlap with
 its required metal. Once accepted, the entire pin conducts. Separate pins can
 share a net through external routing. A port the recognition rule ties to one
 winding layer joins routing on that layer too, which is what makes the
@@ -7088,6 +7091,13 @@ tree ... ( nan ) ... failed` / `parameter value out of range or the wrong
 type`. (Verified against the real unmodified
 `sky130_fd_pr__res_xhigh_po.model.spice`: the suffix-free card solves to a
 sane divider, the suffixed one reproduces the exact `nan` abort.)
+
+A sky130 `res_high_po`/`res_xhigh_po` of any width is written as the generic
+parent subcircuit with its measured `w=`, never as a width-specific wrapper
+such as `sky130_fd_pr__res_xhigh_po_1p41`. `klt lvs` accepts a schematic that
+names the wrapper (see [`lvs.md`](lvs.md)), and `klt pex` rewrites the card to
+match it when its width is exact: [`pex.md`, "Fixed-width precision poly
+resistors"](pex.md#fixed-width-precision-poly-resistors-model_selections).
 
 This matters because `.option scale` is applied **on top of** the parsed
 literal — ngspice multiplies a MOS card's `l`/`w`/`ps`/`pd` by `scale` and its

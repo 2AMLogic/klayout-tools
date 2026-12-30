@@ -18,7 +18,9 @@ unit.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +41,8 @@ from .sim_batch_contract import (
     _BATCH_SIM_SUCCESS_EXIT_CODES,
     BATCH_REPORT_FILENAME,
     BATCH_RUNNER_IDENTITY_FILENAME,
+    BATCH_TERMINAL_STATES,
+    BATCH_WAITING_STATES,
     BatchError,
 )
 from .sim_batch_netlist import BatchNetlist
@@ -165,22 +169,30 @@ def _head(
 ) -> dict[str, Any] | None:
     from .sim_batch_async import _job_head  # imports sim_batch at load time
 
-    return _job_head(config, job_id, run, name=name)
+    head = _job_head(config, job_id, run, name=name)
+    if head == {} and config.reuse_matching:
+        raise BatchError(f"unreadable metadata for job {job_id}/{name}")
+    return head
 
 
-def _read_document(
+def read_document(
     config: BatchConfig, job_id: str, name: str, run: remote_transport.CommandRunner
 ) -> dict[str, Any] | None:
     """A job's JSON object ``name``: ``None`` when it is absent, ``{}`` when it
-    is no JSON object. A failed read raises :class:`BatchError`."""
+    is no JSON object. A store failure raises :class:`BatchError`; reuse also
+    requires a readable document."""
     if _head(config, job_id, name, run) is None:
         return None
     text = read_job_object(config, job_id, name, "-", runner=run).stdout
     try:
         document = json.loads(text or "")
     except ValueError:
-        return {}
-    return document if isinstance(document, dict) else {}
+        document = None
+    if isinstance(document, dict):
+        return document
+    if config.reuse_matching:
+        raise BatchError(f"unreadable document for job {job_id}/{name}")
+    return {}
 
 
 def _job_results(
@@ -189,14 +201,18 @@ def _job_results(
     """A matched job's state, runner release and whether it holds results.
     "Holds results" is what a collection accepts: ``done``, or ``failed`` on
     one of ``klt sim``'s own verdict exit codes, with a report to collect."""
-    status = _read_document(config, job_id, "status.json", run)
-    state = "pending" if status is None else str(status.get("state") or "unknown")
+    status = read_document(config, job_id, "status.json", run)
+    reported = "pending" if status is None else status.get("state")
+    known = (*BATCH_WAITING_STATES, *BATCH_TERMINAL_STATES, "pending")
+    if config.reuse_matching and reported not in known:
+        raise BatchError(f"unreadable state for job {job_id}/status.json")
+    state = str(reported or "unknown")
     exit_code = status_exit_code(status or {})
     finished = state == "done" or (
         state == "failed" and exit_code in _BATCH_SIM_SUCCESS_EXIT_CODES
     )
     identity_name = f"outputs/{BATCH_RUNNER_IDENTITY_FILENAME}"
-    runner_doc = _read_document(config, job_id, identity_name, run) or {}
+    runner_doc = read_document(config, job_id, identity_name, run) or {}
     version = runner_doc.get("runner_klt_version")
     report_name = f"outputs/{BATCH_REPORT_FILENAME}"
     return {
@@ -283,24 +299,44 @@ def _coverage(
     }
 
 
-def _search(
+@contextmanager
+def _store_errors(config: BatchConfig, flag: str) -> Iterator[None]:
+    try:
+        yield
+    except BatchError as exc:
+        detail = str(exc).replace(config.bucket, "<bucket>")
+        raise SimError(
+            f"{flag} could not read the batch job store: {detail}",
+            code=exc.code or STORE_UNREADABLE_CODE,
+        ) from exc
+
+
+def reread_results(
+    config: BatchConfig,
+    match: dict[str, Any],
+    run: remote_transport.CommandRunner,
+    *,
+    flag: str,
+) -> dict[str, Any]:
+    """``match`` with its job's state and result evidence read again."""
+    with _store_errors(config, flag):
+        return {**match, **_job_results(config, match["job_id"], run)}
+
+
+def search_matches(
     config: BatchConfig,
     identity: str,
     points: list[CornerPoint],
     run: remote_transport.CommandRunner,
+    *,
+    flag: str = "--find-completed",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(matches, not matched)``, newest match first."""
     examine = partial(_examine, config, identity, points, run)
-    try:
+    with _store_errors(config, flag):
         job_ids = _list_identified_jobs(config, identity, run)
         with ThreadPoolExecutor(max_workers=_READ_WIDTH) as pool:
             examined = list(pool.map(examine, job_ids))
-    except BatchError as exc:
-        detail = str(exc).replace(config.bucket, "<bucket>")
-        raise SimError(
-            f"--find-completed could not read the batch job store: {detail}",
-            code=exc.code or STORE_UNREADABLE_CODE,
-        ) from exc
     matches = [entry for matched, entry in examined if matched]
     matches.sort(key=lambda m: (m["staged_at"] or "", m["job_id"]), reverse=True)
     return matches, [entry for matched, entry in examined if not matched]
@@ -346,7 +382,7 @@ def find_completed(
             check_budget_ceiling=False,
         )
         run = runner if runner is not None else sim_batch._run_subprocess
-        matches, not_matched = _search(config, identity, points, run)
+        matches, not_matched = search_matches(config, identity, points, run)
     report = {
         "schema_version": SCHEMA_VERSION,
         "lookup": "find_completed",

@@ -35,6 +35,7 @@ from test_post_route_sta import (
     _stub_openroad_matrix,
     _stub_openroad_success,
 )
+from test_sim_relocated_checkout import _repo
 from test_sta_check_rerun import _commit_report, _verify
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -167,25 +168,27 @@ def test_spef_map_mixes_uris_and_paths(broker, tmp_path, monkeypatch):
     assert _fetches(broker) == 1
 
 
-def test_def_uri(broker, tmp_path, monkeypatch):
+def test_def_uri(broker, tmp_path, monkeypatch, capsys):
+    repo = _repo(tmp_path / "repo", gitignore=".klt/\n")
     uri = _put(broker, DEF)
-    request = _setup_success_env(tmp_path, monkeypatch, **{"def": uri})
+    request = _setup_success_env(repo, monkeypatch, **{"def": uri})
     _stub_openroad_success(monkeypatch)
     sessions = _watch_engine(monkeypatch)
 
     report = run_sta(request)
 
+    assert "request.def" not in capsys.readouterr().err
     assert report["def_path"] == _stored(uri)
     assert report["verilog_path"] is None
     assert report["provenance"]["input"] == {
         "content_hash": "sha256:" + _sha(DEF),
         "role": "layout",
     }
-    copy = _copy(tmp_path, DEF, ".def")
+    copy = _copy(repo, DEF, ".def")
     assert [session["read_def"] for session in sessions] == [(str(copy), _sha(DEF))]
     # The copy's stem names the generated script, so it is the digest on
     # every run of this request -- never a per-run name.
-    assert (tmp_path / ".klt" / "sta" / f"sta_{_sha(DEF)}.tcl").is_file()
+    assert (repo / ".klt" / "sta" / f"sta_{_sha(DEF)}.tcl").is_file()
 
 
 def test_verilog_uri(broker, tmp_path, monkeypatch):

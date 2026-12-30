@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_shard_map
+from . import remote_transport, sim_batch, sim_batch_observer, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_batch_launch_record import instance_listed, shard_launch_unconfirmed
@@ -90,6 +91,52 @@ def _replace_cancelled(
     return True
 
 
+def _wait_out_interruption(
+    config: sim_batch.BatchConfig, entry: dict[str, Any]
+) -> None:
+    """Give an interrupted job the resume grace before it is read again: about
+    one poll, as a re-attach waits (issue #5371)."""
+    wait_s = max(config.poll_interval_s, sim_batch._RESUME_INTERRUPTED_GRACE_S)
+    print_diagnostic(
+        f"klt sim: notice: --resume found shard {_entry_index(entry)} "
+        f"(job {entry.get('job_id')}) interrupted; reading it again in {wait_s:g}s"
+    )
+    time.sleep(wait_s)
+
+
+def _settled_status(
+    config: sim_batch.BatchConfig,
+    entry: dict[str, Any],
+    probed: dict[str, str | None],
+    publish_map: Callable[[str], None],
+    read_status: Callable[[sim_batch.BatchConfig, str], dict[str, Any] | None],
+) -> tuple[dict[str, Any] | None, str, bool]:
+    """The job's last status and state, and whether its interrupted grace has
+    expired. An interrupted job is settled here, before the dispatch is grouped,
+    so a replacement can be re-split under the current limits (issue #12247)."""
+    job_id = str(entry["job_id"])
+
+    def probe() -> tuple[dict[str, Any] | None, str]:
+        status = read_status(config, job_id)
+        state = observed_state(status)
+        observe_resume_state(entry, state, probed, publish_map)
+        return status, state
+
+    if not expired_interruption(config, entry):
+        status, state = probe()
+        if state != "interrupted" or config.interrupted_grace_s <= 0:
+            return status, state, False
+        _wait_out_interruption(config, entry)
+        status, state = probe()
+        if state != "interrupted":
+            return status, state, False
+    # Check the contract first so the subsequent status read can catch a
+    # fleet relaunch or completion before admitting a replacement.
+    sim_batch.require_recorded_job(config, job_id)
+    status, state = probe()
+    return status, state, True
+
+
 def terminal_resume_status(
     config: sim_batch.BatchConfig,
     entry: dict[str, Any],
@@ -99,16 +146,12 @@ def terminal_resume_status(
     read_status: Callable[[sim_batch.BatchConfig, str], dict[str, Any] | None],
 ) -> dict[str, Any] | None:
     """Return a status to collect, or leave the outstanding job for dispatch.
-    Raises for a cancelled job that cannot be replaced yet."""
+    A job still interrupted after its grace joins ``replacement_jobs``. Raises
+    for a cancelled job that cannot be replaced yet."""
     job_id = str(entry["job_id"])
-    recheck = expired_interruption(config, entry)
-    if recheck:
-        # Check the contract first so the subsequent status read can catch a
-        # fleet relaunch or completion before admitting a replacement.
-        sim_batch.require_recorded_job(config, job_id)
-    status = read_status(config, job_id)
-    state = observed_state(status)
-    observe_resume_state(entry, state, probed, publish_map)
+    status, state, recheck = _settled_status(
+        config, entry, probed, publish_map, read_status
+    )
     if state == CANCELLED_STATE:
         if not _replace_cancelled(config, entry, replacement_jobs):
             raise sim_batch.BatchError(
@@ -121,6 +164,7 @@ def terminal_resume_status(
         return status
     elif recheck and state == "interrupted":
         replacement_jobs.add(job_id)
+        sim_batch_observer.report_replaced_job(job_id)
         _skip_notice(entry, "still interrupted after its grace; planning a replacement")
     elif status is None:
         # An unconfirmed paid launch is never replaced: dispatch waits for it.

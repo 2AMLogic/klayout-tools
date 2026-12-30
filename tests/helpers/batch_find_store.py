@@ -66,7 +66,7 @@ class Store:
             self._upload(argv, source, _key(destination))
         elif "--recursive" in argv:
             prefix = _key(source)
-            for key, content in self.objects.items():
+            for key, content in self.objects.copy().items():
                 if key.startswith(prefix):
                     path = Path(destination, key[len(prefix) :])
                     path.parent.mkdir(parents=True, exist_ok=True)

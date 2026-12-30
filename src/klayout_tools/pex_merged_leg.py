@@ -10,8 +10,7 @@ correspondence records feed a declared run's ``digital_in_place.boundary_paths``
 #11089, :func:`klayout_tools.pex_boundary_paths.merged_boundary_paths`), so they
 describe the cards written here and nothing else.
 Under the runset engine, the merged route honours the critical-net selectors on the
-parasitic side (issue #11075). Selected lateral coupling pairs reach the matched hubs
-through the same correspondence as vertical pairs.
+parasitic side (issue #11075); selected lateral coupling pairs reach the matched hubs.
 
 A matched net's series R is written as a star over its runset device terminals wherever
 the terminal join (:mod:`klayout_tools.pex_merged_terminals`) can map them -- each
@@ -406,6 +405,7 @@ def merged_runset_extract(
             poly=source.deck.poly,
             diffusion=source.deck.active,
             ignored=ignored,
+            inductors=source.deck.inductors,
         )
         curated = run_extract(
             layout_path,

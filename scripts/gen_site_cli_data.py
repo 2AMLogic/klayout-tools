@@ -91,7 +91,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     (
         "extract",
         "Netlist, extraction and LVS",
-        ["netlist", "extract", "lvs", "pex", "mom", "power"],
+        ["netlist", "device-limits", "extract", "lvs", "pex", "mom", "power"],
     ),
     (
         "simulate",
