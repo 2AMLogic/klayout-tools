@@ -3373,6 +3373,94 @@ request: local, each `pdk.rebuild_corners` corner, each `utilization_search`
 trial, and `backend: "batch"` (the runner reads the uploaded request). The
 `--eco` repair session is separate and does not read them.
 
+### Clock uncertainty (`clock_uncertainty_ns`, issue #12204)
+
+`constraints.clock_uncertainty_ns` is [`klt sta`](sta.md)'s field, checked by
+its validator: a finite number `>= 0` applied to setup and hold, or
+`{"setup_ns": …, "hold_ns": …}` with at least one of the two (a side that is
+omitted or `null` gets no uncertainty). A bad value is a request error naming
+`request.constraints.clock_uncertainty_ns`, and so is giving it with no clock.
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0,
+  "clock_uncertainty_ns": {"setup_ns": 0.25, "hold_ns": 0.05}
+}
+```
+
+It becomes `set_clock_uncertainty -setup`/`-hold` on every clock the run
+declares: each root port, each generated clock, or the virtual clock of a
+run with no clock port. Every session that declares the clocks declares it:
+the four stages, the combined and per-corner sweep sessions, the
+`post_route_spef` session and both `--eco` sessions.
+
+- **It is part of the slack.** Repair aims at it and every report includes it,
+  so `worst_slack_ns`, `corners[]` and `spef_sta` move by it. This is the
+  difference from `setup_margin_ns`/`hold_margin_ns`, which move only the
+  repair target and stack on top of it.
+- **The response echoes it** as `clock_uncertainty`, `klt sta`'s block:
+  `{applied, setup_ns, hold_ns, clocks}`. When the field is omitted there is
+  no key, and the generated Tcl and the response are unchanged. The `--eco`
+  report echoes no constraints.
+- **Written timing models carry none.** A parent design sets its own
+  uncertainty on the clock it drives the block with, so a model that already
+  included the block's would count it twice. The sessions that write
+  `macro_views` models (`timing_models[]` and `lib`) declare no uncertainty,
+  and the `pdk.corner` model gets a session of its own, as it does for
+  [boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785).
+
+### Multi-corner timing repair (`pdk.repair_corners`, issue #12204)
+
+By default `place` and `cts` repair timing at one Liberty corner,
+`pdk.corner`. `pdk.repair_corners` names more corners for those two sessions
+to load, so `repair_design` and `repair_timing` see all of them at once, for
+example setup at a slow corner and hold at a fast one:
+
+```json
+"pdk": {
+  "cell_library": "sky130_fd_sc_hd",
+  "corner": "tt_025C_1v80",
+  "repair_corners": ["ss_100C_1v60", "ff_n40C_1v95"]
+}
+```
+
+Each session runs `define_corners` and reads every corner's standard-cell deck
+and every `macros[].lib` resolved for it with `read_liberty -corner`.
+`pdk.corner` is always loaded and comes first, whether or not the list names
+it. Corner names are the ones `pdk.sweep_corners` takes.
+
+**The `place` and `cts` timing fields change meaning.** Their slacks,
+total negative slacks, violation counts and `fmax_mhz` are read in the
+multi-corner session, so they are the worst across the loaded corners, not
+`pdk.corner`'s. A violation repair could not fix stays counted there. The
+top-level fields copy the last completed stage, so this applies to them too
+when `target_stage` is `place` or `cts`.
+
+| With | Behaviour |
+|---|---|
+| `pdk.corner` | Always one of the loaded corners. `floorplan`, `route`, `spef_sta`, the SDF and the `pdk.corner` timing model read it alone. |
+| `pdk.sweep_corners` | Independent: the report-only post-route sweep. To grade the routed layout at the repair corners, keep them in the swept set (omitting the field sweeps everything). |
+| `pdk.rebuild_corners` | Request error: that builds one layout per corner; this repairs one layout at several. |
+| `constraints.setup_margin_ns` / `hold_margin_ns` | Applied on top, to the slack at whichever loaded corner is worst. |
+| `resizer_repair: false` | Request error: there is no repair to run at the corners. |
+| `timing_driven_placement: false` | Allowed. When on, timing-driven placement sees the corners too. |
+| No clock | Request error. |
+| `--eco` | Not read: that session repairs no timing. |
+
+- An unknown corner name, or a macro `lib` with no entry (and no `"default"`)
+  for a repair corner, is a request error before any stage runs.
+- **The response records the corners** as `timing_repair.corners`,
+  `pdk.corner` first. It is `null` when the run stopped before `place`, and
+  absent when the field was omitted, in which case the generated Tcl and the
+  response are unchanged.
+- One wire RC model serves every corner: interconnect RC is not varied.
+- With a generated clock, a session holding several corners can pair one
+  corner's clock delay with another's data path
+  ([issue #10681](#clock-mode-clock_mode-issue-10681)), so the `cts` slacks
+  can be pessimistic.
+- `--resume` re-runs from `place` when a repair corner's Liberty file changes.
+
 ### Clock duty cycle (`clock_duty_pct`, `duty_pct`, issue #11014)
 
 By default every clock this command declares is timed at 50 % duty:
@@ -5960,11 +6048,13 @@ delay (`writeInterconnectFromPin`). All 275 wire edges in the ring's extraction
 had zero delay at seven printed decimal places. Clock mode selects which
 slews reach clock-driven arcs and checks as described above.
 
-The generated Tcl omits `set_timing_derate`, `set_operating_conditions`,
-`set_clock_transition` and `set_clock_uncertainty`. The post-route session
-therefore applies no derating, operating-condition override, clock transition
-or clock uncertainty. Clock period constrains timing paths, while the SDF
-writer reads the graph delays and library constraints. In the measured ring,
+The generated Tcl omits `set_timing_derate`, `set_operating_conditions` and
+`set_clock_transition`. The post-route session therefore applies no derating,
+operating-condition override or clock transition. It emits
+`set_clock_uncertainty` only when the request gives
+[`clock_uncertainty_ns`](#clock-uncertainty-clock_uncertainty_ns-issue-12204).
+Clock period and uncertainty constrain timing paths, while the SDF writer reads
+the graph delays and library constraints. In the measured ring,
 changing the period from 2 ns to 1 ns over the same ODB and SPEF changed only
 the `(DATE …)` header. Changing period or I/O delays upstream can affect CTS,
 repair and routing and yield different DEF and SPEF inputs.
@@ -5995,9 +6085,9 @@ arcs were not measured.
 
 The same writer and member rules apply to the per-corner SDF from
 [`klt sta`](sta.md#post-route-sdf-per-corner-sdf-issue-2886). Its session
-accepts the same six fields, and also `constraints.timing_derate`,
-`clock_transition_ns`, `clock_uncertainty_ns` and `clock_driving_cell`, which
-`klt place-and-route` does not.
+accepts the same six fields and `constraints.clock_uncertainty_ns`, and also
+`constraints.timing_derate`, `clock_transition_ns` and `clock_driving_cell`,
+which `klt place-and-route` does not.
 
 **What moved between 0.10.0 and 0.10.12, and how much of it is #10681.** From
 **v0.10.11** (#10681, commit `e4d555413`) the
@@ -6148,10 +6238,11 @@ live re-measurement above.
 | `netlist` | string | The gate-level netlist path — typically `klt synthesize`'s own `netlist_path` output. Required. Resolved relative to the request file's own directory. **Committed pair flow (recommended):** give the `klt synthesize` request `"outputs": {"dir": "build/syn"}` so the netlist lands at a stable, committable path — `build/syn/<top>_synth.v` (e.g. `build/syn/gcd_synth.v`) — and name that path here, in a request committed alongside the synthesize request, without waiting for the synthesize response; see [`synthesize.md`](synthesize.md#artifacts-written-to-kltsynthesizerun_id) for `outputs.dir`. A re-run of the same pair must be given an empty or absent `outputs.dir`: a populated one is refused to retain prior evidence, so clear the directory between runs. **Single-use alternative:** set `run_id` (e.g. `"gcd-v1"`) in the `klt synthesize` request, then point `netlist` at `.klt/synthesize/<run_id>/<top>_synth.v` — there is no "latest" alias, and a `run_id` whose directory already exists is an error, so a re-run needs a fresh ID. |
 | `hdl_toplevel` | string | The design's top module name. Required. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
-| `pdk.corner` | string \| omitted | Liberty (device) corner selector; defaults to the nominal corner when omitted. This single deck is the **only** liberty the `place`/`cts`/`route` stages' `repair_design`/`repair_timing`/`repair_timing -hold`/`repair_antennas` passes see; the other corners in the post-route sweep (`pdk.sweep_corners`) are analysed afterwards and never feed back into repair. To aim repair at a low-voltage deck, name it here. A tight `constraints.max_transition_ns`/`.max_capacitance_pf` is one absolute value for every corner and, at a slow corner, can grow the design sharply without meeting it (see `docs/design/place-and-route-improvements-survey.md` section 3.7); check `corners[]` and the `..._vs_library` counts afterwards. |
+| `pdk.corner` | string \| omitted | Liberty (device) corner selector; defaults to the nominal corner when omitted. Unless `pdk.repair_corners` adds more for `place`/`cts`, this single deck is the **only** liberty the `place`/`cts`/`route` stages' `repair_design`/`repair_timing`/`repair_timing -hold`/`repair_antennas` passes see; the other corners in the post-route sweep (`pdk.sweep_corners`) are analysed afterwards and never feed back into repair. To aim repair at a low-voltage deck, name it here. A tight `constraints.max_transition_ns`/`.max_capacitance_pf` is one absolute value for every corner and, at a slow corner, can grow the design sharply without meeting it (see `docs/design/place-and-route-improvements-survey.md` section 3.7); check `corners[]` and the `..._vs_library` counts afterwards. |
 | `pdk.interconnect_corner` | string \| omitted | `"min"` \| `"nom"` \| `"max"` — tech-LEF *parasitic-extraction* corner selector, independent of `pdk.corner` (issue #1100). Default `"nom"`, byte-identical to this command's behavior before this field existed. An install that doesn't stage the requested corner's tech LEF is a clear application error (exit 1), never a silent fallback. Echoed back as the response's own `interconnect_corner` field — see "PDK / LEF / liberty resolution" above. |
 | `pdk.rebuild_corners` | array\<string\> \| omitted | Additive field (issue #3507). Re-runs the **whole** flow (`floorplan` through `target_stage`) once per named corner, serially, into one aggregated report — see "Physical rebuild per corner" below. Non-empty, no duplicates, mutually exclusive with `pdk.corner`; every name must be one of `cell_library`'s shipped liberty corners (an unknown name is a `PlaceAndRouteError` raised before any unit starts). Not the same as `pdk.sweep_corners`, which only re-times an already-routed design. |
 | `pdk.sweep_corners` | array\<string\> \| omitted | Additive field (issue #1092). Scopes the "Multi-corner setup/hold sweep" below to the named subset of `cell_library`'s shipped `.lib` corners. Omitting the field sweeps every descriptor corner for a mapped library, or every conventionally discovered corner otherwise. An explicit `[]` sweeps zero corners (`worst_setup_slack_ns`/`worst_hold_slack_ns`/`corners` all degrade to `null`/`[]`). Every named corner must actually be one of `cell_library`'s own shipped corners (`corners[].name` in the unfiltered sweep) — an unresolvable name raises a `PlaceAndRouteError` naming the corner(s) it could not find and every corner that *is* valid. |
+| `pdk.repair_corners` | array\<string\> \| omitted | Additive field (issue #12204). Corners the `place` and `cts` sessions load together with `pdk.corner` so timing repair sees all of them. Non-empty, no duplicates; needs a clock and `resizer_repair`, and cannot be combined with `pdk.rebuild_corners`. See [Multi-corner timing repair](#multi-corner-timing-repair-pdkrepair_corners-issue-12204). |
 | `floorplan.method` | string | `"utilization"` \| `"explicit"` \| `"def"` — see "Floorplan methods" above. Required. |
 | `floorplan.tracks` | array\<object\> \| omitted | Additive field (issue #4088). Explicit `make_tracks` definitions (`layer`, `x_offset_um`, `x_pitch_um`, `y_offset_um`, `y_pitch_um`) replacing the bare `make_tracks`; needed for a tech LEF with a negative routing-layer `OFFSET`, which is otherwise rejected at request time. Repeated layers are allowed (issue #5671) and accumulate in list order — one `make_tracks` call per entry, exactly as listed; only a byte-identical repeated entry (same `layer` and all four numbers) is a request error. See "Explicit tracks" above. |
 | `io.layer_h` / `.layer_v` | string | Horizontal/vertical I/O routing layers for `place_pins`. Required once `target_stage` reaches `"place"` or later. `place_pins` is skipped when a `floorplan.method: "def"` DEF already places every top-level port (issue #8293, see "Floorplan methods"). The layers are still required then, because `io.layer_v` also drives `set_wire_rc`. |
@@ -6194,6 +6285,7 @@ live re-measurement above.
 | `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #11785), `klt sta`'s fields through its validator. The scalar (ns) → `set_input_transition` on every data input the map leaves out; `{"<port>": ns}` sets one port or bus bit. Values are finite numbers `>= 0`. No clock is required. See [Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785). |
 | `constraints.driving_cell` / `.driving_cells` | object \| omitted | Additive fields (issue #11785): `{"cell": "<lib cell>", "pin": "<out pin>", "input_pin"?: "<pin>"}` → `set_driving_cell -lib_cell -pin [-from_pin]` on every data input that `driving_cells` and `input_transitions` leave out; the `driving_cells` map sets one port each. Cannot be combined with the scalar `input_transition_ns`. |
 | `constraints.output_load_pf` / `.output_loads` | number / object \| omitted | Additive fields (issue #11785). The scalar (pF, `>= 0`) → `set_load` on every output the map leaves out; `{"<port>": pF}` sets one port or bus bit. |
+| `constraints.clock_uncertainty_ns` | number / object \| omitted | Additive field (issue #12204), `klt sta`'s field through its validator: a number `>= 0`, or `{setup_ns, hold_ns}`. `set_clock_uncertainty` on every declared clock in every timing session; written timing models carry none. Needs a clock. See [Clock uncertainty](#clock-uncertainty-clock_uncertainty_ns-issue-12204). |
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and to both `cts` repairs (`repair_timing`, then `repair_timing -hold`; issue #10098). Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock and `resizer_repair` on: on an unconstrained run, or with `resizer_repair: false`, `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
@@ -7104,6 +7196,7 @@ uncapped.
 | `clock_mode` | string | Additive field (issue #10681); no `schema_version` bump. `"ideal"` or `"propagated"`: how the clocks reached the registers for this entry's slacks. On every `stages[]` entry, restated from the last stage at top level, and inside `spef_sta`; `corners[]` share the `route` entry's. See "[Clock mode](#clock-mode-clock_mode-issue-10681)". |
 | `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`), plus the declared `duty_pct` when that clock declared one (issue #11014; the key is absent otherwise). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |
 | `virtual_clock` | object | Additive field (issue #11014), present only when the period-only virtual clock declared `constraints.clock_duty_pct`: `{name, period_ns, duty_pct}`, the port-less clock (`klt_virtual_clk`) as declared. It has no `clock_roots` row, so this is where its duty is read; absent for every other request. See [Clock duty cycle](#clock-duty-cycle-clock_duty_pct-duty_pct-issue-11014). |
+| `clock_uncertainty` | object | Additive field (issue #12204), present only when the request gave `constraints.clock_uncertainty_ns`: `{applied, setup_ns, hold_ns, clocks}`, `klt sta`'s block. A side not given is `null`. See [Clock uncertainty](#clock-uncertainty-clock_uncertainty_ns-issue-12204). |
 | `generated_clocks` | array of objects | Additive field (issue #10034). The request's `constraints.generated_clocks` at the last completed stage, each with its `index`, generated `name`, `source`, `pin`, `divide_by` or `edges`, measured `period_ns` and number of sequential cells clocked by it (`clocked_registers`) — the same evidence `klt sta` reports for a generated clock. Each `stages[]` entry carries its own inventory; `[]` when none were declared. |
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
@@ -7117,7 +7210,7 @@ uncapped.
 | `engine_netlist` | object \| omitted | Additive field (issue #11854), present only when `request.netlist` carries instance parameter overrides and OpenROAD therefore read a derived copy: `{path, scope, content_hash, removed_parameter_overrides}`. See "Parameter overrides" under "Netlist pre-flight". |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
 | `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `timing_driven_placement` and `resizer_repair` (booleans, additive issue #11833: whether the run's `-timing_driven` flag and repair calls are on; both `false` on an unconstrained run), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. When the request has `dont_touch` (issue #11745), `dont_touch` echoes `{"instances": [...], "nets": [...]}`; absent otherwise. |
-| `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, an unconstrained run, or `resizer_repair: false`). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
+| `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, an unconstrained run, or `resizer_repair: false`). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. When the request gave `pdk.repair_corners` the block also has `corners`: the loaded corner names, `pdk.corner` first, or `null` when the run stopped before `place` ([Multi-corner timing repair](#multi-corner-timing-repair-pdkrepair_corners-issue-12204)). See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
 | `worst_slack_ns` / `total_negative_slack_ns` | number | WNS/TNS at `stage_reached`, over every setup-side check: data setup, asynchronous **recovery** and clock-gating setup (issue #2741), so a reset released too close to the clock edge can be the check that sets both. Negative values are expected, not an error — a caller wanting a pass/fail gate on timing composes this contract into `klt eval`. A `target_stage: "floorplan"` request with no `constraints` (a clock is not required until `"place"`, see below) reports OpenROAD's own unconstrained-design sentinel (`1e+39`/`0`) rather than a real number — a `constraints`-less floorplan-only run has no clock to measure slack against, and this field is never fabricated to hide that. **That sentinel is not the only way to reach it** — a fully-constrained, fully-routed run of a design with no register-to-register path reports the identical `1e+39`/`0`. Check `timing_status` below before treating this number as a measurement. |

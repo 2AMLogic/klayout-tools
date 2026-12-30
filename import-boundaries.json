@@ -1509,6 +1509,7 @@
         "klayout_tools.place_and_route_search_request",
         "klayout_tools.place_and_route_threads",
         "klayout_tools.place_and_route_artifacts",
+        "klayout_tools.place_and_route_corner_decks",
         "klayout_tools.place_and_route_resume",
         "klayout_tools.place_and_route_route_overflow",
         "klayout_tools.place_and_route_row_cut_halo",

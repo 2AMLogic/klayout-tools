@@ -44,6 +44,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
+from .place_and_route_corner_decks import NO_REPAIR_CORNERS, RepairCorners
 from .place_and_route_detailed_route import (
     DetailedRouteSettings,
     detailed_route_pass_lines,
@@ -659,6 +660,7 @@ def _stage_script_lines(
     timing_margins: TimingRepairMargins | None = None,
     antenna_repair_ratio_margin: int = 0,
     route_from_pass: int | None = None,
+    repair_corners: RepairCorners = NO_REPAIR_CORNERS,
 ) -> list[str]:
     """One stage's Tcl; ``route_from_pass`` (issue #11979) resumes the route
     stage from a pass checkpoint: ``checkpoint_in`` is that checkpoint, so the
@@ -723,11 +725,9 @@ def _stage_script_lines(
         return lines + pin_track_probe_lines(macros)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
-    lines = [
-        f"read_db {_tcl_literal(checkpoint_in)}",  # issue #5708
-        f"read_liberty {_tcl_literal(liberty_path)}",
-    ]
-    lines += macro_liberty_lines
+    lines = [f"read_db {_tcl_literal(checkpoint_in)}"]  # issue #5708
+    liberty_lines = [f"read_liberty {_tcl_literal(liberty_path)}", *macro_liberty_lines]
+    lines += repair_corners.load_lines(stage, liberty_lines)
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
     # the first resizer-driven step, and is re-emitted in each OpenROAD process.
     lines += _dont_use_lines(cell_library, library)

@@ -19,6 +19,7 @@ from typing import Any
 from . import _sta_generated_clocks as _generated
 from ._jsonnum import is_finite_number
 from ._sta_clock_domains import clock_fall_ns
+from ._sta_clock_uncertainty import validate_clock_uncertainty
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_boundary import (
     BOUNDARY_CONSTRAINT_KEYS,
@@ -39,6 +40,7 @@ CLOCK_CONSTRAINT_KEYS = frozenset(
         "generated_clocks",
         "input_delays",
         "output_delays",
+        "clock_uncertainty_ns",
         *BOUNDARY_CONSTRAINT_KEYS,
     }
 )
@@ -163,6 +165,24 @@ def _generated_clocks(
         raise PlaceAndRouteError(str(exc)) from exc
 
 
+def _uncertainty(
+    constraints: dict[str, Any], period_ns: float | None
+) -> dict[str, float | None] | None:
+    """``klt sta``'s own validation of ``clock_uncertainty_ns`` (issue
+    #12204), surfaced as this verb's request error naming the field."""
+    try:
+        uncertainty = validate_clock_uncertainty(constraints)
+    except PostRouteStaError as exc:
+        raise PlaceAndRouteError(f"request.{exc}") from exc
+    if uncertainty is not None and period_ns is None:
+        raise PlaceAndRouteError(
+            "request.constraints.clock_uncertainty_ns requires "
+            "request.constraints.clocks or clock_period_ns "
+            "-- set_clock_uncertainty applies to a named clock"
+        )
+    return uncertainty
+
+
 def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
     if "clock_groups" in constraints and "clocks" not in constraints:
         raise PlaceAndRouteError(
@@ -181,4 +201,5 @@ def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
         input_delays=input_delays,
         output_delays=output_delays,
         boundary=validate_boundary_constraints(constraints, clocks.ports),
+        uncertainty=_uncertainty(constraints, clocks.period_ns),
     )

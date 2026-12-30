@@ -67,7 +67,6 @@ from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .openroad_verilog import engine_netlist
-from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_artifacts import _validate_outputs as _validate_outputs
 from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
@@ -130,6 +129,7 @@ from .place_and_route_cell_libraries import (
 )
 
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
+from .place_and_route_corner_decks import resolve_run_decks
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
 from .place_and_route_dont_touch import validate_dont_touch
@@ -161,7 +161,6 @@ from .place_and_route_layers import _signal_routing_layers as _signal_routing_la
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
 from .place_and_route_macro_gap_probe import macro_gap_fields
 from .place_and_route_macro_halo import _macro_blockage_regions
-from .place_and_route_macro_lib import check_output_transition_tables
 from .place_and_route_macro_pin_tracks import pin_track_fields
 
 # The joint preflight compares the PDN strap minimum with the requested core.
@@ -897,21 +896,16 @@ def _run_single_corner(
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
-    macro_liberty_paths = _sweep_macro_libs(macros, corner)
-    corners = list_sweep_corners(
-        cell_library, pdk_info, PlaceAndRouteError, sweep_corners
+    macro_liberty_paths, corners, repair_corners = resolve_run_decks(
+        checks, pdk_info, corner, liberty_path
     )
-    swept_macro_libs = [
-        path for swept in corners for path in _sweep_macro_libs(macros, swept["name"])
-    ]
-    check_output_transition_tables(macro_liberty_paths + swept_macro_libs)
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks.boundary
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -983,6 +977,7 @@ def _run_single_corner(
         liberty_path,
         macro_liberty_paths,
         views,
+        repair_corners,
     )
     route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
 
@@ -996,7 +991,7 @@ def _run_single_corner(
 
         files = _resume.input_files(
             [netlist_path, tech_lef, cell_lef, liberty_path],
-            macro_liberty_paths,
+            macro_liberty_paths + repair_corners.input_paths(stage),
             macros,
             floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
         )
@@ -1462,7 +1457,7 @@ def _run_single_corner(
         # computed under, as in `klt sta`.
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
-        "timing_repair": timing_margins.response_block(target_stage),
+        "timing_repair": timing_margins.response_block(target_stage, repair_corners),
         "applied": checks.applied_fields(),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
