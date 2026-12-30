@@ -75,6 +75,8 @@ if TYPE_CHECKING:
 
     import klayout.db as kdb
 
+    from .extract_port_islands import PortLocations
+
 #: The GDS shape-property id under which KLayout's own LEF/DEF reader records
 #: each routed-net (``NETS``/``SPECIALNETS``) shape's **DEF net name** --
 #: ``LEFDEFReaderConfiguration.net_property_name``, whose KLayout default is
@@ -1451,23 +1453,15 @@ def _apply_def_net_name_overrides(
     l2n: kdb.LayoutToNetlist,
     metals: list[kdb.Region],
     probes: dict[str, list[tuple[int, kdb.Point]]],
+    port_locations: PortLocations | None = None,
 ) -> tuple[int, list[str]]:
-    """Rename each probed extracted net to its DEF net name, overriding
-    whatever ``extract_netlist()`` derived from text labels. Returns
-    ``(renamed_count, unresolved_names)`` -- ``unresolved_names`` being the
-    DEF names no probe candidate resolved to an extracted net (geometry that
-    joins nothing, e.g. an isolated fill-like fragment).
+    """Apply each DEF name to its first resolved conductor after extraction
+    and before pin promotion or purge. Disconnected islands carrying the
+    same DEF property retain their original names. Return the rename count
+    and sorted names with no resolved candidate.
 
-    Ordering is load-bearing: this must run *after* ``l2n.extract_netlist()``
-    (``probe_net`` needs the live ``LayoutToNetlist``) and *before*
-    ``netlist.make_top_level_pins()`` and the ``purge`` passes, both of which
-    read net names to decide what to promote and what to keep.
-
-    A name is only ever written onto **one** extracted net -- the first
-    candidate that resolves. A DEF net that extraction splits into several
-    electrically disconnected islands (unstrapped power geometry, dead metal)
-    therefore names one island and leaves the rest as they were, rather than
-    minting duplicate net names into the SPICE/SPEF output.
+    Retain the successful property-name placement for port grouping when
+    requested, even when the extracted net already has the DEF name.
     """
     renamed = 0
     unresolved: list[str] = []
@@ -1482,6 +1476,8 @@ def _apply_def_net_name_overrides(
         if net is None:
             unresolved.append(def_name)
             continue
+        if port_locations is not None:
+            port_locations.add(net, f"metal{metal_index}", def_name, point)
         if net.name != def_name:
             net.name = def_name
             renamed += 1

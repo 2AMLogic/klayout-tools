@@ -397,6 +397,7 @@ from .extract_passive_regions import (
 from .extract_passive_regions import resistor_body_region as resistor_body_region
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_pin_clusters import _promoted_pin_nets_by_cluster
+from .extract_pin_source import _apply_declared_pins as _apply_declared_pins
 from .extract_pin_source import (
     declared_pin_hits,
     declared_pin_short_finding,
@@ -404,6 +405,8 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_pin_split import pin_label_scope, retie_split_pins
+from .extract_port_islands import PortLocations
+from .extract_port_labels import record_extracted_port_labels
 from .extract_port_network import require_port_pins, write_port_network_deck
 from .extract_preflight import (
     preflight_layout,
@@ -2347,6 +2350,7 @@ def run_extract(
         extractor_out=extractors,
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
+        capture_port_labels=not no_netlist,
     )
     require_measured_nets(declared_ports, parasitic_nets)
 
@@ -3147,6 +3151,7 @@ def extract_netlist_from_layout(
     resistance_ports: Sequence[ResistancePort] = (),
     hierarchical: bool = False,
     parasitics_exclude_mom_cap_metal: bool = False,
+    capture_port_labels: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3627,6 +3632,7 @@ def extract_netlist_from_layout(
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
         extractor_out=extractor_out,
+        capture_port_labels=capture_port_labels,
         ignore_devices_in_cells=ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells_out,
     )
@@ -4024,17 +4030,15 @@ def _unpromoted_def_pin_geometry(
     ]
 
 
-def _probe_named_net(
+def _first_label_conductor(
     l2n: kdb.LayoutToNetlist, regions: list[kdb.Region], point: kdb.Point
-) -> bool:
-    """Whether the first conductor region in ``regions`` with a net at
-    ``point`` gives that net a *name* -- i.e. whether a label drawn here
-    actually names something (issue #2473)."""
+) -> tuple[kdb.Net, kdb.Region] | None:
+    """The first label target with a net at the occurrence's position."""
     for region in regions:
         net = l2n.probe_net(region, point)
         if net is not None:
-            return bool(net.name)
-    return False
+            return net, region
+    return None
 
 
 def _unnamed_label_positions(
@@ -4063,7 +4067,8 @@ def _unnamed_label_positions(
             if shape.is_text() and shape.text_string in names:
                 local = shape.text_trans.disp
                 point = iterator.trans() * kdb.Point(local.x, local.y)
-                if not _probe_named_net(l2n, probe_regions, point):
+                hit = _first_label_conductor(l2n, probe_regions, point)
+                if hit is None or not hit[0].name:
                     found.append((shape.text_string, point))
             iterator.next()
     return found
@@ -4187,6 +4192,7 @@ def _pin_source_cell_net_names(
     tap: kdb.Region,
     metals: list[kdb.Region],
     cell_names: frozenset[str],
+    port_locations: PortLocations | None = None,
 ) -> tuple[set[str], list[str], dict[int, set[str]]]:
     """Resolve every drawn pin-name label physically located inside an
     instance of one of ``cell_names`` -- anywhere in ``top_cell``'s
@@ -4279,13 +4285,13 @@ def _pin_source_cell_net_names(
                 text_string = shape.text_string
                 local = shape.text_trans.disp
                 point = iterator.trans() * kdb.Point(local.x, local.y)
-                net = None
-                for region in probe_regions:
-                    net = l2n.probe_net(region, point)
-                    if net is not None:
-                        break
-                if net is not None and net.name:
+                hit = _first_label_conductor(l2n, probe_regions, point)
+                if hit is not None and hit[0].name:
+                    net, region = hit
                     promoted_names.add(net.name)
+                    if port_locations is not None:
+                        role = l2n.layer_name(l2n.layer_of(region))
+                        port_locations.add(net, role, text_string, point)
                     note_selected_label(
                         selected_by_cluster, net, text_string, top_cell.name
                     )
@@ -4671,73 +4677,6 @@ def _hierarchical_extractor(deck_name: str) -> Callable[..., Any]:
     return extract
 
 
-def _apply_declared_pins(
-    netlist: kdb.Netlist,
-    top_name: str,
-    declared_pins: frozenset[str],
-    warnings: list[str],
-    *,
-    report_duplicates: bool = True,
-) -> None:
-    """Issue #514 declared-interface reconciliation: demote every promoted
-    top-circuit pin whose net carries no declared name, appending the
-    resulting ``warnings``. Shared by the planar and FinFET extractors.
-
-    ``report_duplicates=False`` withholds the issue #2000 duplicate-name
-    warning: ``pin_source_cells`` demotes further after this pass, so
-    :func:`_extract_netlist` reports it once that has run (issue #8807)."""
-    top_circuit = netlist.circuit_by_name(top_name)
-    promoted_names: set[str] = set()
-    if top_circuit is not None:
-        for pin in top_circuit.each_pin():
-            pin_net = top_circuit.net_for_pin(pin.id())
-            if pin_net is not None and pin_net.name:
-                promoted_names.add(pin_net.name)
-
-    matched_declared_pins: set[str] = set()
-    non_matching_declared_pins: set[str] = set()
-    for name in promoted_names:
-        hit = set(name.split(",")) & declared_pins
-        if hit:
-            matched_declared_pins |= hit
-        else:
-            non_matching_declared_pins.add(name)
-
-    demoted_by_declared_pins = _reconcile_top_pins(
-        netlist, top_name, non_matching_declared_pins, demote=True
-    )
-    if demoted_by_declared_pins:
-        joined = ", ".join(demoted_by_declared_pins)
-        warnings.append(
-            f"kept {len(demoted_by_declared_pins)} net(s) internal: not in "
-            f"the declared pin set (--pins / layout.declared_pins) "
-            f"({joined}) -- issue #514"
-        )
-
-    unmatched_declared_pins = sorted(declared_pins - matched_declared_pins)
-    if unmatched_declared_pins:
-        joined = ", ".join(unmatched_declared_pins)
-        count = len(unmatched_declared_pins)
-        plural = "s" if count != 1 else ""
-        warnings.append(
-            f"{count} declared pin name{plural} (--pins / "
-            f"layout.declared_pins) matched no promoted net in the "
-            f"layout: {joined}"
-        )
-
-    # Issue #2000: a declared name can also match *more than one*
-    # promoted net -- two physically disconnected islands that happen to
-    # carry the identical drawn label. Both stay pins (see
-    # `_duplicated_declared_pin_names`'s own docstring for why demoting
-    # either is unsafe), so `pin_count` can exceed `len(declared_pins)`
-    # with no other signal short of diffing the written `.SUBCKT` port
-    # list -- surface it explicitly instead.
-    if report_duplicates:
-        warnings.extend(
-            duplicate_pin_warnings(netlist, top_name, declared_pins, kind="declared")
-        )
-
-
 def _pfet_only_islands(
     layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck, active: kdb.Region
 ) -> kdb.Region:
@@ -4819,6 +4758,7 @@ def _extract_netlist(
     resistance_ports: Sequence[ResistancePort] = (),
     *,
     parasitics_exclude_mom_cap_metal: bool = False,
+    capture_port_labels: bool = False,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -6306,9 +6246,13 @@ def _extract_netlist(
     # `probe_net` needs the live `l2n` -- and before anything below reads or
     # promotes net names (`_wire_abstract_cells`, `make_top_level_pins()`,
     # the purge passes). Inert unless the caller opted in.
+    port_locations = PortLocations(top_cell.name) if capture_port_labels else None
     if def_net_names:
         def_names_renamed, def_names_unresolved = _apply_def_net_name_overrides(
-            l2n, metals, def_net_name_probes
+            l2n,
+            metals,
+            def_net_name_probes,
+            port_locations if pin_source_cells is None else None,
         )
         if not def_net_name_probes:
             # Loud, not silent: the opt-in found nothing to rename at all,
@@ -6623,7 +6567,16 @@ def _extract_netlist(
             pin_source_unresolved_labels,
             selected_by_cluster,
         ) = _pin_source_cell_net_names(
-            l2n, layout, top_cell, deck, poly, nwell, tap, metals, pin_source_cells
+            l2n,
+            layout,
+            top_cell,
+            deck,
+            poly,
+            nwell,
+            tap,
+            metals,
+            pin_source_cells,
+            port_locations,
         )
 
         non_matching_pin_source = promoted_names - pin_source_promoted_names
@@ -6837,6 +6790,18 @@ def _extract_netlist(
     # Nothing below mutates the netlist before this function returns, so the
     # parasitics pass and the label geometry below all read this same object.
     final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
+
+    record_extracted_port_labels(
+        port_locations,
+        final_circuit_for_labels,
+        l2n,
+        layout,
+        top_cell,
+        deck,
+        declared_pins,
+        def_pins,
+        include_top_labels=pin_source_cells is None,
+    )
 
     # `--probe` (issue #2986): point-to-net queries against this same live
     # `l2n`, after every rename/purge pass. Evaluated once, here -- before

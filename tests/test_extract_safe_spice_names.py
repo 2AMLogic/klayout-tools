@@ -105,20 +105,22 @@ def _extract(path: str, out: Path, **kwargs) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# flag off: byte-identical
+# flag off: preserve the written names
 # --------------------------------------------------------------------------- #
 
 
-def test_flag_off_leaves_report_and_deck_byte_identical(tmp_path):
-    """Without the flag nothing changes: no block, no ``spice_name``, and the
-    deck is exactly what the writer produced before the flag existed."""
+def test_flag_off_preserves_the_written_names_and_cards(tmp_path):
+    """With the flag off, keep the original report and SPICE card spellings."""
     path = _write_gds(_make_series_nmos_layout(), tmp_path / "series.gds")
     report = _extract(path, tmp_path / "series.spice")
 
     assert "safe_spice_names" not in report
     assert all("spice_name" not in net for net in report["nets"])
     assert all("spice_name" not in device for device in report["devices"])
-    assert (tmp_path / "series.spice").read_text() == (
+    text = (tmp_path / "series.spice").read_text()
+    deck, trailer, _ = text.partition("\n* klt-port-labels-v2 ")
+    assert trailer
+    assert deck == (
         "* extracted by klt extract --deck sky130\n"
         "\n"
         "* cell TOP\n"

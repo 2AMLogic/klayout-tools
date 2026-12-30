@@ -1,4 +1,6 @@
-"""The inline-extraction pin restrictions of :func:`klayout_tools.lvs.run_lvs`
+"""Pin anchoring defaults and inline-extraction pin options for LVS.
+
+The inline-extraction restrictions of :func:`klayout_tools.lvs.run_lvs`
 -- ``layout.top_cell_pins``/``declared_pins``/``pin_source_cells``/
 ``rename_declared_pins`` (issue #8203) and ``layout.label_scope`` (issue
 #9298) -- parsed, echoed and replayed.
@@ -47,6 +49,26 @@ class _LayoutPinOptions:
     rename_declared_pins: bool
     label_scope: str | None
     echo: dict[str, Any]
+
+
+def _anchor_top_level_pins_enabled(requested: bool | None, reference_form: str) -> bool:
+    """Whether top-level pin anchoring runs (issue #2692).
+
+    ``requested`` is ``options.anchor_top_level_pins`` as parsed by
+    :func:`_parse_anchor_top_level_pins` (``None`` when the caller omitted
+    it). Omitted means **on for** ``reference.form:
+    "gate-level-verilog"`` and **off for every other form** -- the one form
+    whose reference netlist is generated from the very DEF/Verilog the
+    layout's own pin names come from, so a pin name shared by both sides
+    names the same boundary node by construction and anchoring it is sound
+    without the caller having to say so. Every other form's reference is
+    arbitrary SPICE whose pin names are only conventionally related to the
+    layout's (a hand-authored schematic may legitimately spell a boundary
+    node differently on each side), so there anchoring stays opt-in.
+    """
+    if requested is not None:
+        return requested
+    return reference_form == "gate-level-verilog"
 
 
 def _parse_layout_label_scope(layout_spec: Mapping[str, Any]) -> str | None:

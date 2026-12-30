@@ -351,6 +351,7 @@ from .lvs_pin_interface import (
     _strict_pin_count_check,
 )
 from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pins re-exported for tests
+    _anchor_top_level_pins_enabled,
     _layout_pin_options_replay,
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
@@ -429,6 +430,8 @@ from .verilog_netlist import (
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .lvs_port_short import LayoutPortLabels
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -878,8 +881,8 @@ def _aggregate_lvs_findings(
     # `NetlistComparer` event (it tolerates the pin), so it is applied to
     # `status` after the combine downgrade: combining cannot change a stub's pins.
     mismatches.extend(abstract_cell_pin_findings)
-    # Issues #9194/#11759: same rationale -- an open layout pin, or reference
-    # ports shorted on one layout net, is a determination about the compared
+    # Issues #9194/#11759/#12104: same rationale -- an open layout pin, or
+    # reference ports shorted or regrouped, is a determination about the compared
     # circuits, not a `NetlistComparer` event, so it is appended here and
     # applied to `status` below, after the combine downgrade: combining devices
     # cannot change drawn wiring. `[]` on the netgen engine.
@@ -1361,6 +1364,14 @@ def _run_loaded_lvs(
         progress,
         layout_coverage,
         extractor_out=extractors,
+        capture_pin_texts=engine == "klayout"
+        and (
+            opts.keep_extracted
+            or _anchor_top_level_pins_enabled(
+                opts.anchor_top_level_pins_requested,
+                "gate-level-verilog" if reference_preparation else "plain-element",
+            )
+        ),
     )
     (
         layout_netlist,
@@ -1390,6 +1401,7 @@ def _run_loaded_lvs(
         extraction_deck,
         layout_checkpoint,
         port_label_nets,
+        wired_pin_ids,
     ) = layout_stage
     ref_stage = _read_reference_stage(
         reference_spec,
@@ -1453,6 +1465,7 @@ def _run_loaded_lvs(
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
             layout_net_locations=layout_net_locations,
+            wired_before_flatten=wired_pin_ids,
         )
     else:
         (
@@ -1496,15 +1509,15 @@ def _run_loaded_lvs(
         layout_abstracted_cells,
         pre_flatten=(layout_declared_cell_pins, ref_stage.declared_cell_pins),
     )
-    # Issues #9194/#9246: open layout pins, read before the aggregation extends
-    # `comparison.mismatches` (the helper reads its `hints.rejected` entries);
-    # #11759: reference ports the drawn layout shorts. `"klayout"` engine only.
+    # Pin findings (#9194/#9246/#11759/#12104), `"klayout"` only, read before
+    # aggregation extends `comparison.mismatches` (`hints.rejected` is read).
     pin_net_findings = _open_pin_findings(
         engine, comparison, layout_circuit, reference_circuit, subcircuit_wired_pins
     )
     pin_net_findings += port_short_findings(
         port_label_nets, reference_circuit, comparison.status
     )
+    pin_net_findings += comparison.grouping_findings
     (
         status,
         mismatches,
@@ -2196,7 +2209,7 @@ def _resolve_layout(
     hierarchical: bool = False,
     resume_extract: bool = False,
     checkpoint_out: dict[str, Any] | None = None,
-    port_labels_out: list[dict[str, Any]] | None = None,
+    port_labels: LayoutPortLabels | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2338,8 +2351,14 @@ def _resolve_layout(
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
         # Issue #11647: what a checkpoint must match to stand for the
         # extraction -- built only when one is written or read.
-        from .lvs_checkpoint import extraction_identity, resume_layout_checkpoint
+        from .lvs_checkpoint import (
+            TOP_PIN_LABELS_STATE,
+            extraction_identity,
+            resume_layout_checkpoint,
+        )
+        from .lvs_port_short import LayoutPortLabels, stage_port_label_nets
 
+        labels = port_labels if port_labels is not None else LayoutPortLabels()
         identity = (
             extraction_identity(
                 deck=deck_name,
@@ -2369,6 +2388,7 @@ def _resolve_layout(
                 deck_name,
                 deck_options,
                 identity,
+                require_top_pin_labels=labels.pin_texts is not None,
             )
             if resumed is not None:
                 netlist, checkpoint_path, state, record = resumed
@@ -2473,16 +2493,15 @@ def _resolve_layout(
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
                 hierarchical=hierarchical,
+                capture_port_labels=labels.pin_texts is not None,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
         finally:
             progress_scope.close()
         stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
-        # Issue #11759: read before a transform joins nets or a checkpoint exists.
-        from .lvs_port_short import stage_port_label_nets
-
-        port_labels = stage_port_label_nets(
+        # Read drawn labels before a transform joins nets or a checkpoint is saved.
+        labels.shorts = stage_port_label_nets(
             extractor_out,
             top_cell_name,
             _net_label_positions,
@@ -2492,8 +2511,7 @@ def _resolve_layout(
             deck_options,
             label_layers,
         )
-        if port_labels_out is not None:
-            port_labels_out.extend(port_labels)
+        labels.read_extracted(netlist.circuit_by_name(top_cell_name))
 
         extracted_netlist_path: str | None = None
         if keep_extracted:
@@ -2513,8 +2531,9 @@ def _resolve_layout(
                     "abstracted_cells": list(_abstracted_cells),
                     "pin_renames": _pin_renames,
                     "coverage": dict(coverage or {}),
+                    TOP_PIN_LABELS_STATE: labels.pin_texts,
                 },
-                port_labels=port_labels,
+                port_labels=labels.shorts,
             )
 
         return (
@@ -2536,6 +2555,8 @@ def _resolve_layout(
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
+    if port_labels is not None:
+        port_labels.read_spice(layout_netlist_text)
     cards: CardLog = []
     # Issue #10568: which source card each converted one is; unused unconverted.
     card_sources: dict[tuple[str, str], str | None] = {}
@@ -3728,31 +3749,6 @@ def _constant_nets_disclosure(
             "binding_count": len(bindings),
         },
     )
-
-
-# --------------------------------------------------------------------------- #
-# Top-level pin anchoring: options.anchor_top_level_pins (issue #2692)
-# --------------------------------------------------------------------------- #
-
-
-def _anchor_top_level_pins_enabled(requested: bool | None, reference_form: str) -> bool:
-    """Whether top-level pin anchoring runs (issue #2692).
-
-    ``requested`` is ``options.anchor_top_level_pins`` as parsed by
-    :func:`_parse_anchor_top_level_pins` (``None`` when the caller omitted
-    it). Omitted means **on for** ``reference.form:
-    "gate-level-verilog"`` and **off for every other form** -- the one form
-    whose reference netlist is generated from the very DEF/Verilog the
-    layout's own pin names come from, so a pin name shared by both sides
-    names the same boundary node by construction and anchoring it is sound
-    without the caller having to say so. Every other form's reference is
-    arbitrary SPICE whose pin names are only conventionally related to the
-    layout's (a hand-authored schematic may legitimately spell a boundary
-    node differently on each side), so there anchoring stays opt-in.
-    """
-    if requested is not None:
-        return requested
-    return reference_form == "gate-level-verilog"
 
 
 def _parse_anchor_top_level_pins(

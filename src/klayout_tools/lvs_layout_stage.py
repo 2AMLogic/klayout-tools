@@ -19,7 +19,7 @@ from .lvs import (
     _resolve_layout,
     select_circuit,
 )
-from .lvs_checkpoint import PORT_LABELS_STATE
+from .lvs_checkpoint import PORT_LABELS_STATE, TOP_PIN_LABELS_STATE
 from .lvs_combine import (
     _combine_circuit_devices_safely,
     _correct_combine_parameters,
@@ -36,11 +36,13 @@ from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
 from .lvs_mos_options import split_layout_mos_flavours
+from .lvs_pass_through import wired_pin_ids
 from .lvs_pin_interface import (
     _CellPins,
     _declared_cell_pins,
     _subcircuit_wired_pin_names,
 )
+from .lvs_port_short import LayoutPortLabels
 from .lvs_stack_normalise import (
     is_flat,
     normalise_stacks_pairs,
@@ -101,6 +103,7 @@ class _LayoutStage(NamedTuple):
     #: Issue #11759: the layout top's nets carrying two or more top-cell
     #: labels, for `pin.short` (`[]` for every engine but `"klayout"`).
     port_label_nets: list[dict[str, Any]]
+    wired_pin_ids: frozenset[int]
 
 
 @crash_stage("layout resolution")
@@ -113,6 +116,7 @@ def _resolve_layout_stage(
     coverage: dict[str, Any] | None = None,
     *,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    capture_pin_texts: bool = False,
 ) -> _LayoutStage:
     """Resolve the layout netlist and take the pre-flatten snapshots.
 
@@ -130,7 +134,7 @@ def _resolve_layout_stage(
     ignored_device_cells: list[dict[str, Any]] = []
     deck_missing_warnings: list[dict[str, Any]] = []
     checkpoint: dict[str, Any] = {}
-    port_labels: list[dict[str, Any]] = []  # issue #11759, for `pin.short`
+    port_labels = LayoutPortLabels(pin_texts=[] if capture_pin_texts else None)
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -171,13 +175,16 @@ def _resolve_layout_stage(
         hierarchical=opts.hierarchical,
         resume_extract=opts.resume_extract,
         checkpoint_out=checkpoint,
-        port_labels_out=port_labels,
+        port_labels=port_labels,
     )
     if checkpoint.get("resumed"):
         # A retained netlist carries no drawn label and no extractor: as
         # `layout.netlist`, the compare reads no locations back.
         net_locations = None
-        port_labels = checkpoint["record"]["state"][PORT_LABELS_STATE]
+        state = checkpoint["record"]["state"]
+        port_labels = LayoutPortLabels(
+            state[PORT_LABELS_STATE], state.get(TOP_PIN_LABELS_STATE)
+        )
     if net_locations is not None:
         net_locations.label_positions = layout_net_label_positions
     extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
@@ -186,10 +193,10 @@ def _resolve_layout_stage(
     )
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
+    layout_top = select_circuit(layout_netlist, layout_spec.get("top"), "layout")
+    port_labels.bind_to_pins(layout_top)
     supply_findings = supply_fragmentation_findings(
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
-        opts.supply_nets,
-        layout_net_label_positions,
+        layout_top, opts.supply_nets, layout_net_label_positions
     )
 
     dimensions = _implausible_dimensions(
@@ -209,7 +216,8 @@ def _resolve_layout_stage(
     # (empty list) unless the request declares the hint.
     layout_short_nets_warnings = apply_layout_short_nets(
         opts.layout_short_nets,
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        layout_top,
+        preserve_ports=capture_pin_texts,
     )
 
     # Issue #2027: which *kind* of artifact `layout_hash_source` is, for
@@ -344,6 +352,7 @@ def _resolve_layout_stage(
         if opts.flatten_layout
         else None
     )
+    attached_pins = wired_pin_ids(layout_top, opts.flatten_layout and capture_pin_texts)
     # Issue #9160: what each abstracted cell's circuit declares, taken before
     # the flatten below can remove it -- the layout half of what
     # `_abstract_cell_pin_findings` reads for a cell both flattens removed.
@@ -393,7 +402,8 @@ def _resolve_layout_stage(
         deck_missing_warnings,
         extraction_deck,
         checkpoint,
-        port_labels,
+        port_labels.shorts,
+        attached_pins,
     )
 
 
