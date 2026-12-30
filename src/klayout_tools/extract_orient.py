@@ -16,9 +16,22 @@ if TYPE_CHECKING:
     from .extract import ExtractionDeck
 
 
+def _diffusion_net(
+    l2n: kdb.LayoutToNetlist,
+    layer: kdb.Region,
+    drawn: kdb.Region,
+    measured: kdb.Region,
+    gate: kdb.Region,
+) -> kdb.Net | None:
+    """Probe the drawn diffusion covered by a MOS4 junction at this gate."""
+    faces = (drawn & measured).edges() & gate.edges()
+    face = next(iter(faces.each()), None)
+    return l2n.probe_net(layer, face.p1) if face is not None else None
+
+
 def orient_asymmetric_mos(
     l2n: kdb.LayoutToNetlist,
-    circuit: kdb.Circuit,
+    circuit: kdb.Circuit | None,
     deck: ExtractionDeck,
     flavour_terminals: list[tuple[kdb.Region, kdb.Region] | None],
     flavour_gates: tuple[list[kdb.Region], list[kdb.Region]],
@@ -26,61 +39,52 @@ def orient_asymmetric_mos(
     """Make each ``drain_marker`` flavour device's ``D`` terminal the net of
     the drain-marked diffusion touching its gate (issue #4570), swapping
     ``S``/``D`` and the matching ``AS``/``AD``/``PS``/``PD`` parameters when
-    KLayout's geometric S/D ordering disagrees. The device's position is its
-    gate's centre, which selects the gate component and from it the adjacent
-    drain polygon whose net is probed."""
+    KLayout's geometric S/D ordering disagrees. The terminal shapes retain
+    that ordering even when both terminals share a net (issue #12121)."""
     import klayout.db as kdb
 
     if circuit is None:
         return
-    by_flavour = {
-        flavour.flavour: (terminals, gates_n + gates_p)
-        for flavour, terminals, gates_n, gates_p in zip(
-            deck.mos_flavours,
-            flavour_terminals,
-            flavour_gates[0],
-            flavour_gates[1],
-            strict=True,
-        )
-        if terminals is not None
-    }
-    dbu = l2n.internal_layout().dbu
+    layout = l2n.internal_layout()
+    cell = layout.cell(circuit.cell_index)
+    by_flavour = {}
+    for flavour, terminals, gates_n, gates_p in zip(
+        deck.mos_flavours, flavour_terminals, *flavour_gates, strict=True
+    ):
+        if terminals is not None:
+            # The registered layers also contain MOS4 terminal annotations
+            # in device abstracts. Only the circuit cell holds drawn diffusion.
+            physical = tuple(
+                kdb.Region(cell.shapes(l2n.layer_index(t))) for t in terminals
+            )
+            by_flavour[flavour.flavour] = (terminals, physical, gates_n + gates_p)
+    dbu = layout.dbu
     for device in circuit.each_device():
         entry = by_flavour.get(device.property(MOS_FLAVOUR_PROPERTY))
         if entry is None:
             continue
-        (_source, drain), gates = entry
+        (source, drain), (drawn_source, drawn_drain), gates = entry
         centre = device.trans.disp
-        probe = kdb.Region(
-            kdb.Box(
-                round(centre.x / dbu) - 1,
-                round(centre.y / dbu) - 1,
-                round(centre.x / dbu) + 1,
-                round(centre.y / dbu) + 1,
+        cx, cy = round(centre.x / dbu), round(centre.y / dbu)
+        gate = gates.interacting(kdb.Region(kdb.Box(cx - 1, cy - 1, cx + 1, cy + 1)))
+        # Read MOS4's geometric S even if it has no net. If it covers
+        # drain-marked diffusion at this gate, the junctions are reversed.
+        abstract = layout.cell(device.device_abstract.cell_index())
+        geometric_source, geometric_drain = (
+            kdb.Region(abstract.shapes(l2n.layer_index(layer))).transformed(
+                device.trans.to_itrans(dbu)
             )
+            for layer in (source, drain)
         )
-        touching = drain.interacting(gates.interacting(probe))
-        polygon = next(iter(touching.each()), None)
-        if polygon is None:
+        true_drain = _diffusion_net(l2n, drain, drawn_drain, geometric_source, gate)
+        if true_drain is None:
             continue
-        vertex = next(iter(polygon.each_point_hull()))
-        true_drain = l2n.probe_net(drain, kdb.DPoint(vertex.x * dbu, vertex.y * dbu))
-        defs = {td.name: td.id() for td in device.device_class().terminal_definitions()}
-        s_id, d_id = defs["S"], defs["D"]
-        s_net, d_net = device.net_for_terminal(s_id), device.net_for_terminal(d_id)
-        if true_drain is None or (
-            d_net is not None and d_net.cluster_id == true_drain.cluster_id
-        ):
-            continue
-        # KLayout orders S/D by geometry, so a device whose drain lies on the
-        # S side has its ``S`` terminal on a polygon of the ``tD`` layer: it
-        # carries no net at all (issue #4949). The true source is then
-        # whichever of the two nets is not the drain.
-        source_net = s_net if s_net is not None else d_net
-        if source_net is not None and source_net.cluster_id == true_drain.cluster_id:
-            source_net = d_net
-        device.connect_terminal(s_id, source_net)
-        device.connect_terminal(d_id, true_drain)
+        true_source = _diffusion_net(l2n, source, drawn_source, geometric_drain, gate)
+        if true_source is None:
+            device.disconnect_terminal("S")
+        else:
+            device.connect_terminal("S", true_source)
+        device.connect_terminal("D", true_drain)
         for a, b in (("AS", "AD"), ("PS", "PD")):
             va, vb = device.parameter(a), device.parameter(b)
             device.set_parameter(a, vb)
