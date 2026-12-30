@@ -23,8 +23,8 @@ The exit code follows ``status``, which uses antenna coverage and findings
 (see ``_EXIT_CODE_BY_STATUS`` below). A run without graded antenna levels or
 findings returns ``4``. The built-in tables cover sky130, ihp-sg13g2,
 ihp-sg13cmos5l and gf180mcu. A spec can also supply its own antenna limits.
-``--findings-only`` skips antenna grading (issue #2219). Use the payload's
-``erc_status`` (issue #2179) for the connectivity verdict.
+``--findings-only`` skips antenna grading (issue #2219) and ``--antenna-only``
+the findings (issue #12120). ``erc_status`` is the connectivity verdict.
 
 ``--check <report>`` (issue #3060) switches ``klt erc`` from running a fresh
 check into *verifying a previously committed* ``--format json`` report still
@@ -147,6 +147,7 @@ def run(args: argparse.Namespace) -> int:
             pdk=args.pdk,
             deck=args.deck,
             findings_only=args.findings_only,
+            antenna_only=args.antenna_only,
             omit_antenna_tables=args.omit_antenna_tables,
             compact=args.compact,
             progress=(
@@ -177,6 +178,7 @@ def _run_spec_mode(args: argparse.Namespace) -> int:
         "--pdk": args.pdk is not None,
         "--deck": args.deck is not None,
         "--findings-only": args.findings_only,
+        "--antenna-only": args.antenna_only,
         "--omit-antenna-tables": args.omit_antenna_tables,
         "--compact": args.compact,
         "--rerun": args.rerun,
@@ -322,9 +324,10 @@ def _print_gate_count(report: dict) -> None:
 
 
 def _print_antenna_tables_omitted(report: dict) -> None:
-    """The ``--omit-antenna-tables`` note, printed only when the flag was used,
-    followed by the gate and per-level counts of a ``--pdk`` projection
-    (issue #10216)."""
+    """The ``--antenna-only`` and ``--omit-antenna-tables`` notes, printed only
+    when used, then the counts of a ``--pdk`` projection (issue #10216)."""
+    if report.get("antenna_only"):
+        print("antenna_only: True (--antenna-only; no connectivity rule ran)")
     if report.get("antenna_tables_omitted"):
         print("antenna_tables_omitted: True (--omit-antenna-tables)")
     summary = report.get("antenna_summary")

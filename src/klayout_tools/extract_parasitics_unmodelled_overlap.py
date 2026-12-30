@@ -35,6 +35,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
+from .extract_progress_phases import phase
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -306,6 +307,7 @@ def compute_unmodelled_overlaps(
       like the list: overlap with the substrate net, with metal that joins
       no net or with a net ``--parasitics-net`` left out is in neither.
     """
+    phase("unmodelled_overlaps")
     num_levels = len(metal_regions)
     level_drawn = _level_drawn(drawn, num_levels, deck)
     indexes: dict[int, _NetShapeIndex] = {}

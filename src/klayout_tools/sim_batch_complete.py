@@ -48,6 +48,7 @@ from typing import Any
 
 from . import (
     sim_batch,
+    sim_batch_history,
     sim_batch_init_lines,
     sim_batch_legacy_skips,
     sim_batch_observer,
@@ -296,16 +297,9 @@ def finish(
 
 
 def discard_record(artifacts_dir: str | None) -> None:
-    """Drop the record a dispatch is about to supersede, if there is one."""
-    if artifacts_dir is None:
-        return
-    path = record_path(artifacts_dir)
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        raise SimError(f"cannot remove batch completion record {path}: {exc}") from exc
+    """Drop the record a dispatch is about to supersede, and its run history."""
+    if artifacts_dir is not None:
+        sim_batch_history.discard(artifacts_dir, record_path(artifacts_dir))
 
 
 def reuse_or_harvest(

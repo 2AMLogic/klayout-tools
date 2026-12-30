@@ -29,7 +29,7 @@ import re
 from collections.abc import Iterator
 
 from ._verilog_netlist_parse import raw_module_wiring
-from ._verilog_text import split_verilog_modules
+from ._verilog_text import VERILOG_OPAQUE_PATTERN, split_verilog_modules
 from .functional_verification_base import FunctionalVerificationError
 from .functional_verification_sdf import (
     _drop_sdf_interconnect_entries,
@@ -148,7 +148,7 @@ _SDF_DELAY_CLAUSE_RE = re.compile(r"\(\s*DELAY\b", re.IGNORECASE)
 #: A ``module <name>`` header. Escaped identifiers and strings are consumed
 #: whole, so a ``module`` inside one is not read as a header.
 _VERILOG_HEADER_RE = re.compile(
-    r'\\\S+|"(?:\\.|[^"\\])*"|(?<![\w$`])module\s+(?P<name>\\\S+|[\w$]+)'
+    VERILOG_OPAQUE_PATTERN + r"|(?<![\w$`])module\s+(?P<name>\\\S+|[\w$]+)", re.S
 )
 _VERILOG_CONDITIONAL_RE = re.compile(r"`(?:ifdef|ifndef|elsif|else|endif)\b")
 

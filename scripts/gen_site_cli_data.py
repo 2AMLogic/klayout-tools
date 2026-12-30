@@ -79,6 +79,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "seam-check",
             "keepout-check",
             "array-check",
+            "abut-check",
             "tap-distance",
         ],
     ),

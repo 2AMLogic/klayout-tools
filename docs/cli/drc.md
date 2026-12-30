@@ -5414,10 +5414,13 @@ ly.write("stack.gds")
 ```
 
 Then `klt drc stack.gds --engine klayout --deck-file <deck> --top stack_top`.
-A per-case placement request form (a cell plus a row / flipped-stack /
-neighbour context, reported per case) is **out of scope** for klt: it would
-duplicate the placement `klayout.db` already does in a few lines, and the
-placements are the consumer's to own.
+For the pairwise question -- is every ordered pair of a set of cells clean
+side by side, mirrored and stacked across a shared rail -- use
+[`klt abut-check`](abut-check.md) (curated decks only; at most 2000 cases). It
+composes the pairs itself and reports violations keyed by
+`(cell A, cell B, orientation)`. Other placement contexts (offset stacks, three
+or more cells, a PDK-native deck such as `asap7.drc`) are still built as above:
+those placements are the consumer's to own.
 
 ### Opt-in fin / gate grid origin (`FIN.GRID.1`, `GATE.GRID.1`)
 

@@ -6252,9 +6252,48 @@ client lists per-section libraries, `corner_section_libs_comparison`. Both
 report `not_comparable` because this invocation harvested no worker identity.
 `environment.models_lib_sha256_scope` remains `"client"`.
 
-The client stores observations in `batch-run-history.json` under the artifact
-directory before replacing the shard map. It binds them to the checkpoint
-fingerprint and request digest. A fresh run starts a new history. On a legacy
+<a id="whole-run-job-list"></a>
+
+**Whole-run job list.** `environment.remote.fleet[]` (for one unsharded job,
+`environment.remote` itself) describes only what the reporting invocation
+harvested or dispatched. A `--resume` report also lists the run's jobs, each
+once, in `environment.remote.run.jobs[]`
+([#12137](https://github.com/2AMLogic/klayout-tools/issues/12137)): every job
+with launch evidence in this output directory, and every job named by
+`corners[].job_id` on a unit that ran. A submission with no launch evidence is
+not listed. Each entry has:
+
+- the fields of the job's `fleet[]` entry, as retained when a round observed it
+  (`job_id`, `runner_klt_version`, `client_submitted_at`, `client_launched_at`,
+  `client_status_terminal_at`, `client_collected_at`, `corner_ids`,
+  `worker_environment` and the rest);
+- `record_status`: `"observed"`, or `"unknown"` when no record was retained. That
+  is so for an artifact directory written by an earlier version, a round stopped
+  before it retained the record, and a job that returned no record block. Then
+  `state`, the four `client_*` times, `runner_klt_version`, `corner_ids` and
+  `worker_environment` are `null` and `runner_compatibility` is `"unknown"`.
+  Nothing is reconstructed, and such an entry is not evidence of verification;
+- `contributed_units`: how many units of this report's `corners[]` ran and name
+  the job. `0` marks a launched job that contributed none, such as a failed shard
+  later replaced. When some units that ran name no job
+  (`run.unattributed_units`), positive counts are lower bounds and `null`
+  replaces `0`;
+- `launched_at` and `terminal_states`: the launch and first-terminal times
+  observed for the job, in UTC.
+
+The retained record is that of the round that collected the job's outputs.
+Until then a later observation updates it without erasing the submit and launch
+times, which a re-attach does not see. A `null` client time in an observed record
+means no retained observation saw it.
+
+An unsharded `--resume` report has `run` only when an earlier unfinished
+`--resume` round of the same request left observations, or a restored unit names
+a job this invocation has no record of. Reports of runs without `--resume`, and
+of other backends, have no `jobs[]`.
+
+The client stores observations and job records in `batch-run-history.json` under
+the artifact directory before replacing the shard map. It binds them to the
+checkpoint fingerprint and request digest. A fresh run discards them. On a legacy
 resume, `history_coverage: "partial"` means the original `declared_hosts` and
 `rounds` are null. Job counts and the observed time span cover only available
 evidence; with no known launch, the count is null. `"from_start"` means the
@@ -9686,7 +9725,7 @@ not just equivalent.
   | Split, every shard returned | every `fleet[]` entry | every job |
   | Split, a shard never returned | the entries and a `null` slot | **Not verified.** A `null` slot is a shard with no record, so nobody verified the units it was to run. `job_ids` omits the slot, so "every id in `job_ids` verified" is not enough. |
   | `--resume` that restored every unit from `checkpoint.json` | none: `run`, no `fleet` | **Not verified.** This invocation harvested no record ([Whole-run batch summary](#whole-run-batch-summary)). |
-  | `--resume` that reused some units | the jobs this invocation harvested or dispatched | Every listed job verified is **not** every unit verified. Each record names the units it returned (`corner_ids`). A reused unit, counted in `environment.resume.resumed_corners`, that no record names ran under an earlier job and has no evidence here. |
+  | `--resume` that reused some units | the jobs this invocation harvested or dispatched | Every listed job verified is **not** every unit verified. Each record names the units it returned (`corner_ids`). A reused unit, counted in `environment.resume.resumed_corners`, that no record names ran under an earlier job and has no evidence under this rule. The earlier jobs are listed in [`run.jobs[]`](#whole-run-job-list), which the rule does not read; a verifier that does must treat `record_status: "unknown"` as **not verified**. |
   | Deck-list split | none: a third shape, `remote.shards[]`, each job's block under `shards[i].remote` | read every `shards[i].remote` and apply the same test to each |
   | `local` / `local-parallel` | none: no `environment.remote` | **Not verified**: nothing ran on a worker |
   | No shard returned a remote block (every shard lost, or `--collect-partial` with none finished) | none: no `fleet` | **Not verified.** This collection has no job record to verify, though its jobs may have run, or still be running, on workers (`--collect-partial` lists the unfinished ones in `unfinished_shards[]`) |
@@ -14249,6 +14288,31 @@ statistics and `klt yield` consume it like any measurement:
   ```
 
   with `.param td=1n` and `Vd d 0 PULSE(0 1 {td} 1p 1p 1 2)` in the netlist.
+- **Lossless transmission lines (`T`).** ngspice-47 corrupts its heap on every
+  `tran` after the first of one loaded circuit that holds a `T` element: each
+  analysis reallocates the line's delay table but keeps the previous
+  transient's entry count (issue
+  [#12136](https://github.com/2AMLogic/klayout-tools/issues/12136)). A search is
+  many transients in one process, so the corner could die by `SIGSEGV` or
+  `SIGABRT`, on some Monte Carlo draws and not others, often only at `quit`; a
+  level grid runs one transient per process and never meets the fault. When the
+  netlist, or a file it includes, has a `T` element and a search probes a
+  `source` with `tran`, the deck runs `reset` before each probe and re-applies
+  the corner's `save` and `corners.supply_v` lines, as a `param` probe does
+  (`options.transient_noise_seed` is set again too). Decks for other netlists
+  are unchanged.
+  - Monte Carlo draws are unchanged: `reset` re-seeds from the deck's seed card.
+    A deck with no seed card would draw its random parameters again, so klt
+    adds `.options seed=1` after any card of the netlist's own.
+  - Each probe starts from the netlist as loaded plus the corner's settings, so
+    a later search does not see the value an earlier one left on its source.
+  - Each probe re-parses the deck, model libraries included.
+  - Not covered: a `T` element in the request's model libraries, or in an
+    include this host cannot read (`$VAR`, a PDK root), is not detected; two or
+    more `tran` steps in `analysis_steps[]` still meet the ngspice fault
+    ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201)).
+  - A `remote` or `batch` runner has this remedy only once it runs a `klt`
+    release that carries it. Until then, use a level grid for such a netlist.
 - **Not supported.** `analysis_steps[]` (refused by name; search inside a step is
   a follow-up) and `engine: "xyce"`. Multi-dimensional or non-monotone search
   and read/write-margin wrapper templates are out of scope.

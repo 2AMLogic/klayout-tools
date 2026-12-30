@@ -14,6 +14,7 @@ a corner job's is.
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -72,9 +73,38 @@ class _WaitingFleet(_MultiFleet):
         return deck_fleet_read(argv, self.specs)
 
 
-def _fleet(monkeypatch, *, refusals: int = 0, status: dict | None = None):
-    """A deck fleet that launches for real, on a fake clock."""
-    clock = _FakeClock()
+class _SideBySideClock(_FakeClock):
+    """A ``_FakeClock`` for ``shards`` threads that back off side by side
+    (issue #12182). ``now`` is each thread's own, so a shard measures its own
+    wait and no other's, as on a real clock; ``sleeps`` stays shared. Each
+    sleep is held on both sides until all ``shards`` are in it, so the backoffs
+    overlap on every run."""
+
+    def __init__(self, shards: int = 1) -> None:
+        self._local = threading.local()
+        self._all_shards = threading.Barrier(shards)
+        super().__init__()
+
+    @property
+    def now(self) -> float:
+        return getattr(self._local, "now", 0.0)
+
+    @now.setter
+    def now(self, value: float) -> None:
+        self._local.now = value
+
+    def sleep(self, seconds: float) -> None:
+        self._all_shards.wait(timeout=10)
+        super().sleep(seconds)
+        self._all_shards.wait(timeout=10)
+
+
+def _fleet(
+    monkeypatch, *, refusals: int = 0, status: dict | None = None, shards: int = 1
+):
+    """A deck fleet that launches for real, on a fake clock. ``shards`` is how
+    many shards must be backing off at once."""
+    clock = _SideBySideClock(shards)
     fleet = _WaitingFleet(refusals, status)
     install_fake_batch(monkeypatch, fleet)
     monkeypatch.setattr(sb, "job_exists", lambda config, job_id, *, runner=None: True)
@@ -204,7 +234,7 @@ def test_a_poll_timeout_still_reports_the_capacity_wait_of_its_launch(
 def test_each_launched_shard_of_a_split_reports_its_own_wait(tmp_path, monkeypatch):
     # Every shard in flight at once, each refused once: each reports the
     # same budget and its own wait, as a corner report's fleet[] entries do.
-    fleet, _ = _fleet(monkeypatch, refusals=1)
+    fleet, _ = _fleet(monkeypatch, refusals=1, shards=3)
 
     report = _submit(tmp_path, monkeypatch, flag=600, count=3, max_units_per_job=1)
 
@@ -253,7 +283,7 @@ def test_an_attached_split_report_recovers_each_shards_recorded_wait(
     """Issue #10200: the launching client's wait is recorded in the map per
     shard, so a fresh ``--attach`` of that map reports each shard's own --
     nothing is launched again, and the run-level ``remote`` carries none."""
-    fleet, _ = _fleet(monkeypatch, refusals=1)
+    fleet, _ = _fleet(monkeypatch, refusals=1, shards=2)
     original = _submit(tmp_path, monkeypatch, flag=600, **_SPLITS)
     remote = original["environment"]["remote"]
     assert [entry["capacity_wait"] for entry in remote["shards"]] == [

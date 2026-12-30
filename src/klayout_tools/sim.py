@@ -183,6 +183,7 @@ from . import sim_peak_rss as sim_peak_rss
 from . import sim_post_commands as sim_post_commands
 from . import sim_provenance as sim_provenance
 from . import sim_save_diagnostic as sim_save_diagnostic
+from . import sim_search_tline as sim_tline
 from . import sim_staging as sim_staging
 from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_supply_targets as sim_supply_targets
@@ -5757,15 +5758,11 @@ def _write_corner_deck(
     lines = ["* klt sim -- generated corner deck, do not edit"]
     if point.mc_seed is not None:
         # `.options seed=` is ngspice's documented mechanism for seeding the
-        # AGAUSS/GAUSS/random() functions a mismatch-aware model library's
-        # behavioral parameters call -- it must appear before any such
-        # function is evaluated, i.e. before `.lib`/`.include` below (see
-        # `_expand_monte_carlo`'s seed contract and docs/cli/sim.md's
-        # "Monte Carlo" section). `mc_process_seed`/`mc_mismatch_seed` are
-        # also exposed as plain `.param`s -- available to a netlist body
-        # that wants to reference the per-axis seed directly (e.g. deriving
-        # its own AGAUSS `N` grouping argument) rather than relying solely
-        # on ngspice's single global seed.
+        # AGAUSS/GAUSS/random() calls of a mismatch-aware model library -- it
+        # must appear before any is evaluated, i.e. before `.lib`/`.include`
+        # below (see `_expand_monte_carlo`'s seed contract and docs/cli/sim.md,
+        # "Monte Carlo"). `mc_process_seed`/`mc_mismatch_seed` are also plain
+        # `.param`s, for a netlist body that wants the per-axis seed directly.
         lines.append(f".options seed={point.mc_seed['rndseed']}")
         lines.append(f".param mc_sample_index={point.sample_index}")
         lines.append(f".param mc_process_seed={point.mc_seed['process_seed']}")
@@ -5778,10 +5775,9 @@ def _write_corner_deck(
         # the FIRST `.options seed=` card seeds the random stream, so it must
         # precede any body-level one for the corner's seed to win.
         lines.append(swept_seed_card)
-    # The corner's `.lib` cards: one per section for a multi-section bundle
-    # (e.g. gf180mcu's per-device-family cards, each optionally against its
-    # own library file -- issue #2522), a single card for a bare-string
-    # process corner, none without a process axis. See `corner_lib_lines`.
+    # The corner's `.lib` cards: one per section of a multi-section bundle
+    # (issue #2522), one for a bare-string process corner, none without a
+    # process axis. See `corner_lib_lines`.
     lines.extend(corner_lib_lines(point, models_lib))
     lines.append(f".include {netlist_path}")
     # Issues #3942/#5486: the sigma scale -- one `.param` card for a switch
@@ -5823,6 +5819,7 @@ def _write_corner_deck(
     for spec in measurements_spec:
         if spec.get("spice") is not None:
             lines.append(spec["spice"])
+    tline = sim_tline.plan(lines, netlist_path, measurements_spec, transient_noise_seed)
 
     lines.extend(
         _corner_deck_control_lines(
@@ -5837,6 +5834,7 @@ def _write_corner_deck(
             waveform_vectors=waveform_vectors,
             transient_noise_seed=transient_noise_seed,
             corner_dir=os.path.dirname(os.path.abspath(deck_path)),
+            tline=tline,
         )
     )
     lines.append(".end")
@@ -5909,6 +5907,7 @@ def _corner_deck_control_lines(
     complex_vectors: tuple[str, ...] = (),
     waveform_vectors: tuple[str, ...] = (),
     corner_dir: str = ".",
+    tline: list[str] | None = None,
 ) -> list[str]:
     """The ``.control``/``.endc`` block of :func:`_write_corner_deck`'s
     generated deck, in emission order -- this function owns the ordering
@@ -6062,7 +6061,7 @@ def _corner_deck_control_lines(
         *sim_complex_vectors.control_lines(complex_vectors, corner_dir),
         *sim_noise_mechanism.control_lines(measurements_spec, corner_dir),
     ]
-    search_lines = sim_search.control_lines(measurements_spec, prefix)
+    search_lines = sim_search.control_lines(measurements_spec, prefix, tline)
     if raw_path is not None or sidecar_lines:
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")
