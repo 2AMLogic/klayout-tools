@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -61,21 +60,20 @@ def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
 def prepare_report_checkout(
     layout: dict[str, Any], reference: dict[str, Any], request_dir: str
 ) -> str | None:
-    """Choose the common input checkout before extraction so an omitted
-    reference can be diagnosed using the same Git verdict the report uses."""
+    """Reuse the report checkout for the early warning, deferring path errors."""
     layout_name = layout.get("file", layout.get("netlist"))
     reference_name = reference.get("netlist")
     if not isinstance(layout_name, str) or not isinstance(reference_name, str):
-        return None  # The layout/reference stages diagnose malformed requests.
+        return None
     layout_path = resolve_relative(layout_name, request_dir)
     reference_path = resolve_relative(reference_name, request_dir)
-    if not (os.path.isfile(layout_path) and os.path.isfile(reference_path)):
-        # Git path discovery assumes valid paths. Leave input errors to LVS validation.
+    paths = [layout_path, reference_path]
+    try:
+        root = common_repo_root(paths, find_repo_root=env_provenance.find_checkout_root)
+        ignored_reference = excluded_relative_path(reference_path, root)
+    except (OSError, ValueError):
         return None
-    root = common_repo_root(
-        [layout_path, reference_path], find_repo_root=env_provenance.find_checkout_root
-    )
-    if excluded_relative_path(reference_path, root) is not None:
+    if ignored_reference is not None:
         _warn.warn(
             "klt: warning: request.reference.netlist names a Git-ignored file, so the "
             "saved report omits its location. Keep the reference and verify it with "
@@ -136,9 +134,7 @@ def assemble_lvs_report(
 ) -> dict[str, Any]:
     """Build provenance and the report, then apply the portable path rewrite.
 
-    The omit flags compact the detail arrays after tallying mismatches
-    and deriving FinFET power connectivity. Counts and verdicts therefore
-    cover the full comparison even when its rows are omitted.
+    Tally mismatches and derive FinFET power connectivity before omitting detail.
     """
     # Deferred: these helpers live in ``lvs`` (which imports this module).
     from ._provenance import build_provenance, sha256_file
