@@ -1236,22 +1236,11 @@ jobs:
       && ((vars.CI_OVERFLOW == 'on' && vars.CI_OVERFLOW_STATE == 'aws')
       || (github.event_name == 'pull_request' && vars.CI_OVERFLOW == format('trial:{0}', github.head_ref)))
       && fromJSON('["self-hosted", "ci-spot-public"]') || 'ubuntu-24.04' }}
-    # Explicit bound (issue #1009) so a stuck runner or hung step fails
-    # outright instead of silently riding the platform default of 360
-    # minutes. Sized 2026-11-17 (issue #6061) from fresh measurements:
-    # warm-cache pytest alone ran 18.7-35.2 min across the 25 legs of 5
-    # recent main runs (median ~25 min), and a cold-cache run (Yosys/Icarus
-    # Verilog/Verilator all built from source on a cache miss, not the
-    # ~2-3 minute cache-hit path this job normally takes) spent ~26 min of
-    # setup before pytest even started (run 44079621959, PR #6103,
-    # 2026-11-16 — a cold cache hits ordinary PRs too, not only ones that
-    # bust installer cache keys; run 43983075799 / PR #6000 showed the same
-    # 19-26 min cold setup). Worst observed cold case ~26 min setup + ~35
-    # min pytest overflowed the old 45-minute cap, cancelling the slowest
-    # legs with zero test failures. 90 minutes leaves ~1.4x margin over
-    # that worst case for runner variance while still bounding a hang at
-    # well under the 360-minute platform default.
-    timeout-minutes: 90
+    # A cold toolchain build took ~26 min before pytest (run 44079621959).
+    # After cold setup and the pytest deadline below, the job still has
+    # 19 min on a shard (90 - 26 - 45) or 9 min unsharded (160 - 26 - 125)
+    # for diagnostics, validation and artifact upload.
+    timeout-minutes: ${{ matrix.shards > 1 && 90 || 160 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1804,15 +1793,13 @@ jobs:
         # pytest's own output and exits with pytest's status (issue #10648).
         # It also ends pytest at CI_PYTEST_DEADLINE (issue #11632): three
         # jobs lost their hosted runner 51, 76 and 88 minutes in, mid-pytest,
-        # with no log. A deadline below the job's 90 minutes makes the next
-        # stall an ordinary red step that names the tests still running and
-        # the memory, disk and load. Sized from the passing `pytest` step
-        # durations of 2026-12-11..28: 11.9-32.5 min on every sharded leg
-        # (pull requests and merge groups) get 45 min; 21.1-65.1 min unsharded
-        # (push and schedule, 3.12 with coverage) get 80. Setup before pytest
-        # is about 1 min warm and ~26 min cold (#6061), so with a cold cache
-        # an unsharded leg that would reach 80 min is ended by the job's own
-        # timeout first; every other leg meets its deadline first.
+        # with no log. The deadline leaves time to report the tests still
+        # running and the memory, disk and load. Sharded PR and merge-group
+        # legs took 11.9-32.5 min in the Dec 11-28 sample and get 45 min.
+        # On Dec 28-29 four unsharded 3.12 coverage runs reached 88-93% in
+        # 80 min (#11928), projecting 86-91 min for the full suite. The other
+        # versions took up to 78.5 min (3.11). At 125 min the slowest expected
+        # unsharded run uses 73% of its deadline.
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
           scripts/ci-pytest-memory.sh \
@@ -1824,7 +1811,7 @@ jobs:
           COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=' || '' }}
           KLT_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
           # Seconds pytest may run: sharded legs, or unsharded push/schedule.
-          CI_PYTEST_DEADLINE: ${{ matrix.shards > 1 && 2700 || 4800 }}
+          CI_PYTEST_DEADLINE: ${{ matrix.shards > 1 && 2700 || 7500 }}
           # The figures reach the log this often while pytest runs, so the
           # log carries them up to its last line if the runner is then lost.
           CI_MEMORY_EVERY: 300
@@ -3219,9 +3206,9 @@ jobs:
     # parallelised. That makes klayout-tools the one repo where the work
     # itself has to shrink, and so the one repo where a compute regression is
     # worth gating on. Before this job nothing did: the per-job
-    # `timeout-minutes` above are hard ceilings (the `test` matrix allows 90
-    # minutes for a job whose median is ~25), so a leg could quietly triple
-    # and still be green. See docs/guides/ci-wall-clock-budget.md.
+    # `timeout-minutes` above leave room for a cold setup and a full pytest
+    # run, so a substantial slowdown can still finish inside the job limit.
+    # See docs/guides/ci-wall-clock-budget.md.
     #
     # `needs:` every measured job so this runs last and sees their completed
     # timings; `if: always()` so a red run still gets its breakdown (a

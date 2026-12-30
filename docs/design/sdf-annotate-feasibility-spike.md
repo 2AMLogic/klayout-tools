@@ -967,6 +967,16 @@ delay, and the response says so. See
 [`docs/cli/functional-verification.md`](../cli/functional-verification.md)
 §"SDF back-annotation".
 
+**Opt-in bound (#12090).** The default drop above preserves Icarus's timing.
+A default run also reports differing unconditional delays on a plain path
+as `iopath_overwritten`. With `options.sdf.bound_iopaths: true`, the
+annotation copy combines the selected SDF corner members per transition
+(minimum at min, maximum at typ and max). A build copy can then replace a
+matched `ifnone` pair with one plain path carrying that bound. This resolves
+the last-entry-wins problem while sacrificing state and edge dependence.
+The report identifies affected arcs under `iopath_bounded` and lists SDF
+merges and model rewrites separately under `environment.sdf.bound_iopaths`.
+
 ---
 
 ## 4. Follow-on sketch (§4.3, Icarus half)

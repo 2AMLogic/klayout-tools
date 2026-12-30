@@ -368,6 +368,11 @@ def _sdf_annotation_report(
         "annotated": True,
         "partial": bool(dropped_counts),
         "dropped": _sdf_dropped_report(dropped_counts, dropped_arcs),
+        **(
+            {"bound_iopaths": sdf["iopath_bound_report"]}
+            if "iopath_bound_report" in sdf
+            else {}
+        ),
         **_sdf_renamed_report(renamed),
         **_sdf_output_concat_report(output_concat or [], repo_root),
         **_sdf_cond_wrapper_report(sdf.get("cond_wrappers") or [], repo_root),

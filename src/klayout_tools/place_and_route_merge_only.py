@@ -72,8 +72,8 @@ from .place_and_route import (
     _TECH_LEF_CORNERS,
     SCHEMA_VERSION,
     _stage_root,
-    _validate_outputs,
 )
+from .place_and_route_artifacts import _validate_outputs
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_evidence import (
     def_gds_correspondence,

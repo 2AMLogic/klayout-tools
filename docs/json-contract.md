@@ -269,6 +269,19 @@ missing `path_group_stages` means the query did not run. See
 [`docs/cli/sta.md`](cli/sta.md#stage-tables-for-every-path-group-constraintsreport_path_group_stages-issue-11855)'s
 "Stage tables for every path group".
 
+`klt sta`'s selected net measurements are another such case (issue #11998):
+the additive request key `constraints.report_nets` (a list of `{"pin": name}`
+/ `{"net": name}` selections, `verilog` mode only) and the additive response key
+`net_electrical`, one result per selection in request order, on the
+single-corner response and on every `corners[]` entry. A measured `0` stays a
+number; anything not measured is `null` next to a `status`, and a limit check
+that compared nothing has `violators: null`, not `[]`. There is no
+`schema_version` bump, and a request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` silently ignores the key, so a
+missing `net_electrical` means nothing was measured. See
+[`docs/cli/sta.md`](cli/sta.md#selected-net-measurements-constraintsreport_nets-issue-11998)'s
+"Selected net measurements".
+
 `klt sta`'s per-path-class report is another (issue #11747): the additive
 request key `constraints.report_path_classes` (a boolean, `false` when
 omitted; an explicit `null` is a request error) and the additive response
@@ -972,6 +985,20 @@ also echoed as `extraction.resistance_graph.caps.max_net_seconds` (beside the
 four caps), only when given. Which nets run out can vary between hosts. Output
 without the flag is unchanged. No `schema_version` bump.
 
+**A flag-gated result block is additive.** Issue #12011 added `on_resistance`
+to the `klt extract` report, present only when `--on-resistance-*` (or the
+`on_resistance_*` request fields) is given; without them the key is absent, not
+`null`, and the report is unchanged. Inside the block every key is present in
+both states: `status` (`ok` or `unsupported`), `current_a`, `resistance_ohm`,
+`voltage_v`, `contributions_ohm` (`{channels, conductors, cuts}`), `ports`,
+`model`, `channels`, `open_channels`, `conductors`, `cuts`,
+`unresolved_loads`, `balance`, `network` and `diagnostics`. When `status` is
+`unsupported` the numeric and object results are `null`, the result lists are
+empty and `diagnostics` (`{code, message, detail}`) says why; the command still
+exits 0. Units are Ω, A, V, µm and, for current density, A/µm of conductor
+width. No `schema_version` bump. See `docs/cli/extract.md`'s "Switch
+on-resistance between two ports".
+
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
 `klt extract` now annotates every `nets[]` entry with `structural_id`
@@ -1227,8 +1254,10 @@ form-dependent default when omitted; always `false` on the netgen engine,
 which cannot anchor), and `anchored_pin_count` is the number the entry's
 `details.pin_count` already carried, in a named place. The entry is
 unchanged, the block does not feed grading, and `--rerun` excludes the block
-from drift for a report committed before it existed. Omitted on the
-`klayout-runset` engine, which has no such option. No `schema_version` bump;
+from drift for a report committed before it existed. Since issue #11984 the
+`klayout-runset` engine carries the block too (`enabled` is its
+`options.anchor_top_level_pins` as given, `false` when omitted; a report
+committed before it carries none and reruns without drift). No `schema_version` bump;
 `docs/schemas/lvs-response.schema.json` lists the block as required and
 describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
 and its `top_level_pin_anchoring` field row.
@@ -1366,6 +1395,19 @@ each class it carries, and `error.sdf.dropped` holds a per-class `count` and
 arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
+
+Issue #12090 adds two classes to this map. `iopath_overwritten` records
+a plain path whose unconditional SDF entries overwrite a differing delay
+at the run's corner. `iopath_bounded` records paths the explicit
+`options.sdf.bound_iopaths: true` approximation timed with a per-transition
+bound. In both, `count` counts affected pin pairs once per `CELL` and
+`arcs` lists distinct `{celltype, from, to}` records across instances.
+Either class sets `partial: true`. Only a request enabling the option
+adds `environment.sdf.bound_iopaths`, an object with `bound` (`"min"` at
+the min corner, `"max"` at typ and max), `merged_arcs` and `rewritten_arcs`.
+Both lists use the same sorted arc records and may be empty. They name SDF
+arcs with multiple entries combined and cell-model paths rewritten in build
+copies. The file envelope continues to hash the caller's SDF.
 
 **A new optional list beside an open map is additive too.** Issue #11246 adds
 `environment.sdf.cond_path_wrappers` to `klt functional-verification`'s
