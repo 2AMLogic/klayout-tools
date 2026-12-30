@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from . import (
     sim_batch_launch_receipt,
     sim_batch_launch_record,
+    sim_batch_launch_seen,
     sim_batch_never_launched,
     sim_batch_observer,
     sim_batch_receipt,
@@ -30,7 +31,6 @@ from .sim_batch_contract import (
 )
 from .sim_batch_corner_jobs import AttachEvidence
 from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
-from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_errors import SimError
 from .sim_netlist_scope import UNVERIFIED_CLOSURE
@@ -198,7 +198,7 @@ def _interrupted_state_hook(
 
     def _on_state(state: str) -> None:
         if state:  # a status.json with no state says nothing about the job
-            record_observed_launch(manifest, index, job_id, state)
+            sim_batch_launch_seen.record_observed_launch(manifest, index, job_id, state)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -264,19 +264,17 @@ def _launch_attached_if_unlaunched(
 
 
 def _try_reattach_job(
-    attach: Callable[
-        [], tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-    ],
+    attach: Callable[[], _JobResult],
     *,
     job_id: str,
     resubmit_what: str = "the request",
     admit_replacement: Callable[[bool], None] | None = None,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
+) -> _JobResult | None:
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
-    be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts, a lookup that does not say what became
-    of the job (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
+    be collected, it failed, it was cancelled before launch, or it stayed
+    ``interrupted`` past its grace. Client interrupts, an inconclusive lookup
+    (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
     (``batch_launch_unknown``, issue #10665) and an unconfirmed launch
     reservation propagate, so the caller keeps the recorded job ID, as does a
     failure beside a job last seen at work (issue #10670).
@@ -295,9 +293,10 @@ def _try_reattach_job(
     try:
         result = attach()
     except BatchError as exc:
-        if isinstance(exc, JobStillAtWork) or exc.code not in (
-            BATCH_UNKNOWN_JOB_CODE,
-            *UNUSABLE_OUTPUT_CODES,
+        replaceable = (BATCH_UNKNOWN_JOB_CODE, *UNUSABLE_OUTPUT_CODES)
+        if not isinstance(exc, sim_batch_launch_seen.CancelledUnlaunched) and (
+            isinstance(exc, sim_batch_launch_seen.JobStillAtWork)
+            or exc.code not in replaceable
         ):
             raise
         message = f"cannot re-attach batch job {job_id} ({exc.detail})"
