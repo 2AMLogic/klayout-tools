@@ -85,6 +85,7 @@ from .place_and_route_stage_root import route_guides_path
 from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
+    global_placement_line,
     resizer_pass_lines,
     run_is_unconstrained,
 )
@@ -617,16 +618,6 @@ def _dont_use_lines(
     ]
 
 
-def _global_placement_call(
-    density: float | None, default_density: float, seed: int, *, unconstrained: bool
-) -> str:
-    """Build the placement command using the requested or default density."""
-    used = default_density if density is None else density
-    timing = "" if unconstrained else " -timing_driven"
-    flags = f"-routability_driven{timing} -random_seed {seed}"
-    return f"global_placement -density {used} {flags}"
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -756,11 +747,12 @@ def _stage_script_lines(
         lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
             *_wire_rc_lines(io_spec, library),
-            _global_placement_call(
+            global_placement_line(
                 placement_density,
                 _GLOBAL_PLACEMENT_DENSITY,
                 seed,
-                unconstrained=unconstrained,
+                unconstrained,
+                timing_margins,
             ),
             "estimate_parasitics -placement",
             *resizer_pass_lines(unconstrained, timing_margins),

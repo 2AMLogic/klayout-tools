@@ -72,7 +72,7 @@ from .sim_batch_submit_plan import (
     submit_batch_shards,
 )
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
-from .sim_batch_unstarted import unstarted_fields
+from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
 from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
@@ -415,6 +415,7 @@ def read_job_status(
     *,
     runner: remote_transport.CommandRunner | None = None,
     now: datetime | None = None,
+    request_path: str | None = None,
 ) -> dict[str, Any]:
     """One status read for ``job_id``: ``status.json`` fields as JSON.
 
@@ -434,7 +435,8 @@ def read_job_status(
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
     Return the request digest, unit count, shard position and submit token
     when present in the staged object metadata.
-    ``now`` is for tests.
+    ``request_path`` is named in the text-only never-started commands; ``now``
+    is for tests.
     """
     _check_job_id(job_id)
     # Resolved at call time so a patched default transport is honoured.
@@ -450,6 +452,7 @@ def read_job_status(
         status, job_head = _read_status_and_head(config, job_id, run)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    status, never_s = confirm_unstarted(config, job_id, status, job_head, now, run)
 
     state = PENDING_STATE if status is None else str(status.get("state") or "")
     document = status or {}
@@ -471,12 +474,11 @@ def read_job_status(
     if state == "failed":
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
-    payload.update(unstarted_fields(job_id, status, job_head, now))
     payload.update(status_fields(config, job_id, job_head, run))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance
-    return payload
+    return with_unstarted_fields(payload, config, job_id, never_s, request_path)
 
 
 def _read_status_and_head(

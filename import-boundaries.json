@@ -377,6 +377,7 @@
         "klayout_tools.equiv_rerun",
         "klayout_tools.equiv_reset_start",
         "klayout_tools.equiv_resume_inputs",
+        "klayout_tools.equiv_rtlil_names",
         "klayout_tools.equiv_seq_ports",
         "klayout_tools.equiv_snapshot",
         "klayout_tools.equiv_seq_stage1",
@@ -645,6 +646,8 @@
         "klayout_tools.functional_verification_runs",
         "klayout_tools.functional_verification_hdl_units",
         "klayout_tools.functional_verification_sdf",
+        "klayout_tools.functional_verification_sdf_bound_model",
+        "klayout_tools.functional_verification_sdf_bounds",
         "klayout_tools.functional_verification_sdf_cond_entries",
         "klayout_tools.functional_verification_sdf_cond_model",
         "klayout_tools.functional_verification_sdf_cond_placement",
@@ -1515,6 +1518,7 @@
         "klayout_tools.place_and_route_via_index",
         "klayout_tools.place_and_route_via_pad",
         "klayout_tools.place_and_route_via_tip",
+        "klayout_tools.place_and_route_via_tip_edges",
         "klayout_tools.place_and_route_via_tip_repair"
       ]
     },
@@ -1840,6 +1844,7 @@
         "klayout_tools.signoff_pex_inputs",
         "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
+        "klayout_tools.signoff_power_delivery_route",
         "klayout_tools.signoff_power_delivery_port_location",
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
@@ -2383,6 +2388,7 @@
         "klayout_tools.synthesize_preplacement_verify",
         "klayout_tools.synthesize_report_check",
         "klayout_tools.synthesize_script",
+        "klayout_tools.synthesize_state",
         "klayout_tools.synthesize_structural",
         "klayout_tools.synthesize_timeout",
         "klayout_tools.synthesize_unused_sources",
@@ -3157,6 +3163,11 @@
       "consumer": "signoff",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "signoff",
+      "exporter": "place_and_route",
+      "reason": "Issue #11758: T1 item 11 matches a cited route's skipped LEF rules with the producer's own rule identity (lef_rule_id), coverage scope and status tokens, so the verb and signoff can never disagree about which rules a route skipped."
     },
     {
       "consumer": "signoff",
