@@ -991,8 +991,31 @@ controls, the replay compiles `equiv_seq_replay_netlist.v`, a copy of
 controls that assert or release in one time step are not ordered by the
 simulator.
 
-Latches are not covered (#12155): Yosys ignores `clear_preset_var*` on a
-`latch` group and lets `preset` win.
+### Liberty latches with `clear` and `preset` (issue #12155)
+
+The same holds for a `latch` group, again under both `liberty` and
+`liberty_fallback`: enabled data transfer, disabled hold, each control on its
+own, and the declared levels while both assert.
+
+Yosys ignores `clear_preset_var*` on a latch and always lets `preset` win.
+Where the declared levels say otherwise, the generated script redefines the
+cell:
+
+| `clear_preset_var1` / `var2` | How it is read |
+|---|---|
+| `H` / `L` | Unchanged: Yosys's own reading is already this. |
+| `L` / `H` | `preset` is gated off while `clear` asserts. |
+| `L` / `L`, `H` / `H` | The second state variable becomes a latch of its own, as `IQN` is then not `~IQ`. |
+| anything else (`X`, `N`, `T`) | A design using the cell is refused (`klt_unsupported_liberty_latch:cell=...`). |
+
+With only one of the two declared, the other variable takes the inverse level.
+A latch that declares neither is read as before. Re-run earlier verdicts on a
+design using a clear-priority latch, as above.
+
+A latch exported to Verilog for replay cannot order its data and enable
+changing in one time step (with or without these attributes), so a
+counterexample that turns on a control's release may replay as
+`counterexample_not_reproduced`.
 
 ## Don't-care `x` on the gold side (`request.ignore_gold_x`, issue #11742)
 
