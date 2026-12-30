@@ -89,9 +89,16 @@ def exit_reason_env(status: dict[str, Any], report: dict[str, Any]) -> dict[str,
     else:
         meaning = "klt sim exited 3 (a corner or measurement failed)"
     # A terminal-voltage check (issue #12146) needs no measurements.
-    rated = any(CHECK_KEY in corner for corner in report.get("corners") or [])
-    none_declared = coverage.get("measurements_declared") == 0 and not rated
-    if coverage.get("nothing_checked") or none_declared:
+    corners = report.get("corners") or []
+    blocks = [corner[CHECK_KEY] for corner in corners if CHECK_KEY in corner]
+    exceeded = sum(block.get("status") == "fail" for block in blocks)
+    none_declared = coverage.get("measurements_declared") == 0 and not blocks
+    if exceeded:
+        detail = (
+            f"terminal-voltage rating exceeded on {exceeded} corner(s); "
+            f"aggregate status {report_status!r}"
+        )
+    elif coverage.get("nothing_checked") or none_declared:
         detail = "no measurements declared; nothing was checked"
     else:
         detail = f"aggregate status {report_status!r}"

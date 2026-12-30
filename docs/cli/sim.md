@@ -14443,7 +14443,8 @@ device inside it. Ratings are never read from the model cards, and there are no
 defaults.
 
 `checks: {}`, `checks: null` and `terminal_voltage: null` leave the check off:
-the deck and the report are unchanged. An unknown key, an empty table, a model
+the deck and the report are unchanged, and `decks[]`/`commands[]` requests
+accept them. An unknown key, an empty table, a model
 named twice (ignoring case), a model with no pair or a bad limit is refused
 (`SimError`, exit 1).
 
@@ -14456,7 +14457,8 @@ named twice (ignoring case), a model with no pair or a bad limit is refused
   runner version".
 - Refused when enabled (`SimError`, exit 1): another engine, another analysis
   kind, `analysis_steps`, `options.save_vectors` (it would drop node
-  voltages), and `decks[]`/`commands[]` requests.
+  voltages), and `decks[]`/`commands[]` requests (which also refuse a malformed
+  `checks`).
 - `options.save_mode: "netlist"` is accepted. A terminal node that your own
   `.save` cards leave out reads `unavailable`.
 
@@ -14492,7 +14494,11 @@ block and no `schema_version` bump:
 
 - `instance` is the hierarchical path, so two calls of one subcircuit report
   separately. Devices that share a node pair still get their own entry and
-  their own model's limit. `nodes` are the four external nodes.
+  their own model's limit. `nodes` are the four external nodes. Only the whole
+  name `gnd`, or one a `.global` card declares, is shared between instances;
+  `bias.gnd` is an ordinary net.
+- `devices[]` holds only the netlist devices matched to an instance ngspice
+  simulated; the others are in `unresolved[]` and are held to no rating.
 - `peak_v` is `max |V(first) - V(second)|`, where `vgs` means gate and source,
   `vdb` drain and bulk, and so on. `peak_time_s` is the first time it occurs.
   A negative excursion counts by its magnitude; a pair on one node reads `0`.
@@ -14523,7 +14529,9 @@ reason `untrusted_simulation`, so its check never reads `pass`. A corner that is
 `inconclusive` only because of this check still lends its measurements their
 own grade. Diagnostics `terminal_voltage_exceeded` and
 `terminal_voltage_incomplete` (severity `warning`) go on the corner, and
-`coverage` has one row per corner ending `/terminal_voltage`. Monte Carlo
+`coverage` has one row per corner ending `/terminal_voltage`. A skipped corner
+that still held some pair to a rating also has a checked row ending
+`/terminal_voltage/rated_pairs`. Monte Carlo
 per-measurement statistics and yield do not include this verdict; it counts in
 the corner totals and the report status.
 
@@ -14537,7 +14545,7 @@ the corner totals and the report status.
 | `no_mos_devices` | No MOS device was found in the netlist. |
 | `no_data` | No transient samples: the simulation failed, or the worker did not run the check. |
 | `truncated_window` | The samples end before `tstop`. |
-| `listing_unavailable` | ngspice's flattened circuit was not written, so the device list could not be cross-checked. |
+| `listing_unavailable` | ngspice's flattened circuit was not written, so no device could be matched to it and none is listed. |
 | `netlist_unreadable` | The netlist could not be parsed for devices. |
 | `untrusted_simulation` | The corner's own run is not trusted. |
 
@@ -14546,9 +14554,12 @@ are compared with the circuit ngspice actually simulated:
 `undiscovered_device` is a simulated MOS transistor that no listed device
 covers (for example one inside a two-terminal MOS capacitor cell from a PDK
 library),
-`not_instantiated` is a netlist device that was not simulated, and
-`wraps_multiple_devices` is a cell holding several transistors, whose internal
-nodes are not checked.
+`not_instantiated` is a netlist device that was not simulated,
+`ambiguous_instance` is a simulated instance that cannot be matched to one
+netlist card (the netlist reader does not evaluate `.if`, so two branches can
+name one instance; an `M` element is settled by its own nodes and model, a
+wrapper call is not), and `wraps_multiple_devices` is a cell holding several
+transistors, whose internal nodes are not checked.
 
 ### What `klt sim` generates
 

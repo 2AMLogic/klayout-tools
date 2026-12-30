@@ -281,8 +281,13 @@ def extract_corner(
         os.path.join(corner_dir, _RAW_NAME), list(pairs)
     )
     primitives = observed.read_listing(os.path.join(corner_dir, _LISTING_NAME))
-    graded = [_grade_device(device, config, waveforms) for device in devices]
-    unmatched = [] if primitives is None else observed.unresolved(devices, primitives)
+    # Only a device matched to a simulated instance is held to a rating.
+    matched, unmatched = (
+        ([], [])
+        if primitives is None
+        else observed.match_instances(devices, primitives)
+    )
+    graded = [_grade_device(device, config, waveforms) for device in matched]
     seen = {entry["status"] for device in graded for entry in device["pairs"].values()}
     conditions = (
         ("no_data", waveforms.stop is None),
@@ -291,7 +296,7 @@ def extract_corner(
         ("no_mos_devices", not devices),
         ("unresolved_devices", bool(unmatched)),
         ("unavailable_waveform", "unavailable" in seen),
-        ("unrated_pairs", any(_has_unrated(device, config) for device in devices)),
+        ("unrated_pairs", any(_has_unrated(device, config) for device in matched)),
     )
     if waveforms.stop is not None and primitives is not None:
         for name in (_RAW_NAME, _LISTING_NAME):
@@ -411,13 +416,21 @@ def coverage(
     skipped: list[dict[str, str]],
 ) -> None:
     """One coverage row per checked corner: ``checked`` when every pair was
-    evaluated against a rating, else ``skipped``."""
+    evaluated against a rating, else ``skipped``. A skipped corner that still
+    evaluated some ratings also gets a ``checked`` row ending ``/rated_pairs``,
+    so a real verdict never reads as nothing checked."""
     for index, corner in enumerate(corners):
         block = corner.get(CHECK_KEY)
         if block is None:
             continue
         row = work_id("corner", index, corner["corner_id"]) + "/terminal_voltage"
-        if set(block["reasons"]) - {UNTRUSTED_REASON}:
-            skipped.append({"id": row, "reason": INCOMPLETE_CODE})
-        else:
+        if not set(block["reasons"]) - {UNTRUSTED_REASON}:
             checked.append(row)
+            continue
+        skipped.append({"id": row, "reason": INCOMPLETE_CODE})
+        if any(
+            entry["status"] in ("pass", "exceeds")
+            for device in block["devices"]
+            for entry in device["pairs"].values()
+        ):
+            checked.append(row + "/rated_pairs")

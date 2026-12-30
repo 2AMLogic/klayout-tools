@@ -7,11 +7,17 @@ simulator needed. The real runs are in ``test_sim_terminal_voltage_ngspice.py``.
 
 from __future__ import annotations
 
-import json
+from types import SimpleNamespace
 
 import pytest
 
-from klayout_tools import sim, sim_batch, sim_checkpoint, sim_on_absent
+from klayout_tools import (
+    sim,
+    sim_batch,
+    sim_checkpoint,
+    sim_on_absent,
+    sim_request_overrides,
+)
 from klayout_tools import sim_terminal_voltage as tv
 from klayout_tools import sim_terminal_voltage_data as observed
 
@@ -83,11 +89,30 @@ def test_unsupported_combinations_are_named(extra, analysis, engine, match):
         tv.resolve(request, analysis, engine)
 
 
-def test_deck_list_requests_refuse_checks(tmp_path):
-    path = tmp_path / "request.json"
-    path.write_text(json.dumps({"decks": [{"id": "a", "deck": "a.cir"}], "checks": {}}))
+_LISTS = [
+    {"decks": [{"id": "a", "deck": "a.cir"}]},
+    {"commands": [{"id": "a", "command": "true"}]},
+]
+
+
+def _refuse(request):
+    sim_request_overrides.refuse_corner_only_flags(request, None, None, False)
+
+
+@pytest.mark.parametrize("requested", _LISTS)
+@pytest.mark.parametrize("checks", [None, {}, {"terminal_voltage": None}])
+def test_list_requests_accept_disabled_checks(requested, checks):
+    _refuse({**requested, "checks": checks})
+
+
+@pytest.mark.parametrize("requested", _LISTS)
+@pytest.mark.parametrize(
+    "checks",
+    [_checks({"n": {"vds": 1}}), [], False, {"other": None}],
+)
+def test_list_requests_refuse_enabled_or_malformed_checks(requested, checks):
     with pytest.raises(sim.SimError, match="request.checks only applies"):
-        sim.run_sim(str(path), backend="local")
+        _refuse({**requested, "checks": checks})
 
 
 # --------------------------------------------------------------------------- #
@@ -303,3 +328,49 @@ def test_runner_feature_gate_registered():
     assert uses({"checks": _checks({"n": {"vds": 1}})})
     assert not uses({"checks": {}})
     assert not uses({})
+
+
+def _mos(name, gate, model="nm"):
+    nodes = {"drain": "d", "gate": gate, "source": "0", "bulk": "0"}
+    return SimpleNamespace(name=name, model=model, nodes=nodes)
+
+
+def test_each_instance_is_matched_to_at_most_one_card():
+    def element(path, gate):
+        return observed.Primitive(path, "nm", True, ("d", gate, "0", "0", "nm"))
+
+    devices = [
+        _mos("M1", "a"),
+        _mos("M1", "b"),  # the card `a` is the simulated one
+        _mos("M2", "b"),  # no card is the simulated one
+        _mos("M3", "a"),  # nothing simulated
+        _mos("X1", "a"),
+        _mos("X1", "b"),  # a wrapper's inner nodes settle nothing
+        _mos("X2", "a"),
+        _mos("X2", "a"),  # identical cards are one
+    ]
+    primitives = [
+        element("m1", "a"),
+        element("m2", "a"),
+        element("x1.msky", "a"),
+        element("x2.msky", "a"),
+    ]
+    matched, problems = observed.match_instances(devices, primitives)
+    assert [(d.name, d.nodes["gate"]) for d in matched] == [("M1", "a"), ("X2", "a")]
+    assert [(p["instance"], p["reason"]) for p in problems] == [
+        ("M2", "ambiguous_instance"),
+        ("M3", "not_instantiated"),
+        ("X1", "ambiguous_instance"),
+    ]
+
+
+def test_without_a_listing_no_device_is_graded(tmp_path):
+    (tmp_path / "dut.cir").write_text("M1 d 0 0 0 nm\n")
+    (tmp_path / "terminal_voltage.raw").write_text(
+        _rawfile(["v(d)"], [[0, 9], [1e-8, 9]])
+    )
+    block = tv.extract_corner(
+        {"nm": _all(5.0)}, str(tmp_path / "dut.cir"), str(tmp_path), "0.1n 10n"
+    )
+    assert block["devices"] == []
+    assert block["reasons"] == ["listing_unavailable"]

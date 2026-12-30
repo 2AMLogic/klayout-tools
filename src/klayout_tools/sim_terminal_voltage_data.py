@@ -11,8 +11,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,6 +32,9 @@ class Primitive:
     path: str
     model: str
     is_mos: bool
+    #: ``(drain, gate, source, bulk, model)``, read as the netlist parser
+    #: reads an ``M`` card; empty for a shorter element.
+    card: tuple[str, ...] = ()
 
 
 @dataclass
@@ -50,26 +52,19 @@ class Waveforms:
 # --------------------------------------------------------------------------- #
 
 
-def _global_nodes(text: str, base_dir: str) -> set[str]:
-    """Every node a ``.global`` card declares, in the netlist or its includes."""
+def _shared_nodes(text: str, base_dir: str) -> dict[str, str]:
+    """The node tokens that belong to no instance, as ngspice spells them:
+    every node a ``.global`` card declares (netlist or includes) and ``gnd``."""
     from .op_sanity_includes import IncludeState, expand_includes
 
     lines = expand_includes(logical_lines(text), base_dir, IncludeState(base_dir))
-    return {
-        node
+    declared = {
+        node: node
         for line in lines
         if line.lower().startswith(".global")
         for node in line.lower().split()[1:]
     }
-
-
-def _ngspice_node(node: str, global_nodes: set[str]) -> str:
-    """The parser's node name as ngspice spells its vector: ``gnd`` is ground
-    and a global keeps its bare name inside a subcircuit."""
-    leaf = node.rsplit(".", 1)[-1]
-    if leaf == "gnd":
-        return "0"
-    return leaf if leaf in global_nodes else node
+    return {**declared, "gnd": "0"}
 
 
 def discover(netlist_path: str, rated_models: Iterable[str]) -> list[Any]:
@@ -82,11 +77,13 @@ def discover(netlist_path: str, rated_models: Iterable[str]) -> list[Any]:
     base_dir = os.path.dirname(netlist_path)
     # A rated model is a MOS device cell even when its name does not say so.
     overrides = {model: {"kind": "nmos"} for model in rated_models}
-    devices = parse_netlist(text, overrides, base_dir).devices
-    global_nodes = _global_nodes(text, base_dir)
+    shared = _shared_nodes(text, base_dir)
+    devices = parse_netlist(text, overrides, base_dir, shared).devices
     for device in devices:
+        # Inside a subcircuit the parser already bound `gnd`; this is the top
+        # level's. Only the whole token: `bias.gnd` is an ordinary net.
         device.nodes = {
-            terminal: _ngspice_node(node, global_nodes)
+            terminal: "0" if node == "gnd" else node
             for terminal, node in device.nodes.items()
         }
     return devices
@@ -190,7 +187,11 @@ def _primitive(card: str, model_types: dict[str, str]) -> Primitive | None:
     is_mos = name[0] == "m" or (at >= 4 and bool(_OSDI_MOS_RE.search(described)))
     # `m.x1.m1` is element `m1` of instance `x1`; a top-level `m1` has no prefix.
     path = name[2:] if name[1:2] == "." else name
-    return Primitive(path=path, model=model.rsplit(":", 1)[-1], is_mos=is_mos)
+    terminals: tuple[str, ...] = ()
+    if len(positional) >= 5:
+        terminals = (*positional[:4], positional[4].rsplit(":", 1)[-1])
+    model = model.rsplit(":", 1)[-1]
+    return Primitive(path=path, model=model, is_mos=is_mos, card=terminals)
 
 
 def read_listing(path: str) -> list[Primitive] | None:
@@ -209,7 +210,7 @@ def read_listing(path: str) -> list[Primitive] | None:
     return [primitive for primitive in found if primitive is not None]
 
 
-def _owner(path: str, devices: set[str]) -> str | None:
+def _owner(path: str, devices: Container[str]) -> str | None:
     parts = path.split(".")
     for end in range(len(parts), 0, -1):
         candidate = ".".join(parts[:end])
@@ -218,33 +219,59 @@ def _owner(path: str, devices: set[str]) -> str | None:
     return None
 
 
-def unresolved(devices: list[Any], primitives: list[Primitive]) -> list[dict[str, str]]:
-    """Where the netlist's devices and ngspice's flattened circuit disagree:
-    a transistor no device covers, a device nothing was simulated for, or one
-    "device" holding several transistors whose inner nodes go unchecked."""
-    names = {device.name.lower() for device in devices}
-    elements: Counter[str] = Counter()
-    transistors: Counter[str] = Counter()
+def _card(device: Any) -> tuple[str, ...]:
+    """A netlist device in the shape of :attr:`Primitive.card`."""
+    terminals = ("drain", "gate", "source", "bulk")
+    return (*(device.nodes[name] for name in terminals), device.model.lower())
+
+
+def _settle(
+    name: str, variants: dict[tuple[str, ...], Any], simulated: list[Primitive]
+) -> tuple[Any | None, str]:
+    """Which of the cards naming ``name`` was ``simulated``, or why none can
+    be told. A transistor named like its card is matched on its own terminals
+    and model."""
+    if not simulated:
+        return None, "not_instantiated"
+    direct = {element.card for element in simulated if element.path == name}
+    fitting = [d for c, d in variants.items() if not direct or c in direct]
+    if len(fitting) != 1:
+        return None, "ambiguous_instance"
+    return fitting[0], ""
+
+
+def match_instances(
+    devices: list[Any], primitives: list[Primitive]
+) -> tuple[list[Any], list[dict[str, str]]]:
+    """``(matched, problems)``: the netlist devices to grade, one per simulated
+    instance, and where the netlist and ngspice's flattened circuit disagree.
+
+    The netlist parser does not evaluate ``.if``, so one name can carry several
+    cards. A name that no single card can be matched to is not graded."""
+    elements: dict[str, list[Primitive]] = {d.name.lower(): [] for d in devices}
     problems: list[dict[str, str]] = []
+
+    def report(instance: str, model: str, reason: str) -> None:
+        problems.append({"instance": instance, "model": model, "reason": reason})
+
     for primitive in primitives:
-        owner = _owner(primitive.path, names)
+        owner = _owner(primitive.path, elements)
         if owner is not None:
-            elements[owner] += 1
-            transistors[owner] += primitive.is_mos
+            elements[owner].append(primitive)
         elif primitive.is_mos:
-            problems.append(
-                {
-                    "instance": primitive.path,
-                    "model": primitive.model,
-                    "reason": "undiscovered_device",
-                }
-            )
+            report(primitive.path, primitive.model, "undiscovered_device")
+    cards: dict[str, dict[tuple[str, ...], Any]] = {}
     for device in devices:
-        name = device.name.lower()
-        if elements[name] and transistors[name] <= 1:
+        cards.setdefault(device.name.lower(), {})[_card(device)] = device
+    matched: list[Any] = []
+    for name, variants in cards.items():
+        simulated = elements[name]
+        device, reason = _settle(name, variants, simulated)
+        if device is None:
+            first = next(iter(variants.values()))
+            report(first.name, first.model, reason)
             continue
-        reason = "wraps_multiple_devices" if elements[name] else "not_instantiated"
-        problems.append(
-            {"instance": device.name, "model": device.model, "reason": reason}
-        )
-    return problems
+        matched.append(device)
+        if sum(element.is_mos for element in simulated) > 1:
+            report(device.name, device.model, "wraps_multiple_devices")
+    return matched, problems

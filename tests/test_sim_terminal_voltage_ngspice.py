@@ -14,6 +14,7 @@ import pytest
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import sim
 from klayout_tools import sim_terminal_voltage as tv
+from klayout_tools.sim_exit_reason import exit_reason_env
 
 pytestmark = [pytest.mark.usefixtures("real_build_identity_git"), _SKIP_NO_NGSPICE]
 
@@ -173,7 +174,7 @@ def test_limits_follow_the_model_and_grade_the_corner(fixture_report):
 
 def test_more_than_99_pairs_need_no_probe_expressions(tmp_path):
     lines = ["* many devices", ".model nm nmos level=1"]
-    for i in range(30):
+    for i in range(40):
         lines.append(f"Vg{i} g{i} 0 PULSE(0 {1 + i / 100} 1n 1n 1n 3n 20n)")
         lines.append(f"Vd{i} d{i} 0 {2 + i / 100}")
         lines.append(f"M{i} d{i} g{i} 0 0 nm W=1u L=1u")
@@ -185,8 +186,14 @@ def test_more_than_99_pairs_need_no_probe_expressions(tmp_path):
     assert report["status"] == "pass", corner["diagnostics"]
     assert report["coverage"]["nothing_checked"] is False
     devices = _devices(corner)
-    assert len(devices) == 30
-    assert devices["M29"]["pairs"]["vgd"]["peak_v"] == pytest.approx(2.29)
+    assert len(devices) == 40
+    pairs = {
+        frozenset((device["nodes"][first], device["nodes"][second]))
+        for device in devices.values()
+        for _, first, second in tv.PAIRS
+    }
+    assert len(pairs) > 99
+    assert devices["M39"]["pairs"]["vgd"]["peak_v"] == pytest.approx(2.39)
     assert "par_call_cap" not in json.dumps(report)
 
 
@@ -197,7 +204,7 @@ def test_unrated_and_undiscovered_devices_cannot_pass(tmp_path):
         ".ends\n.endl\n"
     )
     netlist = (
-        ".lib hidden.lib tt\n.model nm nmos level=1\n"
+        f'.lib "{tmp_path / "hidden.lib"}" tt\n.model nm nmos level=1\n'
         "Vd d 0 1\nVg g 0 1\nM1 d g 0 0 nm\nX1 d g cell\n"
     )
     path = _write(
@@ -262,3 +269,104 @@ def test_disabled_report_shape_and_kept_artifacts(tmp_path):
     assert not list(corner_dir.glob("terminal_voltage.*"))
     dry = sim.run_sim(str(on_path), backend="local", dry_run=True)
     assert dry["warnings"] == []
+
+
+def test_dotted_net_names_are_not_read_as_ground_or_global(tmp_path):
+    # `bias.gnd` and `local.bias` are ordinary nets, held apart from ground and
+    # from the `.global bias`; so is `x.gnd` inside a subcircuit. The bare
+    # names stay shared there, even over a port of the same name.
+    netlist = """\
+.model nm nmos level=1
+.global bias
+.subckt cell d bias
+M1 d bias.x 0 0 nm
+M2 d bias gnd 0 nm
+Rx bias.x 0 1k
+Ix 0 bias.x 4m
+.ends
+Vd d 0 0.5
+Vg bias.gnd 0 3
+Vl local.bias 0 2.5
+Vb bias 0 0.2
+Va a 0 1
+M1 d bias.gnd 0 0 nm
+M2 d local.bias 0 0 nm
+Xa d a cell
+"""
+    path = _write(tmp_path, netlist, {"checks": _checks({"nm": _all(1)})})
+    report = sim.run_sim(str(path), backend="local")
+    corner = report["corners"][0]
+    devices = _devices(corner)
+    gates = {name: d["nodes"]["gate"] for name, d in devices.items()}
+    assert gates == {
+        "M1": "bias.gnd",
+        "M2": "local.bias",
+        "Xa.M1": "xa.bias.x",
+        "Xa.M2": "bias",
+    }
+    assert devices["Xa.M2"]["nodes"]["source"] == "0"
+    vgs = {name: d["pairs"]["vgs"]["peak_v"] for name, d in devices.items()}
+    assert vgs == pytest.approx({"M1": 3, "M2": 2.5, "Xa.M1": 4, "Xa.M2": 0.2})
+    assert corner["terminal_voltage"]["unresolved"] == []
+    assert report["status"] == "fail"
+
+
+def test_an_inactive_conditional_card_is_not_graded(tmp_path):
+    netlist = """\
+.model nm nmos level=1
+.model high nmos level=1
+Vd d 0 0.5
+Va actual 0 0.3
+Vi idle 0 4
+.if (1)
+M1 d actual 0 0 nm
+.else
+M1 d idle 0 0 high
+.endif
+"""
+    limits = {"nm": _all(1), "high": _all(2)}
+    path = _write(tmp_path, netlist, {"checks": _checks(limits)})
+    report = sim.run_sim(str(path), backend="local")
+    corner = report["corners"][0]
+    assert report["status"] == "pass", corner["diagnostics"]
+    (device,) = corner["terminal_voltage"]["devices"]
+    assert (device["model"], device["nodes"]["gate"]) == ("nm", "actual")
+    assert corner["terminal_voltage"]["unresolved"] == []
+
+
+def test_an_ambiguous_conditional_wrapper_is_incomplete_not_failed(tmp_path):
+    # A wrapper's inner nodes cannot say which of its two calls was simulated.
+    (tmp_path / "cell.inc").write_text(_WRAPPER)
+    netlist = """\
+.include cell.inc
+Vd d 0 0.5
+Vi idle 0 4
+.if (1)
+X1 d d 0 0 sky130_fd_pr__nfet_01v8
+.else
+X1 d idle 0 0 sky130_fd_pr__nfet_01v8
+.endif
+"""
+    limits = {"sky130_fd_pr__nfet_01v8": _all(1)}
+    path = _write(tmp_path, netlist, {"checks": _checks(limits)})
+    report = sim.run_sim(str(path), backend="local")
+    block = report["corners"][0]["terminal_voltage"]
+    assert report["status"] == "inconclusive"
+    assert block["devices"] == []
+    assert block["reasons"] == ["unresolved_devices"]
+    assert [u["reason"] for u in block["unresolved"]] == ["ambiguous_instance"]
+
+
+def test_a_violation_of_a_partly_rated_model_is_not_nothing_checked(tmp_path):
+    netlist = ".model nm nmos level=1\nVd d 0 3\nM1 d 0 0 0 nm\n"
+    path = _write(tmp_path, netlist, {"checks": _checks({"nm": {"vds": 1}})})
+    report = sim.run_sim(str(path), backend="local")
+    coverage = report["coverage"]
+    assert report["status"] == "fail"
+    assert coverage["nothing_checked"] is False
+    assert [row.rsplit("/", 1)[-1] for row in coverage["checked"]] == ["rated_pairs"]
+    assert [row["reason"] for row in coverage["skipped"]] == [tv.INCOMPLETE_CODE]
+    exit_status = {"state": "failed", "exit_code": 3}
+    message = exit_reason_env(exit_status, report)["exit_reason"]["message"]
+    assert "terminal-voltage rating exceeded on 1 corner(s)" in message
+    assert "nothing was checked" not in message
