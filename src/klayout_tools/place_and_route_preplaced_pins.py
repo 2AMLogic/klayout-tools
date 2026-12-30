@@ -105,11 +105,8 @@ def def_pin_fields(
     if def_path is None:
         return {"pins": None, "pin_abutment": None}
     io = io_spec or {}
-    pins = read_def_pins(def_path)
-    macro_ports = {entry["port"] for entry in io.get("macro_pins", [])}
-    for pin in pins or []:
-        if pin["name"] in macro_ports:
-            pin["edge"] = None
+    macro_ports = frozenset(entry["port"] for entry in io.get("macro_pins", []))
+    pins = read_def_pins(def_path, macro_ports=macro_ports)
     return {
         "pins": pins,
         "pin_abutment": pin_abutment(

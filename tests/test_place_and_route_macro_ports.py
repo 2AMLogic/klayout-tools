@@ -47,6 +47,17 @@ endmodule
 
 _CONTACT = {"port": "probe", "instance": "u_sensor", "pin": "A"}
 
+_COLLIDING_PORTS = r"""module top (probe, \probe[0] , y);
+  input [1:0] probe;
+  input \probe[0] ;
+  output y;
+  wire n;
+  sensor u_sensor (.A({macro_net} ));
+  sky130_fd_sc_hd__inv_1 u0 (.A({edge_net} ), .Y(n));
+  sky130_fd_sc_hd__inv_1 u1 (.A(n), .Y(y));
+endmodule
+"""
+
 
 def _request(work):
     (work / "top.v").write_text(_NETLIST)
@@ -131,6 +142,31 @@ def test_routed_macro_port(tmp_path):
     assert [(label.x, label.y) for label in labels] == [pytest.approx((57.48, 44.8))]
 
 
+@_LIVE_ONLY
+@pytest.mark.parametrize(
+    ("port", "macro_net", "edge_net"),
+    [("probe[0]", "probe[0]", r"\probe[0]"), (r"probe\[0\]", r"\probe[0]", "probe[0]")],
+    ids=["bit", "scalar"],
+)
+def test_macro_port_edge_distinguishes_same_display_name(
+    tmp_path, port, macro_net, edge_net
+):
+    request = _request(tmp_path)
+    netlist = _COLLIDING_PORTS.format(macro_net=macro_net, edge_net=edge_net)
+    (tmp_path / "top.v").write_text(netlist)
+    request["io"]["macro_pins"] = [{**_CONTACT, "port": port}]
+    request["target_stage"] = "place"
+    report = _run(tmp_path, request)
+    assert report["stage_reached"] == "place"
+    pins = [pin for pin in report["pins"] if pin["name"] == "probe[0]"]
+    (interior,) = [pin for pin in pins if (pin["x_um"], pin["y_um"]) == (57.48, 44.8)]
+    (boundary,) = [pin for pin in pins if pin is not interior]
+    assert interior == dict(
+        name="probe[0]", edge=None, layer="met2", x_um=57.48, y_um=44.8
+    )
+    assert boundary["edge"] in {"north", "east", "south", "west"}
+
+
 @pytest.mark.parametrize(
     ("entries", "message"),
     [
@@ -146,34 +182,32 @@ def test_routed_macro_port(tmp_path):
 )
 def test_invalid_declaration_shape(entries, message):
     with pytest.raises(PlaceAndRouteError, match=message):
-        macro_pin_fields({"macro_pins": entries}, [])
+        macro_pin_fields({"macro_pins": entries})
 
 
 @pytest.mark.parametrize(
-    ("entries", "edges", "method", "message"),
+    ("entries", "method", "message"),
     [
         (
             [{**_CONTACT, "instance": "absent"}],
-            [],
             "explicit",
             "unknown request.macros",
         ),
-        ([_CONTACT, _CONTACT], [], "explicit", "multiple macro pin assignments"),
-        ([_CONTACT], [{"pins": ["p*"], "edge": "west"}], "explicit", "also has an"),
-        ([_CONTACT], [], "def", "supplied floorplan DEF"),
+        ([_CONTACT, _CONTACT], "explicit", "multiple macro pin assignments"),
+        ([_CONTACT], "def", "supplied floorplan DEF"),
     ],
 )
-def test_invalid_assignment_names_both_ends(entries, edges, method, message):
+def test_invalid_assignment_names_both_ends(entries, method, message):
     macro = {"instance": "u_sensor"}
     with pytest.raises(PlaceAndRouteError, match=message) as exc:
-        io = macro_pin_fields({"macro_pins": entries}, edges)
+        io = macro_pin_fields({"macro_pins": entries})
         check_macro_targets(io["macro_pins"], [macro], {"method": method})
     assert "port 'probe'" in str(exc.value)
     assert f"'{entries[-1]['instance']}/A'" in str(exc.value)
 
 
 def test_empty_declaration_leaves_supplied_def_and_script_alone():
-    io = macro_pin_fields({"macro_pins": []}, [])
+    io = macro_pin_fields({"macro_pins": []})
     check_macro_targets([], [], {"method": "def"})
     assert io == {}
     assert macro_placement_lines([], io) == []
@@ -182,7 +216,7 @@ def test_empty_declaration_leaves_supplied_def_and_script_alone():
 def test_bus_bits_are_literal_words_in_macro_placement():
     macro = {"instance": "u_sensor", "x_um": 1, "y_um": 2, "orientation": "R0"}
     entry = {**_CONTACT, "port": "probe[0]"}
-    io = macro_pin_fields({"macro_pins": [entry]}, [])
+    io = macro_pin_fields({"macro_pins": [entry]})
     script = "\n".join(macro_placement_lines([macro], io))
     assert r"klt_macro_contact probe\[0\] u_sensor A" in script
 
@@ -246,20 +280,41 @@ def test_lef_pin_without_port_names_the_requested_contact(tmp_path):
         _run(tmp_path, request)
 
 
-@_LIVE_ONLY
-def test_every_port_on_a_macro_skips_edge_placement(tmp_path):
-    request = _request(tmp_path)
+def _output_macro_request(work, verilog_port, db_port):
+    request = _request(work)
     # Keep the same placed macro, with its one pin driving the top-level output.
-    (tmp_path / "top.v").write_text(
-        "module top(output result);\n  sensor u_sensor (.A(result));\nendmodule\n"
+    (work / "top.v").write_text(
+        f"module top(output {verilog_port} );\n"
+        f"  sensor u_sensor (.A({verilog_port} ));\nendmodule\n"
     )
-    (tmp_path / "sensor.lef").write_text(
+    (work / "sensor.lef").write_text(
         _LEF.replace("DIRECTION INPUT", "DIRECTION OUTPUT")
     )
     request["io"].pop("pin_constraints")
-    request["io"]["macro_pins"] = [{**_CONTACT, "port": "result"}]
+    request["io"]["macro_pins"] = [{**_CONTACT, "port": db_port}]
+    return request
+
+
+@_LIVE_ONLY
+def test_every_port_on_a_macro_skips_edge_placement(tmp_path):
+    request = _output_macro_request(tmp_path, "result", "result")
     report = _run(tmp_path, request)
     assert report["status"] == "ok"
     (pin,) = report["pins"]
     assert pin == dict(name="result", edge=None, layer="met2", x_um=57.48, y_um=44.8)
     assert report["congestion"]["completeness"]["abutted_nets"] == ["result"]
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize(
+    ("verilog_port", "db_port", "pattern"),
+    [("result", "result", "result*"), (r"\result[0]", r"result\[0\]", "result[*]")],
+    ids=["ordinary", "escaped"],
+)
+def test_linked_edge_glob_rejects_macro_port(tmp_path, verilog_port, db_port, pattern):
+    request = _output_macro_request(tmp_path, verilog_port, db_port)
+    request["io"]["pin_constraints"] = [{"pins": [pattern], "edge": "north"}]
+    with pytest.raises(PlaceAndRouteError) as exc:
+        _run(tmp_path, request)
+    assert f"port '{db_port}' at 'u_sensor/A'" in str(exc.value)
+    assert "also has an io.pin_constraints edge" in str(exc.value)

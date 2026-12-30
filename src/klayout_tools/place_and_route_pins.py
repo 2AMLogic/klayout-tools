@@ -1,16 +1,7 @@
 """Top-level pin placement for ``klt place-and-route`` (issue #3885).
 
-Three small, independent pieces, kept out of ``place_and_route.py`` so the
-latter's module-level complexity does not grow:
-
-* :func:`netlist_top_ports` -- the top module's port bits, read from the
-  gate-level Verilog, so ``io.pin_constraints`` patterns can be checked at
-  request time (a pattern that matches nothing is an error, never a silent
-  no-op -- the same failure class as issue #2473).
-* :func:`pin_constraint_lines` -- the ``set_io_pin_constraint`` Tcl emitted
-  before ``place_pins``.
-* :func:`read_def_pins` -- the final edge/coordinate of every top-level pin,
-  read from the DEF the run already wrote, for the response's ``pins[]``.
+Read port bits from Verilog to check ``io.pin_constraints``, emit
+``set_io_pin_constraint`` before placement, and report final pin locations.
 
 OpenROAD region names are ``top``/``right``/``bottom``/``left``; the request
 uses compass names (``north``/``east``/``south``/``west``).
@@ -135,6 +126,11 @@ def check_io_pin_constraints(
         )
 
 
+def pin_patterns_word(pins: list[str]) -> str:
+    """Pass the pattern list as one Tcl word with literal bus brackets."""
+    return "{" + " ".join(pins) + "}"
+
+
 def pin_constraint_lines(constraints: list[dict[str, Any]]) -> list[str]:
     """``set_io_pin_constraint`` Tcl, one command per entry; ``[]`` for none."""
     lines: list[str] = []
@@ -142,11 +138,10 @@ def pin_constraint_lines(constraints: list[dict[str, Any]]) -> list[str]:
         region = EDGE_TO_REGION[entry["edge"]]
         span = entry.get("range_um")
         interval = f"{span[0]:g}-{span[1]:g}" if span else "*"
-        # Inside a braced word `[`/`]` are literal, which is what `a[3]` needs.
-        names = " ".join(entry["pins"])
+        names = pin_patterns_word(entry["pins"])
         flags = " -group -order" if entry.get("ordered") else ""
         lines.append(
-            f"set_io_pin_constraint -pin_names {{{names}}} "
+            f"set_io_pin_constraint -pin_names {names} "
             f"-region {region}:{interval}{flags}"
         )
     return lines
@@ -194,10 +189,12 @@ def slot_shortage_hint(
     return "; ".join(parts) + " -- widen range_um or drop it for those entries"
 
 
-def read_def_pins(def_path: str) -> list[dict[str, Any]] | None:
+def read_def_pins(
+    def_path: str, *, macro_ports: frozenset[str] = frozenset()
+) -> list[dict[str, Any]] | None:
     """Final edge and coordinates of every top-level pin in ``def_path``
     (``[{name, edge, x_um, y_um, layer}]``), or ``None`` when the DEF is
-    unreadable or has no ``DIEAREA``."""
+    unreadable or has no ``DIEAREA``. ``macro_ports`` uses exact DEF names."""
     try:
         with open(def_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
@@ -234,10 +231,12 @@ def read_def_pins(def_path: str) -> list[dict[str, Any]] | None:
             "south": abs(py - y0),
             "north": abs(y1 - py),
         }
+        name = head.group(1)
+        edge = None if name in macro_ports else min(dist, key=dist.__getitem__)
         pins.append(
             {
-                "name": head.group(1).replace("\\", ""),
-                "edge": min(dist, key=lambda edge: dist[edge]),
+                "name": name.replace("\\", ""),
+                "edge": edge,
                 "x_um": round(cx / scale, 4),
                 "y_um": round(cy / scale, 4),
                 "layer": layer.group(1) if layer else None,

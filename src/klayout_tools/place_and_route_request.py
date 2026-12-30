@@ -298,7 +298,7 @@ def _validate_io(
     pin_constraints = _validate_pin_constraints(io_spec.get("pin_constraints"))
     if pin_constraints:
         result["pin_constraints"] = pin_constraints
-    return {**result, **macro_pin_fields(io_spec, pin_constraints)}
+    return {**result, **macro_pin_fields(io_spec)}
 
 
 def _validate_instance_groups(raw: Any, stage: str = "route") -> list[dict[str, Any]]:

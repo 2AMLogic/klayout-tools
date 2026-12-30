@@ -1,9 +1,13 @@
 # Resolve both ends on the linked design, before placing the requested macros.
-proc klt_macro_contact {port instance pin} {
+proc klt_macro_contact {port instance pin edge_ports} {
   set where "io.macro_pins port '$port' at '$instance/$pin'"
   set block [ord::get_db_block]
   set bterm [$block findBTerm $port]
   if {$bterm eq "NULL"} { error "$where: unknown top-level port" }
+  # Edge patterns were resolved by the same PPL parser as set_io_pin_constraint.
+  if {$bterm in $edge_ports} {
+    error "$where: port also has an io.pin_constraints edge"
+  }
   set inst [$block findInst $instance]
   if {$inst eq "NULL" || ![[$inst getMaster] isBlock]} {
     error "$where: expected a logical hard macro instance"

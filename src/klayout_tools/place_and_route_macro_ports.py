@@ -7,7 +7,7 @@ from typing import Any
 
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_pins import match_pins
+from .place_and_route_pins import pin_patterns_word
 
 
 def _validate_entry(entry: Any, index: int) -> None:
@@ -25,12 +25,11 @@ def _description(entry: dict[str, str]) -> str:
     )
 
 
-def macro_pin_fields(io: dict[str, Any], edges: list[dict[str, Any]]) -> dict[str, Any]:
-    """Validate the declarations and resolve assignment conflicts with edge globs."""
+def macro_pin_fields(io: dict[str, Any]) -> dict[str, Any]:
+    """Validate declaration shape and uniqueness before linking the design."""
     entries = io.get("macro_pins", [])
     if not isinstance(entries, list):
         raise PlaceAndRouteError("request.io.macro_pins must be an array")
-    edge_patterns = [pattern for edge in edges for pattern in edge["pins"]]
     ports: set[str] = set()
     for index, entry in enumerate(entries):
         _validate_entry(entry, index)
@@ -38,10 +37,6 @@ def macro_pin_fields(io: dict[str, Any], edges: list[dict[str, Any]]) -> dict[st
         if port in ports:
             raise PlaceAndRouteError(
                 f"{_description(entry)}: port has multiple macro pin assignments"
-            )
-        if any(match_pins(pattern, [port]) for pattern in edge_patterns):
-            raise PlaceAndRouteError(
-                f"{_description(entry)}: port also has an io.pin_constraints edge"
             )
         ports.add(port)
     return {"macro_pins": entries} if entries else {}
@@ -85,14 +80,24 @@ def macro_placement_lines(
         f"-orientation {macro['orientation']} -exact"
         for macro in macros
     ]
-    entries = (io_spec or {}).get("macro_pins")
+    io = io_spec or {}
+    entries = io.get("macro_pins")
     if not entries:
         return placement
     lines = Path(__file__).with_suffix(".tcl").read_text(encoding="utf-8").splitlines()
+    lines.append("set klt_edge_ports {}")
+    for edge in io.get("pin_constraints", []):
+        names = pin_patterns_word(edge["pins"])
+        lines.append(
+            "lappend klt_edge_ports "
+            f"{{*}}[ppl::parse_pin_names set_io_pin_constraint {names}]"
+        )
     lines.append("set klt_macro_contacts {}")
     for entry in entries:
         args = " ".join(tcl_literal(entry[k]) for k in ("port", "instance", "pin"))
-        lines.append(f"lappend klt_macro_contacts [klt_macro_contact {args}]")
+        lines.append(
+            f"lappend klt_macro_contacts [klt_macro_contact {args} $klt_edge_ports]"
+        )
     return [
         *lines,
         *placement,

@@ -10445,8 +10445,11 @@ port and one signal pin of a logical hard macro in `macros[]`. The floorplan
 stage fixes the port to the first positive-area routing rectangle OpenDB
 reports for that pin, including its placed orientation and translation.
 It marks the net do-not-touch so timing repair preserves the connection.
+Use the exact linked OpenDB name for `port`. In JSON, `"probe[0]"` names a
+vector bit, and `"probe\\[0\\]"` names the Verilog escaped scalar `\probe[0]`.
 Extra terminals, missing geometry, duplicate port assignments, overlapping
-edge constraints (including globs), and a supplied floorplan DEF are errors.
+edge constraints, and a supplied floorplan DEF are errors. Edge patterns use
+the same port selection in this check as they do for edge placement.
 
 On the ordinary route path the shared rectangle connects the two terminals.
 The DEF records the fixed pin, the GDS carries the port label on the mapped
