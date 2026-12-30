@@ -2656,12 +2656,12 @@ A probe that misses the purged cluster appears as `unresolved_probe` in
 `extraction.net_correspondence.incomplete_geometry[]`. The runset device
 cards still share the middle node, but the merge attaches no R or C to it.
 
-A net the correspondence cannot match 1:1 is **listed, never silently
-dropped or silently merged** (`extraction.net_correspondence`:
-`matched` / `unmatched_runset_nets` / `unmatched_curated_nets` /
-`disagreements` — a net split or merged *between the two engines* is
-detected and reported, not compared), and such a leg's `delta[]` is a real
-parasitic delta over the nets that did match. `parasitics_carried` is
+The writer attaches each matched curated cluster to one runset node. An
+extracted SG13G2 substrate tap can identify that node for a two-fragment
+merge, as described below. Unresolved splits and merges appear in
+`extraction.net_correspondence.disagreements`. The corresponding
+`unmatched_runset_nets` and `unmatched_curated_nets` receive no cards.
+The leg's `delta[]` covers the network actually written. `parasitics_carried` is
 `true` exactly when at least one parasitic card attached — on a layout the
 curated deck cannot read (labels off its `.pin` layers, PCell vias the pip
 `klayout.db` engine cannot resolve — IHP's own `pnpMPA` testcase is the
@@ -2751,6 +2751,52 @@ curated gate net) rather than matched through the metal alone.
 
 Merged port binding requires per-net label positions. With a FinFET deck
 such as ASAP7, the error reports that these positions are unavailable.
+
+**SG13G2 rails with a substrate tap.** With `--deck sg13g2`, two runset
+nets can reach one measured curated cluster because the runset extracts a `ptap1`
+between the contact and the substrate. Both fragments must have complete
+probe coverage of just that cluster, with no third fragment reaching it.
+The selected runset circuit must contain a two-terminal resistor-class
+`ptap1` whose `TIE` and `WELL` connect those exact nets. Parallel taps must
+agree on which end is the rail. The writer keeps the device, assigns the
+cluster once to the `TIE` rail, and leaves `WELL` as a separate node.
+To expose the rail, declare its drawn runset name. The label must uniquely
+identify the rail side of the tap. Without a bridging tap this merge stays
+unresolved and declaring a port on it gives `merged_pin_unresolved`.
+
+The two-contact fixture runs from the repository root with standalone KLayout,
+ngspice and IHP-Open-PDK v0.3.0 installed under `$PDK_ROOT`.
+
+```bash
+fixture=tests/fixtures/pex_substrate_tap
+deck="$PDK_ROOT/ihp-sg13g2/libs.tech/klayout/tech/lvs/sg13g2.lvs"
+klt pex "$fixture/tap.gds" "$fixture/bench.json" --top TAPS \
+    --engine klayout-runset --deck-file "$deck" --deck-var run_mode=deep \
+    --deck sg13g2 --pins VSS --rename-declared-pins --outdir port \
+    -o port.spice --format json > port.json
+```
+
+The bench drives the rail through 1 MΩ with the capacitor return at AC
+ground. At 1 GHz it measures 1 V on the device-only schematic and about
+0.25018 V on the extracted rail (exit 0). For extraction alone, replace
+`"$fixture/bench.json"` with `--extract-only` (exit 4, `not_checked`).
+
+In `port.json`, `extraction.parasitics_carried` is true.
+`extraction.net_correspondence.declared_ports[0]` binds `VSS` to the
+runset rail. Its `retained_tap` field, also on the `matched[]` row, records
+the tap class, instance names, body node and body cluster ID. These
+`port.spice` cards show the port, tap endpoints and single R/C branch.
+
+```spice
+.SUBCKT TAPS VSS
+X$1 VSS SUB ptap1
+RVSS_plr VSS VSS__kltph 0.9533
+CVSS_plc VSS__kltph vsubs 6.15935e-16
+```
+
+`klt extract "$fixture/tap.gds" --top TAPS --deck sg13g2 --parasitics --pins VSS --rename-declared-pins --no-netlist --format json`
+reports 0.9533 Ω and 0.615935 fF in `parasitics.nets[]` for `VSS`.
+The separate `Rvsubs_dctie` card supplies the DC return.
 
 **Refused by name, never silently ignored.** Every option that only makes sense
 with a richer curated parasitic model is refused with the flag spelled out
