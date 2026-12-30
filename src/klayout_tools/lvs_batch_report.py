@@ -156,9 +156,10 @@ def _closure_problems(
     report: dict[str, Any], pinned: dict[str, Any], staged: dict[str, str]
 ) -> list[str]:
     """A SPICE reference's recorded include closure, against the netlist
-    alone: staging refuses a netlist that reads another file."""
+    alone: submission refuses a netlist that reads another file. Required of
+    every SPICE reference; a Verilog one records none."""
     closure = get_path(report, ("environment", "reference_netlist_closure"))
-    if closure is None:
+    if closure is None and not pinned["spice_reference"]:
         return []
     if (
         isinstance(closure, list)

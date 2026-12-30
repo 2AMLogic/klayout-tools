@@ -8,13 +8,18 @@ orders; a standalone netlist reads no pin-order source.
 
 A SPICE netlist must be the only file of its side. The collected report pins
 the files the request names, not an include closure, so a netlist that reads
-another file is refused before upload (:func:`file_directives`).
+another file is refused before upload (:func:`file_directives`). The scan
+reads the member of the built archive, the bytes the runner reads, not the
+checkout file, which may change during a submit.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
+import tarfile
+import tempfile
 from typing import Any
 
 from ._spice_text import numbered_spice_cards
@@ -30,8 +35,12 @@ PIN_ORDER_FIELDS = ("library", "pin_order_files")
 # Deliberately wider than the include scanners: KLayout's reader also follows
 # `.include'x'` (no space), `.includex`, and a directive behind a NUL.
 _DIRECTIVE = re.compile(r"[\s\x00]*\.(inc|lib)", re.IGNORECASE)
-# `.lib <section>` opens a section of this file; every other `.lib` names one.
-_SECTION = re.compile(r"[\s\x00]*\.lib[ \t]+\w+[ \t]*(?:[;*].*)?", re.IGNORECASE)
+# `.lib <section>` opens a section of this file -- the reader takes one
+# argument, bare or quoted, that way -- and every other `.lib` names a file.
+_SECTION = re.compile(
+    r"""[\s\x00]*\.lib[ \t]+(?:\w+|"[^"]*"|'[^']*')[ \t]*(?:[;*].*)?""",
+    re.IGNORECASE,
+)
 
 
 def reads_pin_orders(reference: dict[str, Any]) -> bool:
@@ -53,14 +62,25 @@ def file_directives(path: str) -> list[str]:
 
 
 def refuse_included_netlist(
-    root: str, netlist: str, reference: dict[str, Any], err_cls: type[Exception]
+    tarball_path: str,
+    netlist: str,
+    reference: dict[str, Any],
+    err_cls: type[Exception],
 ) -> None:
-    """Refuse a SPICE ``reference.netlist`` (``netlist``, under ``root``) that
-    reads another file, naming its directives. Nothing for a Verilog one."""
+    """Refuse a SPICE ``reference.netlist`` that reads another file, naming
+    its directives, as the member ``netlist`` of the built ``tarball_path``
+    holds it. Nothing for a Verilog one."""
     if reference.get("form", "plain-element") not in SPICE_FORMS:
         return
     try:
-        directives = file_directives(os.path.join(root, netlist))
+        with tempfile.TemporaryDirectory(prefix="klt-lvs-netlist-") as scratch:
+            path = os.path.join(scratch, "reference")
+            with tarfile.open(tarball_path, "r:gz") as archive:
+                stream = archive.extractfile(netlist)
+                assert stream is not None
+                with open(path, "wb") as handle:
+                    shutil.copyfileobj(stream, handle)
+            directives = file_directives(path)
     except OSError as exc:
         raise err_cls(f"could not read reference netlist {netlist}: {exc}") from exc
     if directives:

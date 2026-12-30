@@ -27,10 +27,14 @@ from .lvs_batch_reference import (
     PIN_ORDER_FIELDS,
     SUPPORTED_REFERENCE_FORMS,
     reads_pin_orders,
-    refuse_included_netlist,
 )
 from .lvs_composite_reference import FIELD as VERILOG_FIELD
-from .lvs_composite_reference import check_request_shape, is_composite, verilog_files
+from .lvs_composite_reference import (
+    SPICE_FORMS,
+    check_request_shape,
+    is_composite,
+    verilog_files,
+)
 from .lvs_netgen_includes import library_includes
 from .lvs_replay import _validate_omit_net_correspondence
 from .lvs_run_options import _parse_lvs_run_options
@@ -330,12 +334,9 @@ def rewrite_paths(
 def _stage_inputs(
     request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
 ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-    """:func:`rewrite_paths`, the SPICE netlist's self-contained check and
-    each pin-order library's include closure, as read from the tree
-    ``inputs`` is rooted at."""
+    """:func:`rewrite_paths` and each pin-order library's include closure, as
+    read from the tree ``inputs`` is rooted at."""
     spellings = rewrite_paths(request, runner_request, inputs)
-    netlist = runner_request["reference"]["netlist"]
-    refuse_included_netlist(inputs.root, netlist, request["reference"], LvsBatchError)
     rels = runner_request["reference"].get("pin_order_files") or ()
     return spellings, {rel: inputs.closure(rel) for rel in rels}
 
@@ -412,6 +413,7 @@ def pinned_inputs(
         "layout": runner_request["layout"]["file"],
         "deck": runner_request["layout"]["deck"],
         "reference": reference["netlist"],
+        "spice_reference": reference.get("form", "plain-element") in SPICE_FORMS,
         "verilog": list(reference.get(VERILOG_FIELD) or ()),
         "pin_order_files": files,
         "libraries": libraries,

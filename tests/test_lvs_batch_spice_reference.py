@@ -15,6 +15,7 @@ import json
 import tarfile
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import lvs_batch as lb
@@ -157,8 +158,9 @@ def test_report_binds_the_callers_inputs_and_check_sees_an_edit(
 def test_pin_order_fields_are_ignored_as_a_local_run_ignores_them(
     tmp_path, fake, capsys, form
 ) -> None:
-    """A SPICE reference reads no pin-order source, so neither the fields nor
-    the files they name travel -- and no PDK is asked for."""
+    """A SPICE reference reads no pin-order source, so the fields are left out
+    of the runner request and no PDK is asked for. The files they name are
+    not specially excluded: a tracked one is uploaded like any other."""
     doc = _checkout(tmp_path / "repo", form)
     body = _request(form, library="some_lib", pin_order_files=["nowhere.spice"])
     doc.write_text(json.dumps(body))
@@ -186,6 +188,10 @@ def _add_include(report: dict) -> None:
     report["environment"]["reference_netlist_closure"].append({"sha256": "0" * 64})
 
 
+def _drop_closure(report: dict) -> None:
+    del report["environment"]["reference_netlist_closure"]
+
+
 def _change_map(report: dict) -> None:
     report["reference_conversion"]["device_map"] = {"my_fuse": "nfet"}
 
@@ -204,6 +210,9 @@ def _invent_conversion(report: dict) -> None:
         ("plain-element", _set_digest, "environment.reference_sha256"),
         ("subckt-call", _set_digest, "environment.reference_sha256"),
         ("omitted", _add_include, "environment.reference_netlist_closure"),
+        ("omitted", _drop_closure, "environment.reference_netlist_closure"),
+        ("plain-element", _drop_closure, "environment.reference_netlist_closure"),
+        ("subckt-call", _drop_closure, "environment.reference_netlist_closure"),
         ("subckt-call", _change_map, "reference_conversion.device_map"),
         ("subckt-call", _drop_conversion, "reference_conversion.form"),
         ("omitted", _invent_conversion, "reference_conversion.form"),
@@ -297,12 +306,60 @@ def test_every_spelling_the_reader_follows_is_found(tmp_path, directive) -> None
 
 
 @pytest.mark.parametrize(
-    "line", ["* .include cells.spice", ".lib tt", ".endl tt", "R1 a b 1 ; .inc x"]
+    "line",
+    [
+        "* .include cells.spice",
+        ".lib tt",
+        '.lib "typical"',
+        ".lib 'typical'",
+        ".endl tt",
+        "R1 a b 1 ; .inc x",
+    ],
 )
 def test_lines_that_read_no_file_are_not_refused(tmp_path, line) -> None:
     path = tmp_path / "ref.spice"
     path.write_text(f"{line}\n")
     assert file_directives(str(path)) == []
+
+
+@pytest.mark.parametrize(
+    ("directive", "opens_a_file"),
+    [
+        (".lib typical", False),
+        ('.lib "typical"', False),
+        (".lib 'typical'", False),
+        ('.lib "cells.spice"', False),
+        ('.lib "cells.spice" tt', True),
+        (".lib 'cells.spice' 'tt'", True),
+    ],
+)
+def test_lib_argument_count_matches_what_the_reader_opens(
+    tmp_path, directive, opens_a_file
+) -> None:
+    """One argument, quoted or not, opens a section; two name a file."""
+    (tmp_path / "cells.spice").write_text(".lib tt\n.SUBCKT fromlib a\n.ENDS\n.endl\n")
+    path = tmp_path / "ref.spice"
+    section = "" if opens_a_file else "R9 a b 1\n.endl\n"
+    path.write_text(f"* title\n{directive}\n{section}" + _netlist("plain-element"))
+    netlist = kdb.Netlist()
+    netlist.read(str(path), kdb.NetlistSpiceReader())
+
+    circuits = {circuit.name for circuit in netlist.each_circuit()}
+
+    assert ("FROMLIB" in circuits) is opens_a_file
+    assert "TOP" in circuits
+    assert bool(file_directives(str(path))) is opens_a_file
+
+
+def test_quoted_library_section_submits_and_matches(tmp_path, fake, capsys) -> None:
+    netlist = '.lib "typical"\nR9 a b 1\n.endl\n' + _netlist("plain-element")
+    doc = _checkout(tmp_path / "repo", "plain-element", netlist=netlist)
+    local_rc, local = _run(capsys, _argv(doc))
+
+    rc, report = _run(capsys, _batch(doc))
+
+    assert (local_rc, rc) == (0, 0), report
+    assert _matches_local(report, local)
 
 
 def test_untracked_reference_refused(tmp_path, fake, capsys) -> None:

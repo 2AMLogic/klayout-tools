@@ -92,6 +92,7 @@ from .lvs_batch_job import (
     package,
     stage,
 )
+from .lvs_batch_reference import refuse_included_netlist
 from .lvs_batch_report import (
     BATCH_REPORT_INPUT_MISMATCH_CODE,
     bind_to_caller,
@@ -232,6 +233,9 @@ def _prepare(
     tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
     build_tarball(tree, runner_request, tarball)
     staged = staged_digests(tarball, pinned_members(pinned), err_cls=LvsBatchError)
+    refuse_included_netlist(
+        tarball, pinned["reference"], runner_request["reference"], LvsBatchError
+    )
     spec = build_job_spec(
         tarball_path=tarball,
         pdk=pdk,
