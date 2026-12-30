@@ -373,6 +373,9 @@ def _read_reference_stage(
             gate_level=gate_level_form == "gate-level-verilog",
             supply_nets=opts.supply_nets,
             expanded_subckts=expanded_subckts,
+            layout_top=layout_spec.get("top"),
+            layout_declared=layout_circuit_names,
+            composite_cells=composite.cells if composite else (),
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)

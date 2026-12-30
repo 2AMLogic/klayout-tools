@@ -450,6 +450,8 @@ def _stack_normalise(
         if covered
         else []
     )
+    # Issue #11995: named before the flatten removes the black boxes.
+    layout_declared = {circuit.name for circuit in layout_netlist.each_circuit()}
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
@@ -465,6 +467,8 @@ def _stack_normalise(
             gate_level=reference_spec.get("form") == "gate-level-verilog",
             supply_nets=opts.supply_nets,
             expanded_subckts=expanded_subckts,
+            layout_top=layout_top,
+            layout_declared=layout_declared,
         )
         if warning is not None:
             flatten_warnings.append(warning)

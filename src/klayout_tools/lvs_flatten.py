@@ -7,8 +7,10 @@ per-file size ceiling.
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Collection
 from typing import Any
 
+from .verilog_cell_models import POWER_PINS
 from .verilog_netlist import RAIL_PIN_NAMES
 
 
@@ -30,6 +32,33 @@ def _is_pin_only(circuit: Any) -> bool:
     )
 
 
+def _holds_devices(netlist: Any, top: str | None) -> bool:
+    """Whether the compared ``top`` of a layout netlist, or anything beneath
+    it, holds a device."""
+    from .lvs import _reachable_circuits
+
+    return any(
+        any(True for _ in circuit.each_device())
+        for circuit in _reachable_circuits(netlist, top, "layout")
+    )
+
+
+def _stands_for_a_cell(circuit: Any, supplies: Collection[str]) -> bool:
+    """Whether flattening the pin-only ``circuit`` would only delete instances
+    of a logic cell: it is instantiated, declares a signal pin, and has each
+    pin on its own net. A rail-only or pinless stub is fill or tap. A
+    feed-through module (``assign y = a;``) ties two pins to one net, and has
+    to be flattened to join its callers' nets."""
+    pins = list(circuit.each_pin())
+    nets = [circuit.net_for_pin(pin.id()) for pin in pins]
+    names = [net.expanded_name() for net in nets if net is not None]
+    return (
+        any(True for _ in circuit.each_ref())
+        and any(pin.name().upper() not in supplies for pin in pins)
+        and len(set(names)) == len(names)
+    )
+
+
 def flatten_reference(
     netlist: Any,
     top: str | None,
@@ -38,6 +67,9 @@ def flatten_reference(
     gate_level: bool,
     supply_nets: list[str],
     expanded_subckts: frozenset[str],
+    layout_top: str | None,
+    layout_declared: Collection[str],
+    composite_cells: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """Apply the same keep rule before comparison or after stack normalization."""
     from .lvs import _flatten_netlist_safely
@@ -47,7 +79,15 @@ def flatten_reference(
         netlist,
         "reference",
         keep=resolved_keep(
-            flatten, netlist, layout_netlist, gate_level, supply_nets, expanded_subckts
+            flatten,
+            netlist,
+            layout_netlist,
+            gate_level,
+            supply_nets,
+            expanded_subckts,
+            layout_top,
+            layout_declared,
+            composite_cells,
         ),
         top=top,
     )
@@ -60,6 +100,9 @@ def resolved_keep(
     gate_level: bool,
     supply_nets: list[str],
     expanded_subckts: frozenset[str],
+    layout_top: str | None,
+    layout_declared: Collection[str],
+    composite_cells: Collection[str] = (),
 ) -> list[str] | None:
     """The keep-list ``options.flatten_reference`` resolves to on the reference
     side (issue #9935).
@@ -80,6 +123,16 @@ def resolved_keep(
     planar stubs whenever the layout declares their namesake, so a missing
     instance still produces a mismatch.
 
+    A cell the layout does not declare at all has nothing to pair with, yet
+    flattening its stub would delete the reference instance and so hide that
+    the layout lacks it (issue #11995). Such a stub is also kept
+    (:func:`_stands_for_a_cell`) when the layout cannot be holding the cell's
+    transistors instead: no device sits beneath ``layout_top``, or the cell is
+    one of ``composite_cells``, which the Verilog half of a composite
+    reference instantiates and whose devices its SPICE half does not describe.
+    ``layout_declared`` names the layout's circuits before its own flatten,
+    which removes the black boxes it inlines.
+
     The automatic keep rule applies to ``gate-level-verilog`` references.
     Return ``None`` for a bare ``Netlist.flatten()`` when nothing qualifies.
     """
@@ -97,6 +150,9 @@ def resolved_keep(
             if any(True for _ in circuit.each_ref()):
                 instantiated.add(name)
     rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
+    supplies = rails | POWER_PINS
+    known = {name.upper() for name in layout_declared}
+    by_cell = not _holds_devices(layout_netlist, layout_top)
     keep: list[str] = []
     for circuit in reference_netlist.each_circuit():
         if not _is_pin_only(circuit):
@@ -106,7 +162,12 @@ def resolved_keep(
             pin.name().upper() in rails for pin in circuit.each_pin()
         )
         eligible = instantiated if needs_instance else declared
-        if name in eligible:
+        absent = (
+            name not in known
+            and (by_cell or name in composite_cells)
+            and _stands_for_a_cell(circuit, supplies)
+        )
+        if name in eligible or absent:
             keep.append(circuit.name)
     return keep or None
 
