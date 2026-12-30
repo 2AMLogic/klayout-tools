@@ -16,17 +16,26 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 
 import pytest
 
 from helpers.batch_launch_fakes import PaidFleet
-from helpers.batch_submit_fakes import CASES, corner_case, install, records
+from helpers.batch_submit_fakes import (
+    CASES,
+    corner_case,
+    install,
+    no_capacity,
+    records,
+)
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
-from test_sim_batch import _error_envelope, _status
+from klayout_tools.sim_batch_earlier_receipt import EarlierReceipt
+from klayout_tools.sim_batch_launch_record import LaunchRecord
+from test_sim_batch import _batch_request, _error_envelope, _status
 from test_sim_batch_receipt_before_launch import (
     _fail_receipt_writes,
     _FullDiskStderr,
@@ -103,6 +112,128 @@ def test_the_receipt_names_the_job_before_the_paid_command(tmp_path, out, fleet)
     assert (final["job_id"], final["state"]) == (job_id, None)
     assert final["launched_at"]
     assert records(out) == []
+
+
+@pytest.mark.parametrize("submit_only", [False, True], ids=["blocking", "submit-only"])
+def test_sigterm_during_paid_launch_keeps_the_job_for_resume(
+    tmp_path, out, fleet, monkeypatch, submit_only
+):
+    path = corner_case(tmp_path)
+
+    def interrupt(_job_id):
+        assert callable(signal.getsignal(signal.SIGTERM))
+        signal.raise_signal(signal.SIGTERM)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fleet, "on_launch", interrupt)
+        with pytest.raises(
+            sim.SimError, match="may or may not have launched"
+        ) as interrupted:
+            sim.run_sim(str(path), submit_only=submit_only, artifacts_dir=str(out))
+
+    assert interrupted.value.code == "batch_client_interrupted"
+    [first_launch] = fleet.argvs_matching("launch", "--apply")
+    job_id = first_launch[3]
+    receipt = _read(out)
+    assert receipt["job_id"] == job_id and receipt["state"] == "launching"
+    assert receipt["launch_ended_at"]
+
+    fleet.calls.clear()
+    assert _collected_by(_resume(path, out)) == job_id
+    [retry] = fleet.argvs_matching("launch", "--apply")
+    assert retry[3] == job_id
+    probe = fleet.argvs_matching(f"/{job_id}/status.json")[0]
+    assert fleet.calls.index(probe) < fleet.calls.index(retry)
+
+
+def _signal_after(patched, owner, name: str, signum, *, when=lambda *args: True):
+    """Deliver ``signum`` once, as soon as ``owner.name`` has returned."""
+    real = getattr(owner, name)
+    delivered: list[int] = []
+
+    def wrapper(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if not delivered and when(*args):
+            delivered.append(signum)
+            signal.raise_signal(signum)
+        return result
+
+    patched.setattr(owner, name, wrapper)
+    return delivered
+
+
+def _phase_is(phase: str):
+    return lambda _record, reported: reported == phase
+
+
+@pytest.mark.parametrize("submit_only", [False, True], ids=["blocking", "submit-only"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        (EarlierReceipt, "replace_with", lambda *args: True),
+        (LaunchRecord, "_on_phase", _phase_is("launching")),
+    ],
+    ids=["receipt-written", "launching-recorded"],
+)
+def test_a_signal_before_dispatch_keeps_the_earlier_job(
+    tmp_path, out, fleet, monkeypatch, boundary, signum, submit_only
+):
+    path = corner_case(tmp_path)
+    _submit(path, out)
+    (first,) = fleet.paid
+    before = (out / sb.BATCH_RECEIPT_FILENAME).read_text()
+
+    owner, name, when = boundary
+    with monkeypatch.context() as patched:
+        delivered = _signal_after(patched, owner, name, signum, when=when)
+        with pytest.raises(sim.SimError) as interrupted:
+            sim.run_sim(str(path), submit_only=submit_only, artifacts_dir=str(out))
+
+    assert delivered and interrupted.value.code == "batch_client_interrupted"
+    message = str(interrupted.value)
+    assert "No launch is outstanding" in message and signum.name in message
+    assert "may or may not have launched" not in message
+    assert fleet.paid == [first]
+    assert (out / sb.BATCH_RECEIPT_FILENAME).read_text() == before
+    assert _collected_by(_resume(path, out)) == first
+    assert fleet.paid == [first]
+
+
+@pytest.mark.parametrize("submit_only", [False, True], ids=["blocking", "submit-only"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_as_a_refusal_is_recorded_reports_no_launch(
+    tmp_path, out, fleet, monkeypatch, signum, submit_only
+):
+    # An override replaces the whole `batch` block, so add to the standard one.
+    batch = _batch_request(tmp_path)["batch"] | {"capacity_wait_s": 600}
+    path = corner_case(tmp_path, batch=batch)
+    _submit(path, out)
+    (first,) = fleet.paid
+    before = (out / sb.BATCH_RECEIPT_FILENAME).read_text()
+
+    fleet.launch_outcomes = [no_capacity()]
+    fleet.calls.clear()
+    with monkeypatch.context() as patched:
+        delivered = _signal_after(
+            patched,
+            LaunchRecord,
+            "_on_phase",
+            signum,
+            when=_phase_is("launch_refused"),
+        )
+        with pytest.raises(sim.SimError) as interrupted:
+            sim.run_sim(str(path), submit_only=submit_only, artifacts_dir=str(out))
+
+    assert delivered and interrupted.value.code == "batch_client_interrupted"
+    message = str(interrupted.value)
+    assert "No launch is outstanding" in message and signum.name in message
+    assert "may or may not have launched" not in message
+    assert len(fleet.argvs_matching("launch", "--apply")) == 1
+    assert fleet.paid == [first]
+    assert (out / sb.BATCH_RECEIPT_FILENAME).read_text() == before
+    assert _collected_by(_resume(path, out)) == first
+    assert fleet.paid == [first]
 
 
 # -- A receipt that cannot be written refuses the launch -------------------- #

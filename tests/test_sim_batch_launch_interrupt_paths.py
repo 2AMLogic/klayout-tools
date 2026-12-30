@@ -26,6 +26,7 @@ from helpers.batch_launch_harness import (
 )
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
+from test_sim_batch import _error_envelope
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
@@ -60,6 +61,49 @@ def _deck_request(fleet, count: int) -> str:
     path = fleet.root / "decks.json"
     path.write_text(json.dumps({**request, "decks": decks}))
     return str(path)
+
+
+@pytest.mark.parametrize("window", ["capacity backoff", "report-only"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("earlier_receipt", [False, True])
+def test_interrupt_with_no_paid_launch_outstanding(
+    fleet, window, signum, earlier_receipt
+):
+    out_dir = fleet.root / "out"
+    out_dir.mkdir()
+    receipt = out_dir / "batch-receipt.json"
+    earlier = json.dumps({"job_id": "earlier-job", "state": None}, indent=2) + "\n"
+    if earlier_receipt:
+        receipt.write_text(earlier)
+    args = ["-o", str(out_dir), "--format", "json"]
+    if window == "capacity backoff":
+        client = _Client(
+            fleet, [fleet.request(), *args, "--wait-for-capacity", "600"], mode="refuse"
+        )
+        client.running_until(
+            lambda: "waiting for capacity" in client.stderr.read_text(), "a refusal"
+        )
+    else:
+        request = fleet.request(batch={"max_launch_attempts": 2})
+        client = _Client(fleet, [request, *args])
+        _launchers_up(client, fleet, 1)
+
+    client.process.send_signal(signum)
+    code, _, err = client.finish()
+
+    [job_id] = fleet.launches()
+    assert code == 1 and "Traceback" not in err, err
+    error = _error_envelope(err)["error"]
+    assert error["code"] == "batch_client_interrupted"
+    for message in (err.partition("\n{")[0], error["message"]):
+        assert "no launch is outstanding" in message.lower()
+        assert "may or may not have launched" not in message
+        assert job_id in message and signum.name in message
+    if earlier_receipt:
+        assert receipt.read_text() == earlier
+    else:
+        assert not receipt.exists()
+    _assert_no_later_launch(fleet, [job_id])
 
 
 @pytest.mark.parametrize("submit_only", [False, True])
