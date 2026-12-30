@@ -456,15 +456,9 @@ def compute_coupling(
     deck: ExtractionDeck | None = None,
     extra_deductions: Mapping[tuple[kdb.Net, int], kdb.Region] | None = None,
 ) -> tuple[dict[tuple[kdb.Net, int], float], list[dict[str, Any]]]:
-    """Both coupling passes over the ground pass's per-net geometry, as
-    ``(deduction_um2, coupled_pairs)``: the per-``(net, level)`` area claimed
-    by vertical coupling, for the caller's Pass 3 to subtract from that
-    level's ground area term, and :func:`merge_coupled_pairs`' list.
-    ``net_ids`` maps each measured net to its cluster id -- the key every
-    pair is keyed by (issue #9516); ``net_names`` is read only by the
-    lateral pass's ``critical_nets`` check and the pair entries' names.
-    ``deck`` adds the shielded capacitor landings to the deduction (#11781);
-    ``extra_deductions`` the metal area another pass claimed (#12312)."""
+    """Return the area to deduct per (net, level) and the net-ID keyed pairs.
+    Deductions include shielded capacitor landings and poly overlap from
+    ``extra_deductions``. Only the lateral pass is scoped by ``critical_nets``."""
     deduction_regions, coupling_ff, coupling_levels = compute_vertical_coupling(
         metal_regions, net_ids, parasitics_deck, dbu, circuit, capacitor_top_regions
     )
