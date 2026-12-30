@@ -1329,9 +1329,31 @@ ABC and `clean` left behind) and before `hilomap` (a bit resolved *after*
 scoped to the same `_TIE_CELLS` condition as `hilomap` — with no tie cell to
 map the resolved bit onto, turning a bare `x` into a bare `0` would swap one
 bare-constant limitation for another rather than fixing anything.
-`setundef -zero` rewrites `x` *constants* only: a net with no driver at all is
-left as it is, and [Tying undriven nets](#tying-undriven-nets-synthesistie_undriven)
-is the opt-in for that.
+`setundef -zero` rewrites `x` constants. Yosys also offers
+`setundef -undriven -zero`, which uses the pin directions in its elaborated
+design. Those can differ from the physical library used by P&R. This sky130
+netlist demonstrates the difference at the mapping boundary.
+
+```verilog
+(* blackbox *) module sky130_fd_sc_hd__xor2_1(inout A, input B, output X);
+endmodule
+module top(input a, output y, output lost);
+  wire [-1:0] t;
+  assign t[0] = a;
+  sky130_fd_sc_hd__xor2_1 u(.A(t[-1]), .B(a), .X(y));
+endmodule
+```
+
+On Yosys 0.67+post, loading the Liberty with `read_liberty -lib`, then this
+Verilog, and running `hierarchy -check -top top`, `setundef -undriven -zero`,
+the sky130 `hilomap`, and `clean` leaves `t[-1]` floating. Yosys sees an
+`inout` that could drive it. The Liberty declares `A` an input, so the
+physical scan still finds a load with no driver. The same run adds a
+`conb_1` driving `lost`, an output with no internal reader. These two cases
+are why [the opt-in tie pass](#tying-undriven-nets-synthesistie_undriven)
+uses the physical scan on the written netlist. It ties `t[-1]` and preserves
+the finding for `lost`. Genlib mappings check for a lost output before any
+tie is added.
 
 RTL-side, the construct that produces these is covered by
 [`docs/guides/digital-review/rtl-style-guide.md`](../guides/digital-review/rtl-style-guide.md)'s
@@ -2984,9 +3006,9 @@ can tie the undriven bits instead:
 ```
 
 `"zero"` is the only value. The pass runs after Yosys, on the written
-netlist: each bit the scan would report under `undriven_nets` gets one
-instance of the library's tie-low cell ([Constant ties](#constant-ties-hilomap)),
-named `_klt_tie_undriven_<n>_` and inserted before its module's `endmodule`.
+netlist. Each bit the scan identifies under `undriven_nets` and the pass can
+safely drive (limits below) gets one instance of the library's tie-low cell
+([Constant ties](#constant-ties-hilomap)), named `_klt_tie_undriven_<n>_` and inserted before its module's `endmodule`.
 No other netlist text changes, driven bits of a partly driven bus are left
 alone, and the generated `.ys` script is the one a run without the option
 writes.
@@ -3011,6 +3033,11 @@ What it does not tie:
   net or array, an index outside the declared range, and an undeclared net are
   left as they are: a guessed tie could short a driven bit. They stay in
   `undriven_nets`, and `has_critical` stays `true`.
+- **Connections with a possible driver.** A read can appear in the findings
+  when the same net also appears in an alias, an unnamed primitive with
+  unknown pin directions, or an implicit `.*` connection. The writer leaves
+  those findings for the rescan. It also skips a module whose closing
+  `endmodule` is missing.
 - **Bits the scan does not report**, for example an output bit a submodule
   never drives but its parent reads (an instance output port counts as driving
   every connected bit), a net touching a cell in `unchecked_cells`, or a net

@@ -4,8 +4,8 @@ uses, and the opt-in ``request.synthesis.tie_undriven`` pass (issue #12094).
 ``setundef -zero`` rewrites ``x`` *constants*; a net the written netlist leaves
 with no driver at all has none, so ``hilomap`` never reaches it and the
 open-input scan reports it (``structural.undriven_nets``, exit 3). The opt-in
-pass runs after Yosys, on the netlist it wrote: it ties exactly the bits that
-scan would report to the library's tie-low cell, adds those cells to the run's
+pass runs after Yosys, on the netlist it wrote: it ties the bits the physical scan
+identifies unambiguously to the library's tie-low cell, adds those cells to the run's
 own statistics, and lists every bit in the response. An input pin no
 connection names (``structural.open_input_pins``) is not a net, so it is never
 tied here.

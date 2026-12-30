@@ -2,8 +2,8 @@
 sky130: the added statistics, the netlist's validity, `klt equiv`'s verdicts,
 and what a real synthesis leaves for the pass to do.
 
-The netlists with an undriven bit are hand-written; see
-`test_synthesize_tie_undriven.py`.
+The hierarchical fixture is hand-written. The negative-index RTL also
+produces a floating bit through the real synthesis frontend.
 """
 
 from __future__ import annotations
@@ -14,11 +14,13 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import synthesize
+from klayout_tools.netlist_connectivity_tie import tie_undriven_nets
 from klayout_tools.place_and_route import PlaceAndRouteError
 from klayout_tools.place_and_route_open_inputs import reject_open_inputs
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
 from klayout_tools.synthesize_abc import resolve_mapping
 from klayout_tools.synthesize_tie_undriven import tie_netlist
+from klayout_tools.synthesize_x_scan import open_input_scan
 from test_synthesize import (
     _REAL_SKY130_VARIANT,
     _abs_path,
@@ -271,3 +273,51 @@ endmodule
     assert report["tied_undriven"]["bits"] == []
     assert report["structural"]["open_input_pins"] == 1
     assert report["structural"]["has_critical"] is True
+
+
+@requires_real_sky130
+def test_setundef_undriven_disagrees_with_the_physical_pin_scan(tmp_path, monkeypatch):
+    """Compare the proposed native pass with the scan at the mapping boundary."""
+    liberty, _ = _sky130_views(monkeypatch)
+    source = _write(
+        tmp_path / "mapped.v",
+        _NEGATIVE_INDEX_RTL.replace(
+            "input a, output y", "input a, output y, output lost"
+        ),
+    )
+    before = tmp_path / "before.v"
+    after = tmp_path / "after.v"
+    script = _write(
+        tmp_path / "setundef.ys",
+        f"read_liberty -lib {liberty}\n"
+        f"read_verilog {source}\n"
+        "hierarchy -check -top top\n"
+        f"write_verilog -noattr {before}\n"
+        "setundef -undriven -zero\n"
+        "hilomap -hicell sky130_fd_sc_hd__conb_1 HI "
+        "-locell sky130_fd_sc_hd__conb_1 LO\n"
+        "clean\n"
+        f"write_verilog -noattr {after}\n",
+    )
+    synthesize._run_yosys(script)
+    original = open_input_scan(str(before), liberty, [], "top")
+    native = open_input_scan(str(after), liberty, [], "top")
+
+    for scan in (original, native):
+        assert [(f["net"], f["bits"]) for f in scan["undriven_nets"]] == [("t", [-1])]
+    assert [f["port"] for f in original["undriven_outputs"]] == ["lost"]
+    assert native["undriven_outputs"] == []
+    assert ".LO(lost)" in after.read_text("utf-8")
+
+    written, tied, _ = tie_undriven_nets(
+        before.read_text("utf-8"),
+        original["undriven_nets"],
+        cell="sky130_fd_sc_hd__conb_1",
+        port="LO",
+    )
+    selective = tmp_path / "selective.v"
+    selective.write_text(written, encoding="utf-8")
+    checked = open_input_scan(str(selective), liberty, [], "top")
+    assert tied == [{"module": "top", "net": "t", "bit": -1}]
+    assert checked["undriven_nets"] == []
+    assert [f["port"] for f in checked["undriven_outputs"]] == ["lost"]

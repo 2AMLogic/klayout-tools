@@ -72,3 +72,45 @@ def test_a_bit_the_declaration_does_not_identify_is_not_tied(declaration, pin_a)
     text, tied, added = tie_undriven_nets(netlist, findings, cell=_CONB, port="LO")
 
     assert (text, tied, added) == (netlist, [], {"gcd": 0})
+
+
+@pytest.mark.parametrize(
+    "driver", ["alias n = a;", "my_udp (n, a);", "UNKNOWN u0(.*);"]
+)
+def test_possible_driver_is_never_shorted(driver):
+    netlist = f"""\
+module gcd(input a, output y);
+  wire n;
+  {driver}
+  sky130_fd_sc_hd__xor2_1 u (.A(n), .B(a), .X(y));
+endmodule
+"""
+    findings = _scan(netlist)["undriven_nets"]
+    assert [finding["net"] for finding in findings] == ["n"]
+    assert tie_undriven_nets(netlist, findings, cell=_CONB, port="LO") == (
+        netlist,
+        [],
+        {"gcd": 0},
+    )
+
+
+def test_module_boundaries_agree_with_the_scan():
+    # The tolerant reader skips attributes, including between the module keyword
+    # and name. Incomplete modules have no safe insertion point.
+    complete = _one_bus("wire [1:0] t;", "t[1]").replace(
+        "module gcd", "module (* marker *) gcd"
+    )
+    text, tied, _ = tie_undriven_nets(
+        complete, _scan(complete)["undriven_nets"], cell=_CONB, port="LO"
+    )
+    assert tied == [{"module": "gcd", "net": "t", "bit": 1}]
+    assert _scan(text)["undriven_nets"] == []
+
+    incomplete = complete.removesuffix("endmodule\n")
+    findings = _scan(incomplete)["undriven_nets"]
+    assert findings
+    assert tie_undriven_nets(incomplete, findings, cell=_CONB, port="LO") == (
+        incomplete,
+        [],
+        {"gcd": 0},
+    )

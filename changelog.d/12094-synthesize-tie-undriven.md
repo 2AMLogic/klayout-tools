@@ -1,6 +1,6 @@
 - **`klt synthesize` can tie the undriven nets of its netlist** (#12094). The
-  new opt-in `request.synthesis.tie_undriven: "zero"` drives every bit the
-  open-input scan would report under `structural.undriven_nets` with the
+  new opt-in `request.synthesis.tie_undriven: "zero"` drives the bits the
+  open-input scan identifies unambiguously under `structural.undriven_nets` with the
   library's tie-low cell, so RTL that must not be edited no longer needs a
   hand-edited netlist before `klt place-and-route`. The report lists each bit
   in `tied_undriven`, counts the tie cells in `instance_count`, `area_um2` and

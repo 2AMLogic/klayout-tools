@@ -2,12 +2,9 @@
 the open-input scan reports on the written netlist are tied to the library's
 tie-low cell, counted, listed and rescanned.
 
-The netlists with an undriven bit here are **hand-written**, shaped like
-`write_verilog -noattr` output. No RTL tried against Yosys 0.67 produced one:
-`synth`'s own `opt -full` turns an undriven net into an `x` constant, which
-`setundef -zero`/`hilomap` already tie. The stubbed tests write the fixture
-where Yosys would have written its netlist;
-`test_synthesize_tie_undriven_live.py` hands the same shapes to a real Yosys.
+The stubbed tests use hand-written mapped netlists. The live tests also
+synthesize RTL with a blackbox whose pin direction differs from the Liberty,
+which leaves a real floating bit in the netlist Yosys writes.
 """
 
 from __future__ import annotations
