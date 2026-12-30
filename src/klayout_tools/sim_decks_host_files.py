@@ -61,7 +61,7 @@ def capture(unit: dict[str, Any], *, unit_dir: str, run_deck: str) -> dict[str, 
             walk = _HostClosure(deck, unit["deck"]["name"], unit_dir=unit_dir, env=env)
             walk.probing, walk.libraries = probing, libraries
             walk.scan()
-        complete = not walk.gap and not _lookup_altered(unit_dir)
+        complete = not (walk is None or walk.gap or _lookup_altered(unit_dir))
     except (OSError, SimError, ValueError, RecursionError):
         pass  # what was read so far is still evidence
     if walk is None:
