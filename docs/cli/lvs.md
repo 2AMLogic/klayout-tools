@@ -2741,11 +2741,14 @@ set of top-level pin names. No separate option is needed, and
 `options.anchor_top_level_pins: false` turns this off with anchoring. The
 `"netgen"` and `"klayout-runset"` engines do not run this check.
 
-**Reading a wire with two labels.** Extraction writes it as one pin named
-`in,out` (`in|out` once in SPICE), while the reference holds two pins on one
-net. On a layout net with nothing on it, `klt lvs` splits that pin into one pin
-per reference port name before comparing, so `counts.pins.layout` counts both.
-A label naming no reference pin is not counted and stays in the net's name.
+**Reading a wire with two labels.** With `layout.file`, LVS reads the texts
+drawn directly in the top cell on each labeled conductor. A literal `in|out`
+text is one label, and repeated spellings such as `in` and `IN` count once.
+With `layout.netlist`, LVS reads the declared pin names, including the joined
+names (`in|out`) that `klt extract` writes to SPICE. On a layout net with no
+device or subcircuit pin, `klt lvs` creates one pin per named reference port
+before comparing, so `counts.pins.layout` counts both ports of a labeled pair.
+Other labels stay in the net's display name.
 
 **Verdict.**
 
@@ -2762,10 +2765,9 @@ For a group of two or more pins that gets either entry, that entry replaces the
 
 **Limits.**
 
-- A joined name on a wired net is not read as a list: inline extraction also
-  names internal nets `A,Y` after the cell pins they connect. The one exception
-  is a group that no unwired layout net names, listed on a wired net together
-  with further reference pins (a lane shorted into logic).
+- In a pre-extracted netlist, LVS reads a joined name on a wired net only
+  when it contains an otherwise unnamed wire-only group and additional
+  reference pins (a lane shorted into logic).
 - A netlist that writes one name per net (`in` for the whole wire, `out`
   nowhere) cannot show that `out` is connected, and is reported as not checked.
 - A constant output (`assign tie = 1'b0;`) is not a wire between two ports and
@@ -10232,6 +10234,7 @@ effect.
 | `severity` | `"error"` |
 | `side` | `"both"` |
 | `net.layout` / `net.reference` | one layout net carrying a port of the group, and the reference net |
+| other `net` fields | `null` (the finding names the nets) |
 | `details.reference_ports` | the sorted pin names on the reference net |
 | `details.layout_groups` | for each layout net carrying one of them, the sorted reference pin names on that net |
 | `details.layout_wired` | `true` when a port of a two-pin (or larger) group sits on a layout net wired to devices or cells |
@@ -10243,7 +10246,12 @@ Two swapped lanes give one entry per reference net:
   "category": "pin.grouping",
   "severity": "error",
   "side": "both",
-  "net": {"layout": "I0|O1", "reference": "I0"},
+  "net": {
+    "layout": "I0|O1", "layout_id": null, "layout_structural_id": null,
+    "layout_circuit": null, "layout_anchor": null,
+    "reference": "I0", "reference_id": null, "reference_structural_id": null,
+    "reference_circuit": null, "reference_anchor": null
+  },
   "details": {
     "reference_ports": ["I0", "O0"],
     "layout_groups": [["I0", "O1"], ["I1", "O0"]],
@@ -10262,10 +10270,10 @@ ports is also reported as `pin.short`.
 
 Issue #12104. The reference joins two or more ports by a wire alone, and the
 layout netlist does not name them well enough to say whether it does too.
-`severity: "warning"`, so it never changes `status`; a `"match"` carrying it has
-**not** confirmed those ports. `side` is `"layout"`, `net.reference` names the
-reference net, and `details` holds `reference_ports`, `missing_ports` (no layout
-pin identifies them) and `repeated_ports` (named on two or more layout nets).
+`severity: "warning"` leaves `status` to the comparer. `side` is `"layout"`,
+`net.reference` names the reference net, and the other `net` fields are `null`.
+`details` holds `reference_ports`, `missing_ports` (no layout pin identifies
+them) and `repeated_ports` (named on two or more layout nets).
 
 #### `pin.declared_short`: one conductor carries two declared interface pins
 

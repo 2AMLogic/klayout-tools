@@ -6,30 +6,26 @@ gate-level reference -- has nothing topology can tell it apart by.
 them, so under ``options.anchor_top_level_pins`` they are paired here by their
 **set** of top-level pin names instead:
 
-* :func:`split_pass_through_pins`, before the compare: a wire carrying two
-  labels extracts as one pin named ``a,b`` (``a|b`` once written to SPICE),
-  while the reference holds two pins ``a`` and ``b`` on one net. The layout
-  pin is split into the same shape.
+* :func:`prepare_pass_through`, before the compare: a wire carrying two
+  top-cell labels extracts as one pin, while the reference holds two pins
+  ``a`` and ``b`` on one net. The layout pin is split into the same shape.
 * :func:`pass_through_findings`, after the compare: the grouping verdict,
   which replaces the refused anchors of the groups it judges.
 
-A joined name is read as a list on a layout net with nothing on it (and see
-:func:`_add_wired_shorts`): inline extraction also names internal nets ``A,Y``
-after the cell pins they connect.
-
-Imports only ``lvs_base``/``lvs_mismatch``/``lvs_net_identity``.
+Pre-extracted netlists have no drawn label evidence. Their joined SPICE
+port names are read on wire-only nets (and see :func:`_add_wired_shorts`).
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from typing import Any, NamedTuple
 
 from .lvs_base import CATEGORY_HINTS_REJECTED, STATUS_INCONCLUSIVE
 from .lvs_mismatch import _mismatch
-from .lvs_net_identity import _name_or_none
+from .lvs_net_identity import NULL_NET_IDENTITY, _name_or_none
 
 #: Issue #12104: the layout groups the pins of a wire-only reference net
 #: differently (always an error; forces ``mismatch``).
@@ -162,8 +158,10 @@ class _LayoutNames(NamedTuple):
     carried: dict[str, set[int]]
     #: ``{index into entries: reference pin names}``.
     held: dict[int, set[str]]
+    #: ``{layout pin ID: reference names evidenced by that pin}``.
+    pin_ports: dict[int, set[str]]
 
-    def add(self, index: int, names: list[str]) -> None:
+    def add(self, index: int, names: Iterable[str]) -> None:
         for name in names:
             self.carried.setdefault(name, set()).add(index)
             self.held.setdefault(index, set()).add(name)
@@ -174,14 +172,29 @@ def _base_name(name: str, families: Mapping[str, str], ports: _Ports) -> str:
     return name if name in ports.spelled else families.get(name, name)
 
 
-def _layout_names(layout_circuit: Any, ports: _Ports) -> _LayoutNames:
+def _layout_names(
+    layout_circuit: Any,
+    ports: _Ports,
+    top_pin_texts: Mapping[int, list[str]] | None,
+) -> _LayoutNames:
     entries = list(_pin_nets(layout_circuit))
-    layout = _LayoutNames(entries, _family_names(entries), {}, {})
+    families = _family_names(entries) if top_pin_texts is None else {}
+    layout = _LayoutNames(entries, families, {}, {}, {})
     for index, entry in enumerate(entries):
-        for _, spelling in entry.pins:
-            name = _base_name(spelling.upper(), layout.families, ports)
-            layout.add(index, _port_names(name, entry, ports))
-    _add_wired_shorts(layout, ports)
+        for pin_id, spelling in entry.pins:
+            if top_pin_texts is None:
+                name = _base_name(spelling.upper(), families, ports)
+                names = set(_port_names(name, entry, ports))
+            else:
+                names = {
+                    name
+                    for text in top_pin_texts.get(pin_id, ())
+                    if (name := text.upper()) in ports.spelled
+                }
+            layout.pin_ports[pin_id] = names
+            layout.add(index, names)
+    if top_pin_texts is None:
+        _add_wired_shorts(layout, ports)
     return layout
 
 
@@ -189,11 +202,12 @@ def _add_wired_shorts(layout: _LayoutNames, ports: _Ports) -> None:
     """A wire-only pair no open layout net names, listed *with other reference
     pins* on a wired net: the layout shorts the pair into logic. A joined name
     on a wired net is read in no other case."""
-    unnamed = [
-        group
+    unnamed = {
+        name: group
         for _, group in ports.groups
-        if len(group) > 1 and group.isdisjoint(layout.carried)
-    ]
+        if len(group) > 1 and not any(name in layout.carried for name in group)
+        for name in group
+    }
     if not unnamed:
         return
     for index, entry in enumerate(layout.entries):
@@ -202,12 +216,11 @@ def _add_wired_shorts(layout: _LayoutNames, ports: _Ports) -> None:
         for _, spelling in entry.pins:
             parts = _split_names(_base_name(spelling.upper(), layout.families, ports))
             known = {part for part in parts if part in ports.spelled}
-            if any(known > group for group in unnamed):
+            if any(known > unnamed[name] for name in known if name in unnamed):
                 layout.add(index, sorted(known))
 
 
-def _groupings(layout_circuit: Any, ports: _Ports) -> list[_Grouping]:
-    layout = _layout_names(layout_circuit, ports)
+def _groupings(layout: _LayoutNames, ports: _Ports) -> list[_Grouping]:
     groupings = []
     for reference_net, group in ports.groups:
         own = {name: layout.carried[name] for name in group if name in layout.carried}
@@ -230,36 +243,50 @@ def _groupings(layout_circuit: Any, ports: _Ports) -> list[_Grouping]:
     return groupings
 
 
-def split_pass_through_pins(
-    layout_circuit: Any, reference_circuit: Any, *, enabled: bool
-) -> None:
-    """Give each reference pin name of a joined pin on a wire-only layout net
-    its own pin on that net. A no-op unless ``enabled`` (anchoring is on). A
-    pin whose names a second layout net carries too is left joined."""
-    if not enabled:
-        return
-    ports = _reference_ports(reference_circuit)
-    if not ports.groups:
-        return
-    layout = _layout_names(layout_circuit, ports)
+def _split_pins(layout_circuit: Any, layout: _LayoutNames, ports: _Ports) -> None:
+    """Give each evidenced reference port on a wire its own layout pin."""
     for entry in layout.entries:
         if not entry.is_wire_only:
             continue
+        existing = {spelling.upper() for _, spelling in entry.pins}
         for pin_id, spelling in entry.pins:
-            name = _base_name(spelling.upper(), layout.families, ports)
-            if name != spelling.upper():
-                spelling = _REPEATED_NAME.sub(r"\1", spelling)
-            names = _port_names(name, entry, ports)
-            if name in ports.spelled or len(_split_names(name)) < 2:
+            names = layout.pin_ports[pin_id]
+            if ports.wire_only.isdisjoint(names):
                 continue
-            if not names or any(len(layout.carried[n]) > 1 for n in names):
+            if any(len(layout.carried[name]) > 1 for name in names):
                 continue
-            # Other labels stay in the net's name only: a pin for one would
-            # make the comparer refuse the net's anchors.
-            first, *rest = [p for p in _split_names(spelling) if p.upper() in names]
-            layout_circuit.rename_pin(pin_id, first)
-            for part in rest:
-                layout_circuit.connect_pin(layout_circuit.create_pin(part), entry.net)
+            new_names = sorted(names - existing)
+            existing.update(new_names)
+            if new_names and spelling.upper() not in names:
+                layout_circuit.rename_pin(pin_id, ports.spelled[new_names.pop(0)])
+            for name in new_names:
+                pin = layout_circuit.create_pin(ports.spelled[name])
+                layout_circuit.connect_pin(pin, entry.net)
+
+
+class _PassThrough(NamedTuple):
+    ports: _Ports
+    groupings: list[_Grouping]
+    circuit_name: str
+
+
+def prepare_pass_through(
+    layout_circuit: Any,
+    reference_circuit: Any,
+    *,
+    enabled: bool,
+    top_pin_texts: Mapping[int, list[str]] | None,
+) -> _PassThrough | None:
+    """Read the layout evidence once, then split pins before comparing."""
+    if not enabled:
+        return None
+    ports = _reference_ports(reference_circuit)
+    if not ports.groups:
+        return None
+    layout = _layout_names(layout_circuit, ports, top_pin_texts)
+    groupings = _groupings(layout, ports)
+    _split_pins(layout_circuit, layout, ports)
+    return _PassThrough(ports, groupings, reference_circuit.name)
 
 
 def _braced(names: list[str]) -> str:
@@ -281,7 +308,11 @@ def _grouping_mismatch(
         f"groups them as {' and '.join(map(_braced, layout))}"
         + (", on a net wired to devices or cells" if grouping.wired else ""),
         "both",
-        net={"layout": grouping.layout_nets[0], "reference": grouping.reference_net},
+        net={
+            "layout": grouping.layout_nets[0],
+            "reference": grouping.reference_net,
+            **NULL_NET_IDENTITY,
+        },
         details={
             "reference_ports": reference,
             "layout_groups": layout,
@@ -305,7 +336,7 @@ def _grouping_unchecked(grouping: _Grouping, ports: _Ports) -> dict[str, Any]:
         f"the pin grouping of reference net '{grouping.reference_net}', "
         f"{_braced(reference)}, was not checked: {'; '.join(reasons)}",
         "layout",
-        net={"layout": None, "reference": grouping.reference_net},
+        net={"layout": None, "reference": grouping.reference_net, **NULL_NET_IDENTITY},
         details={
             "reference_ports": reference,
             "missing_ports": missing,
@@ -324,11 +355,9 @@ def _is_refused_anchor(entry: Mapping[str, Any], names: Set[str]) -> bool:
 
 
 def pass_through_findings(
-    layout_circuit: Any,
-    reference_circuit: Any,
+    evidence: _PassThrough | None,
     mismatches: list[dict[str, Any]],
     *,
-    enabled: bool,
     status: str,
 ) -> list[dict[str, Any]]:
     """One :data:`CATEGORY_PIN_GROUPING` error per wire-only reference net whose
@@ -342,22 +371,21 @@ def pass_through_findings(
     dropped from it: the comparer's refusal of an anchor on a wire-only net
     does not reach ``status``, and the group's own entry says what is known.
 
-    Nothing is returned or edited unless ``enabled`` (anchoring is on), or
-    after a timed-out compare.
+    The mismatch list is left alone when no grouping evidence was prepared or
+    the compare timed out.
     """
-    if not enabled or status == STATUS_INCONCLUSIVE:
-        return []
-    ports = _reference_ports(reference_circuit)
-    if not ports.groups:
+    if evidence is None or status == STATUS_INCONCLUSIVE:
         return []
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     judged: set[str] = set()
-    for grouping in _groupings(layout_circuit, ports):
+    for grouping in evidence.groupings:
         if grouping.differs:
-            errors.append(_grouping_mismatch(grouping, ports, reference_circuit.name))
+            errors.append(
+                _grouping_mismatch(grouping, evidence.ports, evidence.circuit_name)
+            )
         elif len(grouping.ports) > 1 and not grouping.confirmed:
-            warnings.append(_grouping_unchecked(grouping, ports))
+            warnings.append(_grouping_unchecked(grouping, evidence.ports))
         else:
             continue
         if len(grouping.ports) > 1:

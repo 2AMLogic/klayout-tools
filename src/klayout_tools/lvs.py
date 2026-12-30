@@ -340,6 +340,7 @@ from .lvs_pin_interface import (
     _strict_pin_count_check,
 )
 from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pins re-exported for tests
+    _anchor_top_level_pins_enabled,
     _layout_pin_options_replay,
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
@@ -418,6 +419,8 @@ from .verilog_netlist import (
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .lvs_port_short import LayoutPortLabels
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -1348,6 +1351,15 @@ def _run_loaded_lvs(
         progress,
         layout_coverage,
         extractor_out=extractors,
+        capture_pin_texts="file" in layout_spec
+        and engine == "klayout"
+        and (
+            opts.keep_extracted
+            or _anchor_top_level_pins_enabled(
+                opts.anchor_top_level_pins_requested,
+                "gate-level-verilog" if reference_preparation else "plain-element",
+            )
+        ),
     )
     (
         layout_netlist,
@@ -1377,6 +1389,7 @@ def _run_loaded_lvs(
         extraction_deck,
         layout_checkpoint,
         port_label_nets,
+        top_pin_texts,
     ) = layout_stage
     ref_stage = _read_reference_stage(
         reference_spec,
@@ -1440,6 +1453,7 @@ def _run_loaded_lvs(
             combine_lineage=combine_lineage,
             layout_placeholder_classes=layout_placeholder_classes,
             layout_net_locations=layout_net_locations,
+            top_pin_texts=top_pin_texts,
         )
     else:
         (
@@ -2183,7 +2197,7 @@ def _resolve_layout(
     hierarchical: bool = False,
     resume_extract: bool = False,
     checkpoint_out: dict[str, Any] | None = None,
-    port_labels_out: list[dict[str, Any]] | None = None,
+    port_labels: LayoutPortLabels | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2325,8 +2339,14 @@ def _resolve_layout(
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
         # Issue #11647: what a checkpoint must match to stand for the
         # extraction -- built only when one is written or read.
-        from .lvs_checkpoint import extraction_identity, resume_layout_checkpoint
+        from .lvs_checkpoint import (
+            TOP_PIN_LABELS_STATE,
+            extraction_identity,
+            resume_layout_checkpoint,
+        )
+        from .lvs_port_short import LayoutPortLabels, stage_port_label_nets
 
+        labels = port_labels if port_labels is not None else LayoutPortLabels()
         identity = (
             extraction_identity(
                 deck=deck_name,
@@ -2356,6 +2376,7 @@ def _resolve_layout(
                 deck_name,
                 deck_options,
                 identity,
+                require_top_pin_labels=labels.pin_texts is not None,
             )
             if resumed is not None:
                 netlist, checkpoint_path, state, record = resumed
@@ -2466,10 +2487,8 @@ def _resolve_layout(
         finally:
             progress_scope.close()
         stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
-        # Issue #11759: read before a transform joins nets or a checkpoint exists.
-        from .lvs_port_short import stage_port_label_nets
-
-        port_labels = stage_port_label_nets(
+        # Read drawn labels before a transform joins nets or a checkpoint is saved.
+        labels.shorts = stage_port_label_nets(
             extractor_out,
             top_cell_name,
             _net_label_positions,
@@ -2478,9 +2497,8 @@ def _resolve_layout(
             deck_name,
             deck_options,
             label_layers,
+            pin_texts_out=labels.pin_texts,
         )
-        if port_labels_out is not None:
-            port_labels_out.extend(port_labels)
 
         extracted_netlist_path: str | None = None
         if keep_extracted:
@@ -2500,8 +2518,9 @@ def _resolve_layout(
                     "abstracted_cells": list(_abstracted_cells),
                     "pin_renames": _pin_renames,
                     "coverage": dict(coverage or {}),
+                    TOP_PIN_LABELS_STATE: labels.pin_texts,
                 },
-                port_labels=port_labels,
+                port_labels=labels.shorts,
             )
 
         return (
@@ -3715,31 +3734,6 @@ def _constant_nets_disclosure(
             "binding_count": len(bindings),
         },
     )
-
-
-# --------------------------------------------------------------------------- #
-# Top-level pin anchoring: options.anchor_top_level_pins (issue #2692)
-# --------------------------------------------------------------------------- #
-
-
-def _anchor_top_level_pins_enabled(requested: bool | None, reference_form: str) -> bool:
-    """Whether top-level pin anchoring runs (issue #2692).
-
-    ``requested`` is ``options.anchor_top_level_pins`` as parsed by
-    :func:`_parse_anchor_top_level_pins` (``None`` when the caller omitted
-    it). Omitted means **on for** ``reference.form:
-    "gate-level-verilog"`` and **off for every other form** -- the one form
-    whose reference netlist is generated from the very DEF/Verilog the
-    layout's own pin names come from, so a pin name shared by both sides
-    names the same boundary node by construction and anchoring it is sound
-    without the caller having to say so. Every other form's reference is
-    arbitrary SPICE whose pin names are only conventionally related to the
-    layout's (a hand-authored schematic may legitimately spell a boundary
-    node differently on each side), so there anchoring stays opt-in.
-    """
-    if requested is not None:
-        return requested
-    return reference_form == "gate-level-verilog"
 
 
 def _parse_anchor_top_level_pins(

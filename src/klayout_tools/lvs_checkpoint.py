@@ -46,6 +46,7 @@ SIDECAR_SUFFIX = ".checkpoint.json"
 #: (:func:`~klayout_tools.lvs_port_short.port_label_nets`), which the netlist
 #: cannot carry and ``pin.short`` needs.
 PORT_LABELS_STATE = "port_label_nets"
+TOP_PIN_LABELS_STATE = "top_pin_label_texts"
 
 
 class Checkpoint(NamedTuple):
@@ -338,6 +339,8 @@ def resume_layout_checkpoint(
     deck_name: str,
     deck_options: Mapping[str, str] | None,
     identity: Mapping[str, Any],
+    *,
+    require_top_pin_labels: bool = False,
 ) -> tuple[tuple[Any, str, Mapping[str, Any], dict[str, Any]] | None, str | None]:
     """Issue #11647: the retained netlist of an earlier run of this request,
     read back in place of the extraction: ``(resumed, None)``, or ``(None,
@@ -364,6 +367,9 @@ def resume_layout_checkpoint(
         )
         if reason is None and PORT_LABELS_STATE not in found.record.get("state", {}):
             reason = "it was written before the drawn port labels were recorded"
+        if reason is None and require_top_pin_labels:
+            if found.record["state"].get(TOP_PIN_LABELS_STATE) is None:
+                reason = "it has no top-cell pin label evidence for wire grouping"
         if reason is None:
             netlist, error = read_checkpoint_netlist(
                 found.path, deck_name, deck_options, found.record.get("netlist_sha256")
