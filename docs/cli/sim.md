@@ -14098,7 +14098,8 @@ statistics and `klt yield` consume it like any measurement:
   - Each probe re-parses the deck, model libraries included.
   - Not covered: a `T` element in the request's model libraries, or in an
     include this host cannot read (`$VAR`, a PDK root), is not detected; two or
-    more `tran` steps in `analysis_steps[]` still meet the ngspice fault.
+    more `tran` steps in `analysis_steps[]` still meet the ngspice fault
+    ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201)).
   - A `remote` or `batch` runner has this remedy only once it runs a `klt`
     release that carries it. Until then, use a level grid for such a netlist.
 - **Not supported.** `analysis_steps[]` (refused by name; search inside a step is
