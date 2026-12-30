@@ -47,11 +47,19 @@ from .lvs_stack_normalise import (
     pairs_cover_devices,
 )
 from .lvs_supply import supply_fragmentation_findings
+from .netlist_normalize_scan import spice_name_key
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .lvs_run_options import _LvsRunOptions
+
+
+class LayoutCircuitNames(NamedTuple):
+    """Layout declarations and the subset used by the selected top before flattening."""
+
+    declared: set[str]
+    reachable: set[str]
 
 
 class _LayoutStage(NamedTuple):
@@ -71,7 +79,7 @@ class _LayoutStage(NamedTuple):
     power_only_pruning_warnings: list[dict[str, Any]]
     gate_level_port_alias_warnings: list[dict[str, Any]]
     combine_per_circuit_warnings: list[dict[str, Any]]
-    layout_circuit_names: set[str]
+    layout_circuit_names: LayoutCircuitNames
     finfet_bulk_records: Any
     layout_known_limit_counts: dict[str, int]
     layout_short_nets_warnings: list[dict[str, Any]]
@@ -304,14 +312,6 @@ def _resolve_layout_stage(
             if layout_parameter_correction is not None:
                 combine_per_circuit_warnings.append(layout_parameter_correction)
 
-    # Issue #2952: the layout's circuit names are snapshotted before
-    # `flatten_layout` removes the per-macro circuits, so the
-    # `reference.unresolved_subckt_call` scan's same-named-layout-circuit
-    # exemption (a black-box/`--abstract-cells` macro paired by name) holds
-    # whether or not the layout is flattened.
-    layout_circuit_names = {
-        circuit.name.upper() for circuit in layout_netlist.each_circuit()
-    }
     # Issue #4514: the FinFET bulk policy runs per circuit *before* the layout
     # flatten, so rail labels drawn in sub-cells resolve inside their own cell.
     finfet_bulk_records = _apply_finfet_bulk_policy(
@@ -334,7 +334,7 @@ def _resolve_layout_stage(
     # wired only through an abstracted cell as a cut wire. Read only when the
     # layout will be flattened. With `options.normalize_stacks` the flatten
     # is deferred to `_stack_normalise`, which runs once this stage has
-    # returned, so the names are read here as `layout_circuit_names` above
+    # returned, so the names are read here as `layout_circuit_names` below
     # is: nothing between here and that flatten wires a top pin to a
     # subcircuit pin.
     subcircuit_wired_pins = (
@@ -350,9 +350,13 @@ def _resolve_layout_stage(
     # Scoped to the circuits reachable from the compared top, as the compare
     # is. Under `normalize_stacks` that flatten is `_stack_normalise`'s,
     # after this stage returns, so this one point precedes it in every mode.
-    layout_declared_cell_pins = _declared_cell_pins(
-        _reachable_circuits(layout_netlist, layout_spec.get("top"), "layout"),
-        layout_abstracted_cells,
+    reachable = _reachable_circuits(layout_netlist, layout_spec.get("top"), "layout")
+    layout_declared_cell_pins = _declared_cell_pins(reachable, layout_abstracted_cells)
+    # Unresolved SPICE calls check all layout declarations (#2952). Missing
+    # Verilog cells check only the hierarchy being compared (#11995).
+    layout_circuit_names = LayoutCircuitNames(
+        {circuit.name.upper() for circuit in layout_netlist.each_circuit()},
+        {spice_name_key(circuit.name) for circuit in reachable},
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # reference has been read, so the normalisation sees both sides' circuits
@@ -450,6 +454,14 @@ def _stack_normalise(
         if covered
         else []
     )
+    gate_level = reference_spec.get("form") == "gate-level-verilog"
+    layout_reachable: set[str] = set()
+    if opts.flatten_reference is True and gate_level:
+        # Capture the compared hierarchy before layout flattening inlines it.
+        layout_reachable = {
+            spice_name_key(circuit.name)
+            for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
+        }
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
@@ -462,9 +474,11 @@ def _stack_normalise(
             reference_top,
             opts.flatten_reference,
             layout_netlist,
-            gate_level=reference_spec.get("form") == "gate-level-verilog",
+            gate_level=gate_level,
             supply_nets=opts.supply_nets,
             expanded_subckts=expanded_subckts,
+            layout_top=layout_top,
+            layout_reachable=layout_reachable,
         )
         if warning is not None:
             flatten_warnings.append(warning)

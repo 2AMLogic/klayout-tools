@@ -43,6 +43,8 @@ class _GateLevelPreparation(NamedTuple):
     converted_text: str | None
     source_sha256: str | None
     module_names: dict[str, dict[str, str]]
+    #: Full interfaces of the library stubs emitted by the planar conversion.
+    master_pin_orders: dict[str, list[str]]
     #: The Verilog half of a composite reference (issue #11156).
     composite: Any = None
 
@@ -96,6 +98,7 @@ def _prepare_gate_level_reference(
     text = _decode_reference_text(source)
     port_aliases: dict[str, dict[str, str]] = {}
     case_folds: list[dict[str, str]] = []
+    master_pin_orders: dict[str, list[str]] = {}
     converted = _convert_reference_text(
         reference_netlist_path,
         text,
@@ -103,6 +106,7 @@ def _prepare_gate_level_reference(
         opts.finfet_layout,
         case_folds,
         port_aliases,
+        master_pin_orders=master_pin_orders,
     )
     return _GateLevelPreparation(
         pin_order_files=pin_order_files,
@@ -114,13 +118,16 @@ def _prepare_gate_level_reference(
         converted_text=converted,
         source_sha256=hashlib.sha256(source).hexdigest(),
         module_names=reference_module_names_from_text(text),
+        master_pin_orders=master_pin_orders,
     )
 
 
-def _convert_reference_text(path, text, pin_orders, finfet, case_folds, port_aliases):
+def _convert_reference_text(
+    path, text, pin_orders, finfet, case_folds, port_aliases, *, master_pin_orders=None
+):
     try:
         converted = _lvs._convert_gate_level_reference(
-            text, pin_orders, finfet, case_folds
+            text, pin_orders, finfet, case_folds, master_pin_orders=master_pin_orders
         )
     except _lvs.VerilogNetlistError as exc:
         raise _lvs.LvsError(
