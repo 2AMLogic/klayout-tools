@@ -18,8 +18,10 @@ from ._common_params import (
     declare_mos_array_extra_params,
     declare_mos_stack_params,
     declare_mos_well_tie_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
     declare_ring_well_margin,
+    declare_tap_clearance_param,
     declare_voltage_flavor_mark_params,
     declare_well_present,
     union_box,
@@ -322,6 +324,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "byte-for-byte unchanged",
                 default=False,
             )
+            declare_tap_clearance_param(self)
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return f"mos_array({self.rows}x{self.cols},w={self.w_um},l={self.l_um})"
@@ -379,6 +383,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 dogbone_terminals=self.dogbone_terminals,
                 gate_contacts=self.gate_contacts,
                 dummy_rows=self.dummy_rows,
+                tap_poly_space_um=self.tap_poly_space_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(

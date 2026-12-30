@@ -40,6 +40,7 @@
       "75/0",
       "80/5",
       "81/0",
+      "86/17",
       "100/8",
       "108/5",
       "110/5",
@@ -69,6 +70,7 @@
     "rules_checked": [
       "comp.coverage.1",
       "comp.enclosing.contact.1",
+      "comp.enclosing.poly2.1",
       "comp.ongrid.1",
       "comp.space.1",
       "comp.tap_distance.psub.lv.1",
@@ -91,7 +93,9 @@
       "nplus.space.pcomp.far.1",
       "nplus.width.1",
       "poly2.enclosing.contact.1",
+      "poly2.endcap.comp.1",
       "poly2.ongrid.1",
+      "poly2.separation.comp.1",
       "poly2.space.1",
       "poly2.width.1",
       "pplus.enclosing.comp.far.1",
@@ -104,6 +108,7 @@
     "rules_skipped": [
       "bjt.separation.comp.1",
       "cap_mk.ongrid.1",
+      "comp.enclosing.poly2.mv.1",
       "comp.separation.guard_ring_mk.1",
       "comp.space.mv.1",
       "comp.tap_distance.nwell.lv.1",
@@ -221,6 +226,8 @@
       "plfuse.separation.resistor.1",
       "plfuse.separation.sab.1",
       "poly2.enclosing.sab.1",
+      "poly2.endcap.comp.mv.1",
+      "poly2.separation.comp.mv.1",
       "poly2.separation.guard_ring_mk.1",
       "pplus.enclosing.comp.1",
       "pres.coverage.res_mk.1",
@@ -257,6 +264,8 @@
       "cap_mk.ongrid.1": "cap_mk_OFFGRID",
       "comp.coverage.1": "DF.12",
       "comp.enclosing.contact.1": "CO.4",
+      "comp.enclosing.poly2.1": "DF.6_LV",
+      "comp.enclosing.poly2.mv.1": "DF.6_MV",
       "comp.ongrid.1": "comp_OFFGRID",
       "comp.separation.guard_ring_mk.1": "GR.2",
       "comp.space.1": "DF.3a_LV",
@@ -396,7 +405,11 @@
       "plfuse.separation.sab.1": "EF.20",
       "poly2.enclosing.contact.1": "CO.3",
       "poly2.enclosing.sab.1": "SB.10",
+      "poly2.endcap.comp.1": "PL.4_LV",
+      "poly2.endcap.comp.mv.1": "PL.4_MV",
       "poly2.ongrid.1": "poly2_OFFGRID",
+      "poly2.separation.comp.1": "PL.5a_LV",
+      "poly2.separation.comp.mv.1": "PL.5a_MV",
       "poly2.separation.guard_ring_mk.1": "GR.2",
       "poly2.space.1": "PL.3a",
       "poly2.width.1": "PL.1",
@@ -575,8 +588,6 @@
       "DF.4e_MV",
       "DF.5_LV",
       "DF.5_MV",
-      "DF.6_LV",
-      "DF.6_MV",
       "DF.7_LV",
       "DF.7_MV",
       "DF.8_LV",
@@ -926,12 +937,6 @@
       "PL.2_LV",
       "PL.2_MV",
       "PL.3b_MV",
-      "PL.4_LV",
-      "PL.4_MV",
-      "PL.5a_LV",
-      "PL.5a_MV",
-      "PL.5b_LV",
-      "PL.5b_MV",
       "PL.6",
       "PL.7_LV",
       "PL.7_MV",
@@ -1183,6 +1188,7 @@
     "checked": [
       "comp.coverage.1",
       "comp.enclosing.contact.1",
+      "comp.enclosing.poly2.1",
       "comp.ongrid.1",
       "comp.space.1",
       "comp.tap_distance.psub.lv.1",
@@ -1205,7 +1211,9 @@
       "nplus.space.pcomp.far.1",
       "nplus.width.1",
       "poly2.enclosing.contact.1",
+      "poly2.endcap.comp.1",
       "poly2.ongrid.1",
+      "poly2.separation.comp.1",
       "poly2.space.1",
       "poly2.width.1",
       "pplus.enclosing.comp.far.1",
@@ -1223,6 +1231,10 @@
       },
       {
         "id": "cap_mk.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "comp.enclosing.poly2.mv.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1691,6 +1703,14 @@
       },
       {
         "id": "poly2.enclosing.sab.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "poly2.endcap.comp.mv.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "poly2.separation.comp.mv.1",
         "reason": "no_applicable_geometry"
       },
       {

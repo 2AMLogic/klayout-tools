@@ -1256,6 +1256,7 @@
         "klayout_tools.decks.gf180mcu_contact",
         "klayout_tools.decks.gf180mcu_diodes",
         "klayout_tools.decks.gf180mcu_esd_gr",
+        "klayout_tools.decks.gf180mcu_gate",
         "klayout_tools.decks.gf180mcu_inductor",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_metal",

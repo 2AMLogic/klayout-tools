@@ -136,8 +136,8 @@ def derived_layer_fields(
 ) -> dict[str, Any] | None:
     """The ``derived_layer`` / ``other_derived_layer`` object of a
     ``--list-rules`` entry (issues #345, #1110, #11308): ``None`` when the
-    rule does not carry one. ``subtract`` (#11308) appears only when set, the
-    way the two well-context stages do."""
+    rule does not carry one. ``subtract`` (#11308) and ``outside_layers``
+    (#12046) appear only when set, the way the two well-context stages do."""
     if derived is None:
         return None
     fields: dict[str, Any] = {
@@ -155,6 +155,8 @@ def derived_layer_fields(
             fields[f"{stage}_sized_by_um"] = getattr(derived, f"{stage}_sized_by_um")
     if derived.subtract:
         fields["subtract"] = [fmt(s) for s in derived.subtract]
+    if derived.outside_layers:
+        fields["outside_layers"] = [fmt(s) for s in derived.outside_layers]
     return fields
 
 

@@ -43,4 +43,9 @@ NATIVE_ALIASES: dict[str, str] = {
     # ``poly2.rb``: interconnect width outside PLFUSE, 0.18 um, on the 3.3V
     # poly2 population. ``poly2.width.1`` checks 0.18 um on all Poly2.
     "PL.1_LV": "poly2.width.1",
+    # ``poly2.rb``: field Poly2 to related COMP, the same statement and value
+    # as ``PL.5a`` (unrelated COMP), which ``poly2.separation.comp{,.mv}.1``
+    # cite.
+    "PL.5b_LV": "poly2.separation.comp.1",
+    "PL.5b_MV": "poly2.separation.comp.mv.1",
 }

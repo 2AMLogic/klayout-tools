@@ -4755,7 +4755,7 @@ issue #1231, sky130's `hvi` as of issue #1369), the binding gap this field
 exists to flag is closed, so `voltage_domain_warnings` no longer fires for
 MOS device geometry inside it at all — the registry entry itself is
 unaffected (gf180mcu's `Dualgate` entry stays registered for the DRC-rule
-residue `klt drc`'s own coverage still tracks — `DF.6`, `PL.5a`/`PL.5b`, not
+residue `klt drc`'s own coverage still tracks — e.g. `PL.1`'s 5V/6V width, not
 transcribed by that curated deck yet; sg13g2's `ThickGateOx` entry likewise
 stays registered for its own DRC-rule residue, e.g. the `Gat.a1`/`Gat.a2`
 channel-length-specific GatPoly widths; sky130's `hvi` entry stays
