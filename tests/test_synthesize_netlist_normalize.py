@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from klayout_tools import synthesize
+from klayout_tools import env_provenance, synthesize
 from klayout_tools.synthesize_netlist_normalize import (
     normalize_source_paths,
     rewrite_netlist,
@@ -172,6 +172,59 @@ def test_included_function_uses_the_headers_basename(tmp_path):
     )
     assert fields == {"netlist_name_map": {normalized: original}}
     assert path.read_text() == f"wire \\{normalized} ;\n"
+
+
+def _rewrite_functions(tmp_path, paths, sources, **roots):
+    """Rewrite one function local per path; return the netlist and name map."""
+    text = "".join(f"  wire \\f$func${p}:3$2.x ;\n" for p in paths)
+    path = tmp_path / "n.v"
+    path.write_text(text)
+    fields = rewrite_netlist(
+        str(path), text, text, sources, preserve_state=True, **roots
+    )
+    return path.read_text(), fields["netlist_name_map"]
+
+
+@pytest.mark.parametrize("repo_root", [None, "/home/alice/checkout"])
+def test_name_map_carries_no_host_directory(tmp_path, repo_root):
+    sources = ["/home/alice/run/src/ex.v", "/home/alice/lib/ex.v"]
+    header = "/opt/build/include/h.vh"
+    _, names = _rewrite_functions(
+        tmp_path,
+        [*sources, header],
+        sources,
+        repo_root=repo_root,
+        request_dir="/home/alice/run",
+    )
+    assert sorted(name.split("$")[2].split(":")[0] for name in names.values()) == [
+        "external-1/ex.v",
+        "external-2/h.vh",
+        "src/ex.v",
+    ]
+    assert env_provenance.find_leaks(json.dumps(names)) == []
+    assert env_provenance.find_absolute_path_fields(names) == []
+
+
+def test_name_map_without_any_root_is_still_portable(tmp_path):
+    source = "/home/alice/src/ex.v"
+    _, names = _rewrite_functions(tmp_path, [source], [source])
+    assert names == {"f$func$ex.v:3$2.x": "f$func$external-1/ex.v:3$2.x"}
+
+
+def test_collision_suffixes_do_not_depend_on_the_build_root(tmp_path):
+    # Sorted as absolute paths, `/other` falls between the two build roots.
+    results = []
+    for root in ("/a_root", "/z_root"):
+        source = f"{root}/src/f.v"
+        netlist, names = _rewrite_functions(
+            tmp_path, [source, "/other/f.v"], [source], request_dir=root
+        )
+        results.append((netlist.replace(root, ""), names))
+    assert results[0] == results[1]
+    assert set(results[0][1].values()) == {
+        "f$func$src/f.v:3$2.x",
+        "f$func$external-1/f.v:3$2.x",
+    }
 
 
 def _run(tmp_path, monkeypatch, name):

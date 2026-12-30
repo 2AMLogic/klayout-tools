@@ -1193,6 +1193,7 @@ def run_synthesize(
         _strip_signed_qualifiers(netlist_text),
         elab_sources,
         repo_root=repo_root,
+        request_dir=request_dir,
         preserve_state=abc.preserve_state,
     )
 

@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from klayout_tools import synthesize
+from klayout_tools import env_provenance, synthesize
 from test_synthesize import _REAL_SKY130_VARIANT, _base_request
 from test_synthesize_preserve_state import (
     _TARGETS,
@@ -148,7 +148,7 @@ def test_task_and_for_header_bits_survive(tmp_path, target):
 
 
 @needs_yosys
-def test_name_map_tracks_the_build_root_but_netlist_bytes_do_not(tmp_path):
+def test_name_map_and_netlist_do_not_depend_on_the_build_root(tmp_path):
     inside = tmp_path / "repo"
     inside.mkdir()
     (inside / ".git").mkdir()
@@ -163,11 +163,13 @@ def test_name_map_tracks_the_build_root_but_netlist_bytes_do_not(tmp_path):
             fragment not in data
             for fragment in (str(root).encode(), b"src/", b"child/")
         )
-        originals = report["netlist_name_map"].values()
+        names = report["netlist_name_map"]
         for source in sources:
-            spelling = source if root == inside else str(root / source)
-            assert any(f"$func${spelling}:" in name for name in originals)
-        outputs.append((data, report["netlist_sha256"]))
+            assert any(f"$func${source}:" in name for name in names.values())
+        # A committed report names no host directory, in a repository or not.
+        assert str(root) not in json.dumps(report)
+        assert env_provenance.find_absolute_path_fields(report) == []
+        outputs.append((data, report["netlist_sha256"], names))
     assert outputs[0] == outputs[1]
 
 

@@ -810,7 +810,8 @@ is absent and the generated script is unchanged.
 
 On a completed run with `preserve_state: true`, the response's
 `netlist_name_map` maps each identifier changed by source-path normalization
-back to its spelling in Yosys's Verilog output. Look up the base name without
+back to the original Yosys identifier, with its source directory made portable
+(see below). Look up the base name without
 the Verilog escape or its terminating space, then apply the bit index. Use
 the name itself for a missing key. For example, the map can contain
 
@@ -818,15 +819,24 @@ the name itself for a missing key. For example, the map can contain
 {"bump$func$ex.v:14$2.x": "bump$func$src/ex.v:14$2.x"}
 ```
 
-The values record the actual source spelling, including an absolute directory
-when the runnable script used one. Two sources with the same basename have
-separate entries for their renamed identifiers. If removing directories
-would give two identifiers the same name, the netlist adds a free
-`$klt$N` suffix and the map records that spelling. `--rerun` regenerates the
-map for its own build directory and compares the digest of the final netlist.
+The values carry no host directory, so the report stays safe to commit:
+
+| Source file | Directory in the value |
+| --- | --- |
+| Inside the repository | Relative to the repository root, as Yosys wrote it |
+| Outside the repository, under the request file's directory | Relative to the request file's directory |
+| Anywhere else | `external-N/`, where `N` numbers the distinct directories: those of the files handed to Yosys first, in order, then those of included headers |
+
+Two sources with the same basename have separate entries for their renamed
+identifiers. If removing directories would give two identifiers the same name,
+the netlist adds a free `$klt$N` suffix and the map records that spelling.
+`--rerun` regenerates the map for its own run directory and compares the digest
+of the final netlist.
 
 For pairing with a separate `proc` run, use the same Yosys frontend, source
-order and elaboration settings. The number after the line in a name such as
+order and elaboration settings. That run writes the paths you give
+`read_verilog`, so match the directory part of a value against your own
+spelling of the same file. The number after the line in a name such as
 `bump$func$src/ex.v:14$2.x` comes from a global Yosys counter. Reading an
 extra file first can change it. Yosys also assigns private wires, including
 some loop-header variables, numbered names such as `_05_` at `write_verilog`.
