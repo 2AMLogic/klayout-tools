@@ -34,8 +34,11 @@ _ADVICE = (
     "of a net nothing drives is X in a four-state gate simulation. Connect "
     "the port in the RTL, or tie it on purpose in the RTL so the intent is "
     "in the source, then re-run `klt synthesize` (its `structural."
-    "open_inputs` names the same findings); in a hand-edited netlist, "
-    "connect or tie each pin and drive each net in the netlist itself."
+    "open_inputs` names the same findings). RTL that must not be edited "
+    "can have its undriven nets (not its open pins) tied by `klt "
+    'synthesize` with `synthesis.tie_undriven: "zero"` in the request. In '
+    "a hand-edited netlist, connect or tie each pin and drive each net in "
+    "the netlist itself."
 )
 
 

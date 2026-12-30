@@ -204,6 +204,18 @@ def test_mcp_exposes_the_stage_as_one_tool():
         "https://github.com/2AMLogic/klayout-tools/blob/main/docs/cli/chip.md"
         in tool.description
     )
-    assert not any(
-        name.startswith("klt_chip_") and name != "klt_chip_check" for name in tools
-    )
+    # One tool per shipped stage, none for a stage that has not shipped.
+    assert {name for name in tools if name.startswith("klt_chip_")} == {
+        "klt_chip_check",
+        "klt_chip_ring",
+    }
+    ring = tools["klt_chip_ring"]
+    assert ring.verb_path == ("chip", "ring")
+    assert ring.json_supported
+    assert set(ring.input_schema["properties"]) == {
+        "request",
+        "pdk",
+        "pdk_root",
+        "output",
+    }
+    assert ring.input_schema["required"] == ["request"]

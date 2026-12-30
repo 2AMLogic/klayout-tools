@@ -9,10 +9,11 @@ body terminals resolve to the net the drawn substrate taps reach: the labelled
 ground rail when tied, the deck's substrate global when no tap survives, the
 wrong rail when miswired.
 
-This module runs that flat extraction once -- only when
+This module obtains that flat census -- only when
 ``options.power_connectivity.expected_nets`` names a substrate-layer LEF pin
 that a placed instance carries and the layout is a GDS this run extracts
 itself -- and folds the answer into ``power_connectivity`` at pin-name level.
+With ``keep_extracted`` it retains the census for a compatible ``resume_extract`` run.
 **A pin is graded only on devices attributable to it**: each NMOS carries the
 GDS cells on its instance path (the flat extraction's own positional
 attribution, ``device_instance_paths``), and a pin is checked against the
@@ -37,12 +38,13 @@ the cause: indeterminate is never reported as a match.
 
 from __future__ import annotations
 
+import os
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
+from .extract_progress import announce, stage
 from .lvs_base import (
     POWER_STATUS_MATCH,
     POWER_STATUS_MISMATCH,
@@ -51,11 +53,17 @@ from .lvs_base import (
 from .lvs_power_pins import (
     _EXCLUDED_SUBSTRATE_EXTRACTION_FAILED_REASON,
     _EXCLUDED_SUBSTRATE_NO_GDS_REASON,
-    _EXCLUDED_SUBSTRATE_NO_NMOS_REASON,
     _EXCLUDED_SUBSTRATE_UNATTRIBUTED_REASON,
     SUBSTRATE_PIN_METHOD_FLAT_DEVICE_BULK,
     _observed_substrate_pin_cells,
     _respelled_nets,
+)
+from .lvs_substrate_checkpoint import (
+    FlatNmosBulk,
+    NmosBody,
+    census_path,
+    read_census,
+    write_census,
 )
 
 if TYPE_CHECKING:
@@ -65,32 +73,6 @@ if TYPE_CHECKING:
 #: Position of ``device_instance_paths`` (issue #1666, the 14th return) in
 #: :func:`~klayout_tools.extract.extract_netlist_from_layout`'s result tuple.
 _DEVICE_INSTANCE_PATHS: Final = 13
-
-
-@dataclass(frozen=True)
-class NmosBody:
-    """One NMOS device of the flat extraction: the net its body reached
-    (``None`` is a body on no net; a net another net of its circuit shares a
-    name with is spelled ``VSS$1``, issue #11233) and the upper-cased names of
-    the GDS cells on its instance path, outermost first -- empty when the
-    device is drawn directly in the top cell or its placement could not be
-    resolved."""
-
-    net: str | None
-    cells: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class FlatNmosBulk:
-    """:func:`layout_substrate_bulk`'s result: every NMOS ``devices`` entry of
-    the flat extraction, and ``substrate_net``, the deck's synthesized
-    substrate global, for the finding's hint. When no census could be had,
-    ``reason`` carries the ``excluded_pins`` reason instead and ``devices``
-    stays empty."""
-
-    devices: tuple[NmosBody, ...] = ()
-    substrate_net: str = "vsubs"
-    reason: str | None = None
 
 
 def nmos_bodies(
@@ -110,8 +92,16 @@ def nmos_bodies(
     ``instance_paths`` is the extraction's ``device_instance_paths`` (keyed by
     ``Device.id()`` of the ``top_cell_name`` circuit); a device with no entry
     has an empty path."""
+    return list(_iter_nmos_bodies(netlist, nfet_class, top_cell_name, instance_paths))
+
+
+def _iter_nmos_bodies(
+    netlist: Any,
+    nfet_class: str,
+    top_cell_name: str | None,
+    instance_paths: Mapping[int, Sequence[Mapping[str, Any]]] | None,
+) -> Iterator[NmosBody]:
     paths = instance_paths or {}
-    bodies: list[NmosBody] = []
     for circuit in netlist.each_circuit():
         circuit_paths = paths if circuit.name == top_cell_name else {}
         respelled = {
@@ -132,8 +122,7 @@ def nmos_bodies(
                 net = device.net_for_terminal(terminal.id())
                 name = net.expanded_name() if net is not None else None
                 name = respelled.get((device.id(), terminal.id()), name)
-                bodies.append(NmosBody(name, cells))
-    return bodies
+                yield NmosBody(name, cells)
 
 
 def _unsuffixed(name: str) -> str:
@@ -192,15 +181,17 @@ def substrate_pin_findings(
     true: no placement mapping is reported, so none can be listed); the
     finding's ``instance_count`` is the number of ``devices`` the answer rests
     on."""
-    offending = Counter(
-        device.net
-        for device in devices
-        if device.net is None
-        or is_synthesized_substrate_net_name(_unsuffixed(device.net), substrate_net)
-        or device.net.upper() != expected
-    )
+    offending: Counter[str | None] = Counter()
+    for device in devices:
+        if (
+            device.net is None
+            or is_synthesized_substrate_net_name(_unsuffixed(device.net), substrate_net)
+            or device.net.upper() != expected
+        ):
+            offending[device.net] += device.count
     if not offending:
         return []
+    total = sum(device.count for device in devices)
     groups: list[dict[str, Any]] = [
         {
             "net": net,
@@ -225,7 +216,7 @@ def substrate_pin_findings(
             "description": (
                 f"substrate body pin {pin!r} must reach net {expected!r} "
                 "(options.power_connectivity.expected_nets) but "
-                f"{sum(offending.values())} of {len(devices)} NMOS "
+                f"{sum(offending.values())} of {total} NMOS "
                 "device(s) inside the placed cell(s) that declare it tie "
                 f"their body to a different net -- {reached}. "
                 f"{_bulk_hint(list(offending), expected, substrate_net)}"
@@ -235,7 +226,7 @@ def substrate_pin_findings(
                 "cannot see this "
                 "-- it binds the pin to the synthesized substrate global"
             ),
-            "instance_count": len(devices),
+            "instance_count": total,
             "nets": groups,
         }
     ]
@@ -274,11 +265,14 @@ def apply_substrate_pins(
     if not pin_cells:
         block.setdefault("substrate_pin_method", None)
         return block
-    bulk = (
-        substrate_bulk()
-        if substrate_bulk is not None
-        else FlatNmosBulk(reason=_EXCLUDED_SUBSTRATE_NO_GDS_REASON)
-    )
+    with stage("substrate_bulk"):
+        pins = ", ".join(sorted(pin_cells))
+        announce(f"substrate_bulk checking power_connectivity.expected_nets for {pins}")
+        bulk = (
+            substrate_bulk()
+            if substrate_bulk is not None
+            else FlatNmosBulk(reason=_EXCLUDED_SUBSTRATE_NO_GDS_REASON)
+        )
     answered: list[str] = []
     reasons: dict[str, str] = {}
     findings: list[dict[str, Any]] = []
@@ -338,6 +332,12 @@ def apply_substrate_pins(
     return block
 
 
+def _layout_revision(path: str) -> tuple[int, ...]:
+    """Detect a rewrite or replacement between fingerprinting and the native read."""
+    stat = os.stat(path)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def layout_substrate_bulk(
     layout_spec: Mapping[str, Any], request_dir: str, opts: Any
 ) -> FlatNmosBulk:
@@ -367,36 +367,54 @@ def layout_substrate_bulk(
     layout_file = resolve_relative(layout_spec["file"], request_dir)
     deck_name = layout_spec["deck"]
     pin_options = parse_layout_pin_options(layout_spec, engine=opts.engine)
+    extract_options: dict[str, Any] = {
+        "top": layout_spec.get("top"),
+        "top_cell_pins_only": pin_options.top_cell_pins_only,
+        "declared_pins": pin_options.declared_pins,
+        "pin_source_cells": pin_options.pin_source_cells,
+        "rename_declared_pins": pin_options.rename_declared_pins,
+        "deck_options": opts.deck_options,
+        "label_layers": opts.label_layers,
+        "def_net_names": opts.def_net_names,
+        "def_pins": opts.def_pins,
+        "join_same_named_nets": opts.join_same_named_nets,
+        "label_scope": pin_options.label_scope,
+    }
     extractors: list[kdb.LayoutToNetlist] = []
     try:
+        revision = _layout_revision(layout_file) if opts.keep_extracted else None
+        path = (
+            census_path(request_dir, layout_file, deck_name, extract_options)
+            if opts.keep_extracted or opts.resume_extract
+            else None
+        )
+        if opts.resume_extract and path is not None:
+            retained = read_census(path)
+            if retained is not None:
+                announce(f"substrate_bulk reusing retained census from {path}")
+                return retained
+        announce("substrate_bulk running flat extraction for NMOS body nets")
         extraction = extract_netlist_from_layout(
-            layout_file,
-            deck_name,
-            top=layout_spec.get("top"),
-            top_cell_pins_only=pin_options.top_cell_pins_only,
-            declared_pins=pin_options.declared_pins,
-            pin_source_cells=pin_options.pin_source_cells,
-            rename_declared_pins=pin_options.rename_declared_pins,
-            deck_options=opts.deck_options,
-            label_layers=opts.label_layers,
-            def_net_names=opts.def_net_names,
-            def_pins=opts.def_pins,
-            join_same_named_nets=opts.join_same_named_nets,
-            extractor_out=extractors,
-            label_scope=pin_options.label_scope,
+            layout_file, deck_name, extractor_out=extractors, **extract_options
         )
         deck = get_extraction_deck(deck_name, opts.deck_options, opts.label_layers)
+        if revision is not None and revision != _layout_revision(layout_file):
+            raise ExtractError("layout changed during the flat substrate extraction")
     except (ExtractError, OSError) as exc:
         return FlatNmosBulk(
             reason=_EXCLUDED_SUBSTRATE_EXTRACTION_FAILED_REASON.format(error=exc)
         )
     netlist, top_cell_name = extraction[0], extraction[1]
-    bodies = nmos_bodies(
+    bodies = _iter_nmos_bodies(
         netlist,
         deck.nfet_class,
         top_cell_name,
         extraction[_DEVICE_INSTANCE_PATHS],
     )
-    if not bodies:
-        return FlatNmosBulk(reason=_EXCLUDED_SUBSTRATE_NO_NMOS_REASON)
-    return FlatNmosBulk(devices=tuple(bodies), substrate_net=deck.substrate_net)
+    devices = tuple(
+        NmosBody(body.net, body.cells, count) for body, count in Counter(bodies).items()
+    )
+    bulk = FlatNmosBulk.completed(devices, deck.substrate_net)
+    if opts.keep_extracted and path is not None:
+        write_census(path, bulk)
+    return bulk

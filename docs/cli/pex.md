@@ -2579,6 +2579,13 @@ klt pex pnpMPA.gds --engine klayout-runset --deck-file sg13cmos5l.lvs \
     --deck sg13cmos5l --top pnpMPA_lvs --extract-only --format json
 ```
 
+**A via landing pad under its neighbors** (issue #12276). An unnamed pad that
+the metals above and below also cover has one metal's exact outline but
+several candidate roles. When its probes on every candidate role reach the one
+curated net that the rest of the runset net reaches, the choice of metal makes
+no difference: the net is matched and no gap is listed. If any of them misses
+or reaches another net, the `ambiguous_layer` gap stays.
+
 A derived resistor terminal strip under a landing pad can cover part of a
 metal island already identified on the same runset net. When the entire
 strip lies on that net's metal and has a single possible metal role, the

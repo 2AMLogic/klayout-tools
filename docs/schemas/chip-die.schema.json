@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klayout-tools.org/docs/schemas/chip-die.schema.json",
+  "title": "klt chip die description",
+  "description": "A `klt.chip.die/1` document: the only source of slot geometry for `klt chip` -- die outline, grid, pad slots, corner placements and block slots. It holds no cell name and no derived value; every coordinate is an exact multiple of grid_um. Read by `klt chip ring` (docs/cli/chip.md). The contract is docs/design/chip-assembly.md section 3.1.",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "name", "outline_um", "grid_um", "pad_slots", "corner_slots", "block_slots"],
+  "properties": {
+    "schema": {"const": "klt.chip.die/1"},
+    "name": {"type": "string", "minLength": 1},
+    "provenance": {"$ref": "#/$defs/provenance"},
+    "outline_um": {"$ref": "#/$defs/box", "description": "Die lower-left and upper-right, x0 y0 x1 y1."},
+    "grid_um": {"type": "number", "exclusiveMinimum": 0, "description": "Every coordinate in this file is an exact multiple; a value that is not is rejected, never rounded."},
+    "pad_slots": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pad_slot"}},
+    "corner_slots": {"type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/corner_slot"}},
+    "block_slots": {"type": "array", "items": {"$ref": "#/$defs/block_slot"}, "description": "Every placement the die offers. Alternatives may overlap or share pad slots (EH and CH do); a request selects a compatible set by name."},
+    "notes": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "box": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}},
+    "point": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}},
+    "provenance": {"type": "object", "additionalProperties": false, "properties": {
+      "source": {"type": "string"}, "revision": {"type": "string"}, "fetched": {"type": "string"}}},
+    "pad_slot": {"type": "object", "additionalProperties": false,
+      "required": ["name", "side", "center_um"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Fixed physical slot name (N01..W22 on the Chipathon die). The I/O cell instance in the ring, DEF and netlist is named after it, whatever cell occupies it."},
+        "side": {"enum": ["N", "E", "S", "W"]},
+        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's bond landing so that its centre lands here."},
+        "mirror": {"type": "boolean", "default": false, "description": "Reflect the cell about its placed bounding box (the prior art's per-quadrant FLIP), for multi-project dies that want a slot's core terminals to face a particular block. Changes orientation only; the occupied slot is unchanged."}
+      }},
+    "corner_slot": {"type": "object", "additionalProperties": false, "required": ["name", "origin_um", "orientation"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Instance name of the corner cell."},
+        "origin_um": {"$ref": "#/$defs/point"},
+        "orientation": {"enum": ["N", "S", "W", "E", "FN", "FS", "FW", "FE"], "description": "DEF orientation token for the corner cell."}
+      }},
+    "block_slot": {"type": "object", "additionalProperties": false, "required": ["name", "outline_um", "pad_slots"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "description": "Slot name a request's blocks[].slot refers to (A, EH2, ...)."},
+        "outline_um": {"$ref": "#/$defs/box", "description": "The block's outline in this slot, x0 y0 x1 y1. Also the DIEAREA of the interface DEF and the socket descriptor's outline."},
+        "pad_slots": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Pad slots this block owns, in allocation order. The slot's pin count is the length of this list; it is never stored."},
+        "blockages_um": {"type": "array", "items": {"$ref": "#/$defs/box"}}
+      }}
+  }
+}

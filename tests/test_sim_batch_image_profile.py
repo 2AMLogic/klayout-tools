@@ -376,7 +376,8 @@ def test_job_id_attach_and_read_only_verbs_ignore_the_ceiling(tmp_path, monkeypa
     assert [c["status"] for c in report["corners"]] == ["pass"]
     assert len(_launches(runner)) == 1
     assert sim_batch_async.read_job_status(request, job_id)["state"] == "done"
-    assert sim_batch_cancel.cancel_job(request, job_id)["state"] == "cancelled"
+    envelope = sim_batch_cancel.cancel_job_with_destination(request, job_id)[0]
+    assert envelope["state"] == "cancelled"
     sim_batch_cancel.withdraw_queued_job(request, job_id)
     inventory = {
         "observed_at": "2026-09-18T00:00:00Z",

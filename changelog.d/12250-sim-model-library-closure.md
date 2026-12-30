@@ -1,0 +1,1 @@
+- **`klt sim` records nested model library hashes** (#12250). Local ngspice corner reports record the SHA-256 of files reached by the selected model libraries before dispatch. Batch reports carry each worker's observation, including for installed PDKs with model staging off. Missing or incomplete evidence is reported as unknown.

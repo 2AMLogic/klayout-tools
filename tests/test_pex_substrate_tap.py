@@ -224,6 +224,22 @@ def test_tap_cannot_resolve_incomplete_or_ambiguous_geometry(extra, gaps, taps):
     assert corr["matched"] == [] and corr["disagreements"][0]["kind"] == "merge"
 
 
+@pytest.mark.parametrize("pad_cluster, attached", [(1, True), (2, False)])
+def test_tap_attachment_follows_lone_outline_settlement(pad_cluster, attached):
+    """A body pad gap settled by #12276 no longer withholds the tap attachment."""
+    pad = {**_probe(2, "rail", pad_cluster), "name": "kltmaybe|metal1|2|7-0"}
+    gap = {"runset_cluster_id": 2, "layer_index": 7, "reason": "ambiguous_layer"}
+    corr = correspondence(
+        _nets("VSS", "SUB"),
+        [_probe(1, "rail", 1), _probe(2, "rail", 1), pad],
+        [{"net_id": 1, "net": "rail"}],
+        [{**gap, "lone_outline": True}],
+        substrate_taps={("VSS", "SUB"): ["tap"]},
+    )
+    assert bool(corr["matched"]) is attached
+    assert bool(corr["incomplete_geometry"]) is not attached
+
+
 def test_tap_resolves_only_the_measured_cluster():
     nets = _nets("VSS", "SUB")
     probes = [_probe(1, "rail", 1), _probe(2, "rail", 1)]

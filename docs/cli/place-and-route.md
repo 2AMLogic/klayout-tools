@@ -1737,6 +1737,43 @@ Verilog is the LVS reference for that stream, as `verilog_path` is for a
 flow run. A further round takes `<top>_eco.odb` as its `odb` (or the DEF
 with `<top>_eco.guide`), into a different `outputs.dir`.
 
+### Live GF180 resize from ODB and DEF (issue #12271)
+
+At `7d787d69e6`, OpenROAD `26Q3-1510-g6cb3f2b704` completed the same
+one-cell resize from both artifacts of a freshly routed `gf180mcuC` block
+(open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`). The original
+netlist, request and instance name were unavailable. The representative
+pipeline has 600 NAND gates and 600 flip-flops, with 1,277 instances in
+the as-built Verilog after placement and CTS.
+
+The run used `gf180mcu_fd_sc_mcu7t5v0` at `tt_025C_3v30`, the
+`gf180mcu_7t_6M` power preset, 38% floorplan utilization, a 20 ns clock,
+seed 1 and one thread. The initial route finished with zero route DRC
+violations and zero unrouted signal nets. Its `ok_partial` status records
+OpenROAD skipping the Via1 through Via4 `LEF58_EOLENCLOSURE` rules.
+Each ECO request kept the original constraints, routing settings and
+300 s per-stage timeout. Its sole edit changed `gate_10_15` from
+`gf180mcu_fd_sc_mcu7t5v0__nand2_1` to `gf180mcu_fd_sc_mcu7t5v0__nand2_2`.
+
+| Input | CLI elapsed | Exit / status | DRT-0199 violations by iteration | Untargeted nets with changed guides |
+| --- | ---: | --- | --- | ---: |
+| `pipeline_route.odb` | 22.6 s | 0 / `ok` | 13, 7, 7, 0 | 15 |
+| `pipeline.def` + `pipeline_route.guide` | 27.8 s | 0 / `ok` | 13, 7, 7, 0 | 2 |
+
+Both repair logs recorded `KLT_ECO_DESIGN_IS_ROUTED 1` and
+`KLT_ROUTING_COMPLETENESS signal_nets=1230 unrouted=0`. Each output
+netlist contained the new master, and each report counted one resize and
+zero buffers. All three input files retained their SHA-256 hashes.
+Neither the reported ODB guide error nor the prolonged DEF
+reroute reproduced on this block. The original DEF run was stopped by
+hand, so its final violation count is unknown.
+
+With OpenROAD on `PATH` and a discoverable GF180 7-track PDK, run
+`uv run --extra dev pytest -v tests/test_place_and_route_eco_gf180_live.py`.
+The paired check generates the netlist, routes it once, runs each repair
+in a separate directory and checks the input hashes and the Tcl scripts
+that OpenROAD ran. [Netlist generator and requests](../../tests/test_place_and_route_eco_gf180_live.py).
+
 ## Floorplan methods
 
 Three of ORFS's four floorplan-initialization methods are supported (the
@@ -10580,7 +10617,7 @@ fail not at all but silently:
 | A `signed` port/wire qualifier (`output signed [15:0] sample;`) | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's Verilog reader rejects the keyword outright, at the **floorplan** stage | The qualifier, the 1-based netlist line, the offending line, and the `$signed(...)`-cast fix |
 | A bare `x`-valued constant (`assign \foo$func$..o = 5'hxx;`) | `[ERROR DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute` — after floorplan, placement **and** CTS have all already succeeded, so it costs a full route attempt to discover | The literal, the 1-based netlist line, the offending line, and the re-synthesize fix |
 | A behavioural statement — `reg`, `always`, or the SystemVerilog `always_ff` / `always_comb` / `always_latch` / `initial` (issues #5792, #6274). The headline case is how `write_verilog` renders a latch that survived synthesis unmapped because the library has no latch cell | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's structural reader cannot read behavioural statements, pointing at the offending line, at the **floorplan** stage | Always the construct, the 1-based netlist line and the offending line. The **cause** depends on the evidence: when the netlist carries Yosys's unmapped-latch rendering (an `always @*` block whose body is a bare `if (...)`, cited by line) it is the latch-has-no-library-cell cause (cross-referencing the synthesize response's `structural.unexpected_latches` / `instance_counts_by_type` `$_DLATCH_*_` counts) and its fix; otherwise it is the generic "behavioural Verilog, not a structural netlist — did you pass RTL instead of `klt synthesize`'s `netlist_path`?" |
-| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or an undriven bit that reaches a cell input or module output/inout directly or through assignments | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
+| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or an undriven bit that reaches a cell input or module output/inout directly or through assignments | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` (for an undriven net, not an open pin, `synthesis.tie_undriven: "zero"` ties it without editing the RTL) |
 
 The open-input scan runs where the first three do not: after the standard-cell
 and macro LEFs have resolved, because it needs each cell's pin directions,
