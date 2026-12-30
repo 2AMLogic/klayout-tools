@@ -70,8 +70,7 @@ def _request(tmp_path, pdk_root):
             "id": "c1",
             "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
             "generator": "cap_array",
-            # Keep the original 5 x 5 case as the already-routed control.
-            # The fallback test below uses the netlist's unmodified 9 x 9 plate.
+            # The fixed-size fixture uses 5 x 5. The netlist specifies 9 x 9.
             "params": {"num": 1, "plate_w_um": 5.0, "plate_h_um": 5.0},
         },
     ]
@@ -144,6 +143,15 @@ def _request(tmp_path, pdk_root):
     }
 
 
+def _bottom_plate_rc_request(tmp_path, pdk_root):
+    """Reproduce the routing fixture whose RC wire reaches C0_BOT (#6920)."""
+    request = _request(tmp_path, pdk_root)
+    netlist = tmp_path / "bottom_plate_rc.spice"
+    netlist.write_text(_NETLIST.read_text().replace("XC1 rc gnd ", "XC1 gnd rc "))
+    request["netlist"]["path"] = str(netlist)
+    return request
+
+
 def _top_texts(gds_path: str) -> collections.Counter:
     """Every text on the written top cell itself, with multiplicity."""
     layout = kdb.Layout()
@@ -213,7 +221,7 @@ def test_refused_trials_preserve_the_original_failed_plane_climb(
     from klayout_tools import layout_plan_route_fallback as fallback
 
     monkeypatch.setattr(fallback, "run_lvs", lambda *_: {"status": "mismatch"})
-    request = _request(tmp_path, pdk_root)
+    request = _bottom_plate_rc_request(tmp_path, pdk_root)
     request["device_groups"][1]["params"] = {"num": 1}
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 3
@@ -356,8 +364,8 @@ def test_mixed_six_device_block_lvs_matches_four_terminal(tmp_path, pdk_root):
     # and both first-stage gates); rcb is the first stage's drain and the
     # second stage's gate.
     [cap] = by_class["sky130_fd_pr__model__cap_mim"]
-    rc = cap["a"]
-    assert cap == {"a": rc, "b": "gnd"}
+    rc = cap["b"]
+    assert cap == {"a": "gnd", "b": rc}
     assert by_class["res_xhigh_po"] == [{"a": rc, "b": "flag_in", "w": "gnd"}]
     first_stage = [d for d in by_class["nfet"] + by_class["pfet"] if d["d"] != "flag_f"]
     second_stage = [

@@ -1,0 +1,1 @@
+- `klt sim` reports `[search_probe_failed]` and a null measurement value when a search probe aborts partway through a transient or DC sweep (#12165).

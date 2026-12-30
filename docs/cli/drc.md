@@ -5446,6 +5446,151 @@ so a fin or gate whose width is wrong is `FIN.W.1` / `GATE.W.1`, not a second
 grid report. `--expect-rule-categories` stays `272` for the default run;
 add the opt-in ids to the count when you set the vars.
 
+### Hierarchical execution (`execution_mode`, issue #12088)
+
+The packaged deck checks the whole layout flat. One deck variable turns on
+KLayout's deep mode, which checks a repeated cell once per cell variant
+instead of once per placement:
+
+```bash
+klt drc layout.gds --engine klayout \
+    --deck-file "$(klt deck path --deck asap7 --format json | jq -r .path)" \
+    --deck-var execution_mode=hierarchical \
+    --expect-rule-categories 272 --format json
+```
+
+A request document writes `"deck_vars": {"execution_mode": "hierarchical"}`,
+and a direct `klayout -b -r asap7.drc` run takes
+`-rd execution_mode=hierarchical`. The values are `flat` (the default) and
+`hierarchical`; anything else fails the run. The variable is recorded in
+`provenance.deck.options`, so `--check --rerun` replays the same mode.
+
+**It is not a general speed-up.** It helps a little when few cells are placed
+many times and is far slower when there are many distinct cells ("Runtime and
+memory" below). Measure on your own layout; `--timeout-s` defaults to `300`.
+
+**The report** of every packaged-deck run carries `deck_execution`:
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | what ran: `flat` or `hierarchical` |
+| `requested_mode` | the `execution_mode` given (`flat` when none was) |
+| `flat_rules` | hierarchical runs only: the rules that were evaluated flat |
+| `fallback_reason` | only when hierarchical was asked for and flat ran |
+
+The text form adds an `execution mode:` line when hierarchical was asked for.
+An edited copy of the deck, or any other deck, gets no `deck_execution`.
+
+**Magnified and non-90-degree placements.** If any instance is magnified or
+rotated by an angle that is not a multiple of 90 degrees, the whole layout is
+checked flat (`fallback_reason`:
+`magnified_or_non_orthogonal_placement`). Deep mode measures a child cell
+before the placement is rounded onto the database grid, so it misses real
+violations there: two `M1` tips 11 dbu apart placed at 11x (`M1.S.4`), or
+exactly 27 nm apart placed at 45 degrees (`M1.S.3`). Both are fixtures.
+
+**Rules evaluated flat.** `ACTIVE.S.2A`, `ACTIVE.W.2`, `GATE.ACTIVE.AUX.3`,
+`GCUT.AUX.2`, `LIG.GATE.AUX.1`, `LIG.LISD.S.6`, `LIG.LISD.S.7`,
+`LIG.SDT.S.8`, `SDT.W.3`, `V0.M1.EN.1`, `V1.M1.EN.1`, `V1.M2.EN.2` and
+`V2.M3.EN.2`. **Why these.** Their markers are reported in the top cell, as
+in a flat run. With `deep` alone, differential runs differed from flat in:
+
+- `ACTIVE.W.2`: missed. Deep mode calls a merged polygon with a hole
+  non-rectilinear, so the width-increment check skips it.
+- `GATE.ACTIVE.AUX.3`, `GCUT.AUX.2`, `LIG.GATE.AUX.1`: missed edges that
+  coincide across cells.
+- `ACTIVE.S.2A`, `LIG.LISD.S.6`: missed net-aware pairs.
+- `V0.M1.EN.1`, `V1.M2.EN.2`, `V2.M3.EN.2`: extra markers.
+
+`SDT.W.3`, `V1.M1.EN.1`, `LIG.LISD.S.7` and `LIG.SDT.S.8` were not seen to
+differ; they share a construct with the rules above and stay flat with them.
+
+**How counts differ from flat.** The declared rule categories and the verdict
+match the flat run, and every flat marker overlaps a hierarchical marker of the
+same rule. `violation_count`, `rule_counts` and `violations[]` need not match:
+
+1. A violation inside a repeated cell is one marker per cell or cell variant
+   (`NAME:<variant>`), with `placement_count` and `top_bbox` ("Child-cell
+   markers" above). On the fixture, flat reports 10 `M1.W.1` and hierarchical
+   reports 8 markers whose `placement_count` values add to 10.
+2. One violation between differently placed instances can be reported by both
+   variants. On the fixture one flat `M1.S.6` appears twice, with the same
+   `top_bbox`, so `placement_count` values do not always add to the flat count.
+3. Shielding can differ where a third shape lies between two edges. One mode
+   then reports an edge pair, or part of one, that the other leaves out: seen
+   as additional hierarchical pairs (`ACTIVE.WELL.S.4`, tiled geometry) and as
+   a shorter one (`V9.S.1`). The pairs against the third shape are reported by
+   both.
+
+KLayout 0.28 names cell variants `NAME$VAR<n>` instead of `NAME:<variant>`;
+`klt` does not place those, so their `placement_count` and `top_bbox` are
+`null`.
+
+**Evidence, and its limit.** `tests/test_drc_asap7_hierarchical.py` compares
+the modes marker by marker in top-cell coordinates: repeated, rotated,
+mirrored and arrayed instances; magnified and 45-degree placements; every
+deck rule fixture; the flat-rule fixtures split across cells and instances;
+and the pinned RVT standard cells. Equivalence is established by comparison
+on those and on randomly generated hierarchies, not proven for every layout.
+The flat default remains the reference.
+
+#### Runtime and memory
+
+Measured 2026-12-29 with KLayout 0.30.12, running the deck directly
+(`klayout -b -r`) on one core of a shared Linux worker. Layout A is 10,000
+placements of 12 pinned RVT cells in alternating `R0` / `M0` rows, medians of
+three runs:
+
+| Layout A | Flat | Hierarchical |
+| --- | ---: | ---: |
+| Wall time | 52.1 s | 43.4 s |
+| Peak resident memory | 954 MiB | 878 MiB |
+| Report items | 1,666 | 4 |
+
+The flat-evaluated rules (above all the net model and the end-cap and edge
+checks) still cost their flat time, which limits the gain. This script writes layout A after
+`scripts/fetch-pdks.sh`:
+
+```python
+import klayout.db as kdb
+
+src = kdb.Layout()
+src.read(
+    "pdks/lambdapdk/lambdapdk/asap7/libs/asap7sc7p5t_rvt/gds/asap7sc7p5t_28_R.gds.gz"
+)
+out = kdb.Layout()
+out.dbu = src.dbu
+top = out.create_cell("TOP")
+boundary = src.find_layer(100, 0)
+cells = []
+for base in (
+    "INVx1 INVx2 BUFx2 NAND2xp5 NOR2xp33 AND2x2 OR2x2 XOR2x1 "
+    "AOI21xp5 OAI21xp5 DFFHQNx1 FILLERxp5"
+).split():
+    name = f"{base}_ASAP7_75t_R"
+    cell = out.create_cell(name)
+    cell.copy_tree(src.cell(name))
+    box = kdb.Region(src.cell(name).begin_shapes_rec(boundary)).bbox()
+    cells.append((cell, box))
+height = cells[0][1].height()
+for r in range(100):
+    x = 0
+    for c in range(100):
+        cell, box = cells[(5 * r + c) % len(cells)]
+        flip = r % 2 == 1
+        y = (r + 1) * height + box.bottom if flip else r * height - box.bottom
+        top.insert(
+            kdb.CellInstArray(cell.cell_index(), kdb.Trans(0, flip, x - box.left, y))
+        )
+        x += box.width()
+out.write("layout_a.gds")
+```
+
+Layout B is the opposite case, 3,871 distinct cells with 7,935 top-level
+placements (`write_case_hierarchy(path, all_cases())` from
+`tests/helpers/`), one run each: flat 4.1 s and 480 MiB, hierarchical 149 s
+and 561 MiB.
+
 ### Rule ids (the contract)
 
 Each RDB category is the DRM rule name verbatim (DRM section 1.2.3). Where the
@@ -6676,6 +6821,7 @@ On a run with findings:
 | `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). With `--portable-paths` (issue #8986) an absolute path is instead written as `klayout_tools/decks/<name>` for a deck packaged with klt, a repo-relative path for a deck inside the layout's repository, or the basename -- still a string, read exactly as before. |
 | `top`             | string                   | Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope for either engine. Absent on an unscoped run, so a default run's report is unchanged; a report without it reruns with the engine's default scope (see "Full mode (`--rerun`)" below). |
 | `engine`          | string                   | Present only for `--engine klayout` (always `"klayout"`) — purely additive; the curated engine's own output carries no `engine` key at all, unchanged since it was the sole engine until issue #565. |
+| `deck_execution`  | object                   | `--engine klayout` with the packaged `asap7.drc` only (issue #12088): `{"mode", "requested_mode", "flat_rules"?, "fallback_reason"?}` — whether the deck ran `flat` or `hierarchical`, and which rules stayed flat. See "ASAP7 deck" → "Hierarchical execution". |
 | `engine_deck_errors` | object                | Present only on an `--engine klayout` run that tolerated a failed deck run via `--allow-deck-errors` (issue #1941): `{"exit_status": <int>, "error_lines": [<klayout's own `ERROR` lines>]}`. Omitted entirely otherwise (including on every run that predates the flag being passed), so an ordinary payload is unchanged. Its presence means the deck may have aborted part-way through and the `status`/`violation_count` below cover only the rules that ran before the abort — see "Engine" → `"klayout"`. |
 | `dbu_um`          | number (float)           | The input layout's database unit in micrometres, same semantics as `klt layers`. See "Database units (dbu)" above — rule thresholds are rescaled to this value automatically, so it need not match any deck's nominal dbu. |
 | `status`          | `"clean"` \| `"clean_partial"` \| `"violations"` \| `"not_checked"` \| `"coverage_unknown"` | Derived by the common rollup table in [`../coverage-contract.md`](../coverage-contract.md), never by a per-verb mapping (issue #2110). `"clean_partial"` is the curated engine's partial row: every rule that ran passed, and a rule the deck asked for did not run (exit `0`, but **not** this verb's unconditional success — see "`coverage.skipped` vs. `coverage.inapplicable`" below). Never `"error"` — a failed run does not emit this envelope at all (see Exit codes). |

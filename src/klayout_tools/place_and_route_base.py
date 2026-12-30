@@ -208,6 +208,13 @@ _ANTENNA_CANDIDATES_BEGIN = "===KLT_ANTENNA_CANDIDATES_BEGIN==="
 _ANTENNA_CANDIDATES_END = "===KLT_ANTENNA_CANDIDATES_END==="
 
 
+# Unscoped engine metric emitted once, when a zero-margin candidate check
+# establishes that the current pass can become the final pass.
+ANTENNA_CLEAN_PASS = "klt__antenna_repair__clean_pass"
+
+_ANTENNA_CANDIDATES_FAILED = "klt: antenna candidate check failed:"
+
+
 #: The per-pass tag written inside the candidates block (issue #10015).
 _ANTENNA_REPAIR_PASS_LINE = "KLT_ANTENNA_REPAIR_PASS pass={index} of {count}"
 
