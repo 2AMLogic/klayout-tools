@@ -136,7 +136,7 @@ def _covered_marker(
     lef_to_gds: dict[str, tuple[int, int]],
     *,
     accepted: _AcceptedMarkers,
-    lef_step: int,
+    lef_step: int = 1,
 ) -> tuple[int, Any] | None:
     """Find the first covered marker box and its port layer in LEF order."""
     dbu = layout.dbu * lef_step
