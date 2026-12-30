@@ -977,15 +977,15 @@ def _run_single_corner(
 
     compose = _stage_script.script_composer(
         _stage_script_lines,
-        checks,
+        checks._replace(netlist_path=netlist.path),
         tech_lef,
         cell_lef,
         liberty_path,
-        netlist.path,
         macro_liberty_paths,
         views,
     )
     route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
+
     for stage in STAGE_ORDER[: stage_index + 1]:
         clocks = clocks.timed_after(stages)  # issue #10681
         script_path = stage_script_path(output_dir, hdl_toplevel, stage)

@@ -33,16 +33,13 @@ def script_composer(
     tech_lef: str,
     cell_lef: str,
     liberty_path: str,
-    netlist_path: str,
     macro_liberty_paths: list[str],
     views: MacroViews,
 ) -> Compose:
     """Bind one run's resolved inputs to ``build`` (``_stage_script_lines``,
     passed in so the caller's namespace -- and a test's patch of it -- is the
     one used): ``checks``, which carries the ``dont_touch`` protection, the
-    resolved LEF and liberty paths, ``netlist_path`` -- the netlist OpenROAD
-    reads, which is not ``checks.netlist_path`` when that one carries parameter
-    overrides (issue #11854) -- the macro liberties and the
+    resolved LEF and liberty paths, the macro liberties and the
     ``macro_views`` writer, whose output directory and top name place the
     stage checkpoints. The per-stage call supplies
     ``stage``, its ``clocks``, the checkpoint it reads (``None`` at
@@ -54,7 +51,7 @@ def script_composer(
         tech_lef=tech_lef,
         cell_lef=cell_lef,
         liberty_path=liberty_path,
-        netlist_path=netlist_path,
+        netlist_path=checks.netlist_path,
         hdl_toplevel=checks.hdl_toplevel,
         floorplan=checks.floorplan,
         io_spec=checks.io_spec,
