@@ -1555,6 +1555,11 @@ given and the built-in per-library signal range otherwise. That range can
 include a top metal your design reserves for power, so pass the original
 run's `library.route_layers`.
 
+**Cell exclusions.** Both sessions apply the same `set_dont_use` list a stage
+opens with. On ASAP7 that includes the
+[hold buffers](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927);
+`--eco` runs no automatic repair, and an edit that names one is still applied.
+
 **No antenna repair.** `--eco` reports antenna violations
 (`eco.antenna_checks`, below) but never inserts a diode or calls
 `repair_antennas`: `max_antenna_repair_iterations`,
@@ -3283,7 +3288,10 @@ instead. Given
 }
 ```
 
-the stage scripts gain, in place of the bare calls,
+the stage scripts gain, in place of the bare calls (on ASAP7, where the first
+call of each stage is
+[split into its `-setup` and `-hold` phases](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927),
+every call carries the same flags),
 
 ```tcl
 repair_design
@@ -6246,9 +6254,15 @@ antenna diode are rejected. An explicit `library.antenna_diode: null` disables
 the diode check.
 
 Every post-floorplan stage applies the built-in library patterns first, then the
-requested patterns, keeping the first occurrence of each. With this field set,
-the response records the original deduplicated list in `cell_exclusions.requested`,
-the built-ins in `library_defaults`, the emitted order in `effective`, and
+requested patterns, keeping the first occurrence of each. For the
+[ASAP7 library names](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927),
+a pattern containing `[...]`, `?` or `**` is matched against the loaded Liberty
+cells before being applied. For other libraries each pattern is passed to
+`set_dont_use` as written, and OpenROAD's own matcher does not support `[...]`
+classes, so a pattern such as `inv_[12]` excludes nothing there.
+With this field set, the response records the original deduplicated list in
+`cell_exclusions.requested`, the built-ins in `library_defaults`, the pattern
+order in `effective`, and
 whether the zero-match check actually ran in `cell_exclusions.validated`
 (issue #7388): `true` when each requested pattern was matched against the
 resolved Liberty's own cell names, `null` when that cell list could not be
@@ -6259,6 +6273,65 @@ when `library.dont_use` is supplied (omitted otherwise); that presence
 divergence is deliberate and recorded in
 [`docs/json-contract.md`](../json-contract.md).
 Existing instances in the input netlist can still appear in the output.
+
+#### ASAP7 hold buffers are for hold repair only (issue #11927)
+
+For `asap7sc7p5t_rvt`, `asap7sc7p5t_28_R` and `asap7sc7p5t_28` the built-in
+list is `HB*xp*_ASAP7*`, the dedicated delay cells (`HB1xp67` to `HB4xp67` in
+the RVT library). No request field is needed. Unlike every other exclusion, it
+is lifted while hold is repaired:
+
+| Step | `HB*` cells |
+|---|---|
+| `global_placement`, `repair_design`, `clock_tree_synthesis`, setup repair | excluded (see `library.cts_buffer` below) |
+| Hold repair in `place` and `cts` | allowed |
+| `route`, and both `--eco` sessions | excluded |
+
+A bare `repair_timing` repairs setup and then hold, so for these libraries the
+stage scripts run the two phases as separate calls, with the same margin flags:
+
+```tcl
+# When the stage opens
+set_dont_use {HB*xp*_ASAP7*}
+repair_timing -setup
+unset_dont_use {HB*xp*_ASAP7*}
+repair_timing -hold
+set_dont_use {HB*xp*_ASAP7*}
+```
+
+`cts` lifts it the same way around its following `repair_timing -hold`. A run
+with no clock, or with `resizer_repair: false`, repairs no timing, so nothing is
+lifted there.
+
+- **`library.cts_buffer` overrides the default.** Clock-tree synthesis uses
+  the buffer you name even though it is excluded, so
+  `"cts_buffer": "HB4xp67_ASAP7_75t_R"` puts that cell on the clock tree. The
+  request is accepted and `effective` still lists the default. If your own
+  `library.dont_use` covers the buffer, the request is rejected.
+- **Your patterns stay in force.** `library.dont_use` is applied again inside
+  the lift, so `["HB*"]` or `["HB1xp67_ASAP7_75t_R"]` keeps those cells out of
+  hold repair too. Listing the default's own pattern, `HB*xp*_ASAP7*`, turns
+  the lift off and the scripts keep the bare `repair_timing`.
+- **`--eco`** runs no automatic repair. An edit that names an `HB*` cell is
+  still applied.
+- **`klt synthesize`** has no such default. List the pattern in
+  `constraints.dont_use` to keep these cells out of technology mapping.
+
+In `cell_exclusions`, the default appears in `library_defaults` and
+`effective`, and `lifted_for_hold_repair` (present for these three libraries
+only) lists the lifted defaults that match at least one Liberty cell your
+patterns do not. It is `[]` when there is no such cell. If klt cannot establish
+the Liberty cell list, the field is `[]` only when one of your patterns, made of
+literal text and `*`, covers the whole default, as with `["HB*"]` or
+`["HB*xp*"]`. Otherwise it is `null`, including for a `?` or `[...]` pattern
+that does cover it. A cell matching one of your patterns stays excluded even
+when a default listed there also matches it. The field describes the library's
+policy, so it reads the same on a run that repairs no timing.
+
+The field compares klt's pattern lists with cell names only. It does not read
+the Liberty's own `dont_use` attribute: a cell the library marks
+`dont_use : true` stays unavailable to the resizer even when the default that
+matches it is listed.
 
 For ASAP7 RVT, [`lvs.md`](lvs.md#keeping-the-lvs-limited-masters-out-of-a-routed-block-issue-8080)
 derives the list from the LVS known-limitation table, so a block avoids the
@@ -8483,9 +8556,16 @@ instances, re-synthesize without those masters or increase the tap
 The warning separately lists over-wide masters that repair or CTS may
 select. These masters have a signal pin (a `PIN` whose `USE` is anything
 other than `POWER`, `GROUND` or `NC`). Library defaults and
-`library.dont_use` filter this list. Existing instances of excluded masters
-still count. A master exactly as wide as the gap fits. A request with no
-tap insertion skips the check.
+`library.dont_use` filter this list. The pre-flight counts
+[ASAP7 hold buffers](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927)
+as candidates for hold repair only when the request has a clock, reaches
+`place` or later and leaves `resizer_repair` enabled.
+If `library.cts_buffer` names a hold buffer, the pre-flight also counts that
+one master when a constrained run reaches `cts` or `route`, even with repair
+disabled. CTS can use it if a clock has registered fanout. Choose a narrower
+clock buffer or increase the tap distance to fit it.
+Existing instances of excluded masters still count. A master exactly as wide
+as the gap fits. A request with no tap insertion skips the check.
 
 ```
 klt place-and-route: warning: tapcell gap warning (issue #10883):
@@ -8530,7 +8610,7 @@ pre-flight flagged the request, `error.tap_gap_risk` is this object.
 | `pitch_um` | number | The interior-row tap-to-tap pitch, in µm. |
 | `gap_um` | number | `pitch_um` less the tap master's width. |
 | `masters` | array\<object\> | Every selectable over-wide master in LEF name order, each `{name, width_um}`. Empty if all are excluded. |
-| `dont_use` | array\<string\> | Names from `masters` that can be appended to `request.library.dont_use` to prevent future selections. |
+| `dont_use` | array\<string\> | Names from `masters` that can be appended to `request.library.dont_use` to prevent future selections. An ASAP7 hold buffer selected for CTS stays in `masters` and is omitted here because the request cannot exclude its clock buffer. |
 | `instantiated_masters` | array\<object\>, optional | Over-wide masters already in the input design, in LEF name order. Each entry contains `name`, `width_um` and `instance_count`. Present only when the pre-flight finds at least one such instance. |
 
 The key is absent when the pre-flight found no risk. `DPL-0701` alone does
