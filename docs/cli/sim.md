@@ -14255,6 +14255,31 @@ statistics and `klt yield` consume it like any measurement:
   ```
 
   with `.param td=1n` and `Vd d 0 PULSE(0 1 {td} 1p 1p 1 2)` in the netlist.
+- **Lossless transmission lines (`T`).** ngspice-47 corrupts its heap on every
+  `tran` after the first of one loaded circuit that holds a `T` element: each
+  analysis reallocates the line's delay table but keeps the previous
+  transient's entry count (issue
+  [#12136](https://github.com/2AMLogic/klayout-tools/issues/12136)). A search is
+  many transients in one process, so the corner could die by `SIGSEGV` or
+  `SIGABRT`, on some Monte Carlo draws and not others, often only at `quit`; a
+  level grid runs one transient per process and never meets the fault. When the
+  netlist, or a file it includes, has a `T` element and a search probes a
+  `source` with `tran`, the deck runs `reset` before each probe and re-applies
+  the corner's `save` and `corners.supply_v` lines, as a `param` probe does
+  (`options.transient_noise_seed` is set again too). Decks for other netlists
+  are unchanged.
+  - Monte Carlo draws are unchanged: `reset` re-seeds from the deck's seed card.
+    A deck with no seed card would draw its random parameters again, so klt
+    adds `.options seed=1` after any card of the netlist's own.
+  - Each probe starts from the netlist as loaded plus the corner's settings, so
+    a later search does not see the value an earlier one left on its source.
+  - Each probe re-parses the deck, model libraries included.
+  - Not covered: a `T` element in the request's model libraries, or in an
+    include this host cannot read (`$VAR`, a PDK root), is not detected; two or
+    more `tran` steps in `analysis_steps[]` still meet the ngspice fault
+    ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201)).
+  - A `remote` or `batch` runner has this remedy only once it runs a `klt`
+    release that carries it. Until then, use a level grid for such a netlist.
 - **Not supported.** `analysis_steps[]` (refused by name; search inside a step is
   a follow-up) and `engine: "xyce"`. Multi-dimensional or non-monotone search
   and read/write-margin wrapper templates are out of scope.
