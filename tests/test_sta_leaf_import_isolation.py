@@ -110,6 +110,7 @@ CASES = {
         "validate_report_nets",
         [{"report_nets": False}, False],
     ),
+    "post_route_sta_netlist": None,
     "post_route_sta_path_class_rows": None,
     "post_route_sta_path_classes": (
         "_validate_path_classes",

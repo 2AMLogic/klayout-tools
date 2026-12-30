@@ -53,8 +53,8 @@ def test_cli_job_status_names_a_relaunched_running_job_stale(
     monkeypatch.setattr(
         sim_job_status,
         "read_job_status",
-        lambda request, job_id: real(
-            request, job_id, now=_UPDATED_AT + timedelta(seconds=_THREE_HOURS)
+        lambda request, job_id, **kw: real(
+            request, job_id, **kw, now=_UPDATED_AT + timedelta(seconds=_THREE_HOURS)
         ),
     )
 
@@ -336,7 +336,9 @@ def test_pending_job_keeps_its_head_probe_and_reads_no_job_spec(tmp_path, monkey
     """No ``status.json`` yet: the ``job.json`` *head* probe and the
     never-started diagnostic (#5332) are as before, and no spec is read."""
     runner = _FakeRunner()
-    runner.queue("status.json", fake_completed("", returncode=1))
+    absent = "fatal error: An error occurred (404): Not Found"
+    for _ in range(2):  # the status read, then its confirmation
+        runner.queue("status.json", fake_completed(returncode=1, stderr=absent))
     runner.queue(
         "head-object",
         fake_completed(json.dumps({"LastModified": "2026-09-18T00:00:00Z"})),
@@ -387,8 +389,8 @@ def _cli_job_status(tmp_path, monkeypatch, capsys, age_s, job_json=_LONG_UNIT_JO
     monkeypatch.setattr(
         sim_job_status,
         "read_job_status",
-        lambda request, job_id: real(
-            request, job_id, now=_UPDATED_AT + timedelta(seconds=age_s)
+        lambda request, job_id, **kw: real(
+            request, job_id, **kw, now=_UPDATED_AT + timedelta(seconds=age_s)
         ),
     )
 

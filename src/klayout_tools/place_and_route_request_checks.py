@@ -25,7 +25,6 @@ import os
 from typing import Any, NamedTuple
 
 from . import sdf_export as _sdf_export
-from ._paths import reject_unknown_keys
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
@@ -70,27 +69,6 @@ from .place_and_route_script import _antenna_diode_absent
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 
-#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
-#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
-
-
-def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
-    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
-    if "outputs" not in request:
-        return
-    outputs = request["outputs"]
-    if not isinstance(outputs, dict):
-        raise PlaceAndRouteError("request.outputs must be an object")
-    reject_unknown_keys(
-        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
-    )
-    if "dir" in outputs:
-        out_dir = outputs["dir"]
-        if not isinstance(out_dir, str) or not out_dir.strip():
-            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
-
-
 # All top-level keys accepted by the local and batch paths (#4230). Lives
 # with the request-level checks that enforce the contract and is re-exported
 # by :mod:`klayout_tools.place_and_route` for its existing importers.
@@ -121,6 +99,9 @@ _ALLOWED_REQUEST_KEYS = (
     "route_disable_via_gen",
     "max_antenna_repair_iterations",
     "antenna_repair_ratio_margin",
+    # Issue #11833: switch off timing-driven placement / resizer repair.
+    "timing_driven_placement",
+    "resizer_repair",
     "fail_on_skipped_lef_rule",
     "library",
     "post_route_spef",
@@ -209,11 +190,13 @@ class _RequestLevelChecks(NamedTuple):
     dont_touch: DontTouch
 
     def applied_fields(self) -> dict[str, Any]:
-        """The response's ``applied`` block: the placement, global-route and
-        detailed-route knobs these checks resolved, defaults included. The
-        signal range is the one ``set_routing_layers -signal`` opens."""
+        """The response's ``applied`` block: the placement, repair,
+        global-route and detailed-route knobs these checks resolved, defaults
+        included. The signal range is the one ``set_routing_layers -signal``
+        opens."""
         return {
             "placement_density": self.placement_density,
+            **self.timing_margins.applied_fields(),
             "route_congestion_iterations": self.route_congestion_iterations,
             "route_allow_congestion": self.route_allow_congestion,
             **self.route_detailed.applied_fields(),
@@ -354,9 +337,10 @@ def _validate_request_level(
     power_activity = validate_power_activity(
         request.get("constraints") or {}, PlaceAndRouteError
     )
-    # Issue #8464: `repair_timing -setup_margin`/`-hold_margin` margins.
+    # Issue #8464: `repair_timing -setup_margin`/`-hold_margin` margins, and
+    # issue #11833's two switches for the passes a clock turns on.
     timing_margins = validate_margins(
-        request.get("constraints") or {}, clocks.period_ns
+        request.get("constraints") or {}, clocks.period_ns, request
     )
     seed = _validate_seed(request["seed"])
     route_critical_nets_percentage = _validate_route_critical_nets_percentage(

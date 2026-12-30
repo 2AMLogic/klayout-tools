@@ -142,11 +142,14 @@ class _FakeYosys:
         return equiv._YosysRunResult(False, 0, _SUCCESS, "", 0.5)
 
 
-def _run(tmp_path: Path, run_yosys, **sources) -> TransitionOutcome:
+def _run(
+    tmp_path: Path, run_yosys, *, gate_liberty=None, **sources
+) -> TransitionOutcome:
     side = {"top": "top", "liberty": None, "parameters": {}, "defines": {}}
     return run_transition_check(
         gold=side | {"sources": [sources.get("gold", "gold.v")]},
-        gate=side | {"sources": [sources.get("gate", "gate.v")]},
+        gate=side
+        | {"sources": [sources.get("gate", "gate.v")], "liberty": gate_liberty},
         port_map={},
         output_dir=str(tmp_path),
         timeout_s=_TIMEOUT_S,
@@ -386,13 +389,14 @@ def test_a_cone_follows_a_cell_of_unknown_direction_both_ways():
 
 
 def test_a_report_written_before_the_counts_still_reruns():
-    absent = tolerated_absent_paths({"transition_check": {"status": "inconclusive"}})
-
-    assert ("transition_check", "proven") in absent
-    assert ("transition_check", "unproven") in absent
-    carried = {"transition_check": {"proven": None, "unproven": None}}
-    for report in (carried, {"transition_check": None}):
-        assert not {p for p in tolerated_absent_paths(report) if "transition" in p[0]}
+    fields = {
+        ("transition_check", name)
+        for name in ("proven", "unproven", "complemented_registers")
+    }
+    assert fields <= tolerated_absent_paths({"transition_check": {"status": "proven"}})
+    carried = {name: None for _, name in fields}
+    for block in (carried, None):
+        assert fields.isdisjoint(tolerated_absent_paths({"transition_check": block}))
 
 
 # --------------------------------------------------------------------------- #
@@ -448,22 +452,20 @@ def test_the_easy_bits_of_a_real_multiplier_pair_are_proven(tmp_path):
     assert set(block["unproven"]) == _labels("p", range(2, 8))
 
 
+def _after_whole_timeout(script_path, timeout_s, binary="yosys"):
+    if Path(script_path).name == PROOF_SCRIPT:
+        return equiv._YosysRunResult(True, None, "", "", 0.01)
+    return equiv._run_yosys_subprocess(script_path, timeout_s, binary)
+
+
 @needs_yosys
 def test_real_groups_prove_and_refute_what_one_query_would(tmp_path):
-    def whole_only(label: str) -> bool:
-        return True
-
-    def run_after_the_whole(script_path, timeout_s, binary="yosys"):
-        hard = whole_only if script_path.endswith(PROOF_SCRIPT) else lambda _: False
-        return _timing_out(hard)(script_path, timeout_s, binary)
-
-    proven = _run(tmp_path, run_after_the_whole, **_products(tmp_path, "b * a"))
-
+    proven = _run(tmp_path, _after_whole_timeout, **_products(tmp_path, "b * a"))
     assert proven.status == "proven", proven.block["reason"]
     assert proven.block["unproven"] == []
 
     wrong = _products(tmp_path, "(b * a) ^ 8'h80")
-    refuted = _run(tmp_path, run_after_the_whole, **wrong)
+    refuted = _run(tmp_path, _after_whole_timeout, **wrong)
 
     assert refuted.status == "not_proven", refuted.block["reason"]
     assert refuted.block["violations"] == ["reg.p[7].D"]

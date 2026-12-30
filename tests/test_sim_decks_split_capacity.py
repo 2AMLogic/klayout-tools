@@ -13,6 +13,7 @@ import pytest
 from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_observer
 from klayout_tools.cli import main
 from test_sim_batch import _CAP_REFUSAL, _fake_clock, _FakeClock, _FakeRunner
 from test_sim_batch_capacity_provenance import _on_clock
@@ -277,17 +278,20 @@ def test_a_refusal_with_no_budget_is_one_attempt_and_says_nothing_was_waited(
 def test_two_shards_waiting_at_once_are_named_in_one_line(
     tmp_path, monkeypatch, capsys
 ):
-    """Both slices are refused once, each by a different code. Shard 1's
-    refusal lands once shard 0's is on stderr, and shard 0 launches only once
-    shard 1 is refused too, so the two threads' order is fixed."""
+    """Each slice is refused once, by its own code. Shard 1's refusal lands after
+    shard 0's retry queued at the closed gate (#11975); shard 0 is still named."""
     fleet, clock = _fleet(monkeypatch)
+    running, queued = Event(), Event()
+    on_queued = lambda job, waiting: waiting and queued.set()  # noqa: E731
+    monkeypatch.setattr(sim_batch_observer, "report_launch_queued", on_queued)
 
     def refuse(job, attempt):
         if _staged_ids(fleet.specs[job]) == ["d3", "d4"]:
-            fleet.reported[0].wait(timeout=10)
+            running.set()
+            assert attempt > 1 or queued.wait(timeout=10)
             return _CAP_REFUSAL if attempt == 1 else None
-        if attempt == 2:
-            fleet.reported[1].wait(timeout=10)
+        # Shard 0: refused once shard 1 is running, launches once it is refused.
+        assert (running if attempt == 1 else fleet.reported[1]).wait(timeout=10)
         return _NO_CAPACITY if attempt == 1 else None
 
     fleet.launcher.refuse = refuse

@@ -93,6 +93,50 @@ geometry sources per request:
 
 A request naming both, or neither, is a request error.
 
+### Parameter overrides (`#(...)`, issue #11854)
+
+`klt synthesize` keeps the overrides on instances of a parameterised black
+box (`ram #(.P(32'sd4)) u0 (...)`), and OpenSTA's Verilog reader rejects the
+form (`[ERROR STA-0171] ... syntax error`). No hand edit is needed: `klt sta`
+writes a copy without the `#( ... )` blocks to `<work dir>/<netlist
+stem>.engine.v` and OpenSTA reads that. Declare the cell as usual, for
+example as an [untimed black box](#untimed-black-boxes-a-macro-with-no-lef-issue-5707).
+
+- **Your file is not modified.** `verilog_path` and `provenance.input` name and
+  hash the netlist you supplied, so they still match `klt synthesize`'s
+  `netlist_sha256`.
+- **Only the `#( ... )` blocks change.** Instance, module and net names and all
+  connections stay as they were, and line numbers are preserved, so an engine
+  diagnostic's line number also applies to your file. `#(` inside a comment,
+  string, attribute or escaped identifier is left alone. The single-value
+  shorthand without parentheses (`ram #4 u0`) is not rewritten.
+- **The values are recorded.** `engine_netlist.removed_parameter_overrides`
+  has one `{module, instance, cell, parameters}` entry per instance.
+  `parameters` is `[{name, value}]`: `value` is the Verilog source text as
+  written (a string keeps its quotes), and `name` is `null` for a positional
+  override.
+- **Timing does not depend on the values.** The cell is timed from the model
+  you declare for it (LEF and liberty, or none), whatever its parameters. If
+  timing differs between configurations, supply the liberty for this one.
+- A netlist without overrides is read as supplied: no copy, and no
+  `engine_netlist` field.
+
+```json
+"engine_netlist": {
+  "path": ".klt/sta/top_synth.engine.v",
+  "scope": "repo",
+  "content_hash": "sha256:...",
+  "removed_parameter_overrides": [
+    {
+      "module": "top",
+      "instance": "u0",
+      "cell": "ram",
+      "parameters": [{"name": "P", "value": "32'sd4"}]
+    }
+  ]
+}
+```
+
 ## What this is not
 
 - **Not a `klt place-and-route` replacement.** It has no floorplan, no
@@ -435,6 +479,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. Each class carries a `limit_census` (issue #11278): how many pins or checks had a limit, how many had none, how many the engine skipped. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
+| `engine_netlist` | object \| omitted | Additive field (issue #11854), present only when the `verilog` netlist carries instance parameter overrides and OpenSTA therefore read a derived copy (hoisted to the top level on a `corners` response). `{path, scope, content_hash, removed_parameter_overrides}`: the copy's identity and what it leaves out. `verilog_path` and `provenance.input` still name and hash the netlist you supplied. See "Parameter overrides" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. Every report also carries `request_sha256`, the digest of the request document (issue #11143) — see [`--check` / `--rerun`](#--check----rerun-issue-5841). |
 
 ### Power breakdown (`power_breakdown_mw`, issue #11113)

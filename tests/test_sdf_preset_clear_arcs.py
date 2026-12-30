@@ -29,6 +29,7 @@ from test_post_route_sta import (
     _LIVE_ONLY,
     _propagated_constraints,
     _setup_success_env,
+    _setup_verilog_success_env,
     _stub_openroad_success,
     _wrap_openroad_with_sdf_writer,
     _write,
@@ -130,6 +131,18 @@ def test_sta_opt_in_moves_the_write_behind_every_report(tmp_path, monkeypatch):
     # completeness query, which stays last (issue #2780).
     assert opted == expected
     assert not any(line.startswith("report_") for line in opted[at:])
+
+
+def test_netlist_session_has_no_sdf_export(tmp_path, monkeypatch):
+    request_path = _setup_verilog_success_env(tmp_path, monkeypatch)
+    _stub_openroad_success(monkeypatch)
+    scripts = _wrap_openroad_with_sdf_writer(monkeypatch)
+
+    run_sta(request_path)
+
+    (script,) = scripts
+    assert "write_sdf " not in script
+    assert "sta_preset_clear_arcs_enabled" not in script
 
 
 def test_multicycle_baseline_sessions_drop_the_whole_export():

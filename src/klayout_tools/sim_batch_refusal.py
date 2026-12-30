@@ -95,16 +95,19 @@ def capacity_error(message: str, profile: str, limit: str, stdout: str) -> Batch
     )
 
 
-#: What a sharded corner ``--resume`` says of a shard whose paid launch timed
-#: out unconfirmed and still has no evidence (issue #10665). Its units come
-#: back ``lost_shard`` with this appended: no command is built from the
-#: request there, and ``--cancel`` is refused for a job without an instance.
-UNCONFIRMED_SHARD_WAY_OUT = (
-    "--resume keeps this job and launches nothing for it, however long its "
-    "status is absent. To give it up, run the same request without --resume, "
-    "which submits its units again; --cancel is refused for a job that never "
-    "got an instance"
-)
+def unconfirmed_shard_way_out(job_id: str) -> str:
+    """What a sharded corner ``--resume`` says of a shard whose paid launch
+    timed out unconfirmed and still has no evidence (issue #10665). Its units
+    come back ``lost_shard`` with this appended. The request's path is not
+    known there, so the command holds a placeholder for it."""
+    return (
+        "--resume keeps this job and launches nothing for it, however long its "
+        "status is absent. To give it up, run `klt sim <request> --cancel "
+        f"{job_id}` (replace <request> with the original request file path), then "
+        "repeat --resume, which submits its units as a new job. An older "
+        "provisioner refuses that cancel (batch_cancel_nothing_to_cancel), and "
+        "the job stays held"
+    )
 
 
 class BatchLaunchUnknown(BatchError):

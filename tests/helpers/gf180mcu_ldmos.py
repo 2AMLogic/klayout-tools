@@ -113,11 +113,14 @@ def _frame(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]):
     return kdb.Region(kdb.Box(*outer)) - kdb.Region(kdb.Box(*inner))
 
 
-def make_shared_drain_ldmos_layout(kind: str, *, widened: bool = False) -> kdb.Layout:
+def make_shared_drain_ldmos_layout(
+    kind: str, *, widened: bool = False, strap: str | None = None
+) -> kdb.Layout:
     """Contacted fingers of the open_pdks f6eeac7 PCell at W/L = 40/0.6 um.
 
     The 417808c correction widens the central COMP by 70 nm on each side
     and translates the gates and sources outwards by the same distance.
+    Set ``strap`` to ``"L"`` or ``"R"`` to wire that source to D on Metal1.
     """
     layout = kdb.Layout()
     layout.dbu = _DBU_UM
@@ -163,7 +166,10 @@ def make_shared_drain_ldmos_layout(kind: str, *, widened: bool = False) -> kdb.L
             draw(layer, box.transformed(transform))
         source = transform * kdb.Point(1720, 0)
         gate = transform * kdb.Point(870, gate_top - 190)
-        label(f"S{side}", source.x, source.y)
+        if side == strap:
+            draw((34, 0), kdb.Box(kdb.Point(0, -110), kdb.Point(source.x, 110)))
+        else:
+            label(f"S{side}", source.x, source.y)
         label(f"G{side}", gate.x, gate.y)
     return layout
 
