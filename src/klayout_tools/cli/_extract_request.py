@@ -10,6 +10,7 @@ the test suite keep importing them from there.
 from __future__ import annotations
 
 import argparse
+import os
 from typing import Any
 
 from .._jsonnum import is_int
@@ -203,6 +204,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
         # Issue #12076: a field set of its own (`lefs`, `corners`, ...), which
         # `extract_openrcx` validates, so none of the mapping below applies.
         reqdoc.reject_argv_flags(args, verb="extract", error_cls=ExtractError)
+        if args.file != "-" and os.path.isfile(args.file):
+            # The directory the document was read from: `base_dir` folds `..`
+            # textually, which after a symlink names a different one.
+            base_dir = os.path.realpath(os.path.dirname(args.file) or os.curdir)
         openrcx = {"engine": OPENRCX_ENGINE, "openrcx_request": (request, base_dir)}
         return argparse.Namespace(**{**vars(args), **openrcx})
     reqdoc.check_known_fields(

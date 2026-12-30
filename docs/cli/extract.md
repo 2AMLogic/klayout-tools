@@ -1294,6 +1294,10 @@ klt extract rcx.json --format json
 resolve like the other request fields ([Relative paths](#relative-paths)).
 No other request field and no input flag applies; either is an error.
 
+Each input is resolved through its links once, at the start of the run:
+OpenRCX reads that file, and the report's path and digest both name it. SPEF
+names still follow the DEF name the request gives.
+
 **Nothing is inferred from a corner name.** PDKs ship several rules files per
 corner (sky130: `.magic`, `.spef_extractor`, `.calibre`; gf180mcu also an
 unsuffixed one), and tech LEFs per corner, so the request names both. They
@@ -1356,8 +1360,8 @@ recipe.
 - Each corner's `engine_version` is the build its own run announced. When the
   corners ran different builds, the top-level `engine_version` and
   `provenance.engine.version` are `null` and `warnings` names each build.
-- `net_count` is the SPEF's `*D_NET` sections; `def_net_count` is the DEF's
-  `NETS` count (`null` without a `NETS` section).
+- `net_count` is the SPEF's complete `*D_NET` ... `*END` records;
+  `def_net_count` is the DEF's `NETS` count (`null` without a `NETS` section).
 - `warnings` carries OpenRCX's `[WARNING RCX-...]` lines, prefixed with the
   corner (except the notice that `-ext_model_file` is deprecated, which is
   `klt`'s own choice of option), and a line for each corner with fewer SPEF
@@ -1384,11 +1388,13 @@ or several as the `min`/`nom`/`max` map:
 Each of these is exit 1 with the usual error envelope, never a report: a DEF,
 LEF or rules file that is missing or unreadable; an unknown corner key; an
 OpenRCX failure (including a crash on a rules file for the wrong PDK); a run
-that writes no SPEF or a SPEF with no nets (OpenRCX exits 0 on an unrouted
-DEF); and an input that changes while the run is using it. SPEFs take their
+that writes no SPEF, a SPEF with no nets (OpenRCX exits 0 on an unrouted
+DEF) or one with a cut-off net record; and an input that changes while the run is using it. SPEFs take their
 final names only when every requested corner succeeded, and all together, so
-a failed run leaves earlier SPEFs as they were. A second run on a busy `output_dir` is
-refused with `error.code` `outdir_locked`.
+a failed run leaves earlier SPEFs as they were. A run works in its own
+`.openrcx-*` directory under `output_dir` and removes it afterwards; it remains
+only if a replaced SPEF could not be put back (it is inside), or if the run was
+killed. A second run on a busy `output_dir` is refused with `error.code` `outdir_locked`.
 
 `--backend batch` and `--check` do not support this engine; both refuse it.
 

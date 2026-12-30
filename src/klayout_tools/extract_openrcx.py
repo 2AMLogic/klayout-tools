@@ -11,10 +11,8 @@ here OpenRCX reads the DEF, takes capacitance from the rules file and (with
 
 from __future__ import annotations
 
-import contextlib
 import os
-import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +38,12 @@ from ._tcl import tcl_literal
 from .env_provenance import find_checkout_root
 from .env_provenance_repo import output_root
 from .extract_base import SCHEMA_VERSION, ExtractError
+from .extract_openrcx_files import (
+    def_header,
+    published,
+    spef_net_count,
+    staging_dir,
+)
 from .output_lock import hold_output_dir
 
 #: The request document's ``engine`` value that selects this module.
@@ -59,9 +63,6 @@ _REQUEST_FIELDS = (
 )
 _CORNER_FIELDS = ("rules", "tech_lef")
 
-#: A quoted string, ``;``, or any other whitespace-delimited DEF word.
-_DEF_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|;|[^\s;]+')
-
 _RCX_WARNING = "[WARNING RCX-"
 #: ``-ext_model_file`` is deprecated in current OpenRCX. klt chose the option
 #: (it is the one older builds also accept), so a caller cannot act on this.
@@ -70,9 +71,11 @@ _OWN_DEPRECATION = "[WARNING RCX-0514]"
 
 @dataclass(frozen=True)
 class _Request:
-    """A validated request: every path absolute, readable and hashed later."""
+    """A validated request: every path absolute, readable and hashed later.
+    Input paths are fully resolved; ``def_stem`` names the SPEFs."""
 
     def_path: str
+    def_stem: str
     lefs: tuple[str, ...]
     #: ``{corner: {"tech_lef": path, "rules": path}}`` in :data:`CORNERS` order.
     corners: dict[str, dict[str, str]]
@@ -84,25 +87,17 @@ def _fail(field: str, problem: str) -> ExtractError:
     return ExtractError(f"`klt extract` request field '{field}' {problem}")
 
 
-def _absolute(path: str) -> str:
-    """``path`` made absolute the way the filesystem reads it: ``..`` after a
-    symlinked directory leaves the link's *target*, so it must not be folded
-    textually (``os.path.abspath``). The final name is kept, link or not."""
-    head, tail = os.path.split(path)
-    if tail in ("", os.curdir, os.pardir):
-        return os.path.realpath(path)
-    return os.path.join(os.path.realpath(head or os.curdir), tail)
-
-
 def _input_file(value: Any, field: str, base_dir: str) -> str:
-    """``value`` as the absolute path of a readable input file."""
+    """``value`` as the fully resolved path of a readable input file, so that
+    what is hashed, read and cited is one file even if a link moves."""
     if not isinstance(value, str) or not value:
         raise _fail(field, "must be a non-empty string")
     path = resolve_relative(value, base_dir)
     # Tested as written: resolution would fold `missing/..` away.
     if not os.path.isfile(path):
         raise _fail(field, f"names a file that was not found: {value}")
-    path = _absolute(path)
+    # The filesystem's reading: `abspath` would fold `..` after a symlink.
+    path = os.path.realpath(path)
     try:
         with open(path, "rb") as handle:
             handle.read(1)
@@ -151,8 +146,12 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
         output_dir = os.path.join(".klt", "openrcx")
     elif not isinstance(output_dir, str) or not output_dir:
         raise _fail("output_dir", "must be a non-empty string")
+    def_path = _input_file(request.get("file"), "file", base_dir)
+    # Named after the file as the request spells it, not a link's target.
+    def_name = os.path.basename(resolve_relative(request["file"], base_dir))
     return _Request(
-        def_path=_input_file(request.get("file"), "file", base_dir),
+        def_path=def_path,
+        def_stem=script_stem(os.path.splitext(def_name)[0]),
         lefs=tuple(
             _input_file(lef, f"lefs[{index}]", base_dir)
             for index, lef in enumerate(lefs)
@@ -161,46 +160,6 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
         output_dir=os.path.realpath(resolve_relative(output_dir, base_dir)),
         merge_via_res=merge_via_res,
     )
-
-
-def _def_statements(lines: Iterable[str]) -> Iterator[list[str]]:
-    """The DEF's ``;``-terminated statements as word lists, wherever the file
-    breaks its lines. The ``PROPERTYDEFINITIONS`` header and ``END <section>``
-    have no ``;``."""
-    words: list[str] = []
-    for line in lines:
-        for word in _DEF_TOKEN_RE.findall(line):
-            if word.startswith("#"):
-                break
-            if word == ";":
-                yield words
-                words = []
-                continue
-            words.append(word)
-            if words == ["PROPERTYDEFINITIONS"] or (
-                len(words) == 2 and words[0] == "END"
-            ):
-                words = []
-
-
-def _def_header(path: str) -> tuple[str, int | None]:
-    """The DEF's ``DESIGN`` name and declared ``NETS`` count (``None`` when it
-    has no ``NETS`` section)."""
-    design: str | None = None
-    nets: int | None = None
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        for words in _def_statements(handle):
-            if len(words) != 2:
-                continue
-            keyword, value = words
-            if keyword == "DESIGN" and design is None:
-                design = value
-            elif keyword == "NETS" and value.isdigit():
-                nets = int(value)
-                break
-    if design is None:
-        raise _fail("file", "is not a DEF: it has no 'DESIGN <name> ;' statement")
-    return design, nets
 
 
 def script_lines(
@@ -233,18 +192,6 @@ def _digests(paths: Iterable[str]) -> dict[str, str]:
         raise ExtractError(f"could not hash an OpenRCX input: {exc}") from exc
 
 
-def _spef_net_count(path: str) -> int:
-    """``*D_NET`` sections in ``path``; ``0`` when OpenRCX wrote no file, which
-    is what it does (with exit status 0) for a DEF holding no routed wire."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return sum(line.startswith("*D_NET") for line in handle)
-    except FileNotFoundError:
-        return 0
-    except OSError as exc:
-        raise ExtractError(f"could not read the SPEF '{path}': {exc}") from exc
-
-
 def _rcx_warnings(stdout: str) -> list[str]:
     return [
         line.strip()
@@ -254,11 +201,6 @@ def _rcx_warnings(stdout: str) -> list[str]:
     ]
 
 
-def _remove(path: str) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(path)
-
-
 def _run_corner(
     req: _Request, corner: str, *, partial: str, stem: str, checkout: Any
 ) -> dict[str, Any]:
@@ -266,7 +208,6 @@ def _run_corner(
     script = os.path.join(req.output_dir, f"openrcx_{stem}_{corner}.tcl")
     metrics = os.path.join(req.output_dir, f"openrcx_{stem}_{corner}.metrics.json")
     files = req.corners[corner]
-    _remove(partial)
     write_script(
         script,
         script_lines(
@@ -296,7 +237,7 @@ def _run_corner(
                 )
             )
         warnings = _rcx_warnings(completed.stdout)
-        net_count = _spef_net_count(partial)
+        net_count = spef_net_count(partial, corner)
         if net_count == 0:
             raise ExtractError(
                 " -- ".join(
@@ -345,38 +286,6 @@ def _engine_version(runs: dict[str, dict[str, Any]]) -> tuple[str | None, list[s
     return version, []
 
 
-@contextlib.contextmanager
-def _published(partials: dict[str, str], finals: dict[str, str]) -> Iterator[None]:
-    """Rename every partial SPEF to its final name, all or none.
-
-    The files being replaced are set aside until the ``with`` body succeeds;
-    on any failure they are put back and the newly published files removed.
-    """
-    previous: dict[str, str] = {}
-    created: list[str] = []
-    try:
-        for corner, final in finals.items():
-            if os.path.islink(final) or os.path.isfile(final):
-                os.replace(final, f"{final}.previous")
-                previous[final] = f"{final}.previous"
-            os.replace(partials[corner], final)
-            if final not in previous:
-                created.append(final)
-        yield
-    except BaseException:
-        for final in created:
-            with contextlib.suppress(OSError):
-                _remove(final)
-        for final, saved in previous.items():
-            # A failed restore leaves the old SPEF under its `.previous` name.
-            with contextlib.suppress(OSError):
-                os.replace(saved, final)
-        raise
-    for saved in previous.values():
-        with contextlib.suppress(OSError):
-            _remove(saved)
-
-
 def load_committed_extract_report(
     path: str, error_cls: type[Exception]
 ) -> dict[str, Any]:
@@ -410,50 +319,50 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
     )
     digests = _digests(inputs)
     # Read after hashing, so the re-hash below covers what it saw.
-    design, def_net_count = _def_header(req.def_path)
+    design, def_net_count = def_header(req.def_path)
     checkout = find_checkout_root(base_dir)
-    stem = script_stem(os.path.splitext(os.path.basename(req.def_path))[0])
+    # Locator and digest are captured together; neither is looked up again.
+    cited = {
+        path: {**path_envelope(path, repo_root=checkout), "sha256": digest}
+        for path, digest in digests.items()
+    }
     finals = {
-        corner: os.path.join(req.output_dir, f"{stem}.{corner}.spef")
+        corner: os.path.join(req.output_dir, f"{req.def_stem}.{corner}.spef")
         for corner in req.corners
     }
-    partials = {corner: f"{path}.partial" for corner, path in finals.items()}
 
     with hold_output_dir(req.output_dir):
         try:
             os.makedirs(req.output_dir, exist_ok=True)
-            runs = {
-                corner: _run_corner(
-                    req,
-                    corner,
-                    partial=partials[corner],
-                    stem=stem,
-                    checkout=checkout,
-                )
-                for corner in req.corners
-            }
-            if _digests(inputs) != digests:
-                raise ExtractError("an OpenRCX input changed during extraction")
-            with _published(partials, finals):
-                # Hashed while the directory is still this run's.
-                spefs = {
-                    corner: _spef_envelope(path, checkout=checkout, base_dir=base_dir)
+            with staging_dir(req.output_dir) as staging:
+                partials = {
+                    corner: os.path.join(staging, os.path.basename(path))
                     for corner, path in finals.items()
                 }
+                runs = {
+                    corner: _run_corner(
+                        req,
+                        corner,
+                        partial=partials[corner],
+                        stem=req.def_stem,
+                        checkout=checkout,
+                    )
+                    for corner in req.corners
+                }
+                if _digests(inputs) != digests:
+                    raise ExtractError("an OpenRCX input changed during extraction")
+                with published(partials, finals):
+                    # Hashed while the directory is still this run's.
+                    spefs = {
+                        corner: _spef_envelope(
+                            path, checkout=checkout, base_dir=base_dir
+                        )
+                        for corner, path in finals.items()
+                    }
         except OSError as exc:
             raise ExtractError(
                 f"could not write to output directory '{req.output_dir}': {exc}"
             ) from exc
-        finally:
-            for partial in partials.values():
-                with contextlib.suppress(OSError):
-                    _remove(partial)
-
-    def envelope(path: str) -> dict[str, Any]:
-        return {
-            **path_envelope(path, repo_root=checkout),
-            "sha256": digests[path],
-        }
 
     warnings = [
         f"{corner}: {line}" for corner, run in runs.items() for line in run["warnings"]
@@ -478,15 +387,15 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
         "engine": OPENRCX_ENGINE,
         "engine_version": version,
         "design": design,
-        "def": envelope(req.def_path),
-        "lefs": [envelope(lef) for lef in req.lefs],
+        "def": cited[req.def_path],
+        "lefs": [cited[lef] for lef in req.lefs],
         "merge_via_res": req.merge_via_res,
         "def_net_count": def_net_count,
         "corners": {
             corner: {
                 "spef": spefs[corner],
-                "rules": envelope(req.corners[corner]["rules"]),
-                "tech_lef": envelope(req.corners[corner]["tech_lef"]),
+                "rules": cited[req.corners[corner]["rules"]],
+                "tech_lef": cited[req.corners[corner]["tech_lef"]],
                 "net_count": run["net_count"],
                 "engine_version": run["version"],
                 "engine_log": run["engine_log"],

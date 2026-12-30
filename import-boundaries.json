@@ -497,6 +497,7 @@
         "klayout_tools.extract_mom_crosscheck",
         "klayout_tools.extract_mos_capacitor",
         "klayout_tools.extract_openrcx",
+        "klayout_tools.extract_openrcx_files",
         "klayout_tools.extract_core_connectivity",
         "klayout_tools.extract_hierarchical",
         "klayout_tools.extract_hierarchical_account",
