@@ -289,7 +289,7 @@ def _map(
     no duplicate to prove is last tried with registers paired by simulation."""
 
     sharing = Sharing()
-    stated = {"register_map": register_map} if register_map else {}
+    stated: dict[str, Any] = {"register_map": register_map} if register_map else {}
     attempts: Counter[str] = Counter()
     stored = False
     while True:
