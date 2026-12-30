@@ -5,6 +5,7 @@ Split out of :mod:`klayout_tools.gen_ring_layout` (file-size ratchet).
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .gen_snap import _snap_cut_box_dbu
@@ -55,7 +56,16 @@ def _contacts_clear_of_gap(
     return retained
 
 
-def _drop_covered_tap_port(info: dict[str, Any], mfg_grid_um: float) -> None:
+def _stream_edge_um(edge_um: float, pcell_dbu: float, out_dbu: float) -> float:
+    """Quantize in the library first, then rescale the integer edge as KLayout does."""
+    edge = round(edge_um / pcell_dbu)
+    scaled = edge * (pcell_dbu / out_dbu)
+    return math.copysign(math.floor(abs(scaled) + 0.5 + 1e-9), edge) * out_dbu
+
+
+def _drop_covered_tap_port(
+    info: dict[str, Any], mfg_grid_um: float, out_dbu: float
+) -> None:
     """Suppress a tap port if the placed, outward-snapped cut reaches it."""
     from .gen import _pcell_library, _shift_box, _snap_ring_box_um
 
@@ -67,12 +77,15 @@ def _drop_covered_tap_port(info: dict[str, Any], mfg_grid_um: float) -> None:
     if port is None:
         return
     offset = info["ring_offset_um"]
+    pcell_dbu = _pcell_library().layout().dbu
     drawn = _snap_ring_box_um(
         _shift_box(ring["gap"]["box_um"], *offset),
         mfg_grid_um,
-        _pcell_library().layout().dbu,
+        pcell_dbu,
     )
     axis = 0 if side in ("N", "S") else 1
     along = port[axis] + offset[axis]
-    if drawn[axis] - 1e-9 <= along <= drawn[axis + 2] + 1e-9:
+    lo = _stream_edge_um(drawn[axis], pcell_dbu, out_dbu)
+    hi = _stream_edge_um(drawn[axis + 2], pcell_dbu, out_dbu)
+    if lo - 1e-9 <= along <= hi + 1e-9:
         del ring["ports"][side]

@@ -966,9 +966,11 @@ variant (`nfet_03v3_nvt`) is not supported. The device is NMOS-only:
 or Pplus (31/0) over each unit device. Sky130 uses nsdm or psdm.
 On SG13G2, `mos_array` and `diff_pair` draw pSD (14/0) around the active of
 every PFET, including dummies. The implant encloses the channel gate by at
-least 0.30 µm for LV (`pSD.i`) or 0.40 µm for HV (`pSD.i1`). Implant gaps
-below 0.31 µm are closed. NWell encloses active by at least 0.31 µm for LV
-and 0.62 µm for HV. If necessary, the generator increases `ring_padding_um`
+least 0.30 µm for LV (`pSD.i`) or 0.40 µm for HV (`pSD.i1`). If rounding to the
+output grid reduces this enclosure below the required minimum, generation
+fails before writing the layout. Implant gaps below 0.31 µm are closed. NWell
+encloses active by at least 0.31 µm for LV and 0.62 µm for HV.
+If necessary, the generator increases `ring_padding_um`
 to leave at least 0.03 µm between pSD and the NWell tap (`pSD.d1`). Reported
 tap ports follow the drawn ring. Check `drc_hints.sd_implant_present`
 for the unit-device implant and `drc_hints.notes` for a reported omission.

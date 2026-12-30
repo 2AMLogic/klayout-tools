@@ -111,6 +111,7 @@ from .gen_describe import (
     _well_island_layer_params,
     _well_island_validate,
 )
+from .gen_device_implant import _check_device_gate_enclosure
 from .gen_diff_pair import (  # noqa: F401 -- re-exported (gen_snap.py pattern)
     _diff_pair_layout,
 )
@@ -3117,8 +3118,8 @@ def _produce(
 
     from .pdk_output_dbu import resolve_output_dbu
 
+    dbu = resolve_output_dbu(pdk_info) or spec.dbu
     if spec.name == "bjt_array" and pdk_family(pdk_info["variant"]) == "sg13g2":
-        dbu = resolve_output_dbu(pdk_info) or spec.dbu  # #4850: PDK-authored HBT
         layout, top = produce_hbt_array(cell_name, resolved_params, pdk_info, dbu)
         return layout, top, "pdk-cell-v1"
 
@@ -3128,12 +3129,11 @@ def _produce(
     pcell_values = dict(resolved_params)
     pcell_values.update(spec.layer_params(pdk_info, resolved_params))
 
-    layout = new_canonical_layout(
-        resolve_output_dbu(pdk_info) or spec.dbu, pcell_values
-    )
+    layout = new_canonical_layout(dbu, pcell_values)
     pcell_var = layout.add_pcell_variant(lib, decl.id(), pcell_values)
     top = layout.create_cell(cell_name)
     top.insert(kdb.CellInstArray(pcell_var, kdb.Trans()))
+    _check_device_gate_enclosure(top, spec.name, resolved_params, pdk_info["variant"])
     # The variant keeps KLayout's generator-named default (e.g. ``mos_array``),
     # so two streams read into one Layout would merge their children (#4251).
     layout.rename_cell(pcell_var, f"{cell_name}__core")

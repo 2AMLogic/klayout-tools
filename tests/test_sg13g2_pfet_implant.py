@@ -1,15 +1,22 @@
 """Drawn PMOS source/drain masks and independent curated-deck coverage."""
 
+import math
+
 import klayout.db as kdb
 import pytest
 
 from klayout_tools.drc import run_drc
-from klayout_tools.gen import generate
+from klayout_tools.gen import GenError, generate
 
 
-def _generate_layout(tmp_path, generator, params):
+def _generate_layout(tmp_path, generator, params, database_microns=1000):
     root = tmp_path / "pdk"
     (root / "ihp-sg13g2" / "libs.tech").mkdir(parents=True)
+    techlef = root / "ihp-sg13g2" / "libs.ref" / "probe" / "techlef"
+    techlef.mkdir(parents=True)
+    (techlef / "probe__nom.tlef").write_text(
+        f"UNITS\n  DATABASE MICRONS {database_microns} ;\nEND UNITS\n", encoding="utf-8"
+    )
     path = tmp_path / "mos.gds"
     report = generate(
         {
@@ -90,7 +97,8 @@ def test_pfet_device_and_dummy_active_have_psd_and_well(
     hv = params.get("voltage_flavor") == "hv"
     if hv:
         assert (gates - _region(layout, 44)).is_empty()
-    assert (gates.sized(round((0.40 if hv else 0.30) / layout.dbu)) - psd).is_empty()
+    enclosure = math.ceil((0.40 if hv else 0.30) / layout.dbu)
+    assert (gates.sized(enclosure) - psd).is_empty()
 
     device = active.overlapping(poly)
     assert (device.sized(round(0.18 / layout.dbu)) - psd).is_empty()
@@ -251,6 +259,64 @@ def test_ring_contacts_and_ports_follow_the_drawn_opening(
     sides = "SEW" if open_port else "NSEW"
     assert set(ports) == {f"TAP_{side}" for side in sides}
     for port in ports.values():
-        x, y = (round(port[axis] / layout.dbu) for axis in ("x_um", "y_um"))
-        probe = kdb.Region(kdb.Box(x - 1, y - 1, x + 1, y + 1))
-        assert not (probe & metal).is_empty(), port
+        point = kdb.DPoint(port["x_um"], port["y_um"])
+        assert any(poly.to_dtype(layout.dbu).inside(point) for poly in metal), port
+
+
+@pytest.mark.parametrize(
+    ("generator", "padding"), [("mos_array", 0.0025), ("diff_pair", 0.2515)]
+)
+@pytest.mark.parametrize(("units", "right_um"), [(1000, 1.625), (100, 1.630)])
+def test_north_port_follows_streamed_metal(
+    tmp_path, generator, padding, units, right_um
+):
+    _, layout, report = _generate_layout(
+        tmp_path,
+        generator,
+        {
+            "flavor": "pfet",
+            "add_guard_ring": True,
+            "l_um": 0.31,
+            "pitch_x_um": 2.105,
+            "ring_gap_side": "N",
+            "ring_gap_um": 0.505,
+            "ring_gap_offset_um": -0.2593,
+            "ring_padding_um": padding,
+        },
+        units,
+    )
+    assert layout.dbu == pytest.approx(1 / units)
+    metal = _region(layout, 8)
+    y = round((3.19 if generator == "mos_array" else 2.83) / layout.dbu)
+    strip = kdb.Region(kdb.Box(0, y, metal.bbox().right, y + 1))
+    gap = (strip - metal).interacting(
+        kdb.Region(kdb.Box(round(1.4 / layout.dbu), y, round(1.5 / layout.dbu), y + 1))
+    )
+    assert gap.bbox().right * layout.dbu == pytest.approx(right_um)
+    north = [p["x_um"] for p in report["ports"] if p["name"] == "TAP_N"]
+    if right_um < 1.6275:
+        assert north == pytest.approx([1.6275])
+    else:
+        assert not north
+
+
+@pytest.mark.parametrize("generator", ["mos_array", "diff_pair"])
+def test_hv_enclosure_on_coarse_grid(tmp_path, generator):
+    params = {"flavor": "pfet", "voltage_flavor": "hv", "w_um": 1.015}
+    with pytest.raises(GenError, match="pSD.*0.4"):
+        _generate_layout(tmp_path, generator, params, 128)
+    assert not (tmp_path / "mos.gds").exists()
+
+
+@pytest.mark.parametrize("generator", ["mos_array", "diff_pair"])
+def test_hv_enclosure_survives_compatible_coarse_grid(tmp_path, generator):
+    _, layout, _ = _generate_layout(
+        tmp_path,
+        generator,
+        {"flavor": "pfet", "voltage_flavor": "hv", "w_um": 1.015},
+        100,
+    )
+    assert layout.dbu == pytest.approx(0.01)
+    gates = _region(layout, 1) & _region(layout, 5)
+    assert gates.count() == (8 if generator == "mos_array" else 4)
+    assert (gates.sized(math.ceil(0.40 / layout.dbu)) - _region(layout, 14)).is_empty()

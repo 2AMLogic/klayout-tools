@@ -252,7 +252,7 @@ def _diff_pair_describe(
         row_poly_space_um=_diff_pair_row_poly_space_um(family),
         **_ring_clearance_params(family),
     )
-    _drop_covered_tap_port(info, grid_um)
+    _drop_covered_tap_port(info, grid_um, dbu)
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     poly_pair = PDK_ROLE_LAYERS[family]["poly"]

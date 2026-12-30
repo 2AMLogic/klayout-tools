@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +15,7 @@ from .gen_layer_tables import _PDK_RING_GAP_CONTACT_ENCLOSURE_UM, PDK_ROLE_LAYER
 from .gen_ring_gap import (
     _boxes_overlap,
     _contacts_clear_of_gap,
-    _drop_covered_tap_port,
+    _stream_edge_um,
 )
 from .gen_snap import _GRID_DBU_UM, _snap_square_box_um
 from .gen_spec import _GeneratorSpec
@@ -113,7 +112,7 @@ def _resolved_mos_array_layout(
         and layer["well_present"]
         and layer["well_tap_implant_present"]
     )
-    info = _mos_array_layout(
+    return _mos_array_layout(
         params["w_um"],
         params["l_um"],
         params["fingers"],
@@ -149,8 +148,6 @@ def _resolved_mos_array_layout(
         dummy_rows=params["dummy_rows"],
         tap_poly_space_um=layer["tap_poly_space_um"],
     )
-    _drop_covered_tap_port(info, layer["mfg_grid_um"])
-    return info
 
 
 def _resolve_device_ring(
@@ -235,15 +232,10 @@ def _validate_device_ring_implant_gap(
     if cut is None:  # the implant spans the entire opening, so there is no notch
         return
     axis = 0 if side in ("N", "S") else 1
-    lo_dbu = round(cut[axis] / pcell_dbu)
-    hi_dbu = round(cut[axis + 2] / pcell_dbu)
-    # ... then rescale each edge onto the output grid, as KLayout does when
-    # it instantiates the PCell into the output layout (half rounds up).
     out_dbu = resolve_pdk_dbu(pdk_info) or spec.dbu
-    scale = pcell_dbu / out_dbu
-    out_lo = math.floor(lo_dbu * scale + 0.5 + 1e-9)
-    out_hi = math.floor(hi_dbu * scale + 0.5 + 1e-9)
-    opening_um = (out_hi - out_lo) * out_dbu
+    lo = _stream_edge_um(cut[axis], pcell_dbu, out_dbu)
+    hi = _stream_edge_um(cut[axis + 2], pcell_dbu, out_dbu)
+    opening_um = hi - lo
     if opening_um + 1e-9 >= required_um:
         return
     raise GenError(

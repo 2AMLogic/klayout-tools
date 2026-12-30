@@ -8,9 +8,10 @@ drawing and reporting cannot disagree. Split out of ``gen_layer_params.py`` and
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
-from .gen_base import WELL_ENCLOSURE_MARGIN_UM
+from .gen_base import WELL_ENCLOSURE_MARGIN_UM, GenError
 
 #: Margin (um) :func:`_mos_unit_layout`/:func:`_mos_unit_strapped_layout`
 #: grow a source/drain implant box beyond the unit device's own ``active``
@@ -43,6 +44,46 @@ _PDK_SD_IMPLANT_MIN_SPACE_UM: dict[str, float] = {
 }
 
 
+def _psd_gate_enclosure_um(voltage_flavor: str) -> float:
+    return 0.40 if voltage_flavor == "hv" else 0.30
+
+
+def _check_device_gate_enclosure(
+    top: Any, generator: str, params: dict[str, Any], variant: str
+) -> None:
+    """Check the rescaled channel on grids that can consume the 5 nm allowance."""
+    from .gen_layer_params import pdk_family
+    from .gen_layer_tables import PDK_ROLE_LAYERS
+
+    # Independent library rounding costs at most 1 nm of the 5 nm allowance.
+    layout = top.layout()
+    if (
+        layout.dbu <= 0.004
+        or generator not in ("mos_array", "diff_pair")
+        or params["flavor"] != "pfet"
+        or pdk_family(variant) != "sg13g2"
+    ):
+        return
+    import klayout.db as kdb
+
+    layers = PDK_ROLE_LAYERS["sg13g2"]
+
+    def region(role: str) -> Any:
+        pair = layers[role]
+        assert pair is not None
+        return kdb.Region(top.begin_shapes_rec(layout.layer(*pair)))
+
+    required_um = _psd_gate_enclosure_um(params["voltage_flavor"])
+    gates = region("active") & region("poly")
+    # A fractional database unit of required enclosure needs a whole extra unit.
+    required = math.ceil(required_um / layout.dbu)
+    if not (gates.sized(required) - region("pplus")).is_empty():
+        raise GenError(
+            f"SG13G2 PFET pSD gate enclosure falls below {required_um} µm "
+            f"on the {layout.dbu} µm output grid. Use a finer database unit."
+        )
+
+
 def _device_implant(
     family: str, flavor: str, voltage_flavor: str = ""
 ) -> tuple[Any, float, float]:
@@ -53,11 +94,11 @@ def _device_implant(
         # The channel ends on the active's edge, so this is also the gate
         # enclosure: pSD.i / pSD.i1 (ThickGateOx), both in the PDK's maximal
         # deck only, and both stricter than pSD.c (#12103, #12126).
-        margin = 0.40 if voltage_flavor == "hv" else 0.30
+        margin = _psd_gate_enclosure_um(voltage_flavor)
         if family == "sg13g2":
             # One 5 nm grid step of headroom for independently rounded implant
             # and gate edges.
-            margin = 0.405 if voltage_flavor == "hv" else 0.305
+            margin += 0.005
         return kdb.LayerInfo(14, 0), margin, 0.31  # pSD.b
     from .gen_layer_params import _role_layer_info
 
