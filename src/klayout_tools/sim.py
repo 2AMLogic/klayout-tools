@@ -99,6 +99,7 @@ from . import (
     sim_batch_history,
     sim_batch_launch_fields,
     sim_batch_legacy_resume,
+    sim_batch_matching,
     sim_batch_pdk,
     sim_batch_record_resume,
     sim_batch_resume,
@@ -216,11 +217,13 @@ from .sim_attach import apply_attach as _apply_attach
 from .sim_attach import select_decks as _select_attach_decks
 from .sim_batch import (
     _run_batch,
-    _run_batch_fleet,
     _validate_batch_models_lib,
     _validate_batch_pdk_root,
     attach_engine_build_comparison,
     attach_staged_model_comparison,
+)
+from .sim_batch import (
+    _run_batch_fleet as _run_batch_fleet,
 )
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
@@ -235,7 +238,7 @@ from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_job_identity import submission_scope, submitting
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
-from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
+from .sim_batch_plan import dry_run_job_ceiling
 from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
 from .sim_batch_submit_record import check_submit_token
 from .sim_cause import _NGSPICE_FATAL_CODES
@@ -267,6 +270,7 @@ from .sim_corner_axes import CORNER_OPTION_NAMES as CORNER_OPTION_NAMES
 from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS as NGSPICE_SOLVER_OPTIONS
 from .sim_corner_axes import _parse_process_entry as _parse_process_entry
 from .sim_corner_axes import validate_ngspice_options as _validate_ngspice_options
+from .sim_corner_dispatch import dispatch_corners
 from .sim_corner_keys import unknown_key_warnings, warn_unknown_remote_keys
 from .sim_corner_point import (
     CornerPoint,
@@ -511,6 +515,11 @@ from .sim_population_limits import validate_k_sigma as _validate_k_sigma
 #: without importing this runner; re-exported self-aliased for existing callers.
 from .sim_raw import _parse_and_persist_waveform as _parse_and_persist_waveform
 from .sim_raw import parse_ascii_rawfile as parse_ascii_rawfile
+from .sim_remote import (
+    ShardResult,
+    _run_remote,
+    _unrun_corner_report,
+)
 
 #: The remaining names below are not called directly from this module -- they
 #: are re-exported (self-aliased so linters recognise the re-export as
@@ -520,10 +529,10 @@ from .sim_remote import _build_remote_job_description as _build_remote_job_descr
 from .sim_remote import _build_remote_request as _build_remote_request
 from .sim_remote import _lost_shard_corner as _lost_shard_corner
 from .sim_remote import (
-    _run_remote,
-    _run_remote_fleet,
-    _run_sharded,
-    _unrun_corner_report,
+    _run_remote_fleet as _run_remote_fleet,
+)
+from .sim_remote import (
+    _run_sharded as _run_sharded,
 )
 from .sim_remote import _shard_corner_points as _shard_corner_points
 from .sim_request_overrides import (
@@ -1351,6 +1360,7 @@ def run_sim(
     max_concurrent_jobs: int | None = None,
     dry_run: bool = False,
     require_pdk_match: bool | None = None,
+    reuse_matching: bool = False,
     submit_only: bool = False,
     attach_job_id: str | None = None,
     attach_decks: list[str] | None = None,
@@ -1435,6 +1445,7 @@ def run_sim(
       with no local stamp is refused. See "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
+    - ``reuse_matching`` collects existing batch jobs when they cover the full sweep.
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
       only to ``batch``. Submit-only returns ``status: "submitted"`` without
       polling or collecting. Pass the receipt's ``job_id`` to ``attach_job_id``,
@@ -1488,9 +1499,20 @@ def run_sim(
     """
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
-    request = sim_batch_pdk.apply_request_gate(
-        submitting(load_request(request_path)), require_pdk_match
-    )
+    request = submitting(load_request(request_path))
+    if reuse_matching:
+        sim_batch_matching.check_request(
+            request,
+            resolve_backend(backend, request)[0],
+            resume,
+            dry_run
+            or submit_only
+            or attach_job_id is not None
+            or collect_partial
+            or adopt_legacy_fingerprint
+            or retry_errored,
+        )
+    request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
     if attach_decks is not None:
         request = _select_attach_decks(request, attach_job_id, attach_decks)
     # Decks resolve their own root, from the -o spelling an implicit attach uses.
@@ -1571,6 +1593,7 @@ def run_sim(
         max_units_per_job=max_units_per_job,
         max_concurrent_jobs=max_concurrent_jobs,
         dry_run=dry_run,
+        reuse_matching=reuse_matching,
         submit_only=submit_only,
         attach_job_id=attach_job_id,
         capacity_wait_s=capacity_wait_s,
@@ -2601,6 +2624,7 @@ def _run_sim_corners(
     max_units_per_job: int | None = None,
     max_concurrent_jobs: int | None = None,
     dry_run: bool = False,
+    reuse_matching: bool = False,
     submit_only: bool = False,
     attach_job_id: str | None = None,
     capacity_wait_s: float | None = None,
@@ -2639,7 +2663,9 @@ def _run_sim_corners(
         dry_run=dry_run,
         attach_job_id=attach_job_id,
     )
-    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only, attach_job_id)
+    sim_batch_pdk.require_expected_stamp(
+        resolved.request, submit_only, attach_job_id or reuse_matching
+    )
     analysis = resolved.analysis
     _refuse_retry_misuse(retry_errored, resolved, attach_job_id, submit_only)
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
@@ -2731,6 +2757,12 @@ def _run_sim_corners(
     shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
         run_fingerprint(resolved, corner_points)
     )
+    reuse_plan = sim_batch_matching.plan_reuse(
+        reuse_matching, resolved, shard_fingerprint, netlist_digests
+    )
+    collecting_matches = bool(reuse_plan.jobs)
+    if reuse_matching and not collecting_matches:
+        sim_batch_pdk.require_expected_stamp(request, False, None)
     harvesting = resume and backend == "batch" and attach_job_id is None
     sim_batch_legacy_resume.adopt_for_resume(
         artifacts_dir,
@@ -2747,27 +2779,30 @@ def _run_sim_corners(
         checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
     )
 
-    batch_resume = sim_batch_record_resume.prepare(
-        netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
-        batch_netlist=netlist_digests,
-        resume=resume,
-        backend=backend,
-        checkpoint=checkpoint,
-        dry_run=dry_run,
-        submit_only=submit_only,
-        attach_job_id=attach_job_id,
-        artifacts_dir=artifacts_dir,
-        corner_points=corner_points,
-        request=request,
-        netlist_path=dispatch_netlist_path,
-        timeout_s=timeout_s,
-        keep_artifacts=keep_artifacts,
-        want_waveforms=want_waveforms,
-        measurements_spec=per_corner_specs,
-        request_dir=request_dir,
-        pre_completed=pre_completed,
-        retry_errored=retry_errored,
-    )
+    if not collecting_matches:
+        batch_resume = sim_batch_record_resume.prepare(
+            netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
+            batch_netlist=netlist_digests,
+            resume=resume,
+            backend=backend,
+            checkpoint=checkpoint,
+            dry_run=dry_run,
+            submit_only=submit_only,
+            attach_job_id=attach_job_id,
+            artifacts_dir=artifacts_dir,
+            corner_points=corner_points,
+            request=request,
+            netlist_path=dispatch_netlist_path,
+            timeout_s=timeout_s,
+            keep_artifacts=keep_artifacts,
+            want_waveforms=want_waveforms,
+            measurements_spec=per_corner_specs,
+            request_dir=request_dir,
+            pre_completed=pre_completed,
+            retry_errored=retry_errored,
+        )
+    else:
+        batch_resume = (None, None, None, {})
     harvested_version, harvested_env, carried, retry_report = batch_resume
     # A saved result can outlive its file, or a later run can overwrite that file.
     sim_values_artifact.retain_unchanged(pre_completed.values())
@@ -2981,7 +3016,7 @@ def _run_sim_corners(
     note_submission(
         resolved,
         backend,
-        dry_run or attach_job_id is not None,
+        dry_run or attach_job_id is not None or reuse_matching,
         shard_fingerprint,
         netlist_digests,
     )
@@ -3049,15 +3084,19 @@ def _run_sim_corners(
 
     if backend not in OFFHOST_BACKENDS:  # off-host backends enable at launch
         sim_report_destination.enable_error_report()
-    history = sim_batch_history.begin(
-        artifacts_dir,
-        shard_fingerprint if backend == "batch" else None,
-        request,
-        hosts,
-        bool(resume),
-        bool(pre_completed),
-        attach_job_id,
-        record=carried,
+    history = (
+        None
+        if collecting_matches
+        else sim_batch_history.begin(
+            artifacts_dir,
+            shard_fingerprint if backend == "batch" else None,
+            request,
+            hosts,
+            bool(resume),
+            bool(pre_completed),
+            attach_job_id,
+            record=carried,
+        )
     )
     backend_kwargs: dict[str, Any] = {
         "netlist_path": dispatch_netlist_path,
@@ -3079,78 +3118,22 @@ def _run_sim_corners(
     resume_subset = (
         0 < len(dispatch_points) < len(corner_points) and attach_job_id is None
     )
-    if not dispatch_points and backend in OFFHOST_BACKENDS and attach_job_id is None:
-        # An all-covered resume dispatches nothing (#5775).
-        corners_new, backend_engine_version, remote_environment = [], None, None
-    elif hosts == 1 or attach_job_id is not None:  # #5777: attach never fans out
-        corners_new, backend_engine_version, remote_environment = _BACKENDS[backend](
-            corner_points=dispatch_points,
-            **backend_kwargs,
-            **(
-                {
-                    "shard_fingerprint": shard_fingerprint,
-                    "batch_netlist": netlist_digests,
-                    "capacity_wait_flag": launch_wait_s,
-                    "attach_evidence": attach_evidence,
-                    "recovery_check": resolved.recovery_check,
-                    "explicit_points": dispatch_points if resume_subset else None,
-                }
-                if backend == "batch"
-                else {}
-            ),
-        )
-    elif backend in OFFHOST_BACKENDS:
-        # A batch shard needs its own job contract. Size it before staging or launch.
-        fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
-        shard_kwargs: dict[str, Any] = {}
-        if backend == "batch":
-            config, job_ceiling, fleet_hosts = plan_explicit_batch_fleet(
-                request,
-                unit_count=len(dispatch_points),
-                timeout_s=timeout_s,
-                hosts=fleet_hosts,
-                capacity_wait_flag=capacity_wait_s,
-            )
-            shard_kwargs = {
-                "config": config,
-                "job_ceiling": job_ceiling,
-                "shard_fingerprint": shard_fingerprint,
-                "host_budget": hosts,
-                "resume": bool(resume),
-                "batch_netlist": netlist_digests,
-            }
-        corners_new, backend_engine_version, remote_environment = fleet_dispatch(
-            corner_points=dispatch_points,
-            netlist_path=dispatch_netlist_path,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            request=request,
-            hosts=fleet_hosts,
-            measurements_spec=per_corner_specs,
-            request_dir=request_dir,
-            **shard_kwargs,
-        )
-        if shard_kwargs.get("job_ceiling") and remote_environment is not None:
-            remote_environment = {**remote_environment, "job_ceiling": job_ceiling}
-    else:
-
-        def _shard_runner(
-            shard_points: list[CornerPoint],
-        ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-            return _BACKENDS[backend](
-                corner_points=shard_points,
-                concurrent_shards=len(dispatch_points) > 1,
-                **backend_kwargs,
-            )
-
-        corners_new, backend_engine_version, remote_environment = _run_sharded(
-            shard_runner=_shard_runner,
-            corner_points=dispatch_points,
-            hosts=hosts,
-            measurements_spec=per_corner_specs,
-        )
+    corners_new, backend_engine_version, remote_environment = dispatch_corners(
+        resolved,
+        backend_kwargs,
+        backend=backend,
+        points=dispatch_points,
+        hosts=hosts,
+        fleet_hosts=fleet_hosts,
+        attach=attach_job_id,
+        attach_evidence=attach_evidence,
+        fingerprint=shard_fingerprint,
+        netlist=netlist_digests,
+        capacity_wait_s=launch_wait_s,
+        resume=resume,
+        resume_subset=resume_subset,
+        reuse_plan=reuse_plan,
+    )
 
     sim_report_destination.enable_error_report()  # also an all-covered resume
     _require_params_echo(
@@ -3246,7 +3229,7 @@ def _run_sim_corners(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
     )
     # #8379: record the finished run and its provenance (#9356), drop the map (#3300).
-    completion_saved = sim_batch_complete.finish(
+    completion_saved = collecting_matches or sim_batch_complete.finish(
         artifacts_dir,
         shard_fingerprint,
         corner_points,
@@ -3356,7 +3339,10 @@ def _run_sim_corners(
         "models_lib_sha256_scope": (
             "client" if remote_environment is not None else "local"
         ),
-        **report_netlist_digests.environment(attach_job_id, resume, remote_environment),
+        **report_netlist_digests.environment(
+            attach_job_id, resume or collecting_matches, remote_environment
+        ),
+        **reuse_plan.environment,
     }
     environment.update(
         param_file_environment(
@@ -4428,7 +4414,7 @@ def _run_local_parallel(
 #: Backend registry: name -> implementation. Membership is validated against
 #: :data:`SUPPORTED_BACKENDS` in :func:`run_sim` before dispatch, so this only
 #: ever holds implemented backends.
-_BACKENDS = {
+_BACKENDS: dict[str, Callable[..., ShardResult]] = {
     "local": _run_local,
     "local-parallel": _run_local_parallel,
     "remote": _run_remote,

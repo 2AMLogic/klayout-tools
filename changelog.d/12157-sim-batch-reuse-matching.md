@@ -1,0 +1,1 @@
+- `klt sim --backend batch --reuse-matching` collects existing jobs when they cover the entire corner sweep, including across different shard sizes. The report attributes each reused corner to its job and explains a fresh submission when eligible coverage is incomplete (#12157).

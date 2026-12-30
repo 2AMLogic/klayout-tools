@@ -75,6 +75,19 @@ def read_collected_report(local_dir: str) -> dict[str, Any]:
     return report
 
 
+def check_matched_units(report: dict[str, Any], expected: list[CornerPoint]) -> None:
+    """Require exact unit IDs before normal collection fills or reorders a report."""
+    if classify_collected_report(report)[0] != "report":
+        return  # The collector handles worker error envelopes and unusable reports.
+    corners = report["corners"]
+    actual = {c["corner_id"] for c in corners if isinstance(c.get("corner_id"), str)}
+    if len(corners) != len(expected) or actual != {p.corner_id for p in expected}:
+        raise BatchError(
+            "report does not contain exactly the matched job's units",
+            code=BATCH_REPORT_INVALID_CODE,
+        )
+
+
 def classify_collected_report(
     report: Any,
 ) -> tuple[str, dict[str, Any] | None]:
@@ -168,6 +181,30 @@ def _fetch_failure_output(
         return run(argv, 5.0).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def poll_source(
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    failed_receipt_path: str | None,
+    monotonic: Callable[[], float],
+) -> tuple[tuple[str, ...], Callable[[], dict[str, Any] | None]]:
+    """The readable waiting states and status reader for one polling session."""
+    from .sim_batch_unstarted import _poll_waiting_states
+
+    if getattr(config, "reuse_matching", False):
+        from functools import partial
+
+        from .sim_batch_contract import BATCH_WAITING_STATES
+        from .sim_batch_find_completed import read_document
+
+        return (*BATCH_WAITING_STATES, "pending"), partial(
+            read_document, config, job_id, "status.json", run
+        )
+    return _poll_waiting_states(), _poll_status_reader(
+        config, job_id, run, failed_receipt_path, monotonic
+    )
 
 
 def _poll_status_reader(
