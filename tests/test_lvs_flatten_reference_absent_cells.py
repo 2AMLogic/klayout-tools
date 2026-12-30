@@ -95,9 +95,7 @@ def test_normalize_stacks_keeps_the_absent_stubs(
     wrapper = reference.circuit_by_name("WRAPPER")
     instances = {sc.circuit_ref().name for sc in wrapper.each_subcircuit()}
     # Under flatten_layout a declared black box vanishes from both sides.
-    assert instances >= kept
-    if not flatten_layout:
-        assert instances == _STUBS
+    assert instances == (kept if flatten_layout else _STUBS)
 
 
 _PHYSICAL = ".subckt mylib__tap_1 VGND VNB VPB VPWR\n.ends\n"
