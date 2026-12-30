@@ -300,8 +300,8 @@ def test_the_child_loop_applies_updates_before_emitting(monkeypatch):
     )
     child.start()
     try:
-        assert stall.send({"current": ["compare", time.monotonic(), None]})
-        assert stall.send({"count": [3, 9, "instances"]})
+        assert stall.send({"current": ["compare", time.monotonic(), None, None]})
+        assert stall.send({"count": [3, 9, "instances"], "phase": None})
         deadline = time.monotonic() + 5
         while not stream.getvalue() and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -358,4 +358,29 @@ def test_a_child_reaped_by_someone_else_is_closed_cleanly():
         os.kill(pid, 0)
     assert not any(
         thread.name == "klt-extract-heartbeat" for thread in threading.enumerate()
+    )
+
+
+@posix_only
+def test_the_forked_heartbeat_carries_the_phase_and_its_count(capfd):
+    """Phase and count published after the fork (issue #12168)."""
+    timer = StageTimer(progress="heartbeat", heartbeat_s=_INTERVAL_S)
+    with active_timer(timer), stage("parasitics_compute"), heartbeat_paused():
+        timer.stage_phase("ground_rc")
+        timer.stage_count(3, 7, unit="nets")
+        _hold_gil(_HOLD_S)
+    counted = capfd.readouterr().err.splitlines()
+    with active_timer(timer), stage("parasitics_compute"), heartbeat_paused():
+        timer.stage_phase("ground_rc")
+        timer.stage_count(7, 7, unit="nets")
+        timer.stage_phase("unmodelled_overlaps")
+        _hold_gil(_HOLD_S)
+    uncounted = capfd.readouterr().err.splitlines()
+
+    assert counted and uncounted
+    assert all(
+        line.endswith("s total) -- phase ground_rc -- 3/7 nets") for line in counted
+    )
+    assert all(
+        line.endswith("s total) -- phase unmodelled_overlaps") for line in uncounted
     )

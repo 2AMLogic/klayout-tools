@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
+from .extract_progress_phases import phase
 from .substrate_resistance import tap_contacts_from_region
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ def annotate_substrate_globals(
     """
     if circuit is None:
         return
+    phase("substrate_globals")
     nets = {net.cluster_id: net for net in circuit.each_net()}
     for entry in ground_nets:
         net = nets[entry["net_id"]]
