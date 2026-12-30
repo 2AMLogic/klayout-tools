@@ -2223,6 +2223,7 @@
         "klayout_tools.sim_set_runtime",
         "klayout_tools.sim_set_slot_watch",
         "klayout_tools.sim_set_stall",
+        "klayout_tools.sim_set_text",
         "klayout_tools.sim_set_tracker",
         "klayout_tools.sim_settled",
         "klayout_tools.sim_slug",
