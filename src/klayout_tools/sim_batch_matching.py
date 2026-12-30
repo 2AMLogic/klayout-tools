@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch
+from . import sim_batch, sim_batch_pdk
 from .sim_batch_content_identity import NOT_ESTABLISHED, note_submission
-from .sim_batch_contract import BATCH_WAITING_STATES, BatchError
-from .sim_batch_find_completed import search_matches
+from .sim_batch_contract import (
+    BATCH_RECEIPT_FILENAME,
+    BATCH_REQUEST_FILENAME,
+    BATCH_WAITING_STATES,
+    BatchError,
+)
+from .sim_batch_find_completed import read_document, reread_results, search_matches
 from .sim_batch_fleet_status import read_fleet_inventory
 from .sim_errors import SimError, request_options
 from .sim_pin_settle import check_offhost_engine_version_pin
@@ -59,7 +65,11 @@ class ReusePlan:
         measurements: list[dict],
     ) -> tuple[list[dict], str | None, dict]:
         """Collect each selected job once. There is no submission path from here."""
+        from .sim_batch_complete import discard_record
+
         assert self.config is not None and self.jobs
+        # As a fresh dispatch does: ``--resume`` must not replay an older result.
+        discard_record(resolved.artifacts_dir)
         rows: dict[str, dict] = {}
         fleet = []
         engine_version = None
@@ -101,6 +111,7 @@ class ReusePlan:
             by_id = {row["corner_id"]: row for row in corners}
             rows.update((unit, by_id[unit]) for unit in job.assigned)
             assert remote is not None
+            remote = _as_submitted(remote, self.config, job.job_id)
             # Downstream worker-library and init provenance join on corner_ids.
             fleet.append({**remote, "corner_ids": job.assigned})
             if version is not None:
@@ -113,9 +124,75 @@ class ReusePlan:
         )
 
 
+def _as_submitted(remote: dict, config: sim_batch.BatchConfig, job_id: str) -> dict:
+    """``remote`` with the submit settings the job itself recorded in place of
+    this caller's. A setting that cannot be read is ``None``."""
+
+    def stored(name: str) -> dict | None:
+        with contextlib.suppress(BatchError):
+            return read_document(config, job_id, name, sim_batch._run_subprocess)
+        return None
+
+    job = stored("job.json")
+    request = stored(f"inputs/{BATCH_REQUEST_FILENAME}")
+    callers = ("image_profile", "capacity", "max_launch_attempts")
+    kept = {key: value for key, value in remote.items() if key not in callers}
+    if job is not None:
+        kept.update((key, job[key]) for key in callers if key in job)
+    # ``job.json`` names no profile for the default one.
+    kept["image_profile"] = None if job is None else job.get("image_profile", "sim")
+    options = None if request is None else request.get("options") or {}
+    kept["requested_max_workers"] = (
+        None if options is None else options.get("max_workers")
+    )
+    return kept
+
+
+def _holds_other_work(
+    artifacts_dir: str, fingerprint: Callable[[], str], request: dict
+) -> bool:
+    """Whether a shard map or submit receipt here names another request's jobs."""
+    from .sim_batch_receipt import _read_receipt_file
+    from .sim_batch_resume_receipt import runs_units_of
+
+    shard_map = _read_receipt_file(
+        os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    )
+    if shard_map is not None and shard_map.get("fingerprint") != fingerprint():
+        return True
+    receipt = _read_receipt_file(os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME))
+    if receipt is None:
+        return False
+    named = {"request_sha256", "units_request_sha256"} & receipt.keys()
+    return bool(named) and not runs_units_of(receipt, request)
+
+
+def finish_run(
+    plan: ReusePlan,
+    artifacts_dir: str,
+    fingerprint: Callable[[], str],
+    *args: Any,
+    **kwargs: Any,
+) -> bool:
+    """:func:`sim_batch_complete.finish`, for a run that may have collected
+    matches. No map or receipt names a collected sweep, so only a completion
+    record can answer a later ``--resume``. Another request's map or receipt
+    stays usable: no record is written over it and the checkpoint is kept."""
+    from .sim_batch_complete import finish
+
+    if plan.jobs:
+        if _holds_other_work(artifacts_dir, fingerprint, kwargs["request"]):
+            return False
+        if kwargs["outstanding"]:
+            return True  # The checkpoint keeps what was collected.
+        kwargs["resume_subset"] = True
+    return finish(artifacts_dir, fingerprint, *args, **kwargs)
+
+
 def _eligible(matches: list[dict], config: sim_batch.BatchConfig) -> Iterator[dict]:
     """Prefer results, then observed in-flight jobs. Wider slices win ties,
-    then the lookup's newest-first order. Probe inventory once, only if needed."""
+    then the lookup's newest-first order. Probe inventory once, only if needed,
+    and re-read a pending job it does not list before that job is passed over."""
     widest = sorted(matches, key=lambda m: m["unit_count"], reverse=True)
     yield from (m for m in widest if m["results_available"])
     yield from (m for m in widest if m["state"] in BATCH_WAITING_STATES)
@@ -123,6 +200,17 @@ def _eligible(matches: list[dict], config: sim_batch.BatchConfig) -> Iterator[di
     if pending:
         allocated = {job["job_id"] for job in read_fleet_inventory(config)["jobs"]}
         yield from (m for m in pending if m["job_id"] in allocated)
+        # It may have published and left the fleet since its status was read.
+        for match in pending:
+            if match["job_id"] not in allocated:
+                latest = reread_results(
+                    config, match, sim_batch._run_subprocess, flag="--reuse-matching"
+                )
+                if (
+                    latest["results_available"]
+                    or latest["state"] in BATCH_WAITING_STATES
+                ):
+                    yield latest
 
 
 def plan_reuse(
@@ -134,6 +222,18 @@ def plan_reuse(
     """Choose the source of every unit before collecting or submitting any job."""
     if not requested:
         return ReusePlan()
+    plan = _select_jobs(resolved, fingerprint, netlist)
+    if not plan.jobs:
+        # Launch-only refusals, deferred so they cannot block a collection.
+        sim_batch_pdk.require_expected_stamp(resolved.request, False, None)
+        if resolved.recovery_check is not None:
+            resolved.recovery_check()
+    return plan
+
+
+def _select_jobs(
+    resolved: _ResolvedSimRequest, fingerprint: Callable[[], str], netlist: Any
+) -> ReusePlan:
     from .sim_batch_complete import single_unit_yield
 
     points = resolved.corner_points

@@ -1890,12 +1890,13 @@ def _prepare_sim_request(
     timeout_s: float | None = None,
     dry_run: bool = False,
     attach_job_id: str | None = None,
+    reuse_matching: bool = False,
 ) -> _ResolvedSimRequest:
     """Validate the loaded, expanded request before writing artifacts or dispatching.
 
     Use ``request_path`` for relative inputs and provenance. Preserve check order
     for JSON error precedence. Only instance gating treats a dry run differently
-    (#11404). An attach defers the T-line check to shard recovery (#12201).
+    (#11404). Attach and reuse defer the T-line check to a launch (#12201).
     """
     request_identity = sim_netlist_identity.request_identity(request)  # #11395
     request = _with_max_units_override(request, max_units_per_job)
@@ -2428,7 +2429,7 @@ def _prepare_sim_request(
         analysis,
         dispatch_netlist_path,
         *checked[2:],
-        attaching=attach_job_id is not None,
+        attaching=attach_job_id is not None or reuse_matching,
     )
     _validate_search_targets(measurements_spec, netlist_path, corner_points)
     # Issue #2977: off-host workers re-expand the stimulus from the request.
@@ -2662,6 +2663,7 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
         attach_job_id=attach_job_id,
+        reuse_matching=reuse_matching,
     )
     sim_batch_pdk.require_expected_stamp(
         resolved.request, submit_only, attach_job_id or reuse_matching
@@ -2761,8 +2763,6 @@ def _run_sim_corners(
         reuse_matching, resolved, shard_fingerprint, netlist_digests
     )
     collecting_matches = bool(reuse_plan.jobs)
-    if reuse_matching and not collecting_matches:
-        sim_batch_pdk.require_expected_stamp(request, False, None)
     harvesting = resume and backend == "batch" and attach_job_id is None
     sim_batch_legacy_resume.adopt_for_resume(
         artifacts_dir,
@@ -3229,7 +3229,8 @@ def _run_sim_corners(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
     )
     # #8379: record the finished run and its provenance (#9356), drop the map (#3300).
-    completion_saved = collecting_matches or sim_batch_complete.finish(
+    completion_saved = sim_batch_matching.finish_run(
+        reuse_plan,
         artifacts_dir,
         shard_fingerprint,
         corner_points,

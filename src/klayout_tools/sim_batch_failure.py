@@ -26,7 +26,13 @@ from .sim_batch_contract import (
 )
 from .sim_batch_features import annotate_gap, annotate_unrecovered_failure, gap_note
 from .sim_batch_observer import current_job_observer
-from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE, BatchCredentialError
+from .sim_batch_transport import (
+    _TRANSIENT_CREDENTIAL_REASONS,
+    BATCH_OUTPUTS_MISSING_CODE,
+    CREDENTIAL_RETRY_DELAYS,
+    BatchCredentialError,
+    _classify_credential_reason,
+)
 from .sim_exit_reason import status_exit_code
 
 if TYPE_CHECKING:
@@ -47,6 +53,9 @@ UNUSABLE_OUTPUT_CODES = frozenset(
     {BATCH_OUTPUTS_MISSING_CODE, BATCH_REPORT_INVALID_CODE}
 )
 _FAILURE_PROBE_INTERVAL_S = 120.0
+#: What ``klt sim`` writes as a corner's ``status`` and a measurement's.
+_CORNER_VERDICTS = ("pass", "fail", "error", "inconclusive")
+_MEASUREMENT_VERDICTS = (*_CORNER_VERDICTS, "not_reached", "absent")
 
 
 def read_collected_report(local_dir: str) -> dict[str, Any]:
@@ -75,8 +84,35 @@ def read_collected_report(local_dir: str) -> dict[str, Any]:
     return report
 
 
+def _gradable_measurement(entry: Any) -> bool:
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+        return False
+    status = entry.get("status")
+    if status not in _MEASUREMENT_VERDICTS:
+        return False
+    return status == "absent" or {"value", "margin"} <= entry.keys()
+
+
+def _gradable_corner(corner: dict[str, Any]) -> bool:
+    """Whether grading can read this row. An unknown verdict would count as
+    neither a failure nor an error, so the sweep could pass over it."""
+    measurements = corner.get("measurements")
+    diagnostics = corner.get("diagnostics")
+    return (
+        corner.get("status") in _CORNER_VERDICTS
+        and isinstance(measurements, list)
+        and all(map(_gradable_measurement, measurements))
+        and isinstance(diagnostics, list)
+        and all(
+            isinstance(item, dict) and {"code", "severity"} <= item.keys()
+            for item in diagnostics
+        )
+    )
+
+
 def check_matched_units(report: dict[str, Any], expected: list[CornerPoint]) -> None:
-    """Require exact unit IDs before normal collection fills or reorders a report."""
+    """Require exact unit IDs and gradable rows before normal collection fills or
+    reorders a report."""
     if classify_collected_report(report)[0] != "report":
         return  # The collector handles worker error envelopes and unusable reports.
     corners = report["corners"]
@@ -84,6 +120,13 @@ def check_matched_units(report: dict[str, Any], expected: list[CornerPoint]) -> 
     if len(corners) != len(expected) or actual != {p.corner_id for p in expected}:
         raise BatchError(
             "report does not contain exactly the matched job's units",
+            code=BATCH_REPORT_INVALID_CODE,
+        )
+    unusable = sorted(c["corner_id"] for c in corners if not _gradable_corner(c))
+    if unusable:
+        raise BatchError(
+            "report has missing fields or an unrecognised verdict for unit(s) "
+            f"{', '.join(unusable)}",
             code=BATCH_REPORT_INVALID_CODE,
         )
 
@@ -194,17 +237,58 @@ def poll_source(
     from .sim_batch_unstarted import _poll_waiting_states
 
     if getattr(config, "reuse_matching", False):
-        from functools import partial
-
         from .sim_batch_contract import BATCH_WAITING_STATES
-        from .sim_batch_find_completed import read_document
 
-        return (*BATCH_WAITING_STATES, "pending"), partial(
-            read_document, config, job_id, "status.json", run
+        return (*BATCH_WAITING_STATES, "pending"), _bounded_status_reader(
+            config, job_id, run, monotonic
         )
     return _poll_waiting_states(), _poll_status_reader(
         config, job_id, run, failed_receipt_path, monotonic
     )
+
+
+def _bounded_status_reader(
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    monotonic: Callable[[], float],
+) -> Callable[[], dict[str, Any] | None]:
+    """A strict status read whose store calls and credential retries share what
+    is left of the poll budget. ``None`` once that runs out, so the polling loop
+    reports its own timeout; any other failed read raises."""
+    from .sim_batch_find_completed import read_document
+
+    deadline = monotonic() + config.poll_timeout_s
+
+    def read_status() -> dict[str, Any] | None:
+        spent = False
+
+        def bounded(argv: list[str], timeout_s: float) -> Any:
+            nonlocal spent
+            left = deadline - monotonic()
+            if left > 0:
+                result = run(argv, min(timeout_s, left))
+                left = deadline - monotonic()
+                # A retry backoff must not sleep past the deadline either.
+                retry_overruns = (
+                    result.returncode != 0
+                    and left <= max(CREDENTIAL_RETRY_DELAYS)
+                    and _classify_credential_reason(result.stderr or "")
+                    in _TRANSIENT_CREDENTIAL_REASONS
+                )
+                if left > 0 and not retry_overruns:
+                    return result
+            spent = True
+            raise subprocess.TimeoutExpired(argv, timeout_s)
+
+        try:
+            return read_document(config, job_id, "status.json", bounded)
+        except BatchError:
+            if spent or monotonic() >= deadline:
+                return None
+            raise
+
+    return read_status
 
 
 def _poll_status_reader(

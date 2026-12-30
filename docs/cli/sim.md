@@ -4167,7 +4167,10 @@ engine version pins. Supply the same identity-affecting overrides as the submitt
 
 The client first looks for jobs covering the entire expanded grid. It prefers
 finished jobs with reports, then running or interrupted jobs. A pending job
-qualifies if the fleet inventory lists an instance for that job ID. In each
+qualifies if the fleet inventory lists an instance for that job ID. One the
+inventory does not list is read once more, since it may have finished meanwhile,
+before its units are submitted again. A status document without a recognised
+`state` stops the run. In each
 group it prefers wider slices, then more recently staged jobs. A descriptor
 left after a capacity refusal supplies no units on its own. A terminal job
 without results and a legacy job without a content identity are ineligible.
@@ -4177,8 +4180,21 @@ or launches. It works from a fresh output directory and across different shard
 sizes. The usual sweep report and exit code cover each unit once in request
 order. Each `corners[].job_id` names its source. A worker failure or a wait
 that expires under `batch.poll_timeout_s` remains visible for that job and its
-units. Store or collection errors stop the run. Selecting a job never schedules
-a replacement.
+units; status reads and their retries count against that wait. Store or
+collection errors stop the run, including a report row that cannot be graded
+(`batch_report_invalid`, with `job_id` and `units[]`). Selecting a job never
+schedules a replacement.
+
+In `environment.remote`, `image_profile`, `capacity`, `max_launch_attempts` and
+`requested_max_workers` describe the source job, not this command.
+`image_profile` or `requested_max_workers` is `null` when the job's descriptor
+or stored request cannot be read. The repeated-`tran` T-line check applies only
+when the command goes on to submit.
+
+A collection replaces the completion record in the output directory, so a later
+`--resume` there reports the collected result. If the directory holds another
+request's shard map or submit receipt, those are left as they are and no record
+is written.
 
 `environment.batch_reuse` records `input_sha256` and `reused`. A reused report
 includes `not_established[]` with the worker facts outside the identity.
