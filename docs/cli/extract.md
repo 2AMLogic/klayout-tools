@@ -123,7 +123,10 @@ two disagree, this document (and the code) win.
   carries `-- done/total instances` on its heartbeat and `finished` line
   (issue #10075), and while `--resistance-graph` is on a net the heartbeat
   ends with that net's name and terminal count, plus its node count once the
-  graph is built (issue #11175); `--no-progress` writes nothing. Unset (the
+  graph is built (issue #11175), and a `parasitics_compute` heartbeat names the
+  [phase](#phases-inside-parasitics_compute-issue-12168) running, with a
+  completed/total count where the phase has one (issue #12168);
+  `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -1746,6 +1749,45 @@ binding alone. On the generated block of `benchmarks/abstract-cells/README.md`
 both passes are a small, linear share of the run (measured there, 2026-12-27);
 the time after the count fills on a real block is attributable from these two
 stages and the enclosing `netlist_postprocess` one.
+
+#### Phases inside `parasitics_compute` (issue #12168)
+
+`parasitics_compute` is one `timing.stages` entry but several passes, and on a
+large routed block it can run for tens of minutes. Its heartbeat ends with the
+phase running and, where that phase walks a list known up front, how much of it
+is done:
+
+```
+klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels
+klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase unmodelled_overlaps
+```
+
+| Phase, in order | Count | What runs |
+| --- | --- | --- |
+| *(none named)* | — | Net selection and reading the drawn layers. |
+| `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
+| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
+| `shielded_landings` | — | Capacitor landing deductions. |
+| `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
+| `coupling_merge` | — | Measuring the deducted areas and merging the coupled pairs. |
+| `gate_reference_geometry` | `nets` | Geometry of the reference nets of the deck's gate-sidewall rows. |
+| `cross_layer_coupling` | — | Cross-layer and gate-sidewall coupling. |
+| `ground_entries` | `nets` | The per-net report rows, including `--resistance-graph` solves. |
+| `unmodelled_overlaps` | — | The [non-adjacent overlap](#non-adjacent-metal-overlap-issue-10570) diagnostic. |
+| `substrate_globals` | — | Tagging the nets a substrate tap joins. |
+
+A count is a fraction of **the current phase's work items**, not of the stage or
+of the extraction, and not of time: items differ in cost (a supply net is far
+more work than a two-pin stub, and a `net-levels` item costs more the more nets
+the level above holds, so the upper levels' items can finish many times faster
+than the first ones). It never carries into a later phase, and the stage's
+`finished` line states neither a phase nor a count. A phase with no work returns
+at once, so a heartbeat is unlikely ever to name it. Phases are stderr only:
+the response's `timing.stages`, the SPEF and every extracted value are
+unchanged. `klt place-and-route`'s `post_route_spef` extraction prints the same
+lines. A FinFET (`asap7`) deck has no separate `parasitics_compute` stage: the
+same phases follow its `device_extraction` heartbeat. Where the time goes on a routed SG13G2 block is measured in
+`docs/design/sg13g2-parasitics-compute-profile.md`.
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -4720,7 +4762,7 @@ Under `--format json` the error envelope carries `error.code`
 | `error.code` | Raised for |
 | --- | --- |
 | `finfet_malformed_geometry` | A gate finger over active with no crossing fin. A fin clipped by the active edge. A fin that does not cross from source to drain. A channel without exactly two source/drain neighbours. A gate length outside the deck's declared set (ASAP7: 20 nm). Active under a gate with neither, or both, select implants. A PMOS channel not inside the well, or an NMOS channel inside it. A channel touching two VT markers. |
-| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. |
+| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. `klt place-and-route`, `klt gen` and `klt gen-compose` write asap7 streams at 0.00025 um by default (issue #12081), so the default route stream is not refused; a request that overrides `output_dbu_um` to another dbu is. |
 
 `error.message` lists each finding (up to 20) with its bounding box in
 micrometres.
@@ -7021,30 +7063,24 @@ the substrate internally, but no separate substrate pin is emitted on the
 
 ### Device-card node order matches the bound subcircuit's own declared order (issue #1673)
 
-Every bound `X` card's terminal order comes from a **fixed, hand-curated
-tuple per device kind** — `pdk_models.DeviceBinding.terminals` — not from
-KLayout's own extraction order, and not derived dynamically from the
-resolved subcircuit at bind time. The writer joins nets in exactly that
-tuple's order (`_ModelBindingSpiceWriterDelegate.write_device`: `pins = "
-".join(net_str(terminal) for terminal in binding.terminals)`), so the
-position of, say, a MOS gate on the emitted card is a property of the
-*device kind*, verified once against the real vendor subcircuit's own
-declaration — never a property of the particular extraction run, the
-layout, or the order KLayout happened to discover the device's terminals
-in:
+The SPICE writer emits each bound `X` card's nodes in the order given by
+`pdk_models.DeviceBinding.terminals`. For sky130 MiM capacitors, the first
+subcircuit pin (`c0`) is the **top plate** and the second (`c1`) is the
+**bottom plate**. This also applies to the device's nodes after
+`--parasitics` inserts series resistances. The default KLayout LVS engine
+accepts either reference plate order, so check the `X` card itself when
+verifying which electrode is `c0`.
 
 | Device kind | Node order on the `X` card | Matches |
 |---|---|---|
 | `mos` (`nfet`/`pfet`) | `D G S B` | sky130's/gf180mcu's/sg13g2's MOS subcircuits' own `d g s b` declaration |
 | `resistor` (2-terminal) | `A B` | the target `.subckt`'s own two-pin declaration |
 | `resistor` (bulk-tied — sg13g2's `rsil`/`rppd`/`rhigh`) | `A B W` | the target `.subckt`'s own three-pin declaration, bulk tie last |
-| `capacitor` | `A B` | the target `.subckt`'s own two-pin declaration |
+| `capacitor` (sky130 MiM) | `B A` | `sky130_fd_pr__cap_mim_m3_1` takes capm then met3. `sky130_fd_pr__cap_mim_m3_2` takes capm2 then met4. Both match Magic's `ext2spice` order. |
+| `capacitor` (gf180mcu, sg13g2) | `A B` | the extraction terminals in their existing binding order |
 | `bipolar` (sky130 `pnp`) | `C B E` | the vendor subcircuit's own `c b e` declaration |
 
-This is identical across every curated family — `resolve_device_bindings`
-builds the same per-kind tuple regardless of `family` (sky130, gf180mcu,
-sg13g2), so a caller does not need to special-case a PDK to know where a
-gate sits on a card. Two real emitted cards confirming the `mos` row:
+The MOS gate is pin 2 across the curated families. Both cards below put gate `A` there.
 
 ```
 XM1 Y A VGND VGND sky130_fd_pr__nfet_01v8 L=0.15u W=0.65u   # D=Y G=A S=VGND B=VGND
@@ -7083,13 +7119,9 @@ Only the MOS case reorders; every other class this repo extracts writes its
 bare card in the same order `terminal_definitions()` reports. **Do not
 assume `terminal_definitions()` order for an unbound MOS card** — check the
 actual written card (or KLayout's own writer source) instead, not the raw
-terminal declaration. For every device kind this repo curates, the unbound
-order above happens to coincide with the bound order in the first table
-(`D G S B`, `A B[ W]`, `C B E`) — so the receiver/driver classification
-described above holds identically whether or not `--pdk` was given, even
-though the bound and unbound orders are produced by two unrelated
-mechanisms (a hand-curated tuple checked against the vendor subcircuit, vs.
-KLayout's own built-in primitive-card writer).
+terminal declaration. A bare sky130 MiM `C` card writes `A B` (bottom then
+top). Reading a bound sky130 MiM subcircuit call back into a plain-element
+netlist restores that order. For MOS, the gate is pin 2 in both forms.
 
 **Scope limits** (deliberately narrower than the general PDK-device-metadata
 resolver `docs/design/pdk-device-corner-metadata-spike.md` proposes as a

@@ -1,0 +1,1 @@
+- Place-and-route skips the remaining antenna repairs and detailed reroutes when a zero-margin check finds no violating nets. The route stage reports the last completed pass and the number skipped, including on checkpoint resume (#12116).

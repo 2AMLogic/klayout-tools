@@ -42,6 +42,7 @@ from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .sta_group_stages_text import print_path_group_stages
 from .sta_net_electrical_text import print_net_electrical
+from .sta_power_text import print_power_fields
 from .sta_spef_annotation_text import print_spef_annotation
 
 #: The --check/--rerun outcome (issue #5841) -- the same 0/3 split `klt
@@ -264,36 +265,12 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     caveat = IDEAL_CLOCK_SKEW_CAVEAT if unapplied else ""
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}{caveat}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
-    print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
-    _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
-    basis = fields.get("power_basis")
-    if basis is not None:
-        print(
-            f"{indent}power_basis: activity_source={basis['activity_source']} "
-            f"activity={basis['activity']} duty={basis['duty']} "
-            f"parasitics={basis['parasitics']}"
-        )
+    print_power_fields(fields, indent=indent)
     # Issue #2886: the per-corner SDF, only when `request.sdf` asked for one
     # (text output for a request without it stays unchanged).
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
-
-
-def _print_power_breakdown(block: dict | None, *, indent: str) -> None:
-    """Issue #11113: the total's internal / switching / leakage terms (mW),
-    then one line per cell group when the by-group split is available."""
-    if block is None:
-        return
-    rows = [("power_breakdown_mw", block)] + [
-        (f"  {group}", terms) for group, terms in (block["by_group"] or {}).items()
-    ]
-    for label, terms in rows:
-        values = " ".join(
-            f"{key}={terms[key]}"
-            for key in ("internal", "switching", "leakage", "total")
-        )
-        print(f"{indent}{label}: {values}")
 
 
 def _print_clock_propagation(block: dict | None, *, indent: str) -> None:

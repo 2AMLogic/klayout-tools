@@ -881,7 +881,7 @@ def _run_single_corner(
         merge_options,
         post_route_sdf,
         multicycle,
-        post_route_sdf_time_unit,
+        post_route_sdf_options,
         timing_margins,
         route_pin_access,
         route_detailed,
@@ -922,7 +922,6 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the masters and netlist OpenROAD will load.
         netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
@@ -947,8 +946,8 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    # Announce layout risks before DRT-0218 or DPL-0701 can prevent a report.
     layer_floor = preflight_layer_floor(cell_library, library, corner_override)
-    # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
@@ -959,8 +958,10 @@ def _run_single_corner(
         cell_lef,
         tech_lef,
         corner_override,
-        netlist_path,
+        netlist.path,
         hdl_toplevel,
+        target_stage=target_stage,
+        timing_margins=timing_margins,
     )
 
     placement_routability: dict[str, Any] = {}
@@ -971,8 +972,7 @@ def _run_single_corner(
     resumed_stages: list[str] = []
     released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
-    # Issue #7411: deduplicated STA-1253/STA-1311 lines, for `warnings`.
-    liberty_warning_lines: list[str] = []
+    liberty_warning_lines: list[str] = []  # deduplicated STA-1253/STA-1311 (#7411)
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
     compose = _stage_script.script_composer(
@@ -1096,7 +1096,7 @@ def _run_single_corner(
                 )
                 inventory = clocks.stage_inventory(metrics, completed.stdout or "")
                 inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
-        route_stage.after_stage(stage)
+            route_stage.after_stage(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1325,9 +1325,9 @@ def _run_single_corner(
                     macros=macros,
                     pdk_info=pdk_info,
                     cell_lef=cell_lef,
-                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
+                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
                     write_sdf=post_route_sdf,
-                    sdf_time_unit=post_route_sdf_time_unit,
+                    **post_route_sdf_options._asdict(),
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )

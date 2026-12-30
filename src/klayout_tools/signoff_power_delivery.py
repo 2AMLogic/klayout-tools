@@ -50,6 +50,7 @@ from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
+from .signoff_erc import _erc_envelope_refusal
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
 from .signoff_power_delivery_route import (
     _pdn_branch_reason,
@@ -887,11 +888,9 @@ def _resolve_erc_supply_spec(
     unverifiable spec is a different failure than one that was faithfully
     read and simply declares no supply.
     """
-    from .signoff import _critical_metric_detail
-
-    erc_metric_detail = _critical_metric_detail(erc["envelope"])
-    if erc_metric_detail:
-        return None, _REASON_CHECK_FAILED, erc_metric_detail
+    refusal = _erc_envelope_refusal(erc["envelope"])  # issues #2094, #12120
+    if refusal is not None:
+        return None, *refusal
 
     supply_spec, supply_spec_reason = _erc_supply_spec(erc)
     if supply_spec_reason is not None:

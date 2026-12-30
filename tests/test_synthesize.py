@@ -3942,13 +3942,12 @@ def test_run_synthesize_stubbed_success_gf180mcu(tmp_path, monkeypatch):
     )
 
     # Issue #807: this library has an ABC `-constr` table entry (so it gets
-    # sizing + a `timing` number) but deliberately **no** `-dont_use` entry
-    # -- ORFS's own `DONT_USE_CELLS = *_1` for this platform is a P&R
-    # congestion policy, measured here to cost +31% area at synthesis time.
-    # See `_ABC_DONT_USE_GLOBS`'s own docstring.
+    # sizing + a `timing` number) but deliberately no *shared* `-dont_use`
+    # entry (ORFS's `*_1` policy cost +31% area). Its one default exclusion is
+    # synthesis-only: the delay cells (issue #12036).
     abc_line = _script_abc_line(_abs_path(report["script_path"], tmp_path))
     assert "-constr " in abc_line
-    assert "-dont_use" not in abc_line
+    assert "-dont_use gf180mcu_fd_sc_mcu9t5v0__dly*" in abc_line
     assert "gf180mcu_fd_sc_mcu9t5v0" not in synthesize._ABC_DONT_USE_GLOBS
     assert report["timing"]["source"] == "abc_stime"
 

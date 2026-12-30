@@ -4101,10 +4101,10 @@ def _write_composed_gds(
     ``dbu_um``, issue #1496), resolved as the PDK's required stream dbu when
     ``required_output_dbu_um`` is given (issue #5721: the family's *declared*
     requirement only, :func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`
-    -- 0.001 for gf180mcu, ``None`` for every family with no declared entry),
-    else the *finest* dbu among all blocks (issue #1514); ``rescale_warnings``
-    is one string per block whose own dbu differed and was rescaled onto it,
-    which :func:`compose` folds into the response's top-level ``warnings``.
+    -- 0.001 for gf180mcu, 0.00025 for asap7 (#12081), ``None`` for every family with no
+    declared entry), else the *finest* dbu among all blocks (issue #1514);
+    ``rescale_warnings`` is one string per block whose own dbu differed and was rescaled
+    onto it, which :func:`compose` folds into the response's top-level ``warnings``.
 
     Each block's GDS is read into its own scratch :class:`kdb.Layout`, its
     reported top cell (``generator_report.cell_name``) is duplicated

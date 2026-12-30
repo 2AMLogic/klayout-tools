@@ -50,7 +50,7 @@ def _device_implant(
     if family in ("sg13g2", "sg13cmos5l") and flavor == "pfet":
         import klayout.db as kdb
 
-        # The gate ends on the active's edge, so this is also the gate
+        # The channel ends on the active's edge, so this is also the gate
         # enclosure: pSD.i / pSD.i1 (ThickGateOx), both in the PDK's maximal
         # deck only, and both stricter than pSD.c (#12103, #12126).
         margin = 0.40 if voltage_flavor == "hv" else 0.30

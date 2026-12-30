@@ -35,6 +35,7 @@ from klayout_tools.lvs_runset_layout_ties import (
     hints_echo,
     layout_tie_section,
     parse_layout_ties,
+    parse_tie_request,
     read_layout_ties,
     validated_tie_groups,
 )
@@ -43,6 +44,7 @@ from klayout_tools.lvs_runset_name_binding import OVERLAY_SCRIPT, name_binding_s
 CATEGORY = fx.CATEGORY
 TIE = fx.TIE
 CELL, OPTION = fx.CELL, fx.OPTION
+SELECTOR = {"rail": "vss", "device_class": "ptap1"}
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by name
 
@@ -90,6 +92,33 @@ _warnings = fx.warnings
         (
             {"layout_short_nets": {"nets": [], "devices": ["R1"]}},
             "hints.layout_short_nets.devices is not supported",
+        ),
+        ({"layout_short_nets": {"taps": []}}, "must declare a non-empty 'taps' key"),
+        ({"layout_short_nets": {"taps": "vss"}}, "must declare a non-empty 'taps'"),
+        (
+            {"layout_short_nets": {"nets": [["vss", "sub"]], "taps": []}},
+            "must declare a non-empty 'taps'",
+        ),
+        ({"layout_short_nets": {"taps": ["vss"]}}, "must be an object with exactly"),
+        (
+            {"layout_short_nets": {"taps": [{"rail": "vss"}]}},
+            "must be an object with exactly",
+        ),
+        (
+            {"layout_short_nets": {"taps": [{"rail": "vss", "device_class": ""}]}},
+            "must be an object with exactly",
+        ),
+        (
+            {"layout_short_nets": {"taps": [{**SELECTOR, "body": "$9"}]}},
+            "must be an object with exactly",
+        ),
+        (
+            {
+                "layout_short_nets": {
+                    "taps": [SELECTOR, {"rail": "VSS", "device_class": "PTAP1"}]
+                }
+            },
+            "repeats the selector",
         ),
     ],
 )
@@ -201,9 +230,9 @@ def test_layout_tie_section_writes_the_pairs_and_names_the_record(tmp_path):
 # --- Grading the wrapper's record: hermetic ----------------------------------
 
 
-def _record(tmp_path: Path, applied, failed) -> None:
+def _record(tmp_path: Path, applied, failed, resolved=()) -> None:
     (tmp_path / LAYOUT_TIES_RECORD).write_text(
-        json.dumps({"applied": applied, "failed": failed})
+        json.dumps({"applied": applied, "failed": failed, "resolved": list(resolved)})
     )
 
 
@@ -269,3 +298,77 @@ def test_a_missing_or_unreadable_record_is_an_error(tmp_path):
     (tmp_path / LAYOUT_TIES_RECORD).write_text(json.dumps({"applied": [["TOP"]]}))
     with pytest.raises(LvsError, match="no usable record"):
         read_layout_ties(str(tmp_path), [["vss", "sub"]])
+
+
+# --- Tap selectors (issue #12166): hermetic ----------------------------------
+
+
+def test_selectors_parse_echo_replay_and_reach_the_wrapper(tmp_path):
+    hints = {"layout_short_nets": {"taps": [SELECTOR]}}
+    assert parse_tie_request(hints, "klayout-runset") == ([], [SELECTOR])
+    assert parse_tie_request(TIE, "klayout-runset") == ([["vss", "sub"]], [])
+    assert hints_echo({}, [], [SELECTOR]) == {"hints": hints}
+    assert hints_echo({}, [["vss", "sub"]], [SELECTOR]) == {
+        "hints": {"layout_short_nets": {"nets": [["vss", "sub"]], "taps": [SELECTOR]}}
+    }
+    committed = {
+        "engine": "klayout-runset",
+        "layout": {"path": None, "scope": "external"},
+        "reference": "ref.sp",
+        "deck_file": "pdk.lvs",
+        "hints": hints,
+    }
+    assert lvs._reconstruct_runset_request(committed)["hints"] == hints
+    section = layout_tie_section(str(tmp_path), [], [SELECTOR])
+    assert json.loads((tmp_path / LAYOUT_TIES_INPUT).read_text()) == {
+        "pairs": [],
+        "taps": [SELECTOR],
+    }
+    assert f'File.read("{LAYOUT_TIES_INPUT}")' in section
+
+
+def test_a_resolved_selector_is_one_warning_per_body(tmp_path):
+    _record(
+        tmp_path,
+        [["TOP", ["vss", "$4"], {"ptap1": 1}], ["TOP", ["vss", "$5"], {"ptap1": 1}]],
+        [],
+        resolved=[0],
+    )
+    ties = read_layout_ties(str(tmp_path), [], [SELECTOR])
+    assert [w["details"]["members"] for w in ties.warnings] == [
+        ["vss", "$4"],
+        ["vss", "$5"],
+    ]
+    assert {w["category"] for w in ties.warnings} == {CATEGORY}
+
+
+@pytest.mark.parametrize(
+    ("failed", "message"),
+    [
+        ([], "no 'ptap1' tap device .* connects rail 'vss'"),
+        (
+            [[None, SELECTOR, "net_not_found", "vss"]],
+            "rail 'vss' of selector .* names no net",
+        ),
+        (
+            [["TOP", SELECTOR, "ambiguous_layout_net"]],
+            "rail 'vss' is carried by more than one net of layout circuit 'TOP'",
+        ),
+        (
+            [["TOP", ["vss", "$4"], "conflicting_ties"]],
+            "the tie of 'vss' to '\\$4' conflicts with another",
+        ),
+    ],
+)
+def test_an_unresolved_or_conflicting_selector_is_an_error(tmp_path, failed, message):
+    _record(tmp_path, [], failed)
+    with pytest.raises(LvsError, match=message):
+        read_layout_ties(str(tmp_path), [], [SELECTOR])
+
+
+def test_selectors_need_the_record_to_say_which_resolved(tmp_path):
+    (tmp_path / LAYOUT_TIES_RECORD).write_text(
+        json.dumps({"applied": [], "failed": []})
+    )
+    with pytest.raises(LvsError, match="no usable record"):
+        read_layout_ties(str(tmp_path), [], [SELECTOR])

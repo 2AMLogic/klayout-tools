@@ -57,6 +57,7 @@ _POST_ROUTE_PASS_KEYS = (
     "post_route_spef",
     "post_route_sdf",
     "post_route_sdf_time_unit",
+    "post_route_sdf_preset_clear_arcs",
 )
 
 _REQUEST_HASH_EXCLUDE = (

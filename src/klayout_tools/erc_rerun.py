@@ -51,6 +51,7 @@ def rerun_recorded_inputs(committed: dict[str, Any], file_path: str) -> dict[str
             findings_only=bool(committed.get("findings_only")),
             omit_antenna_tables=bool(committed.get("antenna_tables_omitted")),
             compact="compact" in committed,
+            antenna_only=bool(committed.get("antenna_only")),
         )
     except ErcError as exc:
         recorded = (file_path, committed["spec"], committed.get("top"), deck_name)

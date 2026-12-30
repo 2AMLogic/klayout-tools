@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_legacy_fingerprint, sim_batch_pdk
+from . import sim_batch_legacy_fingerprint, sim_batch_owner, sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
 from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
@@ -335,6 +335,15 @@ def open_shard_manifest(
             attach=attach,
             runner=runner,
         )
+    # Only a resumed map has another submitter to look for (issue #12049).
+    operation = "--attach" if attach else "--submit-only" if submit_only else "--resume"
+    if token := sim_batch_owner.admit(
+        manifest.path,
+        manifest._location,
+        config,
+        operation if manifest.prior else "run",
+    ):
+        manifest._location[sim_batch_owner.RECORD_KEY] = token
     return manifest
 
 
@@ -342,13 +351,23 @@ def merge_resume_environment(
     harvested: dict[str, Any] | None,
     dispatched: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Combine provenance for harvested and dispatched shards (issue #6423).
+    """Combine provenance for harvested and dispatched shards (issue #6423),
+    adding the ``submitter`` this run found in its shard map (issue #12049).
 
     Keep harvested map order, then dispatch order, preserving unknown shard
     entries and dispatch-level signals. A job observed in both phases uses
     the newer dispatch observation once. A single-job completion record or
     dispatch contributes one job to ``fleet[]``. Neither input is mutated.
     """
+    merged = _merged_jobs(harvested, dispatched)
+    submitter = sim_batch_owner.report_fields()
+    return {**(merged or {}), **submitter} if submitter else merged
+
+
+def _merged_jobs(
+    harvested: dict[str, Any] | None,
+    dispatched: dict[str, Any] | None,
+) -> dict[str, Any] | None:
     if harvested is None:
         return dispatched
     if dispatched is None:
