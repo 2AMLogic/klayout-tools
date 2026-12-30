@@ -75,8 +75,9 @@ def discover(netlist_path: str, rated_models: Iterable[str]) -> list[Any]:
     with open(netlist_path, encoding="utf-8", errors="replace") as handle:
         text = handle.read()
     base_dir = os.path.dirname(netlist_path)
-    # A rated model is a MOS device cell even when its name does not say so.
-    overrides = {model: {"kind": "nmos"} for model in rated_models}
+    # _walk_instance recognizes a four-terminal wrapper by a nonempty kind.
+    # The voltage pairs use its terminal order and are independent of polarity.
+    overrides = {model: {"kind": "mos"} for model in rated_models}
     shared = _shared_nodes(text, base_dir)
     devices = parse_netlist(text, overrides, base_dir, shared).devices
     for device in devices:

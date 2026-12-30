@@ -192,14 +192,17 @@ def _corner_without_measurements(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Coverage for one corner of a request that declares no measurements.
 
-    Returns ``(checked, skipped)``. Under ``capture_only`` (issue #3158) a corner that
-    ran clean counts its waveform capture as checked work; any other corner is a
-    ``no_requested_measurements`` skip."""
+    A clean simulation counts its requested waveform capture even when a
+    terminal-voltage check changes the corner verdict. The check records
+    its own coverage separately."""
     corner_work = work_id("corner", corner_index, corner["corner_id"])
-    if sim_terminal_voltage.CHECK_KEY in corner:
+    block = corner.get(sim_terminal_voltage.CHECK_KEY)
+    if capture_only:
+        run_status = corner["status"] if block is None else block["simulation_status"]
+        if run_status == "pass":
+            return [corner_work + "/waveform_capture"], []
+    elif block is not None:
         return [], []  # its own row is this corner's requested work (#12146)
-    if capture_only and corner["status"] == "pass":
-        return [corner_work + "/waveform_capture"], []
     return [], [{"id": corner_work, "reason": "no_requested_measurements"}]
 
 

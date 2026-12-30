@@ -291,6 +291,7 @@ def extract_corner(
     seen = {entry["status"] for device in graded for entry in device["pairs"].values()}
     conditions = (
         ("no_data", waveforms.stop is None),
+        ("late_start", waveforms.start is not None and waveforms.start > 0),
         ("truncated_window", _truncated(waveforms, analysis_args)),
         ("listing_unavailable", primitives is None),
         ("no_mos_devices", not devices),

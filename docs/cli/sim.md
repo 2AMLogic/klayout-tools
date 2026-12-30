@@ -14502,11 +14502,10 @@ block and no `schema_version` bump:
 - `peak_v` is `max |V(first) - V(second)|`, where `vgs` means gate and source,
   `vdb` drain and bulk, and so on. `peak_time_s` is the first time it occurs.
   A negative excursion counts by its magnitude; a pair on one node reads `0`.
-- The samples are the simulator's own timepoints over everything it recorded,
-  including `t = 0` and the start-up transient; no settling time is skipped.
-  `window` gives the first and last sample. A `tran` start time (`tstart`)
-  above zero makes ngspice record nothing earlier, so those samples are not
-  checked.
+- `window` gives the first and last recorded timepoints. The check uses every
+  sample in that window. If recording starts after zero (for example, with a
+  positive `tran` start time), the check reports `late_start`: an earlier
+  peak may be missing. An observed exceedance still fails the check.
 - Pair `status` is `pass`, `exceeds`, `unrated` (no limit) or `unavailable`
   (no waveform). `margin_v` is `limit_v - peak_v`, negative when exceeded.
   Equality passes (within 1 nV).
@@ -14544,6 +14543,7 @@ the corner totals and the report status.
 | `unresolved_devices` | See `unresolved`. |
 | `no_mos_devices` | No MOS device was found in the netlist. |
 | `no_data` | No transient samples: the simulation failed, or the worker did not run the check. |
+| `late_start` | The first recorded sample is after zero. |
 | `truncated_window` | The samples end before `tstop`. |
 | `listing_unavailable` | ngspice's flattened circuit was not written, so no device could be matched to it and none is listed. |
 | `netlist_unreadable` | The netlist could not be parsed for devices. |

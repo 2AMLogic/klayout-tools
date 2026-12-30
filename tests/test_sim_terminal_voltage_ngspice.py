@@ -138,6 +138,36 @@ def test_startup_samples_and_tied_terminals(fixture_report):
     assert device["pairs"]["vsb"]["peak_v"] == 0.0
 
 
+@pytest.mark.parametrize(
+    ("args", "peak", "reasons", "check_status", "run_status"),
+    [
+        ("0.1n 10n", 3.5, [], "fail", "fail"),
+        ("0.1n 10n 6n", 0.0, ["late_start"], "incomplete", "inconclusive"),
+    ],
+)
+def test_startup_violation_before_recording(
+    tmp_path, args, peak, reasons, check_status, run_status
+):
+    netlist = (
+        ".model nm nmos level=1\nVg g 0 PWL(0 0 5n 3.5 6n 0 10n 0)\nM1 0 g 0 0 nm\n"
+    )
+    path = _write(
+        tmp_path,
+        netlist,
+        {
+            "analysis": {"kind": "tran", "args": args},
+            "checks": _checks({"nm": _all(3)}),
+        },
+    )
+    report = sim.run_sim(str(path), backend="local")
+    corner = report["corners"][0]
+    block = corner["terminal_voltage"]
+    assert _devices(corner)["M1"]["pairs"]["vgs"]["peak_v"] == pytest.approx(peak)
+    assert block["reasons"] == reasons
+    assert block["status"] == check_status
+    assert corner["status"] == report["status"] == run_status
+
+
 def test_every_kind_of_device_is_listed_once(fixture_report):
     for corner in fixture_report["corners"]:
         devices = _devices(corner)
@@ -269,6 +299,24 @@ def test_disabled_report_shape_and_kept_artifacts(tmp_path):
     assert not list(corner_dir.glob("terminal_voltage.*"))
     dry = sim.run_sim(str(on_path), backend="local", dry_run=True)
     assert dry["warnings"] == []
+
+
+@pytest.mark.parametrize(("limit", "status"), [(5, "pass"), (1, "fail")])
+def test_waveform_capture_and_ratings_each_count_as_checked(tmp_path, limit, status):
+    path = _write(
+        tmp_path,
+        ".model nm nmos level=1\nVd d 0 2\nM1 d 0 0 0 nm\n",
+        {
+            "options": {"capture_only": True, "waveforms": True},
+            "checks": _checks({"nm": _all(limit)}),
+        },
+    )
+    report = sim.run_sim(str(path), backend="local")
+    assert report["status"] == status
+    assert {row.rsplit("/", 1)[-1] for row in report["coverage"]["checked"]} == {
+        "terminal_voltage",
+        "waveform_capture",
+    }
 
 
 def test_dotted_net_names_are_not_read_as_ground_or_global(tmp_path):
