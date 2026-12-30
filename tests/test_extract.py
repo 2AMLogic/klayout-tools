@@ -12878,9 +12878,8 @@ def test_parasitics_summary_block_shape(tmp_path):
         "mom_rlc_override",
         "substrate_dc_tie",
         "substrate_spreading",
-        # Additive field (issue #2764): the emitted-network integrity
-        # summary -- present on every `--parasitics` run for schema
-        # stability, exactly like the blocks above.
+        # Additive field (issue #2764): the emitted-network integrity summary,
+        # present on every `--parasitics` run for schema stability, as above.
         "integrity",
         "unmodelled_overlaps",
         "unmodelled_overlap_by_layer_pair",  # issue #10570
