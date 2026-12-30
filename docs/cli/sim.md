@@ -2405,10 +2405,11 @@ outstanding units stay together in one new job when the host and job size limits
 allow it, even if a collected sibling has freed another host. Shards the map records
 `pending` or `submitted` (never launched) are skipped without probing —
 their `status.json` is not read and no notice is printed for them — and,
-like shards still `running`/`interrupted`, shards whose `status.json` cannot
+like shards still `running`, shards whose `status.json` cannot
 be read, and terminally failed ones, are *not*
-waited on or launched by the harvest. A shard whose job may still be running
-— read `running` or `interrupted`, or not readable at all — keeps its
+waited on or launched by the harvest (an `interrupted` one is
+[waited on briefly](#resume-interrupted-shard)). A shard whose job may still be
+running — read `running`, or not readable at all — keeps its
 recorded job id and unit list: dispatch re-attaches to it and polls it, so
 its units are not launched again because a sibling shard finished
 ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)). A
@@ -2432,6 +2433,22 @@ its original job ID, unit list and collection state. The map covers every unit
 once, and `hosts` counts all listed shards. An interrupted resume leaves the
 previous map or the complete replacement map on disk.
 ([#8440](https://github.com/2AMLogic/klayout-tools/issues/8440))
+
+<a id="resume-interrupted-shard"></a>
+**An interrupted shard is settled before the dispatch is planned**
+([#12247](https://github.com/2AMLogic/klayout-tools/issues/12247)). When the
+harvest reads a shard's job as `interrupted`, it says so on stderr, waits about
+one poll (`batch.poll_interval_s`, at least 1 s) and reads the status again. If
+the job is still `interrupted`, the harvest checks its `job.json` and reads the
+status once more. A job still `interrupted` then is replaced: its units are
+planned with the other outstanding units under the current `remote.hosts`,
+`max_units_per_job` and whole-job ceiling, so one `--resume` is enough even when
+the old grouping no longer fits. A job read `running` or `done` on the way is
+followed or collected under its original ID. The harvest replaces nothing on an
+unreadable status (dispatch re-attaches to the job) or on a failed `job.json`
+lookup (its units are `lost_shard`). `batch.interrupted_grace_s: 0` turns this
+off: the job is kept and waited on. The waits run inside the eight concurrent
+collectors, so more than eight interrupted shards wait in turns.
 
 <a id="resume-cancelled-shard"></a>
 **A cancelled corner shard is submitted again**
@@ -6414,16 +6431,19 @@ or wait for those shards), and `"warn"` warns. `recommended_hosts` then gives
 the same host count as that message. A shard held by a failed lookup also keeps
 its host slot while its job may be running.
 
-A job the plan kept can be found gone or finished later, at dispatch. It is
+A shard the harvest reads `interrupted` is
+[settled before that plan](#resume-interrupted-shard). A job the plan kept can
+still be found gone, finished or reclaimed later, at dispatch. It is
 replaced there only if the kept jobs fit `remote.hosts` and the replacement fits
 `max_units_per_job` and the whole-job ceiling, under `"warn"` too (except a
 single unit or a stated `batch.job_timeout_s`, which no regrouping can shrink).
 Otherwise its units are reported as `lost_shard` and another `--resume` plans
-them with the rest. If a job stayed `interrupted` past its grace, the next
-`--resume` checks its contract and current status. A job that recovered is
-polled or collected under its original ID. If it is still interrupted, its
-units join the replacement plan under the current host and job size limits.
-`job_ceiling` reports the largest admitted replacement.
+them with the rest. For a job that stayed `interrupted` past its grace at
+dispatch, that `--resume` checks its contract and current status without
+waiting again. A job that recovered is polled or collected under its original
+ID. If it is still interrupted, its units join the replacement plan under the
+current host and job size limits. `job_ceiling` reports the largest admitted
+replacement.
 
 The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
 observed during dispatch. Harvested entries carry `resumed: true`; the
