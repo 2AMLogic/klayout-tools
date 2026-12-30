@@ -2,13 +2,14 @@
 (issue #12071): where it is refused, and the warning its default form raises
 about the nets whose capacitors the R screens.
 
-A leaf beside :mod:`klayout_tools.pex_runset` (whose ``refuse_unsupported``
-and the dry run call the refusal), the ``klt pex`` command (which checks a
-bare ``--attach`` against the submitted form),
-:mod:`klayout_tools.pex_merged_leg` (which raises the warning after the
-merge) and
-:mod:`klayout_tools.pex_asap7` (which carries it into ``klt pex``'s own
-``warnings``). A **private implementation module, not part of the public
+A leaf beside :mod:`klayout_tools.pex_runset` (whose
+``refuse_unsupported`` calls the refusal), the ``klt pex`` command (which
+refuses a ``--dry-run`` and checks a bare ``--attach`` against the submitted
+form), :mod:`klayout_tools.pex_merged_leg` (which raises the warning after
+the merge) and :mod:`klayout_tools.pex_asap7` (which carries it into
+``klt pex``'s own ``warnings``).
+
+A **private implementation module, not part of the public
 API**.
 """
 
@@ -41,14 +42,13 @@ def screening_nets(
 ) -> list[str]:
     """The written nodes of the nets whose series R screens a capacitor
     (issue #12071): those with a hub apart from the net's own node -- the
-    ``shielding`` form -- that a ground or coupling capacitor among ``cards``
-    (each ``name node node value``; the writer writes none of zero value) was
-    written to. No current crosses the R to a hub with no capacitor, so it
-    screens nothing."""
+    ``shielding`` form -- that a positive ground or coupling capacitor among
+    ``cards`` (each ``name node node value``) was written to. No current
+    crosses the R to a hub with no capacitor, so it screens nothing."""
     loaded: set[str] = set()
     for card in cards:
-        name, *ends, _ = card.split()
-        if name.startswith("C"):
+        name, *ends, value = card.split()
+        if name.startswith("C") and float(value) > 0.0:
             loaded.update(ends)
     return [nodes[c] for c, hub in hubs.items() if hub != nodes[c] and hub in loaded]
 
@@ -92,11 +92,19 @@ def carry_shielding_resistance_warning(report: dict[str, Any]) -> None:
 
 
 def refuse_unmapped_net_resistance(value: str | None, *, merged: bool) -> None:
-    """Refuse ``--unmapped-net-resistance`` (issue #12071) unless ``merged``
-    says this is the merged runset route, the only one that honours it -- the
-    route selector and a ``--dry-run`` call it, as ``run_extract`` refuses
-    ``--critical-net`` on a plain runset leg. ``None`` is the flag not given."""
-    if value is None or merged:
+    """Refuse ``--unmapped-net-resistance`` (issue #12071) when ``value``
+    names neither form, or unless ``merged`` says this is the merged runset
+    route, the only one that honours it -- the route selector, which ``run_pex``
+    consults before reading any input, and a ``--dry-run`` call it. ``None``,
+    and nothing else, is the flag not given."""
+    if value is None:
+        return
+    if value not in (SHIELDING, UNWRITTEN):
+        raise PexError(
+            f"--unmapped-net-resistance must be '{SHIELDING}' or "
+            f"'{UNWRITTEN}', not {value!r}"
+        )
+    if merged:
         return
     raise PexError(
         "--unmapped-net-resistance is only used by the merged runset route "

@@ -10,6 +10,7 @@ import json
 import pytest
 
 from helpers.merged_runset_fake import install_fake_runset
+from klayout_tools.pex import run_pex
 from klayout_tools.pex_asap7 import with_fidelity_warnings
 from klayout_tools.pex_boundary_paths import _MERGED_RESISTANCE_SCOPE
 from klayout_tools.pex_errors import PexError
@@ -21,13 +22,11 @@ from klayout_tools.pex_merged_flags import (
 )
 from klayout_tools.pex_merged_leg import merge_parasitics
 from klayout_tools.pex_merged_terminals import SHIELDING, UNWRITTEN, NetResistance
-from klayout_tools.pex_runset import (
-    PexExtractOptions,
-    PexRunset,
-    run_extract_leg,
-)
+from klayout_tools.pex_runset import PexExtractOptions, PexRunset
 from test_extract_runset import fake_klayout as fake_klayout
 from test_pex_merged_cards import DRIVER, LEG, RECEIVER, _runset_devices, _write
+from test_pex_merged_critical_nets import _inputs
+from test_pex_merged_critical_nets import wire_runset as wire_runset
 from test_pex_net_correspondence import _merged
 
 
@@ -278,7 +277,7 @@ def test_only_a_hub_with_a_capacitor_is_named_and_coupling_alone_counts(tmp_path
             "unmatched_runset_nets": [],
             "disagreements": [],
         }
-        merge_parasitics(
+        attached = merge_parasitics(
             str(leg),
             top="TOP",
             all_runset_nets=["a", "b", "q"],
@@ -289,7 +288,9 @@ def test_only_a_hub_with_a_capacitor_is_named_and_coupling_alone_counts(tmp_path
             parasitics={"nets": nets},
         )
         assert leg.read_text().count("_plr ") == 3  # every net keeps its R
-        assert leg.read_text().count("_plcc ") == (1 if coupling_ff else 0)
+        # The coupling card is written even at zero, and then not counted.
+        assert leg.read_text().count("_plcc ") == 1
+        assert attached == (4 if coupling_ff else 3)
         return corr["shielding_resistance_nets"]
 
     assert _named(5.0) == ["a", "b"]
@@ -392,22 +393,43 @@ def test_the_gate_apart_fake_warns_about_every_net_it_leaves_in_shielding_form(
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("runset", [None, "plain"])
-def test_the_option_is_refused_off_the_merged_route(tmp_path, runset):
-    """The curated engine and a plain runset leg never write a net's R
-    behind a capacitor hub, so the flag is refused before anything is
-    read; the flag not given changes nothing."""
-    deck = PexRunset(deck_file=str(tmp_path / "pdk.lvs"))
-    options = PexExtractOptions(unmapped_net_resistance=UNWRITTEN)
-    with pytest.raises(PexError, match="--unmapped-net-resistance is only used"):
-        run_extract_leg(
-            "unused.gds",
-            None if runset else "sg13cmos5l",
-            runset=deck if runset else None,
-            options=options,
+@pytest.mark.parametrize("value", ["", "distributed", False])
+def test_run_pex_refuses_an_unknown_form_before_extracting(
+    tmp_path, wire_runset, value
+):
+    """An empty string is not the default, and no unknown value reaches the
+    runset: only ``None`` is the option not given."""
+    gds, deck_file = _inputs(tmp_path, "leg")
+    with pytest.raises(PexError, match="must be 'shielding' or 'unwritten'"):
+        run_pex(
+            gds,
+            [],
+            "sg13g2",
+            runset=PexRunset(deck_file=deck_file),
+            extract_only=True,
+            artifacts_dir=str(tmp_path / "artifacts"),
+            unmapped_net_resistance=value,
         )
+    assert wire_runset["runs"] == 0
+    assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.parametrize("runset, deck", [(False, "sg13cmos5l"), (True, None)])
+def test_run_pex_refuses_the_option_off_the_merged_route_before_reading(
+    tmp_path, runset, deck
+):
+    """The curated engine and a plain runset leg never write a net's R behind
+    a capacitor hub. None of the named inputs exists, so a read would fail
+    first."""
+    route = PexRunset(deck_file=str(tmp_path / "none.lvs")) if runset else None
     with pytest.raises(PexError, match="--unmapped-net-resistance is only used"):
-        run_extract_leg("unused.gds", None, runset=None, options=options)
+        run_pex(
+            str(tmp_path / "none.gds"),
+            [str(tmp_path / "none.json")],
+            deck,
+            runset=route,
+            unmapped_net_resistance=UNWRITTEN,
+        )
 
 
 def test_the_option_does_not_reach_run_extract():

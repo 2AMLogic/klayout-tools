@@ -24,7 +24,9 @@
   submitted one (`resume_fingerprint_mismatch`), and a manifest recording an
   unsupported form is refused (`pex_manifest_invalid`). The flag is refused
   by name on every other route (the curated engine, a plain runset leg,
-  `--dry-run`, `--check`). The merged leg also no longer writes, or counts in
-  `attached_card_count`, a coupling capacitor whose curated value rounds to
-  zero, so a leg holding only such cards reports
-  `parasitics_carried: false`.
+  `--dry-run`, `--check`); `run_pex` refuses it there, and refuses any other
+  value than the two forms, before reading an input. The merged leg also no
+  longer counts in `attached_card_count` a coupling capacitor whose curated
+  value rounds to zero, so a leg holding only such cards reports
+  `parasitics_carried: false`. Its card is still written, so the netlist of
+  an already submitted batch run is unchanged and the run can be collected.

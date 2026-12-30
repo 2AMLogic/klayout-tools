@@ -17,6 +17,15 @@ from .pex_merged_cards import _format_number
 from .pex_merged_names import fresh_name
 
 
+def carries_value(card: str) -> bool:
+    """Whether ``card`` (``name node node value``) counts as a parasitic. A
+    coupling row the curated report rounds to zero still gets its card -- a
+    batch manifest fingerprints the netlist's bytes, so dropping it would
+    strand a submitted run -- but that capacitor carries nothing."""
+    name, *_, value = card.split()
+    return not name.startswith("C") or float(value) > 0.0
+
+
 def _substrate_references(
     curated_nets: Sequence[Mapping[str, Any]],
     parasitic_nets: Sequence[Mapping[str, Any]],
@@ -78,13 +87,11 @@ def _coupling_cards(
         elif i not in hubs or j not in hubs:
             reason = "unmatched_endpoint"
         else:
-            # The curated report rounds, so a row can reach here as zero. That
-            # is no capacitor, and a card for it would count as attached.
-            if capacitance > 0.0:
-                # Joined node names can repeat: (A, B_C) and (A_B, C).
-                instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
-                value = _format_number(capacitance * 1e-15)
-                cards.append(f"{instance} {hubs[i]} {hubs[j]} {value}")
+            # Joined node names can repeat: (A, B_C) and (A_B, C).
+            instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
+            cards.append(
+                f"{instance} {hubs[i]} {hubs[j]} {_format_number(capacitance * 1e-15)}"
+            )
             continue
         omitted.append({"curated_nets": [a, b], "reason": reason})
     return cards, omitted

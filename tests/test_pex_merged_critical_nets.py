@@ -363,10 +363,10 @@ def test_only_the_selections_own_warnings_reach_the_envelope(
 
 
 @pytest.mark.parametrize(
-    "sidewall_ff_um, cards, carried", [(1e-8, [], False), (0.04, ["4e-17"], True)]
+    "sidewall_ff_um, value, carried", [(1e-8, "0", False), (0.04, "4e-17", True)]
 )
-def test_a_coupling_value_that_rounds_to_zero_is_no_card_and_carries_nothing(
-    tmp_path, wire_runset, sidewall_ff_um, cards, carried
+def test_a_coupling_value_that_rounds_to_zero_is_written_but_carries_nothing(
+    tmp_path, wire_runset, sidewall_ff_um, value, carried
 ):
     """Issue #12071: with no ground C and the R unwritten, a sidewall term
     the curated report rounds to zero leaves an electrically empty leg, which
@@ -385,6 +385,38 @@ def test_a_coupling_value_that_rounds_to_zero_is_no_card_and_carries_nothing(
 
     corr = report["net_correspondence"]
     assert {row["topology"] for row in corr["series_resistance"]} == {"unwritten"}
-    assert [line.split()[-1] for line in _plcc(text)] == cards
-    assert corr["attached_card_count"] == len(cards)
+    assert _plcc(text) == [f"CAGR_VIC_plcc AGR VIC {value}"]
+    assert corr["attached_card_count"] == int(carried)
     assert extraction_fields(report)["parasitics_carried"] is carried
+
+
+def test_the_default_form_writes_the_cards_a_submitted_manifest_fingerprints(
+    tmp_path, wire_runset
+):
+    """The literal cards the writer before ``--unmapped-net-resistance`` wrote
+    for this run, zero-valued coupling card included. A bare ``--attach`` of a
+    manifest submitted then rebuilds the netlist and compares its hash, so
+    these must not change."""
+    doc = curated_document("sg13g2")
+    doc["metal_sidewalls"][1] = 1e-8
+    report, text = _merged_wires(
+        tmp_path,
+        critical_nets=["VIC"],
+        parasitics_file=str(write_file(tmp_path, doc)),
+    )
+
+    assert text[text.index(".GLOBAL") :].splitlines() == [
+        ".GLOBAL vsubs",
+        ".SUBCKT TOP",
+        "RAGR_plr AGR AGR__kltph 0.176",
+        "CAGR_plc AGR__kltph vsubs 2.45148e-16",
+        "RFAR_plr FAR FAR__kltph 0.176",
+        "CFAR_plc FAR__kltph vsubs 2.45148e-16",
+        "RVIC_plr VIC VIC__kltph 0.176",
+        "CVIC_plc VIC__kltph vsubs 2.45148e-16",
+        "CAGR_VIC_plcc AGR__kltph VIC__kltph 0",
+        "Rvsubs_dctie vsubs 0 1e+12",
+        ".ENDS TOP",
+    ]
+    # The zero capacitor is the one card of the eight that carries nothing.
+    assert report["net_correspondence"]["attached_card_count"] == 7

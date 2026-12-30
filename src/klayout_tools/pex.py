@@ -1835,6 +1835,7 @@ def run_pex(
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
         merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
+        unmapped=unmapped_net_resistance,
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1870,8 +1871,7 @@ def run_pex(
             requests,  # issue #10301: each card against its request's stop time
         )
 
-    # Issue #7818: the 28 extraction options downstream helpers read, bundled once
-    # into this entry point; the flat keyword signature above is the public contract.
+    # Issue #7818: the extraction options, bundled once; the flat signature is public.
     options = pex_runset.PexExtractOptions(
         top=tops[0] if tops else None,
         pdk_variant=pdk_variant,

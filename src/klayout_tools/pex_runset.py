@@ -325,6 +325,7 @@ def refuse_unsupported(
     resistance_network: bool = False,
     digital_in_place: bool = False,
     merged: bool = False,
+    unmapped: str | None = None,
 ) -> None:
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
@@ -347,6 +348,8 @@ def refuse_unsupported(
     declaration is then checked against the cards it actually wrote. The
     other three options are refused on both shapes.
     """
+    # Issue #12071: ``--unmapped-net-resistance`` is the merged route's alone.
+    refuse_unmapped_net_resistance(unmapped, merged=merged and runset is not None)
     if runset is None:
         return
     refused = [
@@ -472,8 +475,7 @@ def run_extract_leg(
       selectors and supplies the R/C network attached to the runset nodes.
 
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
-    for every extraction-side failure and usage refusal, and ``PexError`` for
-    ``--unmapped-net-resistance`` off the merged route (issue #12071).
+    for every extraction-side failure and usage refusal.
     """
     if runset is not None and has_parasitic_source(deck_name, options.parasitics_file):
         from .pex_merged_leg import merged_runset_extract
@@ -485,9 +487,6 @@ def run_extract_leg(
             deck_name=deck_name,
             options=options,
         )
-    # Only the merged route honours --unmapped-net-resistance (issue #12071),
-    # so every other shape refuses it before extracting.
-    refuse_unmapped_net_resistance(options.unmapped_net_resistance, merged=False)
     return run_extract(
         layout_path,
         deck_name,

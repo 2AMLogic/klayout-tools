@@ -58,7 +58,7 @@ from .pex_merged_cards import (
     shielding_resistance,
     write_legs,
 )
-from .pex_merged_coupling import _coupling_cards, _substrate_references
+from .pex_merged_coupling import _coupling_cards, _substrate_references, carries_value
 from .pex_merged_flags import carry_shielding_resistance_warning, screening_nets
 from .pex_merged_names import fresh_name, instance_names
 from .pex_merged_pins import bind_declared_ports
@@ -227,7 +227,7 @@ def merge_parasitics(
             moves=moves,
             devices=devices,
         )
-    return len(cards)
+    return sum(map(carries_value, cards))
 
 
 def _attach_net(
@@ -474,7 +474,9 @@ def merged_runset_extract(
             runset_devices=report["devices"],
             runset_nets=report["nets"],
             curated_devices=curated["devices"],
-            unmapped_net_resistance=options.unmapped_net_resistance or SHIELDING,
+            unmapped_net_resistance=SHIELDING
+            if options.unmapped_net_resistance is None
+            else options.unmapped_net_resistance,
         )
         report["label_layers"] = curated["label_layers"]
         report["net_correspondence"] = corr
