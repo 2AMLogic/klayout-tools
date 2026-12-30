@@ -378,9 +378,9 @@ never an absolute host path:
   inside the repository that contains the request file. `path` is relative
   to that repository's root, so committed evidence names the same file from
   every checkout.
-- `{"path": null, "scope": "external"}` — the input lives outside any
-  repository. The location is deliberately withheld (no false portable
-  claim); `provenance.input.content_hash` still pins *which* bytes ran.
+- `{"path": null, "scope": "external"}` — the input is outside the request's
+  checkout or Git ignores it there. For the geometry input,
+  `provenance.input.content_hash` identifies the bytes OpenSTA analysed.
 - `{"path": "artifact:<key>", "scope": "repo"}` — the request named the input
   by `artifact:` URI (issue #10185). `path` is that URI verbatim, never the
   scratch file it was fetched to — see
@@ -390,6 +390,13 @@ never an absolute host path:
   not given. (Not `scope: "absent"`: `null` is the schema-1 "not
   applicable" value, and `klt signoff` relies on it to fall through from
   `def_path` to `verilog_path`.)
+
+When Git ignores a local `def`, text mode warns before OpenROAD starts that
+the saved report omits the DEF location. Keep the DEF at the path named by
+the request. `klt sta request.json --check report.json` resolves it from the
+request and checks its digest. With `--format json`, the warning goes to
+stderr when a report is emitted. An application error produces only the JSON
+error document on stderr.
 
 Only the persisted response changes: OpenSTA is still handed the resolved
 absolute local paths (`read_def`/`read_verilog`/`read_spef` in the generated

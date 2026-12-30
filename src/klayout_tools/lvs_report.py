@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from . import _warn, env_provenance
+from ._paths import resolve_relative
+from .env_provenance_repo import excluded_relative_path
+from .env_provenance_walk import common_repo_root
 from .lvs_checkpoint import checkpoint_block
 from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
@@ -45,13 +49,35 @@ def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
     deck module under. ``{}`` for a built-in deck."""
     if user_deck is None:
         return {}
-    from . import env_provenance
 
     return {
         "deck_file": env_provenance.repo_relative_path(
             user_deck.path, repo_root=repo_root
         )
     }
+
+
+def prepare_report_checkout(
+    layout: dict[str, Any], reference: dict[str, Any], request_dir: str
+) -> str | None:
+    """Choose the common input checkout before extraction so an omitted
+    reference can be diagnosed using the same Git verdict the report uses."""
+    layout_name = layout.get("file", layout.get("netlist"))
+    reference_name = reference.get("netlist")
+    if not isinstance(layout_name, str) or not isinstance(reference_name, str):
+        return None  # The layout/reference stages diagnose malformed requests.
+    layout_path = resolve_relative(layout_name, request_dir)
+    reference_path = resolve_relative(reference_name, request_dir)
+    root = common_repo_root(
+        [layout_path, reference_path], find_repo_root=env_provenance.find_checkout_root
+    )
+    if excluded_relative_path(reference_path, root) is not None:
+        _warn.warn(
+            "klt: warning: request.reference.netlist names a Git-ignored file, so the "
+            "saved report omits its location. Keep the reference and verify it with "
+            "'klt lvs --check REPORT --reference PATH'."
+        )
+    return root
 
 
 def assemble_lvs_report(
@@ -67,6 +93,7 @@ def assemble_lvs_report(
     layout_deck_name: Any,
     extraction_deck: Any = None,
     layout_hash_source: Any,
+    repo_root: str | None,
     layout_coverage: dict[str, Any],
     layout_input_role: Any,
     layout_circuit: Any,
@@ -103,31 +130,13 @@ def assemble_lvs_report(
     request_dir: Any,
     opts: Any,
 ) -> dict[str, Any]:
-    """Final stage of :func:`run_lvs` (issue #5162): tally ``mismatches[]``
-    per category, build provenance, assemble the report and apply the
-    ``portable_paths`` rewrite. Pure extraction -- no logic of its own.
+    """Build provenance and the report, then apply the portable path rewrite.
 
-    ``omit_mismatches`` (issue #5610, the ``klt lvs --omit-mismatches`` /
-    ``request.omit_mismatches`` opt-in, mirroring ``klt erc
-    --omit-antenna-tables``) blanks the emitted ``mismatches[]`` to ``[]``
-    so a failing flat compare's report stays small enough to commit
-    verbatim. The tally loop above always runs over the *full* list first,
-    so ``mismatch_count``/``error_count``/``category_counts``/
-    ``category_error_counts`` are byte-identical with and without the flag
-    -- the compare itself is never skipped, only the per-entry echo.
-
-    ``omit_net_correspondence`` (issue #11147, the ``klt lvs
-    --omit-net-correspondence`` / ``request.omit_net_correspondence``
-    opt-in) is the same compaction for the passing case: ``net_correspondence``
-    is emitted as ``[]`` beside ``net_correspondence_omitted: true`` and
-    ``net_correspondence_count``, the number of rows dropped. Everything
-    read off the list -- the FinFET ``power_connectivity`` derivation below
-    included -- is computed from the full list before the blanking, so
-    ``status``, ``counts`` and ``power_connectivity`` are byte-identical
-    with and without the flag.
+    The omit flags compact the detail arrays after tallying mismatches
+    and deriving FinFET power connectivity. Counts and verdicts therefore
+    cover the full comparison even when its rows are omitted.
     """
     # Deferred: these helpers live in ``lvs`` (which imports this module).
-    from . import env_provenance
     from ._provenance import build_provenance, sha256_file
     from .decks.user_deck import (
         deck_provenance_fixup,
@@ -135,7 +144,6 @@ def assemble_lvs_report(
         registered_deck,
         resolved_deck_source,
     )
-    from .env_provenance_walk import common_repo_root
     from .lvs import (
         SCHEMA_VERSION,
         _constant_nets_echo,
@@ -221,14 +229,6 @@ def assemble_lvs_report(
         **deck_provenance_overrides(layout_deck_name),
     )
     provenance = deck_provenance_fixup(provenance, layout_deck_name)
-    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
-    # field by git's verdict on that path (a `.git`-less copy of a checkout
-    # under an unrelated repository reports `external`); `common_repo_root`
-    # still picks the one root per report (#5631).
-    repo_root = common_repo_root(
-        [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_checkout_root,
-    )
     provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
     pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:

@@ -382,7 +382,7 @@ from .lvs_replay import (
     _validate_omit_net_correspondence,
     rerun_with_conversion_paths,
 )
-from .lvs_report import assemble_lvs_report
+from .lvs_report import assemble_lvs_report, prepare_report_checkout
 from .lvs_resistor_offset import (
     apply_layout_resistor_offset,
     apply_resistor_fixed_offset_option,
@@ -985,19 +985,10 @@ def run_lvs(
     reference input, unknown deck, unsupported engine, engine error); a
     documented ``status: "mismatch"`` is a successful run, not an error.
 
-    ``layout`` is the committable ``{path, scope}`` object
-    :func:`~klayout_tools.env_provenance.repo_relative_path` defines (issue
-    #2659, ``schema_version`` ``2``), built from the *resolved* layout path
-    this run actually hashed into ``provenance.input.content_hash`` --
-    ``scope: "repo"`` with a path relative to the repo the **layout** sits
-    in (:func:`~klayout_tools.env_provenance.find_checkout_root`),
-    ``{"path": null, "scope": "external"}`` when none holds it or git excludes it -- no
-    longer the request's own verbatim ``layout.file``/``layout.netlist``
-    echo, which was anchored to whatever directory the producing run used
-    and so could be re-verified only there: a committed `klt lvs` envelope
-    is cited verbatim in `klt signoff` evidence. ``reference`` *is* still
-    the verbatim echo -- pinned by its own ``environment.reference_sha256``,
-    not by ``provenance.input``.
+    ``layout`` and ``reference`` record the resolved inputs as committable
+    ``{path, scope}`` envelopes relative to their common checkout. Git-ignored
+    and external inputs retain their hashes in ``environment.layout_sha256``
+    and ``environment.reference_sha256``.
 
     ``device_classes`` (issue #221) echoes the layout-side
     :attr:`~klayout_tools.decks.ExtractionDeck.device_classes` -- what that
@@ -1335,6 +1326,7 @@ def _run_loaded_lvs(
     from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
     from .lvs_port_short import port_short_findings
 
+    repo_root = prepare_report_checkout(layout_spec, reference_spec, request_dir)
     # Validate the gate-level reference before starting layout extraction.
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
 
@@ -1553,6 +1545,7 @@ def _run_loaded_lvs(
     )
 
     return assemble_lvs_report(
+        repo_root=repo_root,
         layout_coverage=layout_coverage,
         passive_pairing=comparison.passive_pairing,
         mismatches=mismatches,

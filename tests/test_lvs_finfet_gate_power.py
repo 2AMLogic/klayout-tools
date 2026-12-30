@@ -268,6 +268,7 @@ def _assemble(
         hierarchical=False,
     )
     return assemble_lvs_report(
+        repo_root=None,
         mismatches=[],
         status=status,
         engine="netgen",

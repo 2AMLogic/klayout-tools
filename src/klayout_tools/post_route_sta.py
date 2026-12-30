@@ -241,7 +241,7 @@ from dataclasses import dataclass
 from dataclasses import field as _dataclass_field
 from typing import Any
 
-from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
+from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, _warn, env_provenance
 from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
@@ -375,7 +375,7 @@ from ._sta_spef_net_names import (  # noqa: F401 -- re-exported names
 )
 from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
-from .env_provenance_repo import output_root
+from .env_provenance_repo import excluded_relative_path, output_root
 from .macro_lef_binding import bind_macro_lefs
 from .openroad_verilog import EngineNetlist, engine_netlist
 from .output_lock import owns_run
@@ -852,28 +852,11 @@ def run_sta(
 
 
 class _ReportPaths:
-    """Issue #2879: the persisted identity of ``klt sta``'s three input
-    files, kept separate from the absolute engine paths they derive from.
+    """Persist local inputs as ``{path, scope}`` and stored inputs by artifact URI.
+    An unused input is ``None``, so signoff can fall through from DEF to Verilog.
 
-    ``def_path``/``verilog_path``/``spef_path`` are each the ``{path,
-    scope}`` envelope :func:`env_provenance.repo_relative_path` defines
-    (``scope: "repo"`` with a repo-relative POSIX path, or ``{"path": null,
-    "scope": "external"}`` for an input outside any repository -- never an
-    absolute host path), or plain ``None`` when this request does not use
-    that input at all (``def_path`` in ``verilog`` mode, ``verilog_path`` in
-    ``def`` mode, ``spef_path`` with no ``request.spef``). An input the request
-    named by ``artifact:`` URI (issue #10185) is ``scope: "repo"`` with that
-    URI as its ``path``, whatever scratch file it was fetched to. ``None`` rather
-    than ``scope: "absent"`` keeps the schema-1 "not applicable" value, and
-    is what lets ``klt signoff`` fall through from ``def_path`` to
-    ``verilog_path`` when choosing which artifact to re-hash.
-
-    :meth:`scrub` is the bounded warning/error normaliser: it replaces only
-    the literal resolved forms of these three files (``abspath`` and
-    ``realpath``, longest first so one never half-rewrites the other) with
-    their report identity -- the repo-relative path, or ``<outside repo>``.
-    Any other absolute-looking text an engine diagnostic carries is left
-    exactly as the engine wrote it.
+    :meth:`scrub` replaces the inputs' absolute and real paths in engine
+    diagnostics with their report labels, matching the longest path first.
     """
 
     def __init__(
@@ -931,6 +914,15 @@ class _ReportPaths:
                 envelope = env_provenance.repo_relative_path(
                     engine_path, repo_root=repo_root
                 )
+                if field == "def_path" and excluded_relative_path(
+                    engine_path, repo_root
+                ):
+                    _warn.warn(
+                        "klt: warning: request.def names a Git-ignored file, so the "
+                        "saved report omits the DEF location. Keep the DEF where the "
+                        "request names it so 'klt sta REQUEST --check REPORT' can "
+                        "resolve it from the request."
+                    )
             envelopes[field] = envelope
             label = (
                 envelope["path"]
