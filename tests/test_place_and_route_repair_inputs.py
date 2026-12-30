@@ -76,7 +76,8 @@ def test_deck_replaced_before_its_last_use_fails_the_run(
 
 
 def test_deck_replaced_after_its_last_use_shows_as_drift(tmp_path, monkeypatch):
-    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    pdk = _pdk(repair_corners=[SS], sweep_corners=[])  # `cts` reads SS last
+    request_path = _env(tmp_path, monkeypatch, pdk=pdk)
     deck = Path(_lib(tmp_path, SS))
     used = content_hash(str(deck))
     _edit_at_stage(monkeypatch, "route", deck)
@@ -91,6 +92,37 @@ def test_deck_replaced_after_its_last_use_shows_as_drift(tmp_path, monkeypatch):
     assert [c["field"] for c in result["checks"] if not c["match"]] == [
         f"provenance.repair_decks[{SS}]"
     ]
+
+
+# -- the post-route reads ---------------------------------------------------- #
+
+
+@pytest.mark.parametrize("during", ["route", "route_corners"])
+@pytest.mark.parametrize("corner", [TT, SS])
+def test_a_deck_swapped_for_the_sweep_never_enters_the_route_checkpoint(
+    tmp_path, monkeypatch, corner, during
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    deck = Path(_lib(tmp_path, corner))
+    original = deck.read_text()
+    _edit_at_stage(monkeypatch, during, deck)
+    with pytest.raises(PlaceAndRouteError, match=f"{corner}.*changed during the run"):
+        run_place_and_route(request_path)
+
+    deck.write_text(original)
+    _stub_openroad_success(monkeypatch)  # drops the editing hook
+    ran = _record_stage_runs(monkeypatch)
+    run_place_and_route(request_path, resume=True)
+    assert ran == ["route"]
+
+
+def test_a_deck_swapped_under_a_post_route_session_fails_the_run(tmp_path, monkeypatch):
+    request_path = _env(
+        tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]), post_route_spef=True
+    )
+    _edit_at_stage(monkeypatch, "route_spef", Path(_lib(tmp_path, TT)))
+    with pytest.raises(PlaceAndRouteError, match=f"{TT}.*post-route timing sessions"):
+        run_place_and_route(request_path)
 
 
 # -- corner modes ------------------------------------------------------------ #
@@ -180,6 +212,28 @@ def test_a_binding_the_engine_would_not_get_fails_before_any_stage(
     assert ran == []
 
 
+def test_an_unopenable_fragment_under_a_declared_cell_fails_before_any_stage(
+    tmp_path, monkeypatch
+):
+    library = (
+        "library (analog) { cell (analog_block) { pin (Z) { direction : output;\n"
+        "  include_file(child.lib.inc);\n} } }\n"
+    )
+    arc = (
+        'timing () { related_pin : "A"; cell_rise(scalar) { values("8"); } '
+        'rise_transition(scalar) { values("0.1"); } }'
+    )
+    request_path = _included_macro(tmp_path, monkeypatch, library, arc)
+    run_place_and_route(request_path)
+
+    (tmp_path / "child.lib.inc").unlink()
+    ran = _record_stage_runs(monkeypatch)
+    with pytest.raises(PlaceAndRouteError, match="'child.lib.inc' cannot be") as error:
+        run_place_and_route(request_path)
+    assert "u_analog" in str(error.value) and "analog.lib" in str(error.value)
+    assert ran == []
+
+
 def test_included_output_arcs_are_checked_without_repair_corners(tmp_path, monkeypatch):
     (tmp_path / "child.lib.inc").write_text(
         "cell (analog_block) { pin (Z) { direction : output; timing () { "
@@ -201,6 +255,26 @@ def _include_fragment(tmp_path, corner: str) -> Path:
     deck = Path(_lib(tmp_path, corner))
     deck.write_text(deck.read_text() + f"include_file({fragment});\n")
     return fragment
+
+
+@pytest.mark.parametrize("corner", [TT, SS])
+def test_a_repair_deck_with_an_unopenable_fragment_fails_before_any_stage(
+    tmp_path, monkeypatch, corner
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    _include_fragment(tmp_path, corner).unlink()
+    ran = _record_stage_runs(monkeypatch)
+    with pytest.raises(PlaceAndRouteError, match=f"cannot be.*corner '{corner}'"):
+        run_place_and_route(request_path)
+    assert ran == []
+
+
+def test_an_unopenable_fragment_is_left_to_the_engine_without_repair_corners(
+    tmp_path, monkeypatch
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk())
+    _include_fragment(tmp_path, TT).unlink()
+    assert run_place_and_route(request_path)["stage_reached"] == "route"
 
 
 @pytest.mark.parametrize(

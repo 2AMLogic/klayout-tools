@@ -1153,39 +1153,37 @@ def _run_single_corner(
             # just wrote -- `_run_corner_sweep`/`_corner_sweep_script_lines` explain why
             # this is a separate session rather than more Tcl appended above.
             assert io_spec is not None  # required to reach "route" (validated above)
-            (
-                worst_setup_slack_ns,
-                worst_hold_slack_ns,
-                corner_breakdown,
-                # Issue #1709: the design-rule-check verdict measured in that
-                # same sweep invocation -- no extra OpenROAD launch of its own.
-                max_transition_violation_count,
-                max_capacitance_violation_count,
-                # Issue #2357: the same verdict's library-only counterpart --
-                # against whatever the loaded liberty decks declare, before
-                # any caller-stated constraint is applied.
-                max_transition_violation_count_vs_library,
-                max_capacitance_violation_count_vs_library,
-                library_limit_report_path,
-            ) = _run_corner_sweep(
-                threads=threads,
-                engine_logs=engine_logs,
-                checkpoint_in=next_checkpoint,
-                corners=corners,
-                io_spec=io_spec,
-                clocks=clocks,
-                max_transition_ns=max_transition_ns,
-                max_capacitance_pf=max_capacitance_pf,
-                max_fanout=max_fanout,
-                input_delay_ns=input_delay_ns,
-                output_delay_ns=output_delay_ns,
-                multicycle=multicycle,
-                output_dir=output_dir,
-                hdl_toplevel=hdl_toplevel,
-                library=library,
-                macros=macros,
-                repo_root=out_root,
-            )
+            with repair_corners.unchanged_sweep(corners, macros):
+                (
+                    worst_setup_slack_ns,
+                    worst_hold_slack_ns,
+                    corner_breakdown,
+                    # Issues #1709/#2357: the design-rule verdicts, effective then
+                    # library-only, both from that same sweep (see its docstring).
+                    max_transition_violation_count,
+                    max_capacitance_violation_count,
+                    max_transition_violation_count_vs_library,
+                    max_capacitance_violation_count_vs_library,
+                    library_limit_report_path,
+                ) = _run_corner_sweep(
+                    threads=threads,
+                    engine_logs=engine_logs,
+                    checkpoint_in=next_checkpoint,
+                    corners=corners,
+                    io_spec=io_spec,
+                    clocks=clocks,
+                    max_transition_ns=max_transition_ns,
+                    max_capacitance_pf=max_capacitance_pf,
+                    max_fanout=max_fanout,
+                    input_delay_ns=input_delay_ns,
+                    output_delay_ns=output_delay_ns,
+                    multicycle=multicycle,
+                    output_dir=output_dir,
+                    hdl_toplevel=hdl_toplevel,
+                    library=library,
+                    macros=macros,
+                    repo_root=out_root,
+                )
 
         stages.append(
             _extract_stage_metrics(
@@ -1342,6 +1340,7 @@ def _run_single_corner(
             engine_logs=engine_logs,
             repo_root=out_root,
         )
+        repair_corners.require_post_route(corners if views.requested else [], macros)
     else:
         def_path = None
 

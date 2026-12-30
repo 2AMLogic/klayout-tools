@@ -3492,11 +3492,18 @@ them when `target_stage` is `place` or `cts`. Power still uses `pdk.corner`.
   model. Each selected file must declare the bound macro cell, including
   when a `"default"` entry supplies it. A macro with only power, ground or
   no-connect pins can omit `lib`.
+- **Every `include_file` of a loaded deck must open** from the directory `klt`
+  runs in, or the request fails before any stage runs. OpenROAD only warns
+  about a missing one and times the design without what it held.
 - **Leave the decks in place while the run is in progress.** Their digests are
   taken once, before the first stage, and checked around each engine run that
   reads them: every loaded deck for `place` and `cts`, `pdk.corner`'s and its
-  macro models for `floorplan` and `route`. A deck that no longer matches fails
-  the run. `--resume` keys its stages on those same digests, and
+  macro models for `floorplan` and `route`. The same applies to the loaded
+  decks the post-route sweep reads, so a grade from other bytes never enters
+  the `route` checkpoint; the later post-route sessions are checked once they
+  finish. A deck that no longer matches fails the run. A swept corner that is
+  not a repair corner is not pinned. `--resume` keys its stages on those same
+  digests, and
   `provenance.deck` and `provenance.repair_decks` record them, so a file
   replaced after its last use shows up as drift in `--check`.
 - **A deck's digest covers its `include_file` files.** For a deck with none it

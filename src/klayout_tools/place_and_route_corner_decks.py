@@ -16,8 +16,8 @@ module loads neither, so both may load it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +29,7 @@ from .place_and_route_macro_lib import (
     RequiredMacroCell,
     check_output_transition_tables,
     liberty_identity,
+    unopened_includes,
 )
 
 if TYPE_CHECKING:
@@ -241,24 +242,51 @@ class RepairCorners:
                     digests[path] = liberty_identity(path)
         return digests
 
-    def require_unchanged(self, stage: str) -> None:
-        """Fail ``stage`` when a deck it reads no longer holds the bytes it held
-        before the first stage."""
-        for path, digest in self.pinned(stage).items():
-            if liberty_identity(path) != digest:
+    def require_unchanged(self, paths: Iterable[str], reader: str) -> None:
+        """Fail when a pinned deck among ``paths`` no longer holds the bytes it
+        held before the first stage; ``reader`` names what reads it. A path
+        that is not pinned is not checked."""
+        digests = dict(self.digests)
+        for path in dict.fromkeys(paths):
+            if path in digests and liberty_identity(path) != digests[path]:
                 raise PlaceAndRouteError(
                     f"{_FIELD}: Liberty deck '{path}' changed during the run "
-                    f"(detected at the {stage} stage), so the report could not "
-                    "name what timing repair read -- leave the decks in place "
-                    "and run again"
+                    f"(detected at {reader}), so the report could not name "
+                    "what was read -- leave the decks in place and run again"
                 )
 
     @contextmanager
-    def unchanged_decks(self, stage: str) -> Iterator[None]:
-        """:meth:`require_unchanged` before and after ``stage``'s engine run."""
-        self.require_unchanged(stage)
+    def _unchanged(self, paths: Iterable[str], reader: str) -> Iterator[None]:
+        """:meth:`require_unchanged` before and after ``reader``'s engine runs."""
+        paths = list(paths)
+        self.require_unchanged(paths, reader)
         yield
-        self.require_unchanged(stage)
+        self.require_unchanged(paths, reader)
+
+    def unchanged_decks(self, stage: str) -> AbstractContextManager[None]:
+        """Guard ``stage``'s engine run."""
+        return self._unchanged(self.pinned(stage), f"the {stage} stage")
+
+    def unchanged_sweep(
+        self, corners: list[dict[str, str]], macros: list[dict[str, Any]] | None
+    ) -> AbstractContextManager[None]:
+        """Guard the post-route sweep over ``corners``: its grades join the
+        route commit, which ``--resume`` hands back without reading a deck."""
+        paths = _sweep_deck_paths(corners, macros) if self.decks else []
+        return self._unchanged(paths, "the post-route corner sweep")
+
+    def require_post_route(
+        self,
+        model_corners: list[dict[str, str]],
+        macros: list[dict[str, Any]] | None,
+    ) -> None:
+        """Check, after the post-route timing sessions, what they read:
+        ``pdk.corner``'s decks and those of each corner given a timing model."""
+        if self.decks:
+            self.require_unchanged(
+                [*self.decks[0][1], *_sweep_deck_paths(model_corners, macros)],
+                "the post-route timing sessions",
+            )
 
     def response_fields(self, target_stage: str) -> dict[str, list[str] | None]:
         """``timing_repair.corners``: absent when the request named none,
@@ -289,6 +317,34 @@ class RepairCorners:
 NO_REPAIR_CORNERS = RepairCorners()
 
 
+def _sweep_deck_paths(
+    corners: list[dict[str, str]], macros: list[dict[str, Any]] | None
+) -> list[str]:
+    """The Liberty files the post-route sweep over ``corners`` reads."""
+    return [
+        path
+        for corner in corners
+        for path in (corner["path"], *_sweep_macro_libs(macros, corner["name"]))
+    ]
+
+
+def _require_readable_includes(
+    loaded: tuple[tuple[str, tuple[str, ...]], ...],
+    required_cells: dict[str, list[RequiredMacroCell]],
+) -> None:
+    """Every ``include_file`` of a repair deck must open: the engine only warns
+    about one that does not, and times the design without what it held."""
+    for corner, paths in loaded:
+        for path in paths:
+            if missing := unopened_includes(path):
+                models = required_cells.get(path)
+                reader = models[0].description if models else f"corner '{corner}'"
+                raise PlaceAndRouteError(
+                    f"{_FIELD}: include_file '{missing[0]}' cannot be opened from "
+                    f"the working directory, in Liberty '{path}' for {reader}"
+                )
+
+
 def resolve_repair_corners(
     names: tuple[str, ...] | None,
     *,
@@ -300,7 +356,8 @@ def resolve_repair_corners(
     required_cells: dict[str, list[RequiredMacroCell]],
 ) -> RepairCorners:
     """The decks for ``names`` plus the run's own ``corner``. A name the cell
-    library does not ship or a missing signal macro model is a request error."""
+    library does not ship, a missing signal macro model or an ``include_file``
+    that cannot be opened is a request error."""
     if names is None:
         return NO_REPAIR_CORNERS
     ordered = repair_corner_names(names, corner)
@@ -316,6 +373,7 @@ def resolve_repair_corners(
         )
         for name in ordered
     )
+    _require_readable_includes(loaded, required_cells)
     paths = dict.fromkeys(path for _, deck in loaded for path in deck)
     return RepairCorners(
         loaded, tuple((path, liberty_identity(path)) for path in paths)

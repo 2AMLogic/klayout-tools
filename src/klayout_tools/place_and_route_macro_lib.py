@@ -100,15 +100,14 @@ class RequiredMacroCell:
         return f"signal macro '{self.instance}' ({self.cell}) at corner '{self.corner}'"
 
 
-def _effective_text(path: str) -> tuple[str, list[str]]:
-    """``(text, unopened)``: the Liberty at ``path`` with each
-    ``include_file`` replaced by the file's contents, as the engine reads it.
+def _effective_text(path: str) -> str:
+    """The Liberty at ``path`` with each ``include_file`` replaced by the file's
+    contents, as the engine reads it.
 
     Like OpenSTA, a name is taken literally, is relative to the working
     directory (which the engine inherits), may not itself include another file,
-    and contributes nothing when it cannot be opened (the engine only warns);
-    ``unopened`` lists those names."""
-    unopened: list[str] = []
+    and contributes nothing when it cannot be opened (the engine only warns;
+    :func:`unopened_includes` names those)."""
 
     def expand(match: re.Match[str]) -> str:
         if match["name"] is None:
@@ -117,7 +116,6 @@ def _effective_text(path: str) -> tuple[str, list[str]]:
         try:
             handle = open_text(name, errors="replace")
         except OSError:
-            unopened.append(name)
             return " "
         with handle:
             included = handle.read()
@@ -130,7 +128,18 @@ def _effective_text(path: str) -> tuple[str, list[str]]:
 
     with open_text(path, errors="replace") as handle:
         text = handle.read()
-    return _INCLUDE.sub(expand, text), unopened
+    return _INCLUDE.sub(expand, text)
+
+
+def _include_names(text: str) -> list[str]:
+    """The files ``text``'s ``include_file`` statements name, in order."""
+    if "include_file" not in text:
+        return []  # spares a large deck the scan
+    return [
+        match["name"].lstrip(" ")
+        for match in _INCLUDE.finditer(text)
+        if match["name"] is not None  # not inside a comment or a string
+    ]
 
 
 def _included_hash(name: str) -> str:
@@ -157,22 +166,27 @@ def liberty_identity(path: str) -> str | None:
             text = handle.read()
     except READ_ERRORS:
         return own  # left to the engine; the bytes still identify it
-    if "include_file" not in text:
-        return own
-    included = [
-        _included_hash(match["name"].lstrip(" "))
-        for match in _INCLUDE.finditer(text)
-        if match["name"] is not None
-    ]
+    included = [_included_hash(name) for name in _include_names(text)]
     if not included:
-        return own  # written only inside a comment or a string
+        return own
     return content_hash_bytes("\0".join([own, *included]).encode())
+
+
+def unopened_includes(path: str) -> list[str]:
+    """The ``include_file`` names of the Liberty at ``path`` that cannot be
+    opened from the working directory; the engine drops what each one held."""
+    try:
+        with open_text(path, errors="replace") as handle:
+            text = handle.read()
+    except READ_ERRORS:
+        return []  # left to the engine
+    return [name for name in _include_names(text) if _included_hash(name) == "-"]
 
 
 def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None:
     """Read a macro deck once and verify every repair binding that uses it."""
     try:
-        text, unopened = _effective_text(path)
+        text = _effective_text(path)
         library = parse_liberty_text(text, source=path)
     except READ_ERRORS + (LibertyParseError,) as exc:
         if models:
@@ -185,15 +199,10 @@ def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None
         cells = {group.args[0] for group in library.children("cell") if group.args}
         for model in models:
             if model.cell not in cells:
-                detail = "".join(
-                    f" -- include_file '{name}' cannot be opened from the "
-                    "working directory"
-                    for name in unopened
-                )
                 raise PlaceAndRouteError(
                     f"request.pdk.repair_corners requires request.macros[].lib "
                     f"'{path}' to define cell '{model.cell}' for "
-                    f"{model.description}{detail}"
+                    f"{model.description}"
                 )
     return library
 
