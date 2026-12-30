@@ -34,9 +34,10 @@ from .extract_parasitics_cross import (
 from .extract_parasitics_neighbours import neighbour_index
 from .extract_parasitics_unmodelled_overlap import _NetShapeIndex
 from .extract_progress_phases import phase
+from .parasitics_file_schema import UNBOUND_LAYER
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     import klayout.db as kdb
 
@@ -152,24 +153,17 @@ def _overlaps(
 
 def _poly_nets(
     source: PolySource,
-    metal_regions: list[dict[kdb.Net, kdb.Region]],
-    net_names: Mapping[kdb.Net, str],
+    nets: Iterable[kdb.Net],
 ) -> dict[kdb.Net, kdb.Region]:
-    """Each net's whole poly conductor, gates included: the compact model
-    covers a gate's coupling to its channel, not to the metal above it.
-
-    Only a net with field poly or measured metal: the ground pass reports no
-    other, so a capacitor to one would have no node to land on."""
+    """Whole poly on each selected net, including gates with no ground term."""
     poly_layer = source.layer_index.get("poly")
     if poly_layer is None:
         return {}
-    reported = set(source.field_regions).union(*metal_regions)
-    regions = {
-        net: source.l2n.polygons_of_net(net, poly_layer)
-        for net in net_names
-        if net in reported
+    return {
+        net: region
+        for net in nets
+        if not (region := source.l2n.polygons_of_net(net, poly_layer)).is_empty()
     }
-    return {net: region for net, region in regions.items() if not region.is_empty()}
 
 
 def _exposed_zones(
@@ -209,7 +203,7 @@ def _accumulate_overlap(
     metal and the substrate."""
     import klayout.db as kdb
 
-    poly_nets = _poly_nets(source, metal_regions, net_names)
+    poly_nets = _poly_nets(source, net_names)
     if not poly_nets:
         return
     poly_index = _NetShapeIndex(poly_nets, net_ids, net_names)
@@ -234,13 +228,16 @@ def describe_conductor_capacitance_gaps(
 ) -> list[dict[str, Any]]:
     """``parasitics.conductors_without_capacitance_coefficient[]``:
     ``{"role", "layer", "datatype"}`` for each conductor the extraction deck
-    declares (poly, then ``sub_metals``, then ``metal<i>``) that has no
+    declares (diffusion, poly, ``sub_metals``, then ``metal<i>``) that has no
     capacitance model. An explicit zero coefficient is a model. A deck-level
     statement, so it does not depend on the layout or on any critical-net
     selection, and no warning mirrors it (as none does the cross-layer
     list)."""
     poly_model = parasitics_deck.poly or parasitics_deck.poly_capacitance
-    declared = [("poly", deck.poly, poly_model)]
+    declared = [
+        ("diffusion", deck.active, parasitics_deck.diffusion),
+        ("poly", deck.poly, poly_model),
+    ]
     sub_models = dict(enumerate(parasitics_deck.sub_metals))
     declared += [
         (level.name, level.layer, sub_models.get(i))
@@ -253,7 +250,7 @@ def describe_conductor_capacitance_gaps(
     return [
         {"role": role, "layer": layer[0], "datatype": layer[1]}
         for role, layer, model in declared
-        if model is None
+        if model is None and layer != UNBOUND_LAYER
     ]
 
 

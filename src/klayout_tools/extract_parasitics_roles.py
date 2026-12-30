@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any
 from .decks.parasitics import CONTACT_ROLE, GATE_ROLE
 from .extract_base import spice_safe_net_name
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
-from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_mos import shared_net_gates
 from .extract_sub_metals import conductor_key
 
@@ -129,16 +128,6 @@ def gate_reference_regions(
                 owned = excluded_metal.get((net.cluster_id, role))
             regions[role][net] = region if owned is None else region - owned
     return regions
-
-
-def sheet_r_ohm(
-    sheet: float | None, region: kdb.Region, dbu: float, **how: Any
-) -> float:
-    """``sheet`` ohm/sq times ``region``'s squares, counted as
-    :func:`~klayout_tools.extract_fragment_resistance._region_n_squares` takes
-    ``how``. ``None`` is a capacitance-only role (issue #12312): no R, and no
-    squares counted."""
-    return 0.0 if sheet is None else sheet * _region_n_squares(region, dbu, **how)
 
 
 def role_ports(

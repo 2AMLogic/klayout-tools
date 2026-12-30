@@ -15,6 +15,7 @@ from dataclasses import replace
 import klayout.db as kdb
 import pytest
 
+from helpers.parasitics_file_fixtures import curated_document, write_file
 from klayout_tools import extract as extract_mod
 from klayout_tools.decks import sg13g2
 from klayout_tools.decks.parasitics import PolyCapacitance
@@ -41,7 +42,8 @@ OVERLAP_FF_UM2 = tuple(
 )
 CROSSING_WIRE = (4000, -2000, 5000, 3000)
 
-POLY_MISSING = [{"role": "poly", "layer": 5, "datatype": 0}]
+DIFFUSION_GAP = {"role": "diffusion", "layer": 1, "datatype": 0}
+POLY_GAP = {"role": "poly", "layer": 5, "datatype": 0}
 
 
 def _label(layer):
@@ -83,11 +85,13 @@ def _coupled(para, name):
 
 
 def _cards(spice, prefix):
-    """``{card name: farads}`` for the capacitor cards starting ``prefix``."""
+    return [line.split() for line in spice.splitlines() if line.startswith(prefix)]
+
+
+def _capacitors_ff(spice, prefix):
     return {
-        fields[0]: float(fields[-1])
-        for fields in (line.split() for line in spice.splitlines())
-        if fields and fields[0].startswith(prefix)
+        name: (a, b, float(farads) * 1e15)
+        for name, a, b, farads in _cards(spice, prefix)
     }
 
 
@@ -136,7 +140,11 @@ def test_isolated_field_poly_has_ground_capacitance(tmp_path):
     assert entry["capacitance_ff"] == pytest.approx(STRIP_GROUND_FF, abs=1e-6)
     assert entry["resistance_ohm"] == 0.0
     assert _layers(para, "A")["poly"]["capacitance_ff"] == entry["capacitance_ff"]
-    assert _cards(spice, "CA") == {"CA": pytest.approx(STRIP_GROUND_FF * 1e-15)}
+    assert para["r_count"] == para["total_resistance_ohm"] == 0
+    assert _cards(spice, "RA") == []
+    assert _capacitors_ff(spice, "CA") == {
+        "CA": ("A", "vsubs", pytest.approx(STRIP_GROUND_FF, abs=1e-6))
+    }
 
 
 def test_transistor_channel_is_left_to_the_device_model(tmp_path):
@@ -163,8 +171,8 @@ def test_facing_strips_couple_when_either_net_is_critical(tmp_path, critical):
     assert pair["poly_pairs"] == [["poly", "poly"]]
     assert pair["levels"] == pair["lateral_levels"] == []
     assert para["cc_count"] == 1
-    assert _cards(spice, "Ccc_") == {
-        "Ccc_A_B": pytest.approx(STRIP_SIDEWALL_FF * 1e-15)
+    assert _capacitors_ff(spice, "Ccc_") == {
+        "Ccc_A_B": ("A", "B", pytest.approx(STRIP_SIDEWALL_FF, abs=1e-6))
     }
     # Additive: neither ground term is reduced.
     for name in ("A", "B"):
@@ -181,7 +189,7 @@ def test_facing_strips_do_not_couple_without_a_critical_selection(tmp_path):
 
     assert para["cc_count"] == 0
     assert _net(para, "A")["coupled"] == []
-    assert _cards(spice, "Ccc_") == {}
+    assert _cards(spice, "Ccc_") == []
 
 
 # 0.36 um is the lookback itself: only strictly closer edges couple.
@@ -225,7 +233,9 @@ def test_crossing_charges_each_metal_its_own_overlap_value(tmp_path, level):
     pair = _coupled(para, "A")["B"]
     assert pair["capacitance_ff"] == pytest.approx(expected, abs=1e-6)
     assert pair["poly_pairs"] == [["poly", level]]
-    assert _cards(spice, "Ccc_") == {"Ccc_A_B": pytest.approx(expected * 1e-15)}
+    assert _capacitors_ff(spice, "Ccc_") == {
+        "Ccc_A_B": ("A", _net(para, "B")["hub_net"], pytest.approx(expected, abs=1e-6))
+    }
     # The poly keeps its whole substrate term; the metal over it is shielded.
     assert _net(para, "A")["capacitance_ff"] == pytest.approx(STRIP_GROUND_FF, abs=1e-6)
     rc = sg13g2.PARASITICS.metals[level]
@@ -286,9 +296,8 @@ def test_metal_over_a_transistor_gate_couples_to_the_gate_net(tmp_path):
     )
 
 
-def test_gate_net_with_no_reported_conductor_gets_no_coupling(tmp_path):
-    # Poly exactly as tall as the active: no field poly, no metal of its own,
-    # so no ground entry and no node for a capacitor.
+def test_gate_without_field_poly_couples_on_its_existing_node(tmp_path):
+    # The entire gate is over active. Only the metal crossing adds capacitance.
     para, spice = _extract(
         tmp_path,
         [
@@ -299,10 +308,18 @@ def test_gate_net_with_no_reported_conductor_gets_no_coupling(tmp_path):
         [(POLY, "G", 1000, 500), (METALS[0], "B", 600, 500)],
     )
 
-    assert para["cc_count"] == 0
-    assert [net["net"] for net in para["nets"]] == ["B"]
-    assert _net(para, "B")["coupled"] == []
-    assert _cards(spice, "Ccc_") == {}
+    expected = pytest.approx(0.12 * OVERLAP_FF_UM2[0], abs=1e-6)
+    assert para["cc_count"] == 1
+    gate = _net(para, "G")
+    assert gate["capacitance_ff"] == 0
+    assert gate["by_layer"] == []
+    assert gate["hub_net"] == _cards(spice, "M")[0][2] == "G"
+    assert _cards(spice, "CG") == []
+    assert _coupled(para, "B")["G"]["net_id"] == gate["net_id"]
+    assert _coupled(para, "G")["B"]["capacitance_ff"] == expected
+    assert _capacitors_ff(spice, "Ccc_") == {
+        "Ccc_B_G": (_net(para, "B")["hub_net"], "G", expected)
+    }
 
 
 def test_same_net_crossing_has_no_self_coupling(tmp_path):
@@ -316,7 +333,7 @@ def test_same_net_crossing_has_no_self_coupling(tmp_path):
 
     assert para["cc_count"] == 0
     assert _net(para, "A")["coupled"] == []
-    assert _cards(spice, "Ccc_") == {}
+    assert _cards(spice, "Ccc_") == []
     rc = sg13g2.PARASITICS.metals[0]
     assert _layers(para, "A")["metal0"]["capacitance_ff"] == pytest.approx(
         5.0 * rc.cap_area_ff_um2 + 12.0 * rc.cap_perim_ff_um, abs=1e-6
@@ -324,10 +341,10 @@ def test_same_net_crossing_has_no_self_coupling(tmp_path):
 
 
 @pytest.mark.parametrize("critical", [None, ("A",)])
-def test_built_in_deck_has_no_conductor_without_a_model(tmp_path, critical):
+def test_built_in_deck_names_unmodelled_diffusion(tmp_path, critical):
     para, _ = _two_strips(tmp_path, critical_nets=critical)
 
-    assert para["conductors_without_capacitance_coefficient"] == []
+    assert para["conductors_without_capacitance_coefficient"] == [DIFFUSION_GAP]
 
 
 @pytest.mark.parametrize("critical", [None, ("A",)])
@@ -336,7 +353,10 @@ def test_missing_poly_model_is_named(tmp_path, monkeypatch, critical):
 
     para, _ = _two_strips(tmp_path, critical_nets=critical)
 
-    assert para["conductors_without_capacitance_coefficient"] == POLY_MISSING
+    assert para["conductors_without_capacitance_coefficient"] == [
+        DIFFUSION_GAP,
+        POLY_GAP,
+    ]
     assert para["nets"] == []
 
 
@@ -345,9 +365,59 @@ def test_explicit_zero_poly_model_is_not_a_missing_one(tmp_path, monkeypatch):
 
     para, _ = _two_strips(tmp_path, critical_nets=("A",))
 
-    assert para["conductors_without_capacitance_coefficient"] == []
+    assert para["conductors_without_capacitance_coefficient"] == [DIFFUSION_GAP]
     assert [net["capacitance_ff"] for net in para["nets"]] == [0.0, 0.0]
     assert para["cc_count"] == 0
+
+
+@pytest.mark.parametrize("explicit_zero", [False, True])
+def test_diffusion_gap_follows_the_bound_model(tmp_path, explicit_zero):
+    zero = {"sheet_res_ohm_sq": 0.0, "cap_area_ff_um2": 0.0, "cap_perim_ff_um": 0.0}
+    coeff = curated_document("sg13g2", diffusion=zero if explicit_zero else None)
+    para, _ = _extract(
+        tmp_path,
+        [(ACTIV, (0, 0, 2000, 1000)), (POLY, (900, -500, 1100, 1500))],
+        [(POLY, "G", 1000, 1200)],
+        parasitics_file=str(write_file(tmp_path, coeff)),
+    )
+    gaps = [POLY_GAP] if explicit_zero else [DIFFUSION_GAP, POLY_GAP]
+    assert para["conductors_without_capacitance_coefficient"] == gaps
+    rows = [row for net in para["nets"] for row in net["by_layer"]]
+    assert any(row["layer"] == "diffusion" for row in rows) == explicit_zero
+
+
+@pytest.mark.parametrize("distributed", [False, True])
+def test_capacitance_only_gate_net_keeps_both_terminals(tmp_path, distributed):
+    para, spice = _extract(
+        tmp_path,
+        [
+            (ACTIV, (0, 0, 2000, 1000)),
+            (ACTIV, (0, 2000, 2000, 3000)),
+            (POLY, (900, -500, 1100, 3500)),
+        ],
+        [(POLY, "G", 1000, 1500)],
+        critical_nets=("G",),
+        distributed_rc=distributed,
+    )
+    assert para["r_count"] == para["total_resistance_ohm"] == 0
+    assert _cards(spice, "RG") == []
+    assert [mos[2] for mos in _cards(spice, "M")] == ["G", "G"]
+    assert _net(para, "G")["hub_net"] == "G"
+    assert _capacitors_ff(spice, "CG") == {
+        "CG": ("G", "vsubs", pytest.approx(_net(para, "G")["capacitance_ff"], abs=1e-6))
+    }
+
+
+def test_explicit_resistance_override_prices_a_capacitance_only_net(tmp_path):
+    para, spice = _extract(
+        tmp_path,
+        [(POLY, STRIP_A)],
+        [(POLY, "A", 5000, 150)],
+        mom_rlc_net="A",
+        mom_rlc_resistance_ohm=2.5,
+    )
+    assert para["total_resistance_ohm"] == 2.5
+    assert _cards(spice, "RA") == [["RA", "A", "A__par", "2.5"]]
 
 
 def test_poly_model_leaves_resistance_and_the_graph_alone(tmp_path, monkeypatch):
@@ -357,14 +427,22 @@ def test_poly_model_leaves_resistance_and_the_graph_alone(tmp_path, monkeypatch)
         (POLY, (900, -500, 1100, 2000)),
         (CONT, (920, 1700, 1080, 1860)),
         (METALS[0], (700, 1600, 1500, 1960)),
+        (POLY, (3000, 0, 13000, 300)),  # isolated capacitance-only strip
     ]
-    labels = [(METALS[0], "G", 1300, 1780)]
+    labels = [(METALS[0], "G", 1300, 1780), (POLY, "A", 3500, 150)]
 
     def resistance(directory):
         directory.mkdir()
-        para, _ = _extract(directory, shapes, labels, resistance_graph=True)
+        para, spice = _extract(directory, shapes, labels, resistance_graph=True)
         entry = _net(para, "G")
-        return entry["resistance_ohm"], entry["resistance_graph"]
+        (gate_r,) = _cards(spice, "RG")
+        assert (
+            float(gate_r[-1]) == para["total_resistance_ohm"] == entry["resistance_ohm"]
+        )
+        assert entry["resistance_ohm"] > 0
+        assert para["r_count"] == 1
+        assert _cards(spice, "RA") == []
+        return gate_r, entry["resistance_graph"]
 
     modelled = resistance(tmp_path / "with")
     _without_poly_model(monkeypatch)

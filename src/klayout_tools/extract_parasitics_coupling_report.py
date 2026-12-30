@@ -1,4 +1,4 @@
-"""Per-net coupling report rows, including coupled substrate references."""
+"""Per-net coupling report rows, including endpoints with no ground R/C."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def coupling_reference_rows(
     nets_by_id: Mapping[int, Any],
     coupled_by_net: Mapping[int, list[dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Give coupled substrate references a report hub at their original node."""
+    """Report the original node of each coupling endpoint with no ground R/C."""
     rows = []
     for net_id in sorted(coupled_by_net.keys() - measured_hubs.keys()):
         net = nets_by_id.get(net_id)

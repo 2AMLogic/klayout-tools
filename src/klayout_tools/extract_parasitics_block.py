@@ -450,9 +450,8 @@ def build_parasitics_report(
                 warnings.append(
                     "--distributed-rc name(s) "
                     f"{', '.join(repr(name) for name in fell_back)} matched "
-                    "a net with fewer than 2 device terminals -- kept the "
-                    "star/Gamma-shunt model for them instead of a "
-                    "distributed ladder (nothing to chain). See "
+                    "a net with fewer than 2 device terminals or no modeled "
+                    "series resistance. Kept the lumped model. See "
                     "docs/cli/extract.md's '--distributed-rc' section."
                 )
         # Additive field (issue #2765): present only when --resistance-path

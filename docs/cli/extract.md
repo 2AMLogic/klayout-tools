@@ -8443,8 +8443,8 @@ holds the same numbers divided by 1000, in fF.
   **metal** net's ground area term only, once even where the metal-to-metal
   pass also claims it: the poly lies between that metal and the substrate, so
   the poly keeps its own substrate term. Metal perimeter terms are unchanged.
-  A net with neither field poly nor metal has no ground entry and takes no
-  part.
+  A net consisting entirely of recognized gate geometry has zero ground
+  capacitance. Its overlap capacitor connects directly to the MOS gate node.
 
 **Not modelled:**
 
@@ -8457,7 +8457,9 @@ holds the same numbers divided by 1000, in fF.
 - Poly sheet resistance. The nominal resistance block has no poly sheet row,
   so poly adds no series resistance (`resistance_ohm` is `0.0` in its
   `by_layer[]` row) and no `--resistance-graph` or `--load-solve` conductor.
-  Metal and cut resistances are unchanged.
+  A capacitance-only net keeps its original node for its capacitors and
+  device terminals. On a mixed poly/metal net, the metal contributes its
+  modeled series resistance.
 - Poly resistor bodies (`rsil`, `rppd`, `rhigh`), which are cut out of the
   poly conductor and belong to the device.
 
@@ -9062,12 +9064,9 @@ of the star's 1, and `N - 1` segment resistors instead of the star's `N` leg
 resistors — `total_resistance_ohm`/`total_capacitance_ff` are unaffected,
 since both models redistribute the identical per-net totals.
 
-A `--distributed-rc` name matching a net with fewer than 2 device terminals
-is reported in `warnings` (`"... matched a net with fewer than 2 device
-terminals -- kept the star/Gamma-shunt model for them instead of a
-distributed ladder"`), not an error — see "A name matching no net is a
-warning, not an error" above for the same tolerance on `--critical-net`
-itself. `--distributed-rc` given without `--critical-net` is a clean
+A net with fewer than two device terminals or with only a capacitance
+model keeps a lumped topology. The report lists such requested nets in
+`warnings`. `--distributed-rc` given without `--critical-net` is a clean
 `ExtractError` (`"--distributed-rc requires --critical-net"`) — there is no
 net set to scope this onto otherwise.
 
@@ -11080,7 +11079,7 @@ moves, and `model_revision` is unchanged.
 | `total_inductance_nh`  | number          | Additive field (issue #988). Sum of `nets[].inductance_nh` (nanohenries) — `0.0` unless `--mom-rlc-net`/`--mom-rlc-inductance-nh` was given. |
 | `nets`                 | array\<object\> | One entry per net carrying parasitics, sorted by `net` for deterministic output. See below.       |
 | `metals_without_coefficient` | array\<object\> | Metal stack levels the deck declares for connectivity but its `PARASITICS.metals` table has no coefficient for (issue #547). See below. Empty for both shipped decks. |
-| `conductors_without_capacitance_coefficient` | array\<object\> | Additive field (issue #12312): declared conductor layers (poly, `sub_metals`, metals) with no capacitance model in the deck. See below. Empty for `sg13g2`, `sky130` and `gf180mcu`. |
+| `conductors_without_capacitance_coefficient` | array\<object\> | Additive field (issue #12312): declared conductor layers (diffusion, poly, `sub_metals`, metals) with no ground capacitance model in the deck. The built-in `sg13g2` deck lists diffusion on Activ (1/0). |
 | `overlap_pairs_without_coefficient` | array\<object\> | Adjacent metal-level pairs the deck declares but its `PARASITICS.metal_overlaps` table has no vertical-overlap coefficient for (issue #760). See below. Empty for both shipped decks. |
 | `cross_layer_pairs_without_coefficient` | array\<object\> | Additive field (issue #11237), **present only when a critical-net selection was requested**: conductor role pairs — `"poly"` against a metal level, or two metal levels — whose side-by-side coupling the deck's `PARASITICS.cross_layer_sidewalls` table has no coefficient for. See below. Every pair is listed for each built-in deck. |
 | `unmodelled_overlaps` | array\<object\> | Additive field (issue #10570). One finding per net pair and non-adjacent level pair whose conductors overlap with no metal drawn between them, at or above 10 µm² — geometry the coupling pass does not charge. `[]` when there is none. See "Non-adjacent metal overlap" above. |
@@ -12638,15 +12637,15 @@ has either kind of gap, and a coefficient file cannot express the second.
 
 ### Curated-coefficient gaps: `conductors_without_capacitance_coefficient` (issue #12312)
 
-`metals_without_coefficient` covers the metal stack only. This field names
-every conductor layer the extraction deck declares — `"poly"`, then each
-`sub_metals` level by name, then `"metal<i>"` — for which the parasitics
-model has no capacitance coefficients, so that a missing poly term cannot be
-read as zero capacitance or zero coupling:
+`conductors_without_capacitance_coefficient` lists each declared conductor
+whose ground capacitance model is absent, in layer-role order. Diffusion uses
+the deck's bound active layer, followed by poly, each named `sub_metals` level
+and each indexed metal level. A wiring-only coefficient file with no active
+binding skips diffusion. The built-in `sg13g2` deck reports this gap.
 
 ```json
 "conductors_without_capacitance_coefficient": [
-  {"role": "poly", "layer": 5, "datatype": 0}
+  {"role": "diffusion", "layer": 1, "datatype": 0}
 ]
 ```
 
