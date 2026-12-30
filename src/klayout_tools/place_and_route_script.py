@@ -981,4 +981,4 @@ def _stage_script_lines(
         place_def_path = os.path.join(output_dir, f"{hdl_toplevel}.place.def")
         lines += [f"write_def {_tcl_literal(place_def_path)}"]  # issue #5708
     lines += [f"write_db {_tcl_literal(checkpoint_out)}"]  # issue #5708
-    return repair_corners.name_power_corner(stage, lines)
+    return repair_corners.adapt_lines(stage, lines)

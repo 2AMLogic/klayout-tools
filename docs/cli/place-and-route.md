@@ -3456,6 +3456,11 @@ with several corners loaded the power report names `pdk.corner`.
   absent when the field was omitted, in which case the generated Tcl and the
   response are unchanged.
 - One wire RC model serves every corner: interconnect RC is not varied.
+- **CTS inserts no dummy loads** when more than one corner is loaded (`cts`
+  adds `-dont_use_dummy_load`): OpenROAD picks them from every loaded library
+  but can place only the first corner's, and fails on any other (`CTS-0118`).
+  The clock tree's load balance, and so its skew, can differ from a
+  single-corner run's.
 - With a generated clock, a session holding several corners can pair one
   corner's clock delay with another's data path
   ([issue #10681](#clock-mode-clock_mode-issue-10681)), so the `cts` slacks

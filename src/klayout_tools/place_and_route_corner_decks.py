@@ -122,14 +122,22 @@ class RepairCorners:
             ),
         ]
 
-    def name_power_corner(self, stage: str, lines: list[str]) -> list[str]:
-        """``stage``'s finished script, its power report naming ``pdk.corner``:
-        with several corners loaded ``report_power_metric`` has no default and
-        fails the stage (``STA-0103``)."""
+    def adapt_lines(self, stage: str, lines: list[str]) -> list[str]:
+        """``stage``'s finished script with what OpenROAD needs once several
+        corners are loaded:
+
+        - ``report_power_metric`` must name one (``pdk.corner``): it has no
+          default and fails the stage (``STA-0103``).
+        - ``clock_tree_synthesis`` must insert no dummy loads: it picks them
+          from every corner's library but can place only the first's, and
+          fails the stage on any other (``CTS-0118``)."""
         if len(self.decks) < 2 or stage not in REPAIR_STAGES:
             return lines
-        flag = f" -corner {tcl_literal(self.decks[0][0])}"
-        return [ln + flag if ln == "report_power_metric" else ln for ln in lines]
+        suffixes = {
+            "report_power_metric": f" -corner {tcl_literal(self.decks[0][0])}",
+            "clock_tree_synthesis": " -dont_use_dummy_load",
+        }
+        return [line + suffixes.get(line.split(" ", 1)[0], "") for line in lines]
 
     def input_paths(self, stage: str) -> list[str]:
         """The files ``--resume`` must hash for ``stage`` beyond the run's own."""

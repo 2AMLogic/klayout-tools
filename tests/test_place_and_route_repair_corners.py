@@ -167,6 +167,17 @@ def test_rebuild_corners_combination_fails_once(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
+def _multi_corner(line: str) -> str:
+    """A single-corner script line as a several-corner session emits it: the
+    power report names `pdk.corner` (STA-0103), CTS takes no dummy loads
+    (CTS-0118)."""
+    if line == "report_power_metric":
+        return f"{line} -corner {TT}"
+    if line.startswith("clock_tree_synthesis "):
+        return f"{line} -dont_use_dummy_load"
+    return line
+
+
 def test_only_place_and_cts_load_every_corner(tmp_path, monkeypatch):
     plain_path = _env(tmp_path, monkeypatch, pdk=_pdk(), post_route_spef=True)
     plain = run_place_and_route(plain_path)
@@ -188,13 +199,16 @@ def test_only_place_and_cts_load_every_corner(tmp_path, monkeypatch):
         assert _liberty_lines(lines) == expected, name
         assert lines[0].startswith("read_db ")
         assert lines[1:5] == expected
-        # Beyond the Liberty load only the power report differs: with several
-        # corners loaded it must name one (OpenSTA STA-0103), `pdk.corner`.
+        # Beyond the Liberty load, only what OpenROAD needs under several
+        # corners differs.
         assert f"report_power_metric -corner {TT}" in lines, name
-        assert lines[5:] == [
-            f"{line} -corner {TT}" if line == "report_power_metric" else line
-            for line in before[name][2:]
-        ], name
+        assert lines[5:] == [_multi_corner(line) for line in before[name][2:]], name
+    (cts,) = [
+        line
+        for line in after["pnr_gcd_cts.tcl"]
+        if line.startswith("clock_tree_synthesis ")
+    ]
+    assert cts.endswith(" -dont_use_dummy_load")
     assert report["timing_repair"] == {
         **plain["timing_repair"],
         "corners": [TT, SS, FF],
@@ -211,10 +225,12 @@ def test_naming_pdk_corner_does_not_load_it_twice(tmp_path, monkeypatch):
     assert len(_liberty_lines(place)) == 3
 
 
-def test_one_repair_corner_leaves_the_power_report_unqualified(tmp_path, monkeypatch):
+def test_one_repair_corner_keeps_the_single_corner_commands(tmp_path, monkeypatch):
     request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[TT]))
     run_place_and_route(request_path)
-    assert "report_power_metric" in _scripts(tmp_path)["pnr_gcd_place.tcl"]
+    scripts = _scripts(tmp_path)
+    assert "report_power_metric" in scripts["pnr_gcd_place.tcl"]
+    assert "dont_use_dummy_load" not in "\n".join(scripts["pnr_gcd_cts.tcl"])
 
 
 def test_each_corner_reads_its_own_macro_liberty(tmp_path, monkeypatch):
