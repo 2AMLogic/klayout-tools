@@ -443,3 +443,58 @@ def test_an_omitted_or_empty_map_is_no_map(value):
 
 def test_the_combinational_engine_ignores_the_field():
     assert resolve_register_map({"register_map": {"a": "b"}}, "yosys") is None
+
+
+_LATCH = """\
+  cell(LATQ) {
+    latch(IQ, IQN) { data_in : "D"; enable : "G"; }
+    pin(D) { direction : input; }
+    pin(G) { direction : input; }
+    pin(Q) { direction : output; function : "IQ"; }
+  }
+"""
+_LATCH_GOLD = """\
+module top(input en, input a, input b, output y);
+  reg p, q;
+  always @* if (en) p = a ^ b;
+  always @* if (en) q = a & b;
+  assign y = p & ~q;
+endmodule
+"""
+_LATCH_GATE = """\
+module top(en, a, b, y);
+  input en; input a; input b; output y;
+  wire _0_, _1_, _2_, _3_, _4_;
+  XOR2 _10_ (.A(a), .B(b), .Y(_0_));
+  AND2 _11_ (.A(a), .B(b), .Y(_1_));
+  LATQ _20_ (.D(_1_), .G(en), .Q(_2_));
+  LATQ _21_ (.D(_0_), .G(en), .Q(_3_));
+  INV _12_ (.A(_2_), .Y(_4_));
+  AND2 _13_ (.A(_3_), .B(_4_), .Y(y));
+endmodule
+"""
+
+
+@needs_yosys
+def test_a_latch_no_name_pairs_is_stated_like_a_flip_flop(tmp_path):
+    """Simulation never guesses a latch (issue #12095): only the map pairs it."""
+
+    def run(**fields: object) -> dict:
+        fields["transition_first"] = True  # stage 1 alone proves so small a design
+        path = _request(tmp_path, _LATCH_GATE, gold=_LATCH_GOLD, **fields)
+        liberty = _LIBERTY.replace("{\n", "{\n" + _LATCH, 1)
+        (tmp_path / "cells.lib").write_text(liberty, encoding="utf-8")
+        return run_equiv(path)
+
+    unmapped = run()["transition_check"]
+    assert unmapped["status"] == "unsupported"
+    assert f"unpaired gate: _20_, _21_{_WHERE}" in unmapped["reason"]
+
+    report = run(register_map={"_20_": "q", "_21_": "p"})
+    block = report["transition_check"]
+    assert (report["status"], block["status"]) == ("equivalent", "proven"), block
+    assert block["register_types"] == {"$_DLATCH_": 2}
+    assert block["compared"]["register_input_bits"] == 4
+
+    swapped = run(register_map={"_20_": "p", "_21_": "q"})["transition_check"]
+    assert swapped["status"] == "not_proven"

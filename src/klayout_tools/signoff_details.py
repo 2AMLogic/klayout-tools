@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from .pex_boundary_paths import format_coverage
+from .signoff_erc import _erc_antenna_only_detail
 from .signoff_power_delivery import _strap_layers
 from .signoff_sdf_delay import _is_sdf_annotated, _sdf_metadata
 
@@ -55,6 +56,7 @@ def _erc_detail(envelope: dict[str, Any]) -> dict[str, Any]:
         # (:func:`_erc_passed`), and this field is the evidence for that.
         # `None` for a pre-#2179 envelope, which states no such verdict.
         "erc_status": envelope.get("erc_status"),
+        **_erc_antenna_only_detail("erc", envelope),  # issue #12120
         # Per-rule breakdown, so "which of the five ERC rules fired" is
         # readable without re-opening the envelope -- the same reason `klt
         # drc`'s own `rule_counts` exists. Item 11 grades only three of these

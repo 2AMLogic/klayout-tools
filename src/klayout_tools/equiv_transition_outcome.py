@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from .equiv_transition_latch import input_kind
 from .equiv_transition_miter import Comparison, StateBit
 from .equiv_yosys import _classify_sat_result, _parse_signal_table
 
@@ -140,8 +141,8 @@ def proven_message(
     return (
         f"register-transition correspondence proof succeeded: {len(pairs)} "
         f"register pair(s) {how}; all {compared['output_bits']} primary output "
-        f"bit(s) and {compared['register_input_bits']} flip-flop input bit(s) "
-        "proven equal for every state and input"
+        f"bit(s) and {compared['register_input_bits']} {input_kind(pairs)} input "
+        "bit(s) proven equal for every state and input"
     )
 
 

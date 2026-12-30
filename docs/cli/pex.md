@@ -2483,7 +2483,11 @@ mask-assignment copy of a metal on another datatype, fits equally well. The
 comparison cannot tell which of the two the runset read, so the nets on that
 layer receive no parasitics. Each such `incomplete_geometry[]` entry names
 every fitting pair in `coincident_layers` (`["102/0", "102/7"]`), and
-`warnings` says which nets were withheld for them.
+`warnings` says which nets were withheld for them. If that leaves a `--pins`
+port without a unique match, the run is refused instead (exit 1,
+`merged_pin_unresolved`), and the error itself names the pin, the runset
+net(s), the fitting pairs and the remedy below (issue #12176). A pin no such
+net's probes reach is unaffected.
 
 If the runset does not read one of those pairs, declare that in the
 `--parasitics-file` (with or without `--deck`):
@@ -2614,7 +2618,10 @@ agree with the source, the net stays unmatched and the leg refuses the pin
 with `merged_pin_unresolved`: `no unique runset correspondence: no probe
 reached this net from the runset side …` — the cause, and no
 `--label-layer` hint, because the label was read. A split or merge keeps the
-bare `no unique runset correspondence`. Every refusal happens before
+bare `no unique runset correspondence`, unless a runset net whose probes
+reach the pin is also withheld by
+[coincident source layers](#a-source-layer-that-repeats-a-conductor-issue-11907),
+which the error then names. Every refusal happens before
 simulation and leaves an existing output file untouched; whether the port's
 net receives parasitic cards is the curated leg's own parasitics for it. A
 runset that leaves a gate's poly apart from its contact now has that gate

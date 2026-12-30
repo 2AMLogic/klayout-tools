@@ -52,6 +52,11 @@ from .coverage_work import coverage_state as coverage_state
 from .coverage_work import coverage_validation_error as coverage_validation_error
 from .coverage_work import work_id as work_id
 
+#: ``erc_coverage.skipped[].reason`` for requested connectivity work a
+#: ``klt erc --antenna-only`` run did not perform (issue #12120). Declared here
+#: because its producer and its reader, ``klt signoff``, both import this module.
+REASON_ANTENNA_ONLY = "antenna_only"
+
 #: The reason codes :data:`NOTHING_CHECKED_REASONS` documents, as module
 #: constants so producers never spell one wrong and consumers can match on
 #: an imported name rather than a string literal.

@@ -11,7 +11,7 @@ the antenna + ERC signoff epic
 
 ```
 klt erc <file> <spec> [--top <cell>] [--pdk <name>] [--deck <name>]
-                      [--findings-only] [--omit-antenna-tables]
+                      [--findings-only|--antenna-only] [--omit-antenna-tables]
                       [--progress|--no-progress] [--format text|json] [-o PATH]
 klt erc --check <report> [--rerun] [--format text|json]
 klt erc --validate-spec <spec> [--format text|json]
@@ -56,6 +56,13 @@ klt erc --pnr-response <run.json> [--format json]
   finding is identical to a full run; the antenna half reports `null`
   accumulation fields and `"unchecked"` verdicts. Mutually exclusive with
   `--pdk` (exit 1). See "Findings-only runs" below.
+- `--antenna-only` — report the antenna half only, the mirror of
+  `--findings-only` (issue
+  [#12120](https://github.com/2AMLogic/klayout-tools/issues/12120)): no
+  connectivity rule runs, so no tie extraction, substrate pass or
+  net-connectivity findings. `status` is the antenna verdict alone and
+  `erc_status` is `not_checked`. Mutually exclusive with `--findings-only`
+  (exit 1). See "Antenna-only runs" below.
 - `--omit-antenna-tables` — shrink the report so a dense layout's output
   is small enough to commit verbatim (issue
   [#3011](https://github.com/2AMLogic/klayout-tools/issues/3011)). Sets
@@ -4443,8 +4450,10 @@ The connectivity rules run on any PDK using the layout and spec.
   listed for completeness: `erc_coverage` grades at least one gate, or --
   on a passive-only cell with no transistor gate (issue #2896) -- at least
   one declared `nets[]`/`ties[]` entry (a run with no gate net *and* no
-  declared `nets[]`/`ties[]` is exit 1), so a successful run reports one
-  of the three above.
+  declared `nets[]`/`ties[]` is exit 1), so a successful full or
+  `--findings-only` run reports one of the three above. An
+  [`--antenna-only` run](#antenna-only-runs---antenna-only-issue-12120) runs
+  none of these rules and always reports `not_checked`.
 
 **Which one to gate on.** Gate a connectivity/structural-supply CI check on
 `erc_status`; gate an antenna check on `status`. Do not derive either from
@@ -4461,6 +4470,75 @@ roll-up, computed once, so every caller reads the same rule.
 `klt signoff`'s **envelope-aggregation** mode, which does grade an `erc`
 citation on the envelope's own verdict, reads `erc_status` when `status` is
 `not_checked`: see [`docs/cli/signoff.md`](signoff.md).
+
+## Antenna-only runs (`--antenna-only`, issue #12120)
+
+The mirror of `--findings-only`. A caller who only wants the antenna verdict
+on a large routed block does not have to pay for tie extraction, which builds
+a second connectivity graph:
+
+```bash
+klt erc routed.gds supply.erc.json --pdk sky130 --deck sky130 --antenna-only --format json
+```
+
+Use the same spec as for a full run. Do not cut a second one down: `nets[]`
+supply kinds and `same_net_as` drive the
+[supply-net antenna exemption](#declared-supply-gate-nets-are-exempt-issue-9453),
+and `devices[]` / `--deck` carve-outs shape the graph. `--pdk` stays
+optional, as on a full run (a spec `antenna_limits` entry can grade a level
+without it).
+
+The primary connectivity extraction and the per-gate loop still run, so this
+is not a fast mode on a large block; it only drops the other work. No runtime
+is promised.
+
+**What is unchanged.** `gates[]` (including `antenna_exemption` and the diode
+evidence), `gate_count`, the antenna `coverage`, `antenna_rules_not_evaluated`
+and, with `--omit-antenna-tables`, `antenna_summary` are identical to a full
+run of the same inputs.
+
+**What is not checked.** No connectivity rule runs at all, including the
+cheap ones: no `erc.unconnected_net`, `erc.multiply_driven_net`,
+`erc.supply_short` (metal or substrate path), `erc.expected_short_missing`,
+`erc.unlabelled_conductor`, `erc.missing_conductor`,
+`erc.unreachable_conductor`, `erc.floating_gate`, `erc.missing_tie`,
+`erc.role_keepout` or `erc.supply_domain`. A spec declaring `rail_bindings`
+therefore does not need `--deck gf180mcu` here. The spec is still validated
+in full.
+
+**How the report says so.**
+
+- The top-level `antenna_only` field is `true`. It is absent from every other
+  report, so a run without the flag is unchanged.
+- `erc_findings` is `[]`, `erc_finding_count` is `0`, and `nets[]` and
+  `same_net_groups[]` are `[]`.
+- `erc_coverage.checked` is empty. The skipped work is in
+  `erc_coverage.skipped` with reason `antenna_only`: one
+  `erc.net_connectivity` record per declared net, one `erc.missing_tie` record
+  per declared tie, `erc.supply_short.substrate` when ties are declared, and
+  one counted record each for the floating-gate, keepout and supply-domain
+  rules. Its `count` is the number of gates, of selected keepout roles (one
+  for a role-less entry or an empty `keepouts` list), and of bound
+  `rail_bindings` rows. Work that was never declared, or that
+  `ties_disclosure` names as inexpressible, stays in `inapplicable` with its
+  usual reason.
+- `erc_status` is `not_checked`, never `clean`.
+- `status` and the exit code report the antenna verdict alone. A tie or net
+  defect that a full run would report does not change them.
+
+**`klt signoff` does not count it as a passing `erc` run**, whatever its
+`status`: not in envelope aggregation, not as a tier-item citation, and not
+for T1 item 11. A report with a clean antenna result grades
+`partial_coverage`. Re-run without the flag to produce signoff evidence.
+It recognises the report by its `antenna_only` field or by any
+`erc_coverage.skipped` record with reason `antenna_only`, so a missing or
+`false` field does not turn such a report into a pass.
+`klt signoff` builds that predate this option do not know the `antenna_only`
+field and read `status` alone in envelope aggregation.
+
+`--antenna-only` and `--findings-only` are mutually exclusive (exit `1`), as
+together they would check nothing. `--check --rerun` replays the mode from
+the report's own `antenna_only` field.
 
 ## Findings-only runs (`--findings-only`, issue #2219)
 
@@ -4858,6 +4936,7 @@ forward regardless (a `diode_insertion` remedy):
 | `spec`           | string          | The spec file path exactly as provided.                                                          |
 | `pdk`            | string \| null  | The `--pdk` value exactly as provided; `null` if omitted.                                        |
 | `findings_only`  | boolean         | (issue #2219) Whether `--findings-only` was passed — i.e. whether the per-gate antenna accumulation was skipped. `false` for every ordinary run. When `true`, `levels[].step_area_um2`/`cumulative_area_um2`/`antenna_ratio` are `null` and every level is in `coverage.skipped` for reason `findings_only` — see "Findings-only runs" above. |
+| `antenna_only`   | boolean         | (issue #12120) Present, and `true`, **only** with `--antenna-only`: no connectivity rule ran — see "Antenna-only runs" above. Absent otherwise. |
 | `compact`        | object          | (issue #2965) Present **only** with `--findings-only --compact`: counts replacing the omitted per-gate rows — see "Compact findings-only reports" above. Absent otherwise. |
 | `gate_role`      | string          | The `stackup[0].name` value — the gate-role layer's own name.                                    |
 | `gate_count`     | integer         | The number of gate **nets**: one per extracted net that qualifies under `gate_population`, not one per placed transistor, so geometry that joins two gate nets lowers it — two ASAP7 inverters report `6`, and `4` once a filler between them bridges their gate stripes (issue #10423, see "`gate_count` counts extracted nets, so joining geometry changes it" above). `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`: there `gates` is `[]` on an ungraded run, and on a `--pdk` run (issue #10216) holds only the gates that did not pass, so `len(gates) <= gate_count`. |
@@ -4958,7 +5037,7 @@ forward regardless (a `diode_insertion` remedy):
 | `erc_findings[].net_state` | string | (issue #8931) `erc.supply_domain` only: `"wrong_rail"` (a named net that is not the bound rail), `"net_unnamed"` (the contacting net carries no label) or `"net_unresolved"` (no Contact cut reaches a declared conductor). The last two are the *unknown* states — findings, never a pass. |
 | `erc_findings[].device_markers` | array\<string\> | (issue #8931) `erc.supply_domain` only: the deck's device-recognition markers drawn over the instance, as `"<PDK layer name> <layer>/<datatype>"` (e.g. `"Dualgate 55/0"`, `"Schottky_diode 241/0"`); `[]` for a bare n+ tie. |
 | `erc_finding_count` | integer      | `len(erc_findings)`.                                                                              |
-| `erc_status`     | string          | (issue #2179) The **connectivity** half's own roll-up, graded on `erc_findings` and the `nets[]`/`ties[]` work actually declared (`erc_coverage`), independently of any antenna table: `"violations"` if `erc_finding_count > 0`, else `"clean_partial"` if any requested connectivity work was skipped (a degenerate `ties[]` declaration — a degenerate tap, issue #2199, or a degenerate well assertion, issue #2255), else `"clean"`. Antenna violations never appear here — see "Two verdicts: `status` (antenna) vs. `erc_status` (connectivity)" above for which field to gate on. Vocabulary is the shared rollup one, so `"not_checked"` is a reachable token a reader must accept, but a successful run reports one of the three above today. |
+| `erc_status`     | string          | (issue #2179) The **connectivity** half's own roll-up, graded on `erc_findings` and the `nets[]`/`ties[]` work actually declared (`erc_coverage`), independently of any antenna table: `"violations"` if `erc_finding_count > 0`, else `"clean_partial"` if any requested connectivity work was skipped (a degenerate `ties[]` declaration — a degenerate tap, issue #2199, or a degenerate well assertion, issue #2255), else `"clean"`. Antenna violations never appear here — see "Two verdicts: `status` (antenna) vs. `erc_status` (connectivity)" above for which field to gate on. Vocabulary is the shared rollup one, so `"not_checked"` is a reachable token a reader must accept, but only an `--antenna-only` run (issue #12120) reports it. |
 | `erc_coverage`   | object          | (issue #2179) `erc_status`'s own checked-work block, `scope: "connectivity"` — see "Checked-work coverage" below. Additionally carries `layers_in_stream_without_declaration` (issue #2389), the drawn-but-undeclared layer disclosure, which grades nothing. |
 | `ties_disclosure` | object \| null | (issues #2234, #2247, #2541) The spec's top-level `ties_disclosure`, echoed verbatim (`{"reason": <string>}`, plus `"kind": "unexpressible"\|"tool_limitation"` and `"undeclared_classes": [<string>, …]` when the spec declared them); `null` when the spec did not declare one. Prose for a human reader — the machine-readable channel is `erc_coverage`, which carries one `inapplicable` entry per disclosed class. See "A tie with no distinguishing marker layer at all", "When the obstacle is the build, not the stream", and "Disclosing one class while declaring another" above. |
 | `status`         | string          | (issue #1968; `"clean_partial"` added by #2115) `"violations"` if any connectivity/antenna finding exists; otherwise, per the [common rollup rule](../coverage-contract.md) (#2109) applied to `coverage`: `"not_checked"` if no antenna level was graded (known zero checked work), `"clean_partial"` if every graded level passed but some requested antenna work was skipped (e.g. a full sky130 stack whose met3-5 roles have no antenna-ratio limit), else `"clean"`. A roll-up of both independent violation signals this envelope carries, mirroring `klt drc`'s own `"clean"`/`"violations"` split. This is what `klt signoff` reads as this command's pass/fail verdict — `"clean_partial"` is not signoff's unconditional pass. |
@@ -5304,7 +5383,7 @@ differences between the report and the running build. It is informational: it
 never affects `status` or the exit code.
 
 **Full mode (`--rerun`)** re-runs ERC from the report's echoed
-`file`/`spec`/`pdk`/`top`/`findings_only`/`antenna_tables_omitted` (and
+`file`/`spec`/`pdk`/`top`/`findings_only`/`antenna_only`/`antenna_tables_omitted` (and
 `provenance.deck.name`, when there is one) and diffs the fresh report against the committed one, excluding
 `provenance.klt_version`, `provenance.klt_git_commit`,
 `provenance.klt_reinstall_spec`, `provenance.klayout_version` and
@@ -5362,7 +5441,8 @@ field-path error a normal run gives.
 
 `--validate-spec` is mutually exclusive with the positional `<file>` and with
 `--check` (argparse usage error, exit 2). The layout-only flags `--output`,
-`--top`, `--pdk`, `--deck`, `--findings-only`, `--omit-antenna-tables`,
+`--top`, `--pdk`, `--deck`, `--findings-only`, `--antenna-only`,
+`--omit-antenna-tables`,
 `--compact`, `--rerun` and `--progress` are rejected with a clean exit-1
 error rather than ignored.
 
@@ -5420,7 +5500,9 @@ klt erc: run finished in 64.9s (65s total)
   for having no gate-role area, so `finished` reads `total/total nets` even
   when `gate_count` is smaller. The count is printed on the heartbeat and on
   the `finished` line only, never once per net.
-- `net_findings` is the `nets[]`-driven connectivity rules.
+- `net_findings` is the `nets[]`-driven connectivity rules. An
+  `--antenna-only` run opens none of `net_findings`, `tie_extraction` or
+  `substrate_pass`.
 - `tie_extraction` (the separate tie graph, with its own
   `l2n_extract_netlist` call) and `substrate_pass` appear only when the spec
   declares `ties`.
@@ -5442,7 +5524,7 @@ those of a run whose stderr is read. Lines resume once there is room again.
 | Exit code | Meaning                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------ |
 | `0` | At least one antenna level was graded against a PDK or spec limit, all graded levels passed, and there are no `erc_findings`. Full antenna coverage gives `status: "clean"`. A run that skipped some requested antenna work gives `status: "clean_partial"` (#2115). |
-| `1`       | Failed to run: layout/spec file not found or unreadable, a malformed `stackup`/`vias`/`nets`/`ties` declaration, an unrecognised `--pdk` name, `--findings-only` together with `--pdk`, an ambiguous top cell (pass `--top`), or no gate net (no gate-role geometry overlapping `active_layer`, after `--deck` carve-outs, or a wrong gate-poly layer number) **and** no `nets[]`/`ties[]` declared to check instead. A passive-only cell that does declare `nets[]`/`ties[]` is not an error (issue #2896). Also an imported `klayout` module below the supported floor, for any run that reads a layout, `--check <report> --rerun` included (issue #10842; see [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility)); `--validate-spec`, `--pnr-response` and a cheap `--check` read no layout and are unaffected. |
+| `1`       | Failed to run: layout/spec file not found or unreadable, a malformed `stackup`/`vias`/`nets`/`ties` declaration, an unrecognised `--pdk` name, `--findings-only` together with `--pdk` or `--antenna-only`, an ambiguous top cell (pass `--top`), or no gate net (no gate-role geometry overlapping `active_layer`, after `--deck` carve-outs, or a wrong gate-poly layer number) **and** no `nets[]`/`ties[]` declared to check instead. A passive-only cell that does declare `nets[]`/`ties[]` is not an error (issue #2896). Also an imported `klayout` module below the supported floor, for any run that reads a layout, `--check <report> --rerun` included (issue #10842; see [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility)); `--validate-spec`, `--pnr-response` and a cheap `--check` read no layout and are unaffected. |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                                    |
 | `3` | Antenna or connectivity violations. |
 | `4` | `status: "not_checked"` means zero antenna levels were graded and there are no `erc_findings`. Examples include a layout with no applicable PDK or spec limits, a passive row with no gates, and a `--findings-only` run, each with no findings. |

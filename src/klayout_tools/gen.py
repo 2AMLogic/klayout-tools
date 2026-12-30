@@ -2893,9 +2893,9 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
     ``dbu_um`` (issue #1496) reports the database unit the output stream was
     actually written at -- the PDK's required **stream** dbu
     (:func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu`, #5721: 0.001
-    for gf180mcu, else its tech LEF ``DATABASE MICRONS``, else ``0.001``) --
-    so a caller can confirm two blocks agree for ``klt gen-compose`` without
-    a ``klt stats`` round-trip. Additive, no ``schema_version`` bump.
+    for gf180mcu, 0.00025 for asap7 (#12081), else its tech LEF ``DATABASE MICRONS``,
+    else ``0.001``) -- so a caller can confirm two blocks agree for ``klt gen-compose``
+    without a ``klt stats`` round-trip. Additive, no ``schema_version`` bump.
 
     ``navigable_regions`` (issue #1531, Phase 1) reports metal-free
     rectangles ``{"x0_um", "y0_um", "x1_um", "y1_um"}`` inside the emitted
@@ -3108,10 +3108,10 @@ def _produce(
 
     The output dbu comes from ``pdk_info`` via
     :func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu` (#5721: the
-    family's required stream dbu, else the LEF dbu per #1496, else spec.dbu).
-
-    The third element is the sub-cell naming-scheme id (#5808) -- change it
-    with the naming (and CHANGELOG.md); ``None`` once flattened.
+    family's required stream dbu -- gf180mcu 0.001, asap7 0.00025 (#12081) --
+    else the LEF dbu per #1496, else spec.dbu). The third element is the
+    sub-cell naming-scheme id (#5808) -- change it with the naming (and
+    CHANGELOG.md); ``None`` once flattened.
     """
     import klayout.db as kdb
 

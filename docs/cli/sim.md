@@ -3188,6 +3188,15 @@ compared on attach, while a changed `remote.hosts` in the request file is a
 `request_sha256` mismatch naming `remote`. `--collect-partial` takes such a
 map too.
 
+A run that completes retires its shard map and keeps the results in
+`batch-complete.json` beside it. An `--attach` of that map's old path collects
+nothing ([#12139](https://github.com/2AMLogic/klayout-tools/issues/12139)): it
+fails with `error.code: "resume_fingerprint_mismatch"`, names the record, and
+gives the `--resume -o DIR` command that re-reports it for the same request,
+overrides and `--report-out`. That command reads the record locally and
+refuses one written for another request or circuit. Without a record beside it,
+a missing map is reported as unreadable.
+
 **Worked example: a 135-unit grid** ([#4878](https://github.com/2AMLogic/klayout-tools/issues/4878)).
 A job is capped by the whole-job ceiling (`max_job_seconds`, default `3600`
 s), and a job's units run back to back at up to `options.timeout_s` each, so
@@ -3213,7 +3222,9 @@ only that map plus the request, so no other local state is needed: copy
 `batch-shards.json` into an empty `-o` directory on the other host, use the
 same request file and overrides, and the same bucket environment, then run
 the `--attach` command above. A test attaches from a copied map in an
-otherwise empty directory.
+otherwise empty directory. Both `--attach` and `--resume` there report whether
+the submitting run is still going, and `--resume` is refused while it is; see
+[Submitter heartbeat](#submitter-heartbeat).
 
 *Collecting a partial result.* When a long sharded run is still going (or
 Spot interruptions keep restarting shards), `--attach <map> --collect-partial`
@@ -3993,7 +4004,8 @@ Under `--format json`, callers can read the same evidence from the error envelop
 | `instance_cap` | The launch would exceed `BATCH_MAX_CONCURRENT_INSTANCES`. | `batch_concurrency_cap` |
 | `unidentified` | The provisioner returned temporary refusal exit `75` without a recognized limit. | `batch_no_capacity` |
 
-For example, a Spot refusal can produce this envelope (provisioner text abbreviated).
+For example, a Spot refusal on a single-job `--submit-only` launch can produce
+this envelope (provisioner text abbreviated).
 
 ```json
 {
@@ -4002,6 +4014,9 @@ For example, a Spot refusal can produce this envelope (provisioner text abbrevia
     "command": "sim",
     "message": "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): error: no capacity in any of the 30 pools after 3 attempt(s) … (image profile sim: no instance from the Spot pools; pool errors: InsufficientInstanceCapacity=2)",
     "code": "batch_no_capacity",
+    "job_id": "klt-sim-a1b2c3",
+    "jobs_prefix": "nightly/jobs",
+    "region": "us-west-2",
     "image_profile": "sim",
     "limit": "spot_pools",
     "pool_error_counts": {"InsufficientInstanceCapacity": 2}
@@ -4057,9 +4072,23 @@ The disposition is qualified on purpose: this client's evidence is a submit
 that succeeded and a launch that was refused, not a read of the fleet after
 the refusal. Replace `<request>` with the original request file path so the
 commands resolve the same fleet. Read the job with `--job-status` and cancel
-it with `--cancel` if it is still `pending`. Exit status, the envelope and its
-codes are unchanged; the envelope still does not carry the job id. A sharded run names
-each refused shard as before (`shard left submitted, not launched`), and a
+it with `--cancel` if it is still `pending`.
+
+For a single-job corner or deck-list `--submit-only`, the final JSON error
+and its eligible `--report-out` copy also identify the uploaded job, even with
+`--wait-for-capacity 0`. Read `error.job_id` for the ID, `error.jobs_prefix`
+for the resolved jobs prefix, and `error.region` for the configured region
+(`null` if unresolved). The error replaces the configured bucket name with
+`<bucket>` wherever it appears in the prefix. A refusal before the
+descriptor upload omits these fields.
+
+If the request is gone, use `klt sim --job-status JOB_ID` or
+`klt sim --cancel JOB_ID` with the ID from the error. The `KLT_BATCH_*`
+environment and the fleet configuration must resolve the same destination.
+For cancellation, the bucket and prefix must match `BATCH_JOB_BUCKET` and
+`BATCH_JOBS_PREFIX` in `batch-fleet.env` beside the provision script.
+
+A sharded run names each refused shard (`shard left submitted, not launched`), and a
 `--batch-set` member's line is printed by the set when the member ends
 ("Capacity refusals" under `--batch-set`).
 
@@ -4840,6 +4869,116 @@ never started stays `submitted`, so `--resume`, or the same `--submit-only`
 again, launches it. A `launching` shard is launched again by `--resume` under
 its recorded id once nothing shows its launch landed
 ([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)).
+
+<a id="submitter-heartbeat"></a>
+### Submitter heartbeat on sharded runs (`batch_submitter_live`, [#12049](https://github.com/2AMLogic/klayout-tools/issues/12049))
+
+A `batch-shards.json` can be copied to another host and resumed there, and the
+copy cannot say whether the run that wrote it is still going. So each
+invocation that can launch jobs of a sharded `--backend batch` run, for a
+corner grid and for a split deck list, keeps a heartbeat record in the job
+bucket: the blocking run, `--submit-only`, `--resume`, and an `--attach` that is
+about to launch a shard left unlaunched.
+
+```
+s3://<bucket>/<jobs_prefix>/_owners/<owner_record>/<invocation_id>.json
+```
+
+`owner_record` is a random value in `batch-shards.json`, which every copy of
+the map carries. An invocation writes only its own object, so none overwrites
+another's. The record is written before the invocation launches anything,
+rewritten every **30 s** while it runs (also while it waits for capacity, and
+while it polls with no shard changing state), and rewritten once as `exited`
+when it ends. It holds `invocation_id`, `host` (the pseudonymous `host-<8hex>`
+id, never the hostname), `pid`, `operation` (`run` for the invocation that
+wrote the map, else `--resume`, `--submit-only` or `--attach`), `started_at`,
+`last_seen` (the writer's clock), `state` (`running` or `exited`) and `locks`
+(the output-directory locks it holds). The client needs `s3:PutObject` under
+the jobs prefix, `s3:GetObject` and `s3:ListBucket`, which submitting and
+collecting already use.
+
+The report of a `--resume` or `--attach` of an existing map says what it found
+as `environment.remote.submitter` (additive; absent on a run that wrote a new
+map, or that had nothing left to read the map for; the `--submit-only` payload
+does not carry it):
+
+```json
+"submitter": {
+  "liveness": "live",
+  "invocation_id": "<32 hex>",
+  "host": "host-1a2b3c4d",
+  "pid": 4242,
+  "operation": "run",
+  "started_at": "2027-01-05T10:00:00+00:00",
+  "last_seen": "2027-01-05T10:41:30+00:00"
+}
+```
+
+| `liveness` | meaning |
+| --- | --- |
+| `live` | a record says `running` and was written less than **300 s** ago |
+| `exited` | the invocation ended and released its record, or this run now holds an output-directory lock that it held |
+| `stale` | the record says `running` but has been silent for 300 s or more |
+| `unknown` | nothing can be told: the map has no `owner_record`, no record was found, or a record could not be listed or read. `detail` says which, and the identity fields are `null` |
+
+`unknown` is not proof that the submitter is gone. With several records, the
+map is `live` if any of them is; otherwise the one seen last is reported.
+
+**While another invocation is `live`:**
+
+- `--resume` and a `--submit-only` retry are refused with
+  `error.code: "batch_submitter_live"` before anything is launched.
+  `error.message` names the invocation id, host, pid and last-seen time.
+- `--attach <batch-shards.json>`, with or without `--collect-partial`, is not
+  refused. It warns on stderr and collects as usual, but does not launch a
+  shard the map records as submitted and never launched (only a corner grid's
+  attach does that otherwise): that shard is left to the live submitter, its
+  units are `lost_shard`, and it is listed in `unfinished_shards[]` with
+  `state: "unlaunched"`.
+
+**Recovering after a submitter is gone.** A run that ends, including on a
+SIGINT or SIGTERM that it handles, releases its record, so a later `--resume`
+proceeds at once. A submitter that was killed, or whose host was lost, leaves a
+`running` record:
+
+- **Same host, same `-o`** (`<the interrupted command> --resume`): proceeds at
+  once on Linux, including right after a `SIGKILL`. A run holds the lock on its
+  output directory until its process ends, so a resume that now holds that lock
+  knows the earlier run has ended. This does not apply without a Linux boot id,
+  across a reboot, or under an inherited output lock
+  (`KLT_OUTDIR_LOCK_INHERIT`); use one of the next two then.
+- **Anywhere:** wait until the record has been silent for 300 s.
+- **Anywhere, without waiting:** once you know it is gone, set
+  `KLT_BATCH_TAKE_OVER=<invocation_id>` (comma-separated for several; the
+  refusal prints the id). It overrides only the invocations it names, and the
+  run warns that it is taking over. `submitter.detail` records the override.
+
+If the record cannot be read, the run warns that it cannot tell whether the
+submitter is still running and continues. If it cannot be written, the run
+warns once and continues: a heartbeat never fails a run. The record is written
+when the map is opened, so a `--resume` or `--submit-only` retry that is then
+refused for another reason (a job ceiling, say) has written and released one;
+"before any S3 write" elsewhere on this page is about job objects.
+
+**Limits.** This is a guard against resuming a run that is still going, not a
+distributed lock. Two submitters can still run at once when:
+
+- the owner is alive but has not been able to write its record for 300 s
+  (no network, expired credentials, a suspended host or VM), so it reads
+  `stale`;
+- the owner's clock is more than 300 s behind the reader's, which makes a fresh
+  record read `stale` (a clock that is ahead only delays recovery);
+- the record cannot be listed or read by the resuming client (`unknown`);
+- the map carries no `owner_record`: it was written by an earlier client, or
+  copied before a `--resume` of such a map added one;
+- either side runs an earlier client, which neither writes nor reads records;
+- the second run does not pass `--resume` or `--submit-only` against the map (a
+  fresh run does not check).
+
+Two launchers that start at the same moment each write their record and then
+look again, so at least one of them sees the other; both may be refused.
+Records are small objects that the client does not delete. The single-job
+`batch-receipt.json` of an unsharded run has no heartbeat.
 
 ### Submitting a set of requests (`--batch-set`, [#2869](https://github.com/2AMLogic/klayout-tools/issues/2869))
 

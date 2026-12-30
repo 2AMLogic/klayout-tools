@@ -10007,6 +10007,16 @@ refused exactly as it was. `checks[].status` still reports the envelope's
 own `not_checked`, and `checks[].detail.erc_status` names the verdict the
 pass actually rests on.
 
+**A `klt erc --antenna-only` report never passes** (issue #12120). Its
+`status` is the antenna verdict alone and no connectivity rule ran, so
+neither envelope aggregation, a tier-item citation nor item 11 counts it,
+and an antenna-clean one over a layout with a tie or supply defect cannot
+back a claim. An antenna-clean report grades `partial_coverage`, with
+`erc_antenna_only: true` in the detail. The `antenna_only` field or an
+`erc_coverage.skipped` record with reason `antenna_only` is enough on its
+own. See
+[`docs/cli/erc.md`](erc.md#antenna-only-runs---antenna-only-issue-12120).
+
 **`klt signoff` reads the ERC spec document off disk.** `klt erc`'s envelope
 echoes its spec's *path* (`spec`) but not its content — not the declared
 nets, not their `kind`, not the stackup, not the ties. Without reading it,

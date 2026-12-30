@@ -98,13 +98,20 @@ def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
 def _refine_dbu(layout: Any, top: Any, factor: int, base_dbu: float) -> None:
     """Lossless integer dbu refinement: every coordinate scales by ``factor``
     and the dbu shrinks by the same factor, so micron geometry is unchanged.
-    Refused, before anything is scaled, when a result would not fit."""
+    Refused, before anything is scaled, when a result would not fit.
+
+    Cell names survive: ``Layout.transform`` scales each cell in place, where
+    ``Layout.scale_and_snap`` splits a master placed in several orientations
+    into ``<name>$VAR<n>`` copies, which no longer correspond to the DEF's
+    masters (issue #12081)."""
     if factor > 1:
         try:
             assert_scale_fits(layout, top, factor)
         except DbuReconcileError as exc:
             raise PlaceAndRouteError(f"the merged GDS {exc}") from exc
-        layout.scale_and_snap(top, 1, factor, 1)
+        import klayout.db as kdb
+
+        layout.transform(kdb.ICplxTrans(float(factor)))
         layout.dbu = base_dbu / factor
 
 
@@ -255,7 +262,9 @@ def _merge_def_to_gds(
     value when given, else the family's declared stream dbu
     (:func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`, ``0.001`` on
     gf180mcu, whose native deck's ``DBU`` rule rejects the tech LEF's own
-    ``0.0005``), else the tech LEF's (issue #11211).
+    ``0.0005``; ``0.00025`` on asap7, whose packaged FinFET extraction deck
+    refuses the tech LEF's own ``0.001``, issue #12081), else the tech LEF's
+    (issue #11211).
     ``via_pad_max_placements`` overrides ``via_pad_trim``'s default placement
     bound (issue #11779).
 
@@ -313,7 +322,9 @@ def _merge_def_to_gds(
         # so a non-integer request fails fast with no output written. An
         # explicit `output_dbu_um` wins; without one, a family declaring a
         # required stream dbu (gf180mcu: 0.001, which its native deck's `DBU`
-        # rule demands) gets it, as `klt gen` and `klt gen-compose` write it.
+        # rule demands; asap7: 0.00025, which its packaged FinFET extraction
+        # deck insists on, #12081) gets it, as `klt gen` and `klt
+        # gen-compose` write it.
         target_dbu = (
             output_dbu_um
             if output_dbu_um is not None
