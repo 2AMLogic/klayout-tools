@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -120,11 +119,6 @@ _STATUS_INSTANCE_FIELDS = (
 )
 
 _MISSING_HEAD_CODES = {"404", "404 Not Found", "Not Found", "NotFound", "NoSuchKey"}
-_MISSING_HEAD_ERROR = re.compile(
-    r"^(?:aws: \[ERROR\]: )?An error occurred \((?:404|NotFound|NoSuchKey)\)"
-    r"(?= when calling the HeadObject operation\b|:|$)",
-    re.MULTILINE,
-)
 
 
 def _check_job_id(job_id: str) -> None:
@@ -389,6 +383,8 @@ def _job_head(
 ) -> dict[str, Any] | None:
     """``head-object`` of the job's ``name`` (parsed JSON, ``{}`` if not JSON),
     or ``None`` on a 404; any other failure is a transport error."""
+    from .sim_batch_cancel import _status_object_confirmed_missing  # imports this
+
     what = f"aws s3api head-object ({name})"
     bucket_key = f"{config.jobs_prefix}/{job_id}/{name}"
     # A profile can default to text even when we need the metadata as JSON.
@@ -415,7 +411,7 @@ def _job_head(
             return {}
         return head if isinstance(head, dict) else {}
     detail = (result.stderr or "").strip()
-    if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
+    if _status_object_confirmed_missing(detail, ""):  # a second error conflicts
         return None
     if recovery:
         raise BatchError(f"{what} {sim_batch_oneshot.read_failure(result)}")

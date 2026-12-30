@@ -31,6 +31,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_earlier_receipt import EarlierReceipt
+from .sim_batch_oneshot import read_failure
 from .sim_batch_refusal import (
     BatchLaunchUnknown,
     attach_through,
@@ -274,8 +275,10 @@ def published_status(
         result = run_aws(run, argv, _BATCH_AWS_TIMEOUT_S, label)
     except BatchCredentialError as exc:
         cause, code, reason = exc, exc.code, str(exc)
-    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
-        cause, reason = exc, f"{label} failed: {exc}"
+    except subprocess.TimeoutExpired as exc:
+        cause, reason = exc, f"{label} got no answer in time"
+    except (OSError, UnicodeError) as exc:
+        cause, reason = exc, f"{label} could not run ({type(exc).__name__})"
     else:
         if result.returncode == 0:
             try:
@@ -286,10 +289,10 @@ def published_status(
         detail = (result.stderr or "").strip()
         if _status_object_confirmed_missing(detail, uri):
             return None
-        reason = f"{label} failed (exit {result.returncode}): {detail}"
+        reason = f"{label} {read_failure(result)}"  # never the provider's text
     raise BatchError(
         f"cannot tell whether batch job {job_id} was launched, so it was not "
-        f"launched again: {reason.replace(config.bucket, '<bucket>')}",
+        f"launched again: {reason}",
         code=code,
         recovery_hint=(
             "Run again with --resume once its status can be read, or collect it "

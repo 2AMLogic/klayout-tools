@@ -289,14 +289,16 @@ class LaunchBounds:
             :_MAX_DIAGNOSTICS
         ]
 
-    def deadline_scope(self) -> contextlib.AbstractContextManager[None]:
-        """Hold a wait for a subprocess slot to the deadline."""
+    def deadline_scope(
+        self, phase: str = "waiting for a subprocess slot"
+    ) -> contextlib.AbstractContextManager[None]:
+        """Hold waits and commands made inside to the deadline."""
         if self.deadline is None:
             return contextlib.nullcontext()
         return sim_batch_spawn.Deadline(
             self.deadline,
             self.monotonic,
-            lambda: self.expired("waiting for a subprocess slot"),
+            lambda: self.expired(phase),
         ).active()
 
     def cap(self, timeout_s: float) -> float:
@@ -468,3 +470,29 @@ def admission_runner(
         return held(argv, timeout_s)
 
     return admitted
+
+
+@contextlib.contextmanager
+def admission_deadline() -> Iterator[None]:
+    """Hold a whole admission check (waits, backoffs, commands) to the admitted
+    launch's deadline. Never around the launch's own record writes."""
+    bounds, phase = _ADMISSION.get(), "checking that it still needs its launch"
+    with contextlib.nullcontext() if bounds is None else bounds.deadline_scope(phase):
+        yield
+
+
+def admission_read(
+    run: remote_transport.CommandRunner,
+) -> remote_transport.CommandRunner:
+    """:func:`admission_runner` for a read whose timeout would pass for an
+    answer (the runner pointer): past the deadline it raises instead."""
+    admitted = admission_runner(run)
+
+    def read(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+        try:
+            return admitted(argv, timeout_s)
+        except subprocess.TimeoutExpired:
+            sim_batch_spawn.check()
+            raise
+
+    return read

@@ -4792,8 +4792,14 @@ by `batch.launch_timeout_s` only.
   slot. If it expires before dispatch, even the first paid command is skipped.
   A launcher stopped by the deadline that is confirmed never to have started is
   `batch_launch_budget_expired` too, not an unknown launch.
-- It also cuts off the reads that recheck a resumed job before another paid
-  command. An unanswered recheck sends nothing and keeps the job for `--resume`.
+- It also bounds a resumed job's whole admission check, before the first paid
+  command and before a later one: the status and inventory reads, the runner
+  image pointer reads, the wait for another shard's check and the credential
+  retry backoffs. A check it cuts short sends nothing and keeps the job for
+  `--resume`.
+- A shard whose launch was refused, or never sent, is reported without another
+  `status.json` read (`[remote job …: not launched]`). After an unknown launch
+  that read gets at most 10 s.
 - **A paid command cut off part way is not a refusal.** It is reconciled as
   described above and, unconfirmed, fails with `batch_launch_unknown`; it is
   never sent again or cancelled for you. Recovery (ending the launcher's process

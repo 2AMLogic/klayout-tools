@@ -166,7 +166,7 @@ from .sim_batch_launch import (
     _verify_launch_limit,
     launch_limit,
 )
-from .sim_batch_launch_bounds import LaunchBounds
+from .sim_batch_launch_bounds import LaunchBounds, admission_read
 from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
     lost_shard_error,
@@ -520,7 +520,7 @@ class BatchConfig(JobIdentityFields):
             pdk,
             self.region,
             command,
-            _run_subprocess,
+            admission_read(_run_subprocess),
             timeout_s=self.image_pointer_timeout_s,
         )
 

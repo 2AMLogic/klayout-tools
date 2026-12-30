@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping
 from time import sleep
 from typing import TYPE_CHECKING, Any
 
-from . import remote_transport
+from . import remote_transport, sim_batch_spawn
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
     BatchClientInterrupted,
@@ -367,7 +367,7 @@ def run_aws(
         delay = next(delays, None)
         if delay is None or category not in _TRANSIENT_CREDENTIAL_REASONS:
             raise _credential_error(label, result.returncode, category)
-        sleep(delay)
+        sim_batch_spawn.backoff(delay, sleep)
         if before_retry is not None:
             before_retry()
 

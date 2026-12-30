@@ -88,9 +88,9 @@ def read_failure(result: subprocess.CompletedProcess[str]) -> str:
     stderr = (result.stderr or "").strip()
     if key := _BARE_CACHE_KEY.fullmatch(stderr):
         return f"failed (exit {result.returncode}, the AWS CLI reported '{key[1]}')"
-    error = _SERVICE_ERROR.search(stderr)
-    code = error["code"] if error else stderr
-    cause = f", AWS error {code}" if code in _READ_ERROR_CODES else ""
+    codes = [error["code"] for error in _SERVICE_ERROR.finditer(stderr)] or [stderr]
+    known = dict.fromkeys(code for code in codes if code in _READ_ERROR_CODES)
+    cause = f", AWS error {', '.join(known)}" if known else ""  # all that conflict
     return f"failed (exit {result.returncode}{cause})"
 
 

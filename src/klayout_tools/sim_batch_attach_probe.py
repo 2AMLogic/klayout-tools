@@ -15,7 +15,12 @@ from .sim_batch_contract import (
     CANCELLED_STATE,
     BatchError,
 )
-from .sim_batch_launch_bounds import LaunchBounds, admission_runner, admitting
+from .sim_batch_launch_bounds import (
+    LaunchBounds,
+    admission_deadline,
+    admission_runner,
+    admitting,
+)
 from .sim_batch_launch_seen import CancelledUnlaunched, observed_state
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -125,11 +130,12 @@ class UnlaunchedJob:
             launch_kwargs.get("deadline"),
         )
         launch_kwargs["deadline"] = bounds.deadline
-        with admitting(bounds):
+        with admitting(bounds), admission_deadline():
             self.confirm_unstarted()
             if admit_dispatch is not None:
                 admit_dispatch(self.confirm_unstarted)
 
+    @admission_deadline()
     def confirm_unstarted(self) -> None:
         """Return only if the fleet shows the job still needs its launch.
         An inconclusive read keeps the submission instead of paying twice."""

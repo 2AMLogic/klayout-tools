@@ -41,7 +41,7 @@ _deadline: ContextVar[Deadline | None] = ContextVar(
 
 
 @contextlib.contextmanager
-def slot(semaphore: threading.BoundedSemaphore) -> Iterator[None]:
+def slot(semaphore: threading.BoundedSemaphore | threading.Lock) -> Iterator[None]:
     deadline = _deadline.get()
     if deadline is None:
         with semaphore:
@@ -59,6 +59,21 @@ def timeout(limit_s: float) -> float:
     """Recheck immediately before dispatch, after waiting for a slot."""
     deadline = _deadline.get()
     return limit_s if deadline is None else min(limit_s, deadline.remaining())
+
+
+def check() -> None:
+    """Raise once the active deadline has passed: what a command it cut short
+    answered settles nothing."""
+    if (deadline := _deadline.get()) is not None:
+        deadline.remaining()
+
+
+def backoff(delay_s: float, sleep: Callable[[float], None]) -> None:
+    """Wait before a retry, unless the retry would start past the deadline."""
+    deadline = _deadline.get()
+    if deadline is not None and delay_s >= deadline.remaining():
+        raise deadline.expired()
+    sleep(delay_s)
 
 
 def bounded_runner(
