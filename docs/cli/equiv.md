@@ -938,13 +938,13 @@ so a report without them is from a strict proof.
 | Field | Type | Description |
 | --- | --- | --- |
 | `ignore_gold_x` | boolean | `true`: the verdict treats gold `x` bits as don't-care. |
-| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887) stops it), or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
+| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887-10911) stops it), or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
 
 The scan is a second Yosys run over the proof's own miter, one `sat` query per
 gold output (`equiv_gold_x.ys` / `equiv_gold_x.log` beside the other
 artifacts). It has its own `timeout_s` budget, so the proof and the scan can
 take up to twice that, not counting the
-[opaque-instance check](#opaque-instances-issues-9652-10887) of a request that
+[opaque-instance check](#opaque-instances-issues-9652-10887-10911) of a request that
 declares a blackbox; an incomplete scan leaves `status` as the proof set it.
 
 **Counterexamples.** The replay applies the same rule: it confirms only on a

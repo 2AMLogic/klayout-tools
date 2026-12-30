@@ -36,16 +36,11 @@ from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_gold_x import bits_differ, miter_proof_lines
 
-#: Environment-variable overrides for this module's three wrapped engine
-#: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
-#: ``lvs_netgen.py``'s ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
-#: the matching ``request.<name>_binary`` field and before the bare name on
-#: ``PATH``. ``request.<name>_binary`` rather than an ``options.<name>_binary``
-#: sub-object: unlike ``klt lvs``'s ``options`` block, every other
-#: ``klt equiv`` request field (``engine``, ``timeout_s``, ``sim_backend``,
-#: ``induction_depth``) already sits directly on the request document, so
-#: these three match that existing convention instead of introducing a new
-#: nesting shape this module has never had.
+#: Environment-variable override for the wrapped Yosys binary (issue #2423, the
+#: port of ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
+#: ``request.yosys_binary`` and before the bare name on ``PATH``. The request
+#: field sits directly on the document, like every other ``klt equiv`` field,
+#: not in an ``options`` sub-object as ``klt lvs`` has it.
 _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
