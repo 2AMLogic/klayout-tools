@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_receipt, sim_batch_run_jobs, sim_batch_shards
 from .sim_batch_resume import NEVER_RAN_CODES
+from .sim_errors import SimError
 
 _FILENAME = "batch-run-history.json"
 #: Marks a completion record's stored history whose invocation still dispatches:
@@ -77,10 +79,21 @@ def _carried(record: Any) -> dict[str, Any]:
     return record if isinstance(record, dict) and _usable(record) else {}
 
 
-def path_in(artifacts_dir: str) -> Path:
-    """The history file of a run. A fresh run discards it, so that a later
-    ``--resume`` cannot list an earlier run's jobs (issue #12137)."""
-    return Path(artifacts_dir) / _FILENAME
+def discard(artifacts_dir: str, record_path: str) -> None:
+    """Remove the completion record a fresh run supersedes, then the history
+    that went with it, so that a later ``--resume`` cannot list an earlier
+    run's jobs (issue #12137)."""
+    history_path = os.path.join(artifacts_dir, _FILENAME)
+    for kind, path in (
+        ("completion record", record_path),
+        ("run history", history_path),
+    ):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise SimError(f"cannot remove batch {kind} {path}: {exc}") from exc
 
 
 def _map(root: Path, fingerprint: str, request: dict[str, Any]) -> list[dict[str, Any]]:

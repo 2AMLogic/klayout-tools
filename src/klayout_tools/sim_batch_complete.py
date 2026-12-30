@@ -44,7 +44,6 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from . import (
@@ -298,14 +297,9 @@ def finish(
 
 
 def discard_record(artifacts_dir: str | None) -> None:
-    """Drop what a dispatch is about to supersede: the record and run history."""
-    if artifacts_dir is None:
-        return
-    for path in (record_path(artifacts_dir), sim_batch_history.path_in(artifacts_dir)):
-        try:
-            Path(path).unlink(missing_ok=True)
-        except OSError as exc:
-            raise SimError(f"cannot remove batch run state {path}: {exc}") from exc
+    """Drop the record a dispatch is about to supersede, and its run history."""
+    if artifacts_dir is not None:
+        sim_batch_history.discard(artifacts_dir, record_path(artifacts_dir))
 
 
 def reuse_or_harvest(
