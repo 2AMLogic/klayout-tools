@@ -166,6 +166,54 @@ _MERGED_SUBSTRATE_SCOPE = (
     "the model, not a substrate prediction"
 )
 
+#: The merged leg's ``shared_supply_ground`` scope as written before issue
+#: #12071, byte for byte. ``klt signoff`` compares a quoted scope for exact
+#: equality, so a saved report keeps grading only while this text is frozen:
+#: never edit it and never write it. Rewording the current statement above
+#: needs the text it replaces kept the same way.
+_PRE_12071_SUPPLY_SCOPE = (
+    "per matched net, a star over the runset device terminals the terminal "
+    "join mapped by connectivity (same terminal name, same device terminal "
+    "set, and agreement on every matched net): each mapped terminal sits on "
+    "its own leg node with one series resistor carrying the curated star's "
+    "own per-terminal value back to the net, which is the hub (parallel "
+    "units nothing can tell apart pair as a group, each leg taking an even "
+    "share of the group's curated values) -- so the R "
+    "lies between the net's terminals, and between a terminal and the port "
+    "or testbench drive on the hub. A terminal that could not be mapped "
+    "unambiguously is never guessed: it stays on the hub with no leg and "
+    "its share of R is left out. A net with no mappable terminal keeps one "
+    "lumped series resistance between the net's node, where every terminal "
+    "stays, and the hub holding its capacitors, which no signal crosses; "
+    "extraction.net_correspondence.series_resistance says, per matched net, "
+    "which form was written, which terminals stayed on the hub and why, and "
+    "how much R was left out. Counted from the sheet resistance of the net's "
+    "conductor fragments (poly and the metal stack) only, contact and via "
+    "(cut) resistance not included; an unmatched net carries no R"
+    " -- so no shared supply or ground path is claimed: where the join "
+    "mapped a supply or ground net's terminals, each tap's leg R ends at the "
+    "net's own hub, which for a supply or ground pin is held by the "
+    "testbench's ideal source, so the taps share no impedance; a net whose "
+    "terminals could not be mapped keeps every tap on one node, with the "
+    "single R between that node and its capacitor hub -- not between the "
+    "taps -- so supply noise the digital block makes does not reach the "
+    "analog block through this model; not a power-grid solve"
+)
+
+
+def legacy_merged_boundary_paths(
+    correspondence: Mapping[str, Any],
+) -> dict[str, dict[str, Any]] | None:
+    """:func:`merged_boundary_paths` as a release before issue #12071 wrote
+    it, or ``None`` when ``correspondence`` is not from one: every merge
+    since publishes ``shielding_resistance_nets``, empty or not. Only the
+    supply scope differs; every flag, count and tie is still recomputed."""
+    if "shielding_resistance_nets" in correspondence:
+        return None
+    paths = merged_boundary_paths(correspondence)
+    paths["shared_supply_ground"]["scope"] = _PRE_12071_SUPPLY_SCOPE
+    return paths
+
 
 def merged_boundary_paths(
     correspondence: Mapping[str, Any],

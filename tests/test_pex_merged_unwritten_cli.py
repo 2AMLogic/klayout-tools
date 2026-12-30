@@ -342,6 +342,30 @@ def test_the_flag_is_refused_on_a_dry_run(tmp_path, capsys):
     )
 
 
+@pytest.mark.parametrize(
+    "route",
+    [
+        ("--deck", "sg13g2", "--extract-only"),
+        ("--engine", "klayout-runset", "--deck-file", "x.lvs", "--extract-only"),
+        ("--deck", "sg13g2", "--dry-run"),
+    ],
+    ids=["curated", "plain-runset", "dry-run"],
+)
+def test_the_flag_is_refused_before_the_def_is_read(tmp_path, capsys, route):
+    from klayout_tools.cli import main
+
+    code = main(
+        ["pex", str(tmp_path / "none.gds"), *route]
+        + ["--def-pins", str(tmp_path / "missing.def"), "--format", "json"]
+        + ["--unmapped-net-resistance", "unwritten"]
+    )
+    captured = capsys.readouterr()
+
+    assert code == 1
+    message = json.loads(captured.out or captured.err)["error"]["message"]
+    assert "--unmapped-net-resistance is only used" in message
+
+
 def test_an_unknown_form_is_a_usage_error(tmp_path, capsys):
     """argparse's own refusal: exit 2, no envelope, before any extraction."""
     from klayout_tools.cli import main

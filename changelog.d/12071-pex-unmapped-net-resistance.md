@@ -30,3 +30,6 @@
   value rounds to zero, so a leg holding only such cards reports
   `parasitics_carried: false`. Its card is still written, so the netlist of
   an already submitted batch run is unchanged and the run can be collected.
+  The merged `digital_in_place.boundary_paths.shared_supply_ground.scope`
+  text now describes both forms; `klt signoff` still accepts the previous
+  text on a merged report saved before this change.

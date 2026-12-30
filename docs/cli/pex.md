@@ -1811,6 +1811,11 @@ quoting a model the leg did not write. Each entry is read off the
 | `boundary_paths.shared_supply_ground` | `modelled: false`, `distributed_rc: false` (`--distributed-rc` is refused on this route). `scope`: per matched net, a star over the runset device terminals the terminal join mapped — each mapped terminal on its own leg node (`<net>__kltt<i>`) with one series `R` carrying the curated star's own per-terminal value (for a [group of parallel units](#parallel-units-pair-as-a-group), its even share) back to the net, which is the hub — so on a supply or ground net each tap's leg `R` ends at the hub the testbench's ideal source holds, and the taps share no impedance. In a star, an unmapped terminal stays on the net's node. A net with positive sheet resistance and no mappable terminal gets one lumped `R` between the net's node and its capacitor hub under the default `--unmapped-net-resistance shielding`; under `unwritten` it gets no `R` and no separate hub, and its capacitors stay on the net's node. `extraction.net_correspondence.series_resistance[]` says which form each net got. |
 | `boundary_paths.substrate` | `modelled: false`. `scope`: one substrate return node carrying every matched net's ground capacitance — the runset's own substrate net where the correspondence matched it, otherwise a separate global node with the deck's DC tie to SPICE ground — with no substrate network between the blocks' taps. `dc_tie` is the writer's own `extraction.net_correspondence.substrate_return`, `{curated, runset, node, tie_resistance_ohm}`: the node the capacitors return to and the tie written on it. `null` when the leg wrote no ground capacitor and so no tie. |
 
+`klt signoff` compares each quoted `scope` for exact text. Issue #12071
+reworded the merged `shared_supply_ground.scope`; a merged report saved before
+it (its `net_correspondence` has no `shielding_resistance_nets`) still grades
+against the previous text, byte for byte.
+
 Partial coverage is disclosed, never graded: a merge that left islands or
 couplings out still writes the block, with `coverage` naming what is missing
 beside a `modelled: false` coupling entry. The one merged leg that makes no

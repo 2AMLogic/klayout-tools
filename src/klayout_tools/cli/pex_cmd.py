@@ -263,6 +263,14 @@ def run(args: argparse.Namespace) -> int:
                 "`--attach MANIFEST` may omit them)",
                 exit_code=EXIT_USAGE_ERROR,
             )
+        # Issue #12071: `--unmapped-net-resistance` is the merged runset
+        # route's own. Refused here, as `run_pex` refuses it, because
+        # `--def-pins` below reads a file and a dry run never reaches it.
+        refuse_unmapped_net_resistance(
+            args.unmapped_net_resistance,
+            merged=runset is not None
+            and pex_runset.has_parasitic_source(args.deck, args.parasitics_file),
+        )
         # `--deck-option`/`--pins` (issue #1558): parsed with the same shared
         # helpers `klt extract` uses (`cli/_parsing.py`), bound to this
         # command's own `PexError` so a malformed entry is this command's
@@ -306,11 +314,6 @@ def run(args: argparse.Namespace) -> int:
                 "this engine does not use. Run `klt pex --extract-only` "
                 "to exercise the extraction without a measurement leg"
             )
-        # Issue #12071: `--unmapped-net-resistance` is the merged runset
-        # route's own, which a dry run never reaches (the refusal above), so
-        # it is refused here as `run_pex` refuses it off that route.
-        if dry_run:
-            refuse_unmapped_net_resistance(args.unmapped_net_resistance, merged=False)
         # Issue #7818: the keyword arguments `run_pex_dry_run` and
         # `run_pex` take identically, built once so a new `klt pex` flag is
         # threaded to both entry points exactly once. Built after the
