@@ -13,6 +13,7 @@ post-``read_spef`` driver evidence those lists split by is in
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from ._paths import tcl_net_list
@@ -33,6 +34,7 @@ KNOWN_REQUEST_FIELDS = (
     "spef",
     "sdf",
     "sdf_time_unit",
+    "sdf_preset_clear_arcs",
     "spef_annotation_full_lists",
     "geometry_source",
     "macros",
@@ -137,13 +139,24 @@ SPEF_SKIP_EXEMPT_NET = (
 )
 
 
-def extract_block(text: str, begin: str, end: str) -> str | None:
+def extract_block(
+    text: str, begin: str, end: str, *, whole_lines: bool = False
+) -> str | None:
     """The text between the ``begin``/``end`` markers, or ``None`` when
     either marker is absent (an OpenROAD build that never reached that part
     of the script, a truncated run, or a caller parsing a stream the markers
     aren't in). Adjacent markers give ``""`` -- a present, empty block, which
     callers must keep distinct from a missing one. The first ``begin`` and
-    the first ``end`` after it win when markers repeat."""
+    the first ``end`` after it win when markers repeat. With ``whole_lines``,
+    marker text embedded in a pin name or other record is data."""
+    if whole_lines:
+        start = re.search(rf"^{re.escape(begin)}(?=\r?$)", text, re.MULTILINE)
+        if start is None:
+            return None
+        stop = re.compile(rf"^{re.escape(end)}(?=\r?$)", re.MULTILINE).search(
+            text, start.end()
+        )
+        return text[start.end() : stop.start()] if stop else None
     try:
         start_idx = text.index(begin) + len(begin)
         stop_idx = text.index(end, start_idx)

@@ -43,6 +43,7 @@ from ._sta_path_selectors import (
 )
 from ._sta_selection_errors import NO_TIMED_PATH
 from .post_route_sta_errors import PostRouteStaError
+from .sdf_export import is_export_line
 
 #: The keys an entry takes beyond the shared path selectors, both required.
 _MULTIPLIER_KEYS = ("setup", "hold")
@@ -226,13 +227,11 @@ def multicycle_lines(
 def without_script_lines(lines: list[str], index: int) -> list[str]:
     """The per-entry "without" session's script: the with-run's own lines
     minus that entry's tagged ``set_multicycle_path`` pair (every other
-    entry stays applied -- the unambiguous baseline) and minus any
-    ``write_sdf`` (the SDF of record is the with-run's own)."""
+    entry stays applied -- the unambiguous baseline) and minus any SDF
+    export (the SDF of record is the with-run's own)."""
     tag = _mcp_tag(index)
     return [
-        line
-        for line in lines
-        if not line.endswith(tag) and not line.startswith("write_sdf ")
+        line for line in lines if not line.endswith(tag) and not is_export_line(line)
     ]
 
 

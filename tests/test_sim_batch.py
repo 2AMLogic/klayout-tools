@@ -26,6 +26,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from helpers.batch_owner_fakes import answers_heartbeats
 from helpers.batch_status_fakes import missing_until_launched
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
@@ -55,9 +56,8 @@ FAKE_BUCKET = "fake-batch-jobs-000000000000"
 
 
 class _FakeRunner:
-    """Record argv and consume queued responses by substring match. Defaults
-    serve an uncapped job contract, acknowledge queued-only withdrawals and
-    materialize ``outputs`` on recursive collection."""
+    """Record argv and answer from queued responses (by substring); defaults
+    serve a job contract, cancel-queued acks and recursive ``outputs``."""
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -77,6 +77,7 @@ class _FakeRunner:
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
 
+    @answers_heartbeats
     def __call__(self, argv: list[str], timeout_s: float) -> object:
         self.calls.append(list(argv))
         joined = " ".join(argv)
@@ -1771,8 +1772,7 @@ def test_published_docs_and_examples_only_show_placeholder_key_paths():
 
 
 def _install_fake_batch_transport(monkeypatch, *, runner: _FakeRunner) -> _FakeRunner:
-    """Route `sim_batch`'s default command runner and its poll sleep at the
-    fake, so `run_sim(..., backend="batch")` runs end to end in-process."""
+    """Route `sim_batch`'s command runner and poll sleep at the fake."""
     monkeypatch.setattr(sb, "_run_subprocess", runner)
     monkeypatch.setattr(sb.time, "sleep", runner.sleep)
     return runner

@@ -13,6 +13,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from helpers.batch_owner_fakes import FakeRecords
 from helpers.subprocess_fakes import fake_completed, read_job_contract
 
 OBSERVED_AT = "2026-12-01T14:00:00Z"
@@ -175,7 +176,7 @@ def install_fake_batch(monkeypatch, fleet):
             return subprocess.CompletedProcess(argv, 0, empty, "")
         return deck_fleet_read(argv, fleet.specs)
 
-    monkeypatch.setattr(sb, "_run_subprocess", run)
+    monkeypatch.setattr(sb, "_run_subprocess", FakeRecords(run))
     monkeypatch.setattr(sb, "submit_job", submit)
     monkeypatch.setattr(sb, "launch_job", fleet.launch)
     monkeypatch.setattr(sb, "poll_status", fleet.poll)

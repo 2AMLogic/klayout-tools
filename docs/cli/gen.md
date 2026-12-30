@@ -3652,6 +3652,16 @@ every GDS the gf180mcu install itself ships is at 0.001, and every
 generator's default `params` geometry sits on the 0.001µm grid, so the
 coarser write is exact by construction.
 
+The requirement can also run the other way. **asap7's packaged FinFET
+extraction deck measures gate length and fin pitch at `0.00025µm` and
+refuses any other dbu (`finfet_dbu_mismatch`)**, while the pinned
+`asap7_tech.lef` declares `DATABASE MICRONS 1000` (0.001µm). An install that
+ships that tech LEF therefore resolved its `klt gen` output at 0.001µm — a
+stream the deck could not read — until the family declared its required
+stream dbu (issue #12081); every asap7 stream, `klt gen`'s included, is now
+written at `0.00025µm`, the grid the `asap7_finfet` and `asap7_tap`
+generators already draw on.
+
 The stream dbu and the tech-LEF dbu answer **different questions**, and the
 toolkit keeps both:
 
@@ -3795,7 +3805,7 @@ family/variant split the resolver doesn't have. The response's
 | `cell_name` | string | Name of the top cell written into `gds_path`. |
 | `gds_path` | string | Resolved output path (echoes `options.output`, or the computed default). |
 | `pdk` | object | The resolved PDK reference, echoing `klt pdk find`'s own `variant`/`version` fields — see the request section's deviation note. |
-| `dbu_um` | number | Database unit (µm) the output stream was written at — the PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule), else resolved from the PDK's tech LEF (`DATABASE MICRONS`) — see "Output database unit (dbu)" above. Every block handed to [`klt gen-compose`](gen-compose.md) must agree on this value (or sit at an exactly-related dbu `gen-compose` can reconcile). |
+| `dbu_um` | number | Database unit (µm) the output stream was written at — the PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule; asap7's `0.00025`, its FinFET deck's grid, issue #12081), else resolved from the PDK's tech LEF (`DATABASE MICRONS`) — see "Output database unit (dbu)" above. Every block handed to [`klt gen-compose`](gen-compose.md) must agree on this value (or sit at an exactly-related dbu `gen-compose` can reconcile). |
 | `bbox_um` | object | Bounding box of the generated cell in micrometres — `_um` suffix per this repo's units-in-field-name convention (`dbu_um` in `klt layers`). |
 | `device_count` | integer | Number of unit instances placed (`resistor_strip`'s `num`). |
 | `ports` | array\<object\> | Named terminals for downstream connection — see below. |

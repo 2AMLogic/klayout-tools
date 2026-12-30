@@ -30,7 +30,7 @@ import contextlib
 import json
 import os
 
-from . import output_lock
+from . import output_lock, sim_batch_owner
 
 _DISTINCT_OUTDIR = (
     "when starting a different request, pass a distinct -o/--outdir (every "
@@ -102,6 +102,9 @@ def own_persistent_roots(
     ``hint`` (issue #11323) is the remedy named when ``artifacts_dir``
     itself is the directory refused; a refused ``plot_dir`` keeps the plain
     message.
+
+    The run's submitter heartbeats (:mod:`~klayout_tools.sim_batch_owner`,
+    issue #12049) end on the same stack, before the locks are released.
     """
     if dry_run:
         return
@@ -114,3 +117,4 @@ def own_persistent_roots(
         ownership.enter_context(
             output_lock.hold_output_dir(root, hint=hint if root == artifacts else None)
         )
+    ownership.enter_context(sim_batch_owner.session())

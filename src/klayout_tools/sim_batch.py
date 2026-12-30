@@ -109,6 +109,7 @@ from . import (
     sim_batch_image,
     sim_batch_ledger,
     sim_batch_observer,
+    sim_batch_owner,
     sim_batch_pdk,
     sim_batch_receipt,
     sim_batch_transport,
@@ -1062,8 +1063,7 @@ def _enforce_job_ceiling(assessment: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- #
 
 
-# One slot per concurrent CLI spawn across shard threads, held around the spawn
-# only, never poll sleeps. Launchers never take every slot (``launch_limit``).
+# Shard threads share these CLI spawn slots, never across a sleep (``launch_limit``).
 _SPAWN_SEMAPHORE = threading.BoundedSemaphore(SPAWN_SLOTS)
 
 
@@ -1071,7 +1071,7 @@ def _run_subprocess(
     argv: list[str], timeout_s: float
 ) -> subprocess.CompletedProcess[str]:
     env = sim_batch_transport.subprocess_env()
-    with _SPAWN_SEMAPHORE:
+    with sim_batch_owner.spawn_slot(argv, _SPAWN_SEMAPHORE):
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
             sim_batch_observer.admit_launch()
         return launch_process.run(argv, timeout_s, env)

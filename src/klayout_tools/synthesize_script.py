@@ -360,6 +360,7 @@ def _write_script_lines(
     pdk_root: str | None,
     repo_root: str | None,
     genlib_path: str | None = None,
+    flatten_command: str | None = None,
     dff_dont_use_globs: tuple[str, ...] = (),
     state: StateOptions = DEFAULT_STATE,
 ) -> tuple[list[str], list[str]]:
@@ -385,6 +386,10 @@ def _write_script_lines(
 
     An empty ``liberty_text`` is the generic target (issue #12001): no
     ``read_liberty``, no ``dfflibmap``, and ``stat`` without ``-liberty``.
+
+    ``flatten_command`` (issue #11986) runs after ``proc``, the
+    ``keep`` copy and any adder substitution, and before every ``synth`` this
+    frontend feeds. A ``stat -json`` of the hierarchy is written first.
 
     ``state.preserve_state`` (issue #12093) hides the flip-flops right after
     ``proc``, ahead of the first pass that could remove one, and restores
@@ -434,6 +439,14 @@ def _write_script_lines(
         frontend += [f"read_verilog {path(source)}" for source in adder_sources]
         frontend.append(f"techmap -map {path(adder_techmap_path)}")
     frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
+    if flatten_command:
+        before = path(
+            synthesize_abc.hierarchy_stats_path(
+                os.path.dirname(stats_path), hdl_toplevel
+            )
+        )
+        frontend.append(f"tee -q -o {before} stat -json -top {hdl_toplevel}")
+        frontend.append(flatten_command)
 
     tail = state.restore_lines()
     if latch_techmap_path is not None:

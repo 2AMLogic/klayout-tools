@@ -21,6 +21,7 @@ from . import (
     _warn,
     sim_batch,
     sim_batch_observer,
+    sim_batch_owner,
     sim_batch_pdk,
     sim_batch_shards,
     sim_decks_record,
@@ -208,6 +209,8 @@ def _apply_resume(
     }
     if shards := retry_shards():
         _merge_retry_shards(report, shards, resumed)
+    if (found := sim_batch_owner.report_fields()) and environment.get("remote"):
+        environment["remote"] = {**environment["remote"], **found}  # (#12049)
     return report
 
 

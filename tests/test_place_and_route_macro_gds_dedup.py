@@ -150,11 +150,12 @@ def test_shared_master_geometry_matches_the_source_once(
     # Both placements survive, at the transforms the DEF asked for: N at the
     # lower-left corner, and FS (mirrored about x) whose corner sits at the
     # top of the 2.7 um outline once mirrored.
+    # Compared in um: the stream is finer than the views' 0.001.
     placements = sorted(
-        str(inst.trans) for inst in top.each_inst() if inst.cell.name == _MASTER
+        str(inst.dtrans) for inst in top.each_inst() if inst.cell.name == _MASTER
     )
     assert placements == sorted(
-        [str(kdb.Trans(1500, 0)), str(kdb.Trans(kdb.Trans.M0, 2500, 2700))]
+        [str(kdb.DTrans(1.5, 0.0)), str(kdb.DTrans(kdb.DTrans.M0, 2.5, 2.7))]
     )
 
     # The shared cells carry the source's geometry exactly once.
@@ -209,11 +210,15 @@ def _write_boxed(path: Path, master: str, private: str, width: int) -> None:
     layout.write(str(path))
 
 
+def _width_nm(cell) -> int:
+    """``cell``'s width in nm, whatever dbu its stream is written at."""
+    return round(cell.dbbox().width() * 1000)
+
+
 def _widths(layout, master: str) -> dict[str, int]:
-    """``{child name: width}`` of every cell ``master`` places."""
+    """``{child name: width in nm}`` of every cell ``master`` places."""
     return {
-        inst.cell.name: inst.cell.bbox().width()
-        for inst in layout.cell(master).each_inst()
+        inst.cell.name: _width_nm(inst.cell) for inst in layout.cell(master).each_inst()
     }
 
 
@@ -393,7 +398,7 @@ def test_a_private_cell_never_takes_another_views_master(
     merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, 60, order)
 
     assert _widths(merged, "WRAP") == {"TILE$1": 20}
-    assert merged.cell("TILE").bbox().width() == 60
+    assert _width_nm(merged.cell("TILE")) == 60
 
 
 @pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
