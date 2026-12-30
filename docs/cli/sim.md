@@ -3430,6 +3430,17 @@ steps:
    An older provisioner can refuse a still-pending job with
    `batch_cancel_nothing_to_cancel`, and a
    [cancelled job can come back `running`](#cancel-can-come-back).
+
+   `--job-status`, `--cancel` and `--list-jobs` read the request file without
+   the submit's flags. A submit can succeed on a request whose `batch` field is
+   invalid because a flag overrode it, for instance
+   `batch.max_concurrent_jobs: 0` with `--max-concurrent-jobs 3`, or
+   `batch.capacity_wait_s: -1` with `--wait-for-capacity 60`. These commands
+   then refuse that field. Run them with a copy of the request, saved beside
+   the original, that has the flag's value in that field and the same fleet
+   settings, for instance
+   `klt sim <request-copy> --job-status <job-id>`. Keep the original request
+   and flags for `--attach` and `--resume`.
 4. Repeat the submit command with `--resume` in place of `--submit-only`, using
    the same request file, split settings and `-o` directory. This run **blocks**
    and **can start paid jobs**:
@@ -3439,8 +3450,10 @@ steps:
    - For a job **already collected**, by the partial attach in step 1 for
      instance, it reuses the [verified passing decks](#resume-deck) and submits
      the errored, timed-out or incomplete ones **again as new jobs**. To see
-     these before you pay for them, read that attach's `report.json`. In the
-     shards listed there as `collected` or `failed`, each deck that is not
+     these before you pay for them, read that attach's report. With `-o`, it is
+     `report.json` in that directory. Without `-o` the attach writes no
+     `report.json`: add `--format json` to it and read the report on stdout. In
+     the shards listed there as `collected` or `failed`, each deck that is not
      `pass`, or that lists `missing_outputs`, runs again.
    - It also launches shards never launched and waits on other recorded jobs
      that may still run.

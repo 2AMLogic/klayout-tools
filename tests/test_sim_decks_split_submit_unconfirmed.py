@@ -62,7 +62,14 @@ def _job_state(path, job, capsys):
 
 
 def _submit_with_unconfirmed_shards(
-    tmp_path, monkeypatch, capsys, request, *, paid_timeout=False
+    tmp_path,
+    monkeypatch,
+    capsys,
+    request,
+    *,
+    paid_timeout=False,
+    flags=(),
+    explicit_outdir=True,
 ):
     """Submit three shards, then rewrite the map so that the first and last are
     unconfirmed and the second is still to launch. ``paid_timeout`` False is the
@@ -75,9 +82,11 @@ def _submit_with_unconfirmed_shards(
     )
     request["backend"] = "local"  # the partial attach needs the submit's override
     path = str(write_request(tmp_path, request, name="my request.json"))
-    out = tmp_path / "out"
+    out = tmp_path / ("out" if explicit_outdir else ".klt/sim")
     args = ["sim", path, "--backend", "batch", "--max-units-per-job", "2"]
-    args += ["-o", str(out), "--format", "json"]
+    args += [*flags, "--format", "json"]
+    if explicit_outdir:
+        args += ["-o", str(out)]
     assert main([*args, "--submit-only"]) == 0
     document = json.loads((out / _MAP).read_text())
     jobs = [shard["job_id"] for shard in document["shards"]]
@@ -211,3 +220,76 @@ def test_resume_resubmits_the_errored_deck_of_an_already_collected_job(
     assert failed not in [
         s["job_id"] for s in report["environment"]["remote"]["shards"]
     ]
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "flags", "good"),
+    [
+        ("max_concurrent_jobs", 0, ["--max-concurrent-jobs", "3"], 3),
+        ("capacity_wait_s", -1, ["--wait-for-capacity", "60"], 60),
+    ],
+)
+def test_an_overridden_batch_field_needs_a_corrected_copy_for_the_job_commands(
+    tmp_path, monkeypatch, capsys, field, bad, flags, good
+):
+    """``--job-status``, ``--cancel`` and ``--list-jobs`` take no submit
+    override, so the message gives the corrected copy that works for them."""
+    request = _request(tmp_path)
+    request["batch"][field] = bad
+    fleet, calls, path, out, args, jobs = _submit_with_unconfirmed_shards(
+        tmp_path, monkeypatch, capsys, request, flags=flags
+    )
+    abandoned, _sibling, finished = jobs
+    assert main([*args, "--submit-only"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "a copy of the request, saved beside it" in message
+
+    for job in (abandoned, finished):
+        fleet.statuses[job] = {"state": "pending"}
+    assert main(_printed_attach(message)[1:]) == 4
+    capsys.readouterr()
+    job_commands = [["--job-status", abandoned], ["--cancel", abandoned]]
+    job_commands.append(["--list-jobs"])
+    for command in job_commands:
+        assert main(["sim", path, *command, "--format", "json"]) == 1
+        refusal = json.loads(capsys.readouterr().err)["error"]["message"]
+        assert f"request.batch.{field}" in refusal
+
+    original = json.loads((tmp_path / "my request.json").read_text())
+    original["batch"][field] = good
+    copy = str(write_request(tmp_path, original, name="recovery.json"))
+    for command in job_commands:
+        assert main(["sim", copy, *command, "--format", "json"]) == 0
+        capsys.readouterr()
+    assert fleet.statuses[abandoned] == {"state": "cancelled"}
+    calls.clear()
+
+    fleet.statuses[finished] = {"state": "done", "exit_code": "0"}
+    assert main([*args, "--resume"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [u["id"] for u in report["units"]] == _IDS and report["status"] == "pass"
+    assert calls.count("launch") == 1
+
+
+def test_without_an_output_directory_the_partial_report_is_read_from_stdout(
+    tmp_path, monkeypatch, capsys
+):
+    """The guide's way to see what ``--resume`` would pay for when the submit
+    had no ``-o``: the attach writes no ``report.json``."""
+    fleet, _calls, _path, out, args, jobs = _submit_with_unconfirmed_shards(
+        tmp_path, monkeypatch, capsys, _request(tmp_path), explicit_outdir=False
+    )
+    assert main([*args, "--submit-only"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    for job in (jobs[0], jobs[2]):
+        fleet.statuses[job] = {"state": "pending"}
+
+    attach = _printed_attach(message)
+    assert "-o" not in attach
+    assert main([*attach[1:], "--format", "json"]) == 4
+
+    report = json.loads(capsys.readouterr().out)
+    assert [u["id"] for u in report["units"]] == _IDS
+    shards = report["environment"]["remote"]["shards"]
+    assert [s["job_id"] for s in shards if s["state"] == "collected"] == [jobs[1]]
+    assert not (out / "report.json").exists()
