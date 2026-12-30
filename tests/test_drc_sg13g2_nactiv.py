@@ -1,11 +1,12 @@
 """SG13G2 NWell checks on explicit and implicit N+ Activ (#12205)."""
 
+import json
 from dataclasses import replace
 
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.decks import get_deck
+from klayout_tools.decks import DerivedLayer, get_deck
 from klayout_tools.drc import DrcError, list_deck_rules, run_drc
 from klayout_tools.drc_attribution import _source_layers
 from klayout_tools.drc_layer_selection import derived_layer_dependencies
@@ -59,6 +60,60 @@ _ACTIVE_BOX = (4300, 1000, 5300, 2000)  # 300 nm gap, below NW.d's 310 nm
 _NEAR_HALF = (4300, 1000, 4800, 2000)
 _FAR_HALF = (4800, 1000, 5300, 2000)
 _SPACE = "nwell.space.nactiv.1"
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top-owned", "macro-owned"])
+@pytest.mark.parametrize(("mask_layer", "explicit"), [(_BLOCK, True), (_PSD, False)])
+def test_mask_child_waiver_keeps_nwell_spacing_violation(
+    tmp_path, nested, mask_layer, explicit
+):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    owner = top
+    if nested:
+        owner = layout.create_cell("MACRO")
+        top.insert(kdb.CellInstArray(owner.cell_index(), kdb.Trans()))
+    owner.shapes(layout.layer(*_WELL)).insert(kdb.Box(0, 0, 4000, 4000))
+    owner.shapes(layout.layer(*_ACTIV)).insert(kdb.Box(*_ACTIVE_BOX))
+    if explicit:
+        owner.shapes(layout.layer(*_NSD)).insert(kdb.Box(*_ACTIVE_BOX))
+
+    # MASK spans the entire 300 nm gap and touches Activ without clipping it.
+    mask = layout.create_cell("MASK")
+    mask.shapes(layout.layer(*mask_layer)).insert(kdb.Box(4000, 0, 4300, 4000))
+    owner.insert(kdb.CellInstArray(mask.cell_index(), kdb.Trans()))
+    path = tmp_path / "hierarchy.gds"
+    layout.write(str(path))
+    waivers = tmp_path / "waivers.json"
+    waiver = {"cell": "MASK", "rule": _SPACE, "justification": "mask cell only"}
+    waivers.write_text(json.dumps({"waivers": [waiver]}))
+
+    report = run_drc(str(path), "sg13g2", waivers_file=str(waivers))
+    assert report["status"] == "violations"
+    assert report["waived_count"] == 0
+    [hit] = [v for v in report["violations"] if v["rule"] == _SPACE]
+    assert hit["source_cell"] == ("MACRO" if nested else None)
+    assert hit["source_path"] == (["MACRO"] if nested else None)
+
+
+def test_derived_layer_keeps_positional_outside_layers():
+    outside = ((108, 5),)
+    derived = DerivedLayer(
+        (30, 0),
+        0.0,
+        (22, 0),
+        "sized_intersection",
+        (),
+        0.0,
+        None,
+        (),
+        0.0,
+        None,
+        (),
+        outside,
+    )
+    assert derived == DerivedLayer((30, 0), 0.0, (22, 0), outside_layers=outside)
 
 
 @pytest.mark.parametrize("mask", [_PSD, _BLOCK])

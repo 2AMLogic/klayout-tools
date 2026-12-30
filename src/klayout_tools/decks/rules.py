@@ -214,10 +214,10 @@ class DerivedLayer:
     context2_sized_by_um: float = 0.0
     context2: str | None = None
     subtract: tuple[tuple[int, int], ...] = ()
-    implicit_exclude: tuple[tuple[int, int], ...] = ()
     # Applied after `subtract`: keep the whole remaining polygons lying
     # `Region.outside` these layers (touching counts as outside, #12046).
     outside_layers: tuple[tuple[int, int], ...] = ()
+    implicit_exclude: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)

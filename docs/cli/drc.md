@@ -6429,6 +6429,12 @@ engine names the deepest placement containing the sources of both edges.
 Both fields are `null` when the sources cannot be established or their
 placements share no ancestor below the checked cell.
 
+For the SG13G2 N+ Activ well checks, an implant mask can touch the marker
+without clipping Activ. The owner is the deepest placement
+containing all potential sources at the marker, including Activ, NWell and
+the implant masks. If their only common ancestor is the checked cell, both
+ownership fields are `null` and a cell-scoped waiver leaves the finding visible.
+
 **Grid markers (`check: "ongrid"`) are attributed by geometry, not by
 bounding box** (issue #6447). `ongrid` runs on the *merged* layer, so when a
 top-level shape overlaps a child on the same layer, the union gains
