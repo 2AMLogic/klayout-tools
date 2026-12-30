@@ -31,16 +31,13 @@ _SEARCH = {
     "predicate": {"expr": "v(x) > 0.3", "at": "end"},
 }
 _DECL = {"name": "trip", "search": _SEARCH, "unit": "A"}
+_RESISTOR_DECK = ".param rload=1000\nV1 in 0 1\nR0 in 0 1k\nIb 0 x 0\nR1 x 0 {rload}\n"
 
 
-def _body(tmp_path: Path, text: str | None = None) -> None:
-    (tmp_path / "body.spice").write_text(
-        text or ".param rload=1000\nV1 in 0 1\nR0 in 0 1k\nIb 0 x 0\nR1 x 0 {rload}\n"
-    )
-
-
-def _request(tmp_path: Path, measurements: list[dict], **extra) -> Path:
-    _body(tmp_path)
+def _request(
+    tmp_path: Path, measurements: list[dict], *, body: str = _RESISTOR_DECK, **extra
+) -> Path:
+    (tmp_path / "body.spice").write_text(body)
     path = tmp_path / "request.json"
     path.write_text(
         json.dumps(
@@ -173,17 +170,37 @@ def test_refused_for_engine_xyce(tmp_path):
 
 
 @_SKIP_NO_NGSPICE
-def test_real_ngspice_converges_to_the_analytic_threshold(tmp_path):
-    request = _request(tmp_path, [{**_DECL, "limits": {"min": 1e-4, "max": 5e-4}}])
+@pytest.mark.parametrize(
+    "analysis, solver_options",
+    [
+        ({"kind": "op"}, {"noopiter": True, "gminsteps": 0}),  # source stepping
+        ({"kind": "dc", "args": "V1 0 1 0.1"}, {}),
+        ({"kind": "tran", "args": "10p 1n"}, {"noopiter": True}),  # gmin stepping
+    ],
+)
+def test_real_ngspice_converges_to_the_analytic_threshold(
+    tmp_path, analysis, solver_options
+):
+    spec = {
+        **_DECL,
+        "search": {**_SEARCH, "analysis": analysis},
+        "limits": {"min": 1e-4, "max": 5e-4},
+    }
+    request = _request(
+        tmp_path,
+        [spec],
+        options={"keep_artifacts": False, "ngspice_options": solver_options},
+    )
 
     corner, by_name = _only(sim.run_sim(str(request)))
 
     trip = by_name["trip"]
-    assert trip["value"] == pytest.approx(0.3e-3, abs=_SEARCH["tol"])
+    # Ten halvings put the threshold between steps 307 and 308 of 1024.
+    assert trip["value"] == pytest.approx(307.5 * 1e-3 / 1024)
     assert trip["status"] == "pass"
     info = trip["search"]
     assert info["converged"] is True
-    assert 0 < info["iterations"] <= _SEARCH["max_iter"]
+    assert info["iterations"] == 10
     assert info["hi"] - info["lo"] <= _SEARCH["tol"]
     assert corner["status"] == "pass"
 
@@ -244,6 +261,81 @@ def test_real_ngspice_failed_probe_is_an_error_without_a_value(tmp_path):
     assert [d["message"][:22] for d in corner["diagnostics"]] == [
         "[search_probe_failed] "
     ]
+
+
+# Once the condition holds, neither value of the B source admits a solution.
+_ABORT_DECK = """V1 in 0 {drive}
+V2 s 0 0
+R1 in q 1k
+R2 q 0 1meg
+C1 q 0 100f
+Bx x 0 i = ({condition}) ? (v(x) > 0.5 ? 1k : -1k) : 0
+Rx x 0 1k
+"""
+
+
+def _voltage_probe(kind, args):
+    return _spec(
+        source="V1",
+        hi=1.2,
+        tol=0.01,
+        max_iter=10,
+        analysis={"kind": kind, "args": args},
+        predicate={"expr": "v(q) > 0.6"},
+    )
+
+
+@_SKIP_NO_NGSPICE
+@pytest.mark.parametrize(
+    "kind, args, condition, iterations",
+    [
+        ("tran", "10p 5n", "time > 2n && v(q) > 0.6", 0),
+        ("dc", "V2 0 1 0.1", "v(s) > 0.5 && v(q) > 0.6", 0),
+        ("op", "", "v(q) > 0.6", 0),
+        # The endpoints and first midpoint complete. The probe at 0.9 V aborts.
+        ("dc", "V2 0 1 0.1", "v(s) > 0.5 && v(q) > 0.7 && v(q) < 1.0", 1),
+    ],
+)
+def test_real_ngspice_aborted_probe_fails_search(
+    tmp_path, kind, args, condition, iterations
+):
+    request = _request(
+        tmp_path,
+        [_voltage_probe(kind, args)],
+        body=_ABORT_DECK.format(drive=0, condition=condition),
+    )
+
+    corner, by_name = _only(sim.run_sim(str(request)))
+
+    trip = by_name["trip"]
+    assert corner["status"] == trip["status"] == "error"
+    assert trip["value"] is None
+    assert trip["search"]["converged"] is False
+    assert trip["search"]["iterations"] == iterations
+    assert any(d["code"] == "analysis_aborted" for d in corner["diagnostics"])
+    assert any(
+        d["message"].startswith("[search_probe_failed]") for d in corner["diagnostics"]
+    )
+
+
+@_SKIP_NO_NGSPICE
+def test_real_ngspice_search_after_aborted_analyses(tmp_path):
+    # Both the corner's initial transient and the long search reach the fault.
+    long_probe = _voltage_probe("tran", "10p 5n")
+    short_probe = {**_voltage_probe("tran", "10p 1n"), "name": "short"}
+    request = _request(
+        tmp_path,
+        [long_probe, short_probe],
+        analysis=long_probe["search"]["analysis"],
+        body=_ABORT_DECK.format(drive=1.2, condition="time > 2n && v(q) > 0.6"),
+    )
+
+    corner, by_name = _only(sim.run_sim(str(request)))
+
+    assert corner["status"] == by_name["trip"]["status"] == "error"
+    assert by_name["short"]["status"] == "pass"
+    assert by_name["short"]["value"] == pytest.approx(0.6046875)
+    assert by_name["short"]["search"]["iterations"] == 7
 
 
 def test_not_converged_state_is_a_strict_error_with_the_bracket():

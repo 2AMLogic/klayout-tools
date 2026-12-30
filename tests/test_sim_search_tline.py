@@ -108,8 +108,12 @@ def test_every_probe_rebuilds_the_circuit_and_reapplies_the_prefix(tmp_path):
     alters = [i for i, line in enumerate(lines) if line.startswith("alter V1 ")]
     assert len(alters) == 3  # lo, hi and the loop body
     for i in alters:
-        assert lines[i - 4 : i] == ["reset", *_PREFIX, "setseed 7"]
-        assert lines[i + 1] == "tran 1p 20n"
+        # Rebuild first, so the probe's own `const` set-up follows `reset`.
+        start = i - 1 - lines[i - 1 :: -1].index("reset")
+        probe = lines[start : i + 2]
+        assert probe[:5] == ["reset", *_PREFIX, "setseed 7", "setplot const"]
+        assert probe[-1] == "tran 1p 20n"
+        assert not any(line.startswith("tran") for line in probe[:-1])
 
 
 @pytest.mark.parametrize("has_line", [True, False])

@@ -82,9 +82,8 @@ def rebuilt_probe(
     reset_prefix: list[str],
     rebuild: list[str] | None,
 ) -> list[str]:
-    """``probe`` with the circuit rebuilt ahead of its ``alter`` when
-    :func:`plan` asked for it (``rebuild``); otherwise ``probe`` unchanged."""
+    """``probe`` led by the circuit rebuild when :func:`plan` asked for one
+    (``rebuild``); otherwise ``probe`` unchanged."""
     if rebuild is None or not _is_alter_tran_search(body):
         return probe
-    # probe[0] is `setplot const`; the `alter` of the probe value follows it.
-    return [probe[0], *reset_prefix, *rebuild, *probe[1:]]
+    return [*reset_prefix, *rebuild, *probe]

@@ -16,11 +16,10 @@ The bisection runs *inside the corner's one ngspice process*, as a ``while``
 loop in the generated ``.control`` block (the same on every backend, under
 corners, ``monte_carlo``, ``limits`` and ``klt yield``, which read the ordinary
 measurement result). Each probe is ``alter <source> = <x>`` (or the ``param``
-form), the declared analysis, and the predicate at the last point of its
-vector. Both bracket ends are probed first; their outcomes must differ. The
-loop's state lives in the ``const`` plot (every probe starts from ``setplot
-const`` so a failed analysis cannot be read as the previous probe's plot) and
-is printed once (:mod:`.sim_search_progress` has the begin marker)::
+form) and the declared analysis; a completed one evaluates the predicate at its
+last point. Both bracket ends are probed first and their outcomes must differ.
+The loop's state lives in the ``const`` plot and is printed once at the end
+(:mod:`.sim_search_progress` has the begin marker)::
 
     klt_s<k>_lo = ...   klt_s<k>_hi = ...   klt_s<k>_n = ...
     klt_s<k>_st = ...   klt_s<k>_x = ...
@@ -306,19 +305,20 @@ def _probe_lines(
     kind = body["analysis"]["kind"].lower()
     args = body["analysis"].get("args", "").strip()
     expr = predicate_expr(body["predicate"]["expr"])
+    vector = f"{pre}_p"
+    # ngspice refuses to index the scalar result of an `op` probe.
+    last = vector if kind == "op" else f"{vector}[length({vector})-1]"
     return [
         "setplot const",
+        f"let {pre}_f = -1",
         *sim_search_param.probe_target_lines(body, x_vec, reset_prefix),
         f"{kind} {args}".strip(),
-        f"set {pre}_fv = -1",
-        f"let {pre}_p = {expr}",
-        # An `op` result is a scalar, which ngspice refuses to index.
-        f"let {pre}_l = ({pre}_p ne 0)"
-        if kind == "op"
-        else f"let {pre}_l = ({pre}_p[length({pre}_p)-1] ne 0)",
-        f"set {pre}_fv = $&{pre}_l",
+        # An aborted analysis can leave a partial plot with a readable last point.
+        "if $sim_status eq 0",
+        f"  let {vector} = {expr}",
+        f"  let const.{pre}_f = ({last} ne 0)",
+        "end",
         "setplot const",
-        f"let {pre}_f = ${pre}_fv",
     ]
 
 
