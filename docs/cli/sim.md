@@ -14846,8 +14846,9 @@ error, exit 1).
   `error.code: "tline_repeated_tran"`). On **ngspice-47** a second `tran` on
   one parsed circuit that holds a lossless transmission line (a `T` element)
   can die with `SIGSEGV`, which a corner reports only as `engine_killed`.
-  - Refused: a `tran` step that follows another `tran` step with no
-    `reset: true` in between, when the netlist has a `T` element. Other
+  - Refused: a second `tran` step on the same parsed circuit, when the
+    netlist has a `T` element. That is a `tran` step after an earlier one,
+    where neither it nor any step between them declares `reset: true`. Other
     analyses between the two do not help. Short runs sometimes survive, but
     that depends on run length and memory layout, so every repeat is refused.
     The check is not tied to an ngspice version. It runs before any engine
