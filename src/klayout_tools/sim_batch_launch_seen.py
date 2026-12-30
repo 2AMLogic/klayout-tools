@@ -10,7 +10,12 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import BATCH_TERMINAL_STATES, BATCH_WAITING_STATES, BatchError
+from .sim_batch_contract import (
+    BATCH_JOB_CANCELLED_CODE,
+    BATCH_TERMINAL_STATES,
+    BATCH_WAITING_STATES,
+    BatchError,
+)
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -26,6 +31,17 @@ _AT_WORK_STATES = (*BATCH_WAITING_STATES, "pending")
 
 class JobStillAtWork(BatchError):
     """A lost shard whose job was last seen at work: it is never replaced."""
+
+
+class CancelledUnlaunched(BatchError):
+    """A shard job about to be launched reads ``cancelled`` and has no
+    instance: nothing will run it, so its units may be submitted again."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"job {job_id} was cancelled (klt sim --cancel) before it was launched",
+            code=BATCH_JOB_CANCELLED_CODE,
+        )
 
 
 def observed_state(status: dict[str, Any] | None) -> str:

@@ -49,11 +49,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from glob import escape as _glob_escape
 from glob import glob as _glob
+from pathlib import Path
 from shutil import copyfile
 from typing import Any
 
+from ._openroad_io import stage_script_path
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_reports import count_route_drc_violations
 from .place_and_route_resume import _REQUEST_HASH_EXCLUDE, stage_input_hash
@@ -73,7 +76,7 @@ def checkpoint_odb_path(output_dir: str, hdl_toplevel: str, pass_index: int) -> 
 
 
 def pass_drc_report_path(
-    output_dir: str, hdl_toplevel: str, pass_index: int, final_pass: int
+    output_dir: str, hdl_toplevel: str, pass_index: int, final_pass: int | None
 ) -> str:
     """The ``detailed_route -output_drc`` report of pass ``pass_index`` when
     ``final_pass`` is the last pass: the historical unqualified name for the
@@ -111,7 +114,7 @@ def binding_hash(
 
 
 def entry(
-    output_dir: str, hdl_toplevel: str, pass_index: int, final_pass: int
+    output_dir: str, hdl_toplevel: str, pass_index: int, final_pass: int | None
 ) -> dict[str, Any]:
     """One checkpoint as the response and the record list it: the pass, its
     ODB, its DRC report and that report's distinct violation count (``None``
@@ -146,27 +149,35 @@ def _unlink(path: str) -> None:
             pass
 
 
-def clear(output_dir: str, hdl_toplevel: str, *, keep: int | None = None) -> None:
-    """Delete every per-pass artifact of an earlier run, so a rerun never
-    reports a checkpoint it did not write. With ``keep``, pass ``keep``'s
-    checkpoint ODB and DRC report stay: a run resuming from that pass stands
-    on them."""
-    kept: set[str] = set()
-    if keep is not None:
-        # The resumed pass's own report, under the name it had unless the
-        # earlier run made that pass its last (`<top>_route_drc.rpt`, which
-        # the pattern below never matches).
-        kept = {
-            os.path.basename(checkpoint_odb_path(output_dir, hdl_toplevel, keep)),
-            f"{hdl_toplevel}_route_pass_{keep}_drc.rpt",
-        }
-    for path in _glob(
-        os.path.join(
-            _glob_escape(output_dir), f"{_glob_escape(hdl_toplevel)}_route_pass_*"
-        )
-    ):
-        if os.path.basename(path) not in kept:
-            _unlink(path)
+def _report_pair(drc: str) -> tuple[Path, Path]:
+    return Path(drc), Path(drc.removesuffix("_drc.rpt") + "_maze.log")
+
+
+def _copy_reports(source: str, target: str) -> None:
+    """Carry both artifacts of one pass to their new names. A missing
+    source must leave a missing target, including on a same-directory rerun."""
+    if source == target:
+        return
+    for src, dst in zip(_report_pair(source), _report_pair(target), strict=True):
+        dst.unlink(missing_ok=True)  # the engine may own the old inode
+        if src.is_file():
+            copyfile(src, dst)
+
+
+def clear(output_dir: str, hdl_toplevel: str, inherited: dict[str, Any] | None) -> None:
+    """Keep only the inherited checkpoint and its DRC/maze pair."""
+    kept = (
+        {Path(inherited["odb_path"]), *_report_pair(inherited["drc_report_path"])}
+        if inherited is not None
+        else set()
+    )
+    canonical = pass_drc_report_path(output_dir, hdl_toplevel, 0, 0)
+    pattern = os.path.join(
+        _glob_escape(output_dir), f"{_glob_escape(hdl_toplevel)}_route_pass_*"
+    )
+    for path in [*map(Path, _glob(pattern)), *_report_pair(canonical)]:
+        if path not in kept and path.is_file():
+            path.unlink()
     _unlink(record_path(output_dir, hdl_toplevel))
 
 
@@ -177,15 +188,20 @@ def write_record(
     input_hash: str,
     status: str,
     checkpoints: list[dict[str, Any]],
+    max_pass: int | None = None,
 ) -> None:
     """Atomically rewrite the record. A record that cannot be written costs
     the run its discoverability and its resume path, never the run."""
-    record = {
+    record: dict[str, Any] = {
         "schema": RECORD_SCHEMA,
         "input_hash": input_hash,
         "status": status,
         "checkpoints": checkpoints,
     }
+    if max_pass is not None:
+        # After a hard stop, an unlisted ODB may be the original planned
+        # final pass, even if the resuming request changes its repair cap.
+        record["max_pass"] = max_pass
     path = record_path(output_dir, hdl_toplevel)
     tmp = f"{path}.tmp"
     try:
@@ -225,17 +241,29 @@ def before_launch(
     *,
     input_hash: str,
     inherited: dict[str, Any] | None,
+    final_pass: int,
 ) -> None:
     """Clear an earlier run's per-pass artifacts (keeping ``inherited``'s
     checkpoint, when a run resumes from one) and write the ``running``
     record naming the checkpoint this run stands on."""
-    keep = None if inherited is None else inherited["pass_index"]
-    clear(output_dir, hdl_toplevel, keep=keep)
+    try:
+        if inherited is not None:
+            target = pass_drc_report_path(
+                output_dir, hdl_toplevel, inherited["pass_index"], final_pass
+            )
+            _copy_reports(inherited["drc_report_path"], target)
+            inherited = {**inherited, "drc_report_path": target}
+        clear(output_dir, hdl_toplevel, inherited)
+    except OSError as exc:
+        raise PlaceAndRouteError(
+            f"could not prepare route checkpoint artifacts: {exc}"
+        ) from exc
     write_record(
         output_dir,
         hdl_toplevel,
         input_hash=input_hash,
         status=STATUS_RUNNING,
+        max_pass=final_pass,
         checkpoints=[] if inherited is None else [inherited],
     )
 
@@ -247,9 +275,21 @@ def after_stage(
     final_pass: int,
     input_hash: str,
     status: str,
+    clean_pass: int | None = None,
 ) -> list[dict[str, Any]]:
     """Once the engine returned, failed or was stopped: the complete
     checkpoints on disk, written into the record under ``status``."""
+    if clean_pass is not None:
+        try:
+            _copy_reports(
+                pass_drc_report_path(output_dir, hdl_toplevel, clean_pass, final_pass),
+                pass_drc_report_path(output_dir, hdl_toplevel, clean_pass, clean_pass),
+            )
+        except OSError as exc:
+            raise PlaceAndRouteError(
+                f"could not publish final route reports: {exc}"
+            ) from exc
+        final_pass = clean_pass
     checkpoints = completed(output_dir, hdl_toplevel, final_pass)
     write_record(
         output_dir,
@@ -259,6 +299,21 @@ def after_stage(
         checkpoints=checkpoints,
     )
     return checkpoints
+
+
+def _recorded_cap(record: dict[str, Any], output_dir: str, top: str) -> int | None:
+    """Which pass used the stable report names before a hard stop.
+    Older running records predate max_pass. The previous generated script
+    still exists at resume validation time and names its checkpoint calls."""
+    cap = record.get("max_pass")
+    if isinstance(cap, int):
+        return cap
+    try:
+        script = Path(stage_script_path(output_dir, top, "route")).read_text()
+    except (OSError, UnicodeError):
+        return None
+    passes = re.findall(r"^klt_route_checkpoint (\d+) ", script, re.M)
+    return max(map(int, passes), default=None)
 
 
 def resume_entry(
@@ -320,35 +375,10 @@ def resume_entry(
         ),
         None,
     )
-    report = (
-        listed["drc_report_path"]
-        if listed
-        else pass_drc_report_path(output_dir, hdl_toplevel, pass_index, final_pass)
-    )
-    return {
-        "pass_index": pass_index,
-        "odb_path": odb,
-        "drc_report_path": report,
-        "drc_violation_count": count_route_drc_violations(report),
-    }
-
-
-def inherit_final_report(
-    output_dir: str, hdl_toplevel: str, inherited: dict[str, Any], final_pass: int
-) -> None:
-    """When the resumed pass *is* the request's last pass, no reroute writes
-    ``<top>_route_drc.rpt``; the checkpoint's own report is that pass's, so
-    it becomes the final report the response's ``route_drc_violation_count``
-    is read from. A source that is missing stays missing: the count reads
-    ``null``, never a stale report."""
-    if inherited["pass_index"] != final_pass:
-        return
-    target = pass_drc_report_path(
-        output_dir, hdl_toplevel, inherited["pass_index"], final_pass
-    )
-    source = inherited["drc_report_path"]
-    if source != target and os.path.isfile(source):
-        try:
-            copyfile(source, target)
-        except OSError:
-            pass
+    if listed is None:
+        cap = _recorded_cap(record, output_dir, hdl_toplevel)
+    else:
+        # Bind both reports to the ODB's directory, even for a moved record.
+        canonical = f"{hdl_toplevel}_route_drc.rpt"
+        cap = pass_index if Path(listed["drc_report_path"]).name == canonical else None
+    return entry(output_dir, hdl_toplevel, pass_index, cap)

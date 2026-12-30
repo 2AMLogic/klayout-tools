@@ -1,0 +1,201 @@
+"""The ``engine == "yosys"`` (combinational) run of ``klt equiv``.
+
+Split out of ``equiv.py`` (#11742) to keep that file under the file-size
+ceiling; behaviour and JSON output are unchanged by the move. It imports
+nothing from ``equiv``: the Yosys launcher and the replay function are passed
+in, so ``equiv._run_yosys_subprocess`` and ``equiv.confirm_counterexample``
+stay the seams tests patch.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+from ._provenance import yosys_version
+from ._yosys_error_messages import yosys_error_message
+from .equiv_aux import ProofInputs
+from .equiv_errors import EquivError
+from .equiv_gold_x import GOLD_X_OUTPUTS_FIELD, IGNORE_GOLD_X_FIELD
+from .equiv_gold_x_scan import scan_gold_x_outputs
+from .equiv_opaque import opaque_cell_diagnostic
+from .equiv_opaque_check import opaque_check
+from .equiv_pdk import _PdkLiberty
+from .equiv_replay import replay_evidence_is_untrustworthy
+from .equiv_report import _build_report
+from .equiv_yosys import (
+    _build_counterexample,
+    _classify_sat_result,
+    _parse_signal_table,
+    _sequential_error_message,
+    _write_script,
+    _write_yosys_log,
+    _YosysRunResult,
+)
+
+
+def _opaque_stop_or_raise(
+    run: _YosysRunResult, gold: dict[str, Any], gate: dict[str, Any]
+) -> dict[str, str]:
+    """The diagnostic for a nonzero Yosys exit at a declared opaque instance
+    (#9652: "inconclusive"); any other failure raises :class:`EquivError`."""
+    opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
+    if opaque is not None:
+        return opaque
+    message = _sequential_error_message(run.stdout, run.stderr)
+    if message is None:
+        message = yosys_error_message(run.stdout, run.stderr, run.returncode)
+    raise EquivError(message)
+
+
+def run_combinational(
+    *,
+    engine: str,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    port_map: dict[str, str] | None,
+    output_dir: str,
+    effective_timeout_s: float,
+    sim_backend: str,
+    resume_block: dict[str, Any] | None,
+    yosys_binary: str,
+    pdk_liberty: _PdkLiberty | None,
+    request_doc: dict[str, Any],
+    request_dir: str,
+    ignore_gold_x: bool,
+    run_yosys_fn: Callable[..., _YosysRunResult],
+    confirm_fn: Callable[..., None],
+) -> dict[str, Any]:
+    """Check for declared macros (#10887), then write the ``miter -equiv`` /
+    ``sat -prove-asserts`` script, run it with ``run_yosys_fn``, classify the
+    result, replay a counterexample with ``confirm_fn``, and build the report.
+    ``ignore_gold_x`` (#11742) relaxes
+    the proof and the replay on gold ``x`` bits, and runs a second Yosys pass
+    to name the gold outputs that can be ``x``."""
+    # `resume` has no effect on this engine beyond the envelope block --
+    # re-entry *is* the re-run.
+    script_path = os.path.join(output_dir, "equiv.ys")
+    netlist_path = os.path.join(output_dir, "equiv_netlist.v")
+    log_path = os.path.join(output_dir, "equiv.log")
+    miter_path = (
+        os.path.join(output_dir, "gold_x_miter.json") if ignore_gold_x else None
+    )
+
+    inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
+    run_yosys = inputs.snapshot.runner(run_yosys_fn)
+    stop = opaque_check(
+        inputs.gold,
+        inputs.gate,
+        output_dir,
+        effective_timeout_s,
+        yosys_binary,
+        private_root=inputs.snapshot.root,
+        run_yosys=run_yosys,
+    )
+    elapsed_s = stop.elapsed_s
+    run: _YosysRunResult | None = None
+    if not stop.diagnostics:
+        read_gold, read_gate = stop.proof_sides(inputs.gold, inputs.gate)
+        _write_script(
+            script_path=script_path,
+            gold=read_gold,
+            gate=read_gate,
+            port_map=port_map or {},
+            netlist_path=netlist_path,
+            sat_timeout_s=max(1, round(effective_timeout_s)),
+            gold_x_miter_path=miter_path,
+        )
+        run = run_yosys(script_path, effective_timeout_s, yosys_binary)
+        _write_yosys_log(log_path, run)
+        elapsed_s = round(elapsed_s + run.elapsed_s, 3)
+
+    # Issue #2423: re-derive `engine_version` from the *same* binary that was
+    # actually invoked above, so a `request.yosys_binary`/`$KLT_YOSYS_BINARY`
+    # override never reports the bare-PATH `yosys`'s version (or `None`) instead.
+    engine_version = yosys_version(yosys_binary)
+
+    status, counterexample, diagnostics = "inconclusive", None, list(stop.diagnostics)
+    if run is None:
+        script_path, netlist_path, log_path = stop.script_path, "", stop.log_path
+    elif run.timed_out:
+        diagnostics = [
+            {
+                "severity": "error",
+                "code": "process_timeout",
+                "message": (
+                    f"yosys did not complete within {effective_timeout_s}s "
+                    "(process killed) -- proof is inconclusive, not "
+                    "'equivalent'"
+                ),
+            }
+        ]
+    elif run.returncode != 0:
+        diagnostics = [_opaque_stop_or_raise(run, gold, gate)]
+    else:
+        status, diagnostics = _classify_sat_result(run.stdout)
+
+        if status == "counterexample":
+            signals = _parse_signal_table(run.stdout)
+            counterexample = _build_counterexample(signals, ignore_gold_x)
+            confirm_fn(
+                counterexample=counterexample,
+                netlist_path=netlist_path,
+                output_dir=output_dir,
+                diagnostics=diagnostics,
+                sim_backend=sim_backend,
+                request_doc=request_doc,
+                request_dir=request_dir,
+                # Only when on: a strict replay is called as it always was.
+                **({"ignore_gold_x": True} if ignore_gold_x else {}),
+            )
+            if replay_evidence_is_untrustworthy(counterexample):
+                # Either the replay through the flattened netlists did not
+                # reproduce a diverging output (`counterexample_not_reproduced`,
+                # appended above) -- an unsound `$equiv`/miter artifact, not a
+                # demonstrated functional difference -- or (`sim_backend: "both"`)
+                # the two replay backends disagreed. Either way "inconclusive" is
+                # the honest verdict, as in the sequential engine's stage 2
+                # (equiv_sequential). Never when `confirmed_by_simulation` is
+                # `None` because no simulator was available (e.g. no `iverilog` on
+                # $PATH): no evidence either way, so the solver's verdict stands.
+                status = "inconclusive"
+
+    gold_x_outputs = None
+    proof_ran = run is not None and not run.timed_out and run.returncode == 0
+    if miter_path is not None and proof_ran:
+        gold_x_outputs, scan_diagnostics, scan_elapsed_s = scan_gold_x_outputs(
+            miter_json_path=miter_path,
+            output_dir=output_dir,
+            timeout_s=effective_timeout_s,
+            yosys_binary=yosys_binary,
+            run_yosys=run_yosys,
+        )
+        diagnostics = diagnostics + scan_diagnostics
+        elapsed_s = round(elapsed_s + scan_elapsed_s, 3)
+
+    report = _build_report(
+        input_hashes=inputs.verified_hashes(),
+        resume=resume_block,
+        engine=engine,
+        engine_version=engine_version,
+        yosys_binary=yosys_binary,
+        sim_backend=sim_backend,
+        status=status,
+        gold=gold,
+        gate=gate,
+        port_map=port_map,
+        timeout_s=effective_timeout_s,
+        elapsed_s=elapsed_s,
+        counterexample=counterexample,
+        diagnostics=inputs.restore_diagnostics(diagnostics),
+        script_path=script_path,
+        netlist_path=netlist_path,
+        log_path=log_path,
+        pdk_liberty=pdk_liberty,
+    )
+    if ignore_gold_x:
+        # Present only when on, so a strict report keeps its shape.
+        report[IGNORE_GOLD_X_FIELD] = True
+        report[GOLD_X_OUTPUTS_FIELD] = gold_x_outputs
+    return report

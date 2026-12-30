@@ -55,6 +55,7 @@ from .gen_cap_describe import (  # noqa: F401 -- re-exported
     _cap_array_describe,
     _cap_array_validate,
 )
+from .gen_device_implant import _sd_implant_hints
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_validate`/`_diff_pair_describe` moved to
     # `gen_diff_pair_describe.py` (file-size ratchet); re-exported here so
@@ -412,23 +413,6 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
     )
 
 
-def _sd_implant_hints(
-    family: str, params: dict[str, Any], notes: list[str]
-) -> dict[str, Any]:
-    """Report the same layer and active enclosure used by the drawing PCell."""
-    flavor = params.get("flavor", "nfet")
-    sd_implant_role = "nplus" if flavor == "nfet" else "pplus"
-    layer, margin, _ = _device_implant(family, flavor)
-    present = layer is not None and margin > 0
-    if not present:
-        notes.append(
-            f"family '{family}' declares no S/D implant role "
-            f"('{sd_implant_role}') for flavor '{flavor}' -- no implant "
-            "mask was drawn"
-        )
-    return {"sd_implant_present": present}
-
-
 def _fmt_um(value_um: float) -> str:
     return f"{value_um:.12g}um"
 
@@ -588,6 +572,9 @@ def _mos_array_describe(
         and _role_layer_info(family, "well") is not None
         and _mos_array_well_tap_role_layer(family) is not None
     )
+    implant_layer, implant_margin_um, _ = _device_implant(
+        family, params["flavor"], params.get("voltage_flavor", "")
+    )
     info = _mos_array_layout(
         params["w_um"],
         params["l_um"],
@@ -610,6 +597,8 @@ def _mos_array_describe(
         params["ring_padding_um"],
         _contact_gate_extra_offset_um(family),
         _gate_bottom_endcap_um(family),
+        # Moves the well-tap pad clear of a wide implant (#12103).
+        implant_margin_um if implant_layer is not None else 0.0,
         interior_channel_um=params["interior_channel_um"],
         mos_cap=params["mos_cap"],
         pitch_x_um=params["pitch_x_um"],
