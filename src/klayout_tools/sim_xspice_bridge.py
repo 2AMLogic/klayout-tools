@@ -154,13 +154,16 @@ def netlist_closure(
     netlist_path: str,
     param_file: str | None = None,
     decks: Sequence[Sequence[tuple[str, str]]] = (),
+    *,
+    max_files: int | None = _MAX_CLOSURE_FILES,
 ) -> list[tuple[str, str]]:
     """``(path, text)`` of a corner request's netlist and every file its
     ``.include``/``.inc``/``.lib <file> <section>`` directives reach,
     recursively, each file once (by real path), in the order ngspice reads
-    them (issue #10657), at most :data:`_MAX_CLOSURE_FILES` in total. A
-    target that does not resolve to a readable file here -- ``$VAR``, a PDK
-    root, a missing file -- is skipped without being read.
+    them (issue #10657). The bridge scan limits each walk to
+    :data:`_MAX_CLOSURE_FILES` files. Pass ``max_files=None`` to remove that
+    limit when a later include could change a dispatch decision. Unreadable
+    targets (e.g. an unresolved variable or missing file) are skipped.
 
     ``param_file`` and each corner deck's library sections (``decks``) are
     read ahead of the netlist, as the deck reads them."""
@@ -170,7 +173,7 @@ def netlist_closure(
             netlist_path,
             leading=[param_file] if param_file else [],
             sections=sections,
-            max_files=_MAX_CLOSURE_FILES,
+            max_files=max_files,
         )
         for file in closure.files:
             found.setdefault(file.path, file.text)

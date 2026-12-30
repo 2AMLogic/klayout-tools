@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from klayout_tools import synthesize
+from klayout_tools import env_provenance, synthesize
 from klayout_tools.synthesize_netlist_normalize import (
     normalize_source_paths,
     rewrite_netlist,
@@ -128,6 +128,103 @@ def test_rewrite_netlist_passes_repo_root(tmp_path):
     path.write_text(text)
     rewrite_netlist(str(path), text, text, ["/repo/flow/soc/f.v"], repo_root="/repo")
     assert path.read_text() == "$func$f.v:3\n"
+
+
+def test_reverse_map_resolves_collisions_at_declarations_and_uses(tmp_path):
+    original_a = "f$func$left/f.v:3$2.x"
+    original_b = original_a.replace("left/", "right/")
+    short = original_a.replace("left/", "")
+    # A user identifier already owns the short name and another owns suffix 1.
+    names = [short, short + "$klt$1", original_a, original_b, "other/path:4", "left/q"]
+    text = "".join(f"  wire \\{name} ;\n" for name in names)
+    text += f"  assign \\{original_a} = \\{original_b} ;\n"
+    path = tmp_path / "n.v"
+    path.write_text(text)
+    fields = rewrite_netlist(
+        str(path),
+        text,
+        text,
+        ["/repo/left/f.v", "/repo/right/f.v"],
+        repo_root="/repo",
+        preserve_state=True,
+    )
+    assert fields == {
+        "netlist_name_map": {short + "$klt$2": original_a, short + "$klt$3": original_b}
+    }
+    assert path.read_text() == text.replace(original_a, short + "$klt$2").replace(
+        original_b, short + "$klt$3"
+    )
+
+
+def test_included_function_uses_the_headers_basename(tmp_path):
+    original = "bump$func$src/include/nested/function.vh:14$2.x"
+    normalized = "bump$func$function.vh:14$2.x"
+    text = f"wire \\{original} ;\n"
+    path = tmp_path / "n.v"
+    path.write_text(text)
+    fields = rewrite_netlist(
+        str(path),
+        text,
+        text,
+        ["/repo/src/ex.v"],
+        repo_root="/repo",
+        preserve_state=True,
+    )
+    assert fields == {"netlist_name_map": {normalized: original}}
+    assert path.read_text() == f"wire \\{normalized} ;\n"
+
+
+def _rewrite_functions(tmp_path, paths, sources, **roots):
+    """Rewrite one function local per path; return the netlist and name map."""
+    text = "".join(f"  wire \\f$func${p}:3$2.x ;\n" for p in paths)
+    path = tmp_path / "n.v"
+    path.write_text(text)
+    fields = rewrite_netlist(
+        str(path), text, text, sources, preserve_state=True, **roots
+    )
+    return path.read_text(), fields["netlist_name_map"]
+
+
+@pytest.mark.parametrize("repo_root", [None, "/home/alice/checkout"])
+def test_name_map_carries_no_host_directory(tmp_path, repo_root):
+    sources = ["/home/alice/run/src/ex.v", "/home/alice/lib/ex.v"]
+    header = "/opt/build/include/h.vh"
+    _, names = _rewrite_functions(
+        tmp_path,
+        [*sources, header],
+        sources,
+        repo_root=repo_root,
+        request_dir="/home/alice/run",
+    )
+    assert sorted(name.split("$")[2].split(":")[0] for name in names.values()) == [
+        "external-1/ex.v",
+        "external-2/h.vh",
+        "src/ex.v",
+    ]
+    assert env_provenance.find_leaks(json.dumps(names)) == []
+    assert env_provenance.find_absolute_path_fields(names) == []
+
+
+def test_name_map_without_any_root_is_still_portable(tmp_path):
+    source = "/home/alice/src/ex.v"
+    _, names = _rewrite_functions(tmp_path, [source], [source])
+    assert names == {"f$func$ex.v:3$2.x": "f$func$external-1/ex.v:3$2.x"}
+
+
+def test_collision_suffixes_do_not_depend_on_the_build_root(tmp_path):
+    # Sorted as absolute paths, `/other` falls between the two build roots.
+    results = []
+    for root in ("/a_root", "/z_root"):
+        source = f"{root}/src/f.v"
+        netlist, names = _rewrite_functions(
+            tmp_path, [source, "/other/f.v"], [source], request_dir=root
+        )
+        results.append((netlist.replace(root, ""), names))
+    assert results[0] == results[1]
+    assert set(results[0][1].values()) == {
+        "f$func$src/f.v:3$2.x",
+        "f$func$external-1/f.v:3$2.x",
+    }
 
 
 def _run(tmp_path, monkeypatch, name):

@@ -2585,6 +2585,7 @@ def _run_batch(
     request_dir: str | None = None,
     attach_job_id: str | None = None,
     attach_evidence: AttachEvidence = DISPATCHED,
+    recovery_check: Callable[[], None] | None = None,
     collect_partial: bool = False,
     adopt_legacy_fingerprint: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
@@ -2593,26 +2594,18 @@ def _run_batch(
     explicit_points: list[CornerPoint] | None = None,
     capacity_wait_flag: float | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """The ``batch`` backend: submit the whole corner matrix to 2am's EDA
-    batch fleet as one job and collect its report back out of S3.
+    """Submit the matrix to 2am's EDA batch fleet and collect its report from S3.
 
-    The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key,
-    and needs no ``RunInstances`` authority: it writes an S3 job contract
-    and asks 2am's launch script to acquire diversified Spot capacity for
-    it.
+    The launch script provisions Spot capacity. The client needs no SSH key
+    or RunInstances authority. The worker runs ``klt sim`` with local-parallel.
+    The client checks the job ceiling before submission (#2833), polls up to
+    ``request.batch.poll_timeout_s`` and uses ``measurements_spec`` for unrun corners.
 
-    The request carries the analysis and models to the worker. On job failure,
-    ``measurements_spec`` shapes the unrun corners. The client's poll bound is
-    ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
-    enforced or reported as configured (issue #2833).
-
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
-    split reroute without a checkpoint (no ``--resume``): the split still writes its
-    shard map, so a stopped client leaves a record of which jobs were launched.
-    ``attach_job_id`` collects using the original request; only recovery of a
-    submitted, unlaunched shard needs the runner gates (#11251). ``capacity_wait_flag``
-    is ``--wait-for-capacity`` before the fold (#9729).
+    A split records launches in the shard map using the request's resume
+    fingerprint (``shard_fingerprint``) even without a checkpoint (#3896).
+    Attach uses the original request. Only a shard needing a launch runs
+    ``recovery_check`` and the runner gates (#11251). ``capacity_wait_flag`` is
+    the raw ``--wait-for-capacity`` (#9729).
     """
     from . import sim_batch_shards as shards
 
@@ -2631,6 +2624,7 @@ def _run_batch(
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
             manifest_path=attach_job_id,
+            recovery_check=recovery_check,
             config=config,
             corner_points=corner_points,
             netlist_path=netlist_path,
@@ -2858,6 +2852,7 @@ class _BatchFleetRun:
         measurements_spec: list[dict[str, Any]],
         request_dir: str | None,
         attach_only: bool = False,
+        recovery_check: Callable[[], None] | None = None,
         collect_partial: bool = False,
         captured_netlist: sim_staging.StagedNetlist | None = None,
         legacy_adoption: Any = None,
@@ -2883,10 +2878,13 @@ class _BatchFleetRun:
         self.started = time.monotonic()
         self.abort = threading.Event()
         self.version_refusal = FleetVersionRefusal()
-        self.recovery = RecoveryPreflight(request, self.config) if attach_only else None
+        self.recovery = (
+            RecoveryPreflight(request, self.config, recovery_check)
+            if attach_only
+            else None
+        )
         self.budget_spent = threading.Event()
-        #: Shards whose last attempt was refused for fleet capacity
-        #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
+        #: Shards refused for capacity on their last attempt (#5567).
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
         from .sim_batch_capacity_retry import CapacityRetryPasses
@@ -3224,6 +3222,7 @@ def _run_batch_fleet(
     shard_fingerprint: ShardFingerprint | None = None,
     resume: bool = False,
     attach_only: bool = False,
+    recovery_check: Callable[[], None] | None = None,
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
     job_ceiling: dict[str, Any] | None = None,
@@ -3345,6 +3344,7 @@ def _run_batch_fleet(
         measurements_spec=measurements_spec,
         request_dir=request_dir,
         attach_only=attach_only,
+        recovery_check=recovery_check,
         collect_partial=collect_partial,
         captured_netlist=staged,
         legacy_adoption=legacy_adoption,

@@ -6,7 +6,7 @@ With both options on, both sides lost their black-box instances and whatever
 was left matched, however many there were and however they were wired. The
 keep-lists here leave those instances in place, so both flattens collapse only
 the hierarchy around them. A gate-level reference has its own stub rule
-(``lvs_flatten.resolved_keep``).
+(``lvs_flatten.flatten_reference``).
 """
 
 from __future__ import annotations

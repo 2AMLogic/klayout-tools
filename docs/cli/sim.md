@@ -2781,7 +2781,8 @@ cancel commands and `error.job_id` name the affected job. A split deck-list
 `--submit-only` can also report `batch_launch_unknown` when it reopens a map
 left in that state. It reports that code whenever a shard launch is unknown,
 even if an earlier shard failed another way. `error.job_id` names the first
-unknown launch in shard order, and the message lists every unfinished job.
+unknown launch in shard order, and the message lists every unfinished job and
+the [recovery steps](#split-submit-unconfirmed) for the unconfirmed ones.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
@@ -2791,7 +2792,8 @@ killed while the command runs leaves the flag set, so no age authorizes a
 second launch of that job. To give it up, cancel it with `--cancel <job-id>`
 ([below](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351));
 a sharded corner run's next `--resume` then
-[submits its units again](#resume-cancelled-shard), and any other request is
+[submits its units again](#resume-cancelled-shard), a split deck-list submit
+follows [its own steps](#split-submit-unconfirmed), and any other request is
 run again without `--resume`. A shard whose `launching`
 record cannot be written is not launched (`batch_receipt_unwritable`). A later
 `--resume`, including a `--batch-set` member's `--retry-interrupted` retry,
@@ -3404,11 +3406,62 @@ job ID. To finish the submission, **re-run the same `--submit-only` command**
 with the same request, split override and output directory. The client reads
 the recorded slices and reuses their job IDs. It uploads a `pending` shard
 only if its job is absent, and launches an uploaded shard in place. It skips
-`launched` and `collected` shards. A shard left in `launching` has an unknown
-outcome and the retry reports it for inspection with `--job-status <job_id>`.
+`launched` and `collected` shards. Repeating the submit therefore retries only
+`pending` and `submitted` rows. A shard left in `launching` has an unknown
+outcome: the retry launches nothing for it, whatever `--job-status` reads, and
+reports it ([recovering unconfirmed shards](#split-submit-unconfirmed)).
 Once every shard is launched or collected, the retry returns the sharded
 receipt. While waiting for capacity, use `--attach <map> --collect-partial`
 to collect finished jobs. A later plain attach collects the whole list.
+
+<a id="split-submit-unconfirmed"></a>
+**Recovering unconfirmed shards**
+([#12192](https://github.com/2AMLogic/klayout-tools/issues/12192)). When an
+interrupted submit, or its repeat, leaves shards `launching`, the error
+message names the retained map and every unconfirmed job ID, and prints these
+steps:
+
+1. Keep the map. Check each job with `klt sim <request> --job-status <job-id>`,
+   and collect the available work with
+   `klt sim <request> --attach <map> --backend batch --collect-partial`,
+   using the original split settings and `-o` directory.
+2. For each unfinished job you want to abandon, run
+   `klt sim <request> --cancel <job-id>`. If the job finishes first,
+   `--cancel` reports `already finished` and the job keeps its result.
+3. After each cancel attempt, even a refusal, recheck `--job-status` and
+   `klt sim <request> --list-jobs` on the same fleet. Keep the map and job
+   records and repeat both checks until each affected job has **no live
+   instance** and reads `cancelled`, `done`, `failed` or `timeout`.
+   An older provisioner can refuse a still-pending job with
+   `batch_cancel_nothing_to_cancel`, and a
+   [cancelled job can come back `running`](#cancel-can-come-back).
+
+   `--job-status`, `--cancel` and `--list-jobs` read the request file without
+   the submit's flags. A submit can succeed on a request whose `batch` field is
+   invalid because a flag overrode it, for instance
+   `batch.max_concurrent_jobs: 0` with `--max-concurrent-jobs 3`, or
+   `batch.capacity_wait_s: -1` with `--wait-for-capacity 60`. These commands
+   then refuse that field. Run them with a copy of the request, saved beside
+   the original, that has the flag's value in that field and the same fleet
+   settings, for instance
+   `klt sim <request-copy> --job-status <job-id>`. Keep the original request
+   and flags for `--attach` and `--resume`.
+4. Repeat the submit command with `--resume` in place of `--submit-only`, using
+   the same request file, split settings and `-o` directory. This run **blocks**
+   and **can start paid jobs**:
+   - It submits the cancelled jobs' decks as new jobs.
+   - A finished job that no run has collected yet is collected under its
+     existing ID, whatever its decks' results.
+   - For a job **already collected**, by the partial attach in step 1 for
+     instance, it reuses the [verified passing decks](#resume-deck) and submits
+     the errored, timed-out or incomplete ones **again as new jobs**. To see
+     these before you pay for them, read that attach's report. With `-o`, it is
+     `report.json` in that directory. Without `-o` the attach writes no
+     `report.json`: add `--format json` to it and read the report on stdout. In
+     the shards listed there as `collected` or `failed`, each deck that is not
+     `pass`, or that lists `missing_outputs`, runs again.
+   - It also launches shards never launched and waits on other recorded jobs
+     that may still run.
 
 The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
@@ -4962,7 +5015,9 @@ it started share a process group that lives no longer than the client:
   decks of an unfinished slice carry `batch_client_interrupted`, and
   `environment.remote.interrupted` is `true`. `--submit-only` exits with
   `error.code: "batch_client_interrupted"`, listing the slices still to
-  launch, and keeps the shard map.
+  launch, and keeps the shard map. Repeating it does not retry a slice left
+  `launching`: the message names those jobs and gives the
+  [recovery steps](#split-submit-unconfirmed).
 - **The client dying any other way**, `SIGKILL` of it or of its whole process
   group included, ends the group the same way within 20 seconds, with nothing
   printed. A small supervisor process in its own session does this. Killing
@@ -8603,6 +8658,8 @@ and Python callers is always the `4` shape. Reports committed before the
 change are left as written — a version `3` record carries the absolute
 string and reads as before. A deck `--dry-run` plan and a `--submit-only`
 receipt carry no `outdir` and are unchanged.
+
+<a id="resume-deck"></a>
 
 ### Resuming a deck run (`--resume`, [#3957](https://github.com/2AMLogic/klayout-tools/issues/3957))
 
@@ -15036,6 +15093,50 @@ error, exit 1).
   - Decks without any `reset` are unchanged. Like any new request field it
     needs a runner with a matching `klt` version on the `remote`/`batch`
     backends.
+- **Repeated `tran` steps over a lossless line are refused**
+  ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201),
+  `error.code: "tline_repeated_tran"`). On **ngspice-47** a second `tran` on
+  one parsed circuit that holds a lossless transmission line (a `T` element)
+  can die with `SIGSEGV`, which a corner reports only as `engine_killed`.
+  - Refused: a second `tran` step on the same parsed circuit, when the
+    netlist has a `T` element. That is a `tran` step after an earlier one,
+    where neither it nor any step between them declares `reset: true`. Other
+    analyses between the two do not help. Short runs sometimes survive, but
+    that depends on run length and memory layout, so every repeat is refused.
+    The check is not tied to an ngspice version. It runs before any engine
+    launch or off-host submission, `--dry-run` included, and the message names
+    the steps and the `T` cards. With `--attach`, you can still collect a
+    job submitted before this check was introduced. If a submitted shard
+    still needs a launch, the check runs before that launch.
+  - Accepted: one `tran` step (alongside any number of other analyses), and
+    any sequence on a netlist without a `T` element.
+  - **To run independent transients**, declare `reset: true` on every later
+    `tran` step, or use one request per transient. A reset step starts from
+    the netlist's values, so restate each `alter` it needs:
+
+    ```json
+    "analysis_steps": [
+      {"name": "s1", "analysis": {"kind": "tran", "args": "1p 20n"},
+       "alter": {"V1": 2}},
+      {"name": "s2", "analysis": {"kind": "tran", "args": "1p 20n"},
+       "alter": {"V1": 2}, "reset": true}
+    ]
+    ```
+
+    `klt` does not insert `reset` itself, because that would silently drop the
+    cumulative `alter`s and shared solver state described above.
+  - Detection scope: the netlist and `models.param_file`, plus the files their
+    `.include`/`.lib` cards reach. A `T` card (first letter `t`, four terminals
+    followed by parameters including `Z0` or `ZO`) counts anywhere in them,
+    including in a `.subckt` that is never instantiated. The generated deck
+    includes the netlist, so its first line counts too. The scan follows
+    readable includes beyond the XSPICE bridge check's 256-file limit.
+    It handles a UTF-8 BOM at the start of a file and
+    both `+` and two-backslash continuations. It skips `.control` blocks and files
+    this host cannot read (a missing file, an unresolved `$VAR` path). It does
+    not scan the `models.lib` / corner process libraries. A line that only
+    those reach is not detected. Other line models (`O`, `U`, `Y`, `P`) are
+    not refused.
 - **Step measurements** use the same two forms as the top level, and each
   is evaluated against **that step's own solve**:
   - `expr`: any ngspice expression reducing to one real scalar. It may also
