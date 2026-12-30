@@ -4,10 +4,10 @@ search and its independent simulation replay (#1313, #1349, #2223).
 Runs only when stage 1 -- and, since #8185, the register-transition check
 that follows it -- left the pair undecided. It rebuilds the pairing with
 ``equiv_make -make_assert`` and runs a bounded ``sat -seq <depth>
--set-init-zero -prove-asserts`` search; a found trace is replayed through
-``iverilog``/``vvp`` (or Verilator) and only a reproduced divergence is
-``"counterexample"`` -- everything else is ``"inconclusive"``, never
-``"equivalent"``. A request naming a reset (``request.reset``, issue
+-set-init-zero`` search. After refinement it compares output ports directly.
+A replay through ``iverilog``/``vvp`` (or Verilator) that cannot reproduce
+the divergence downgrades the trace to ``"inconclusive"``. A request
+naming a reset (``request.reset``, issue
 #11563) starts the search from that reset's state instead of the zero
 one, through :mod:`klayout_tools.equiv_reset_start`. See
 :mod:`klayout_tools.equiv_sequential` and
@@ -86,13 +86,14 @@ def _write_sequential_stage2_script(
     ports: dict[str, str],
     bmc_depth: int,
     sat_timeout_s: int,
+    refined: bool = False,
     encfile: str | None = None,
     elaborated_path: str | None = None,
     reset: dict[str, Any] | None = None,
     clock_names: Collection[str] = frozenset(),
 ) -> None:
     """Generate stage 2's ``.ys`` script: a genuinely bounded (not
-    inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
+    inductive) ``sat -seq <bmc_depth> -set-init-zero`` search
     for an actual violating trace, over the same gold/gate pairing rebuilt
     with ``equiv_make -make_assert`` -- see this module's docstring "Engine:
     yosys-sequential" section for why this stage exists and why
@@ -103,6 +104,9 @@ def _write_sequential_stage2_script(
     genuine counterexample's dump is limited to the design's own actual
     interface -- :func:`_parse_module_ports` discovers ``ports`` from the
     plain netlist stage 1 already wrote.
+
+    After stage 1 has refined the pairing, search only for a difference
+    on ports visible to replay. An internal wire alone cannot witness one.
 
     ``encfile`` (issue #10176) rebuilds the pairing with the same FSM
     encoding map stage 1 used, so the two stages speak of the same
@@ -120,12 +124,25 @@ def _write_sequential_stage2_script(
     options = _equiv_make_options(encfile=encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
+    show = []
+    outputs = []
+    for port, direction in sorted(ports.items()):
+        name = yosys_signal_name(f"\\{port}")
+        show.append(f"-show {name}_gold -show {name}_gate")
+        if direction != "input":
+            outputs.append(f"-prove {name}_gold {name}_gate")
+    proof = "-prove-asserts"
+    if refined:
+        # equiv_make provides the two designs with shared inputs. Drop its
+        # name-based assertions before lowering and compare only ports that
+        # replay observes. A design without outputs cannot witness divergence.
+        lines.append("chformal -assert -remove")
+        proof = " ".join(outputs) or "-prove 0 0"
     lines.append("clk2fflogic")
-    names = (yosys_signal_name(f"\\{name}") for name in sorted(ports))
-    show_args = " ".join(f"-show {name}_gold -show {name}_gate" for name in names)
+    show_args = " ".join(show)
     start = f"{reset_start_options(reset, clock_names)} " if reset is not None else ""
     lines.append(
-        f"sat -seq {bmc_depth} -set-init-zero {start}-prove-asserts -show-ports "
+        f"sat -seq {bmc_depth} -set-init-zero {start}{proof} -show-ports "
         f"{show_args} -timeout {sat_timeout_s} equiv2"
     )
 
@@ -192,6 +209,7 @@ def run_stage2(
         ports=ports,
         bmc_depth=induction_depth + (RESET_CYCLES if reset is not None else 0),
         sat_timeout_s=int_timeout,
+        refined=active_blacklist_path is not None,
         encfile=encfile,
         elaborated_path=report_ctx.elaborated_path,
         reset=reset,
