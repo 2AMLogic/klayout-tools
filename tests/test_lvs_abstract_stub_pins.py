@@ -357,7 +357,7 @@ def test_the_snapshots_precede_the_flatten_in_every_mode(
     keeps the abstracted cell (issue #12238), so the keep is switched off
     here to have both flattens remove it."""
     monkeypatch.setattr(
-        "klayout_tools.lvs_layout_stage.layout_black_boxes", lambda *args: None
+        "klayout_tools.lvs_layout_stage.layout_keep", lambda *args: None
     )
     request = _array_request(tmp_path, *_EXTRA, _BOTH_FLAT)
     request_dir = str(tmp_path)

@@ -7089,6 +7089,13 @@ type`. (Verified against the real unmodified
 `sky130_fd_pr__res_xhigh_po.model.spice`: the suffix-free card solves to a
 sane divider, the suffixed one reproduces the exact `nan` abort.)
 
+A sky130 `res_high_po`/`res_xhigh_po` of any width is written as the generic
+parent subcircuit with its measured `w=`, never as a width-specific wrapper
+such as `sky130_fd_pr__res_xhigh_po_1p41`. `klt lvs` accepts a schematic that
+names the wrapper (see [`lvs.md`](lvs.md)), and `klt pex` rewrites the card to
+match it when its width is exact: [`pex.md`, "Fixed-width precision poly
+resistors"](pex.md#fixed-width-precision-poly-resistors-model_selections).
+
 This matters because `.option scale` is applied **on top of** the parsed
 literal — ngspice multiplies a MOS card's `l`/`w`/`ps`/`pd` by `scale` and its
 `as`/`ad` by `scale²`. Writing sky130's cards with unit suffixes therefore

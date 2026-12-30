@@ -31,8 +31,12 @@ from .lvs_crash_diagnostics import crash_stage
 from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
-from .lvs_flatten import flatten_reference, root_selected_circuit
-from .lvs_flatten_black_boxes import layout_black_boxes, reference_flatten
+from .lvs_flatten import (
+    flatten_reference,
+    has_gate_level_reference,
+    layout_keep,
+    root_selected_circuit,
+)
 from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
@@ -59,8 +63,8 @@ if TYPE_CHECKING:
 class LayoutCircuitNames(NamedTuple):
     """Layout declarations and the subset used by the selected top before flattening."""
 
-    declared: set[str]
-    reachable: set[str]
+    declared: set[str]  # Original names of all declarations.
+    reachable: set[str]  # KLayout SPICE name keys within the selected hierarchy.
 
 
 class _LayoutStage(NamedTuple):
@@ -318,20 +322,15 @@ def _resolve_layout_stage(
     finfet_bulk_records = _apply_finfet_bulk_policy(
         layout_netlist, layout_spec, opts.finfet_layout, opts.finfet_bulk
     )
-    # Issue #6931: census of pinned unsupported ASAP7 masters beneath the
-    # selected top, taken while the netlist still carries its hierarchy --
-    # the FinFET extractor names each circuit after its GDS cell (verified:
-    # `LayoutToNetlist` with a `RecursiveShapeIterator` keeps per-cell
-    # circuits and one subcircuit entry per placement), and the optional
-    # flatten right below is what discards it. Consumed by `note_known_limit`
-    # only on a mismatching FinFET compare; gathered unconditionally because
-    # the walk is O(circuits + subcircuit edges).
+    # Count unsupported ASAP7 masters while their hierarchy is intact (#6931).
+    layout_top = layout_spec.get("top")
     layout_known_limit_counts = count_unsupported_asap7_instances(
-        layout_netlist, layout_spec.get("top")
+        layout_netlist, layout_top
     )
-    # Issue #12238: the black boxes `flatten_layout` leaves in place.
-    black_boxes = layout_black_boxes(
-        layout_netlist, layout_spec.get("top"), reference_spec, opts
+    black_boxes = (
+        layout_keep(layout_netlist, reference_spec, opts.flatten_reference, layout_top)
+        if opts.flatten_layout
+        else None
     )
     # Issue #9246: the selected top's pins whose net touches a subcircuit
     # pin, read before `flatten_layout` inlines those subcircuits -- else
@@ -340,23 +339,21 @@ def _resolve_layout_stage(
     # Under `normalize_stacks` nothing before the deferred flatten rewires them.
     subcircuit_wired_pins = (
         _subcircuit_wired_pin_names(
-            select_circuit(layout_netlist, layout_spec.get("top"), "layout")
+            select_circuit(layout_netlist, layout_top, "layout")
         )
-        if opts.flatten_layout and not black_boxes
+        if opts.flatten_layout
+        and not black_boxes
+        and not (opts.flatten_reference and has_gate_level_reference(reference_spec))
         else None
     )
-    # Issue #9160: what each abstracted cell's circuit declares, taken before
-    # the flatten below can remove it -- the layout half of what
-    # `_abstract_cell_pin_findings` reads for a cell both flattens removed.
-    # Scoped to the circuits reachable from the compared top, as the compare
-    # is. Under `normalize_stacks` that flatten is `_stack_normalise`'s,
-    # after this stage returns, so this one point precedes it in every mode.
-    reachable = _reachable_circuits(layout_netlist, layout_spec.get("top"), "layout")
+    # Snapshot the compared cells' pins before either flatten can remove
+    # them, including the deferred flatten under `normalize_stacks` (#9160).
+    reachable = _reachable_circuits(layout_netlist, layout_top, "layout")
     layout_declared_cell_pins = _declared_cell_pins(reachable, layout_abstracted_cells)
     # Unresolved SPICE calls check all layout declarations (#2952). Missing
     # Verilog cells check only the hierarchy being compared (#11995).
     layout_circuit_names = LayoutCircuitNames(
-        {circuit.name.upper() for circuit in layout_netlist.each_circuit()},
+        {circuit.name for circuit in layout_netlist.each_circuit()},
         {spice_name_key(circuit.name) for circuit in reachable},
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
@@ -364,13 +361,13 @@ def _resolve_layout_stage(
     # (`_normalise_stacks_and_flatten`, called by `run_lvs`).
     if opts.flatten_layout and not opts.normalize_stacks:
         if "netlist" in layout_spec:
-            root_selected_circuit(layout_netlist, layout_spec.get("top"))
+            root_selected_circuit(layout_netlist, layout_top)
         flatten_layout_netlist(
             layout_netlist,
             opts.finfet_layout,
             flatten_warnings,
-            layout_spec.get("top"),
-            keep=black_boxes,
+            layout_top,
+            black_boxes,
         )
     return _LayoutStage(
         layout_netlist,
@@ -464,12 +461,15 @@ def _stack_normalise(
             spice_name_key(circuit.name)
             for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
         }
-    # Issue #12238: both flattens apply the keep-lists the stages apply.
-    layout_names = {circuit.name.upper() for circuit in layout_netlist.each_circuit()}
+    spice_layout_names = None
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
-        keep = layout_black_boxes(layout_netlist, layout_top, reference_spec, opts)
+        if opts.flatten_reference and not has_gate_level_reference(reference_spec):
+            spice_layout_names = {c.name for c in layout_netlist.each_circuit()}
+        keep = layout_keep(
+            layout_netlist, reference_spec, opts.flatten_reference, layout_top
+        )
         flatten_layout_netlist(
             layout_netlist, opts.finfet_layout, flatten_warnings, layout_top, keep
         )
@@ -477,15 +477,14 @@ def _stack_normalise(
         warning = flatten_reference(
             reference_netlist,
             reference_top,
-            reference_flatten(
-                reference_spec, reference_netlist, layout_netlist, layout_names, opts
-            ),
+            opts.flatten_reference,
             layout_netlist,
             gate_level=gate_level,
             supply_nets=opts.supply_nets,
             expanded_subckts=expanded_subckts,
             layout_top=layout_top,
             layout_reachable=layout_reachable,
+            spice_layout_names=spice_layout_names,
         )
         if warning is not None:
             flatten_warnings.append(warning)

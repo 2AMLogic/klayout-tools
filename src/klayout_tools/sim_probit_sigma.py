@@ -11,6 +11,7 @@ from .coverage import work_id
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 from .sim_on_absent import solely_unevaluated
+from .sim_terminal_voltage import raised_by_check
 
 _FIELD = "request.monte_carlo.probit_sigma"
 
@@ -79,7 +80,8 @@ def validate(
 
 
 def _read_decision(corner: dict[str, Any], name: str) -> tuple[int, str | None]:
-    if corner.get("status") not in ("pass", "fail") and not solely_unevaluated(corner):
+    trusted = solely_unevaluated(corner) or raised_by_check(corner)
+    if corner.get("status") not in ("pass", "fail") and not trusted:
         return 0, "untrusted_sample"
     found = [m for m in corner.get("measurements", []) if m.get("name") == name]
     if len(found) != 1:

@@ -17,7 +17,6 @@ from .lvs_coverage import _implausible_dimensions
 from .lvs_crash_diagnostics import crash_stage
 from .lvs_finfet_power import ungraded_device_less_cells
 from .lvs_flatten import flatten_reference
-from .lvs_flatten_black_boxes import reference_flatten
 from .lvs_gate_level_preparation import (
     _apply_gate_level_steps,
     _GateLevelPreparation,
@@ -238,7 +237,8 @@ def _read_reference_stage(
     unresolved_subckt_call_findings = _lvs._unresolved_reference_subckt_calls(
         reference_netlist,
         # Composite stubs are defined, just not in `reference.netlist`.
-        layout_circuit_names.declared | (composite.defined if composite else set()),
+        {name.upper() for name in layout_circuit_names.declared}
+        | (composite.defined if composite else set()),
         form=reference_form,
         top=reference_spec.get("top"),
         reference_path=reference_netlist_path,
@@ -372,13 +372,7 @@ def _read_reference_stage(
         reference_flatten_warning = flatten_reference(
             reference_netlist,
             reference_spec.get("top"),
-            reference_flatten(
-                reference_spec,
-                reference_netlist,
-                layout_netlist,
-                layout_circuit_names.declared,
-                opts,
-            ),
+            opts.flatten_reference,
             layout_netlist,
             gate_level=gate_level_form == "gate-level-verilog",
             supply_nets=opts.supply_nets,
@@ -387,6 +381,9 @@ def _read_reference_stage(
             layout_reachable=layout_circuit_names.reachable,
             master_pin_orders=binding.master_pin_orders if binding else None,
             composite=composite is not None,
+            spice_layout_names=layout_circuit_names.declared
+            if opts.flatten_layout
+            else None,
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)

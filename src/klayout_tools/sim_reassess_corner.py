@@ -33,6 +33,7 @@ from . import (
     sim_noise_spectrum,
     sim_on_absent,
     sim_stepping_narration,
+    sim_terminal_voltage,
     sim_values_artifact,
     sim_waveform_artifact,
 )
@@ -198,6 +199,7 @@ def _split_post_grade(
         sim_values_artifact.WRITE_FAILED_CODE,
         sim.CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",
+        *sim_terminal_voltage.DIAGNOSTIC_CODES,
     }
     markers = {
         sim.INCONCLUSIVE_DIAGNOSTIC_CODE,
@@ -398,6 +400,7 @@ def _settle(
             sim_convergence_retry.note_not_retried(corner)
         else:
             window.append(diagnostic)
+    sim_terminal_voltage.reapply(corner)  # issue #12146
 
 
 def legacy_diagnostic_policy(

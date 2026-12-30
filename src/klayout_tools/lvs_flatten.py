@@ -10,6 +10,7 @@ import fnmatch
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+from .lvs_composite_reference import is_composite
 from .netlist_normalize_scan import spice_name_key
 from .verilog_cell_models import POWER_PINS
 from .verilog_netlist import RAIL_PIN_NAMES
@@ -31,6 +32,46 @@ def _is_pin_only(circuit: Any) -> bool:
     return not any(True for _ in circuit.each_device()) and not any(
         True for _ in circuit.each_subcircuit()
     )
+
+
+def _is_black_box(circuit: Any) -> bool:
+    """An instantiated pin-only cell with an interface and no feed-through nets."""
+    return (
+        _is_pin_only(circuit)
+        and any(True for _ in circuit.each_ref())
+        and any(True for _ in circuit.each_pin())
+        and all(net.pin_count() <= 1 for net in circuit.each_net())
+    )
+
+
+def has_gate_level_reference(reference_spec: Mapping[str, Any]) -> bool:
+    return reference_spec.get("form") == "gate-level-verilog" or is_composite(
+        reference_spec
+    )
+
+
+def layout_keep(
+    netlist: Any,
+    reference_spec: Mapping[str, Any],
+    flatten_reference: bool | list[str],
+    top: str | None = None,
+) -> set[str] | None:
+    """Literal black-box names for a layout flattened with its reference.
+
+    Gate-level references retain their layout cells for power grading (#12209).
+    For SPICE, only the compared hierarchy contributes black boxes (#12238).
+    A feed-through must still join its callers' nets when inlined.
+    """
+    from .lvs import _reachable_circuits
+
+    if not flatten_reference:
+        return None
+    circuits = (
+        netlist.each_circuit()
+        if has_gate_level_reference(reference_spec)
+        else _reachable_circuits(netlist, top, "layout")
+    )
+    return {circuit.name for circuit in circuits if _is_black_box(circuit)} or None
 
 
 def _holds_devices(netlist: Any, top: str | None) -> bool:
@@ -78,6 +119,7 @@ def flatten_reference(
     layout_reachable: Collection[str],
     master_pin_orders: Mapping[str, list[str]] | None = None,
     composite: bool = False,
+    spice_layout_names: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """Apply the same keep rule before comparison or after stack normalization."""
     from .lvs import _flatten_netlist_safely
@@ -95,7 +137,55 @@ def flatten_reference(
             master_pin_orders or {},
             composite,
         )
+    elif not gate_level and spice_layout_names is not None:
+        # Resolve user globs against all circuits, including device-bearing wrappers.
+        matches = _keep_matcher(keep)
+        keep = {
+            c.name for c in netlist.each_circuit() if matches(c.name)
+        } | _spice_stub_keep(netlist, layout_netlist, spice_layout_names, supply_nets)
     return _flatten_netlist_safely(netlist, "reference", keep=keep, top=top)
+
+
+def _layout_stub_names(layout_netlist: Any) -> tuple[set[str], set[str]]:
+    """KLayout name keys for declared and instantiated pin-only layout circuits."""
+    declared: set[str] = set()
+    instantiated: set[str] = set()
+    for circuit in layout_netlist.each_circuit():
+        if _is_pin_only(circuit):
+            name = spice_name_key(circuit.name)
+            declared.add(name)
+            if any(True for _ in circuit.each_ref()):
+                instantiated.add(name)
+    return declared, instantiated
+
+
+def _spice_stub_keep(
+    reference_netlist: Any,
+    layout_netlist: Any,
+    layout_names: Collection[str],
+    supply_nets: list[str],
+) -> set[str]:
+    """SPICE stubs to preserve when both sides flatten (#12238).
+
+    A signal stub needs a matching layout declaration, a rail-only stub a
+    surviving instance. With black boxes in the layout, keep an absent signal
+    cell too. The pre-flatten names distinguish it from a cell we inlined.
+    """
+    declared, instantiated = _layout_stub_names(layout_netlist)
+    before = {spice_name_key(name) for name in layout_names}
+    rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
+    keep = set()
+    for circuit in reference_netlist.each_circuit():
+        if not _is_pin_only(circuit):
+            continue
+        name = spice_name_key(circuit.name)
+        signal = any(pin.name().upper() not in rails for pin in circuit.each_pin())
+        paired = name in (declared if signal else instantiated)
+        if paired or (
+            signal and instantiated and name not in before and _is_black_box(circuit)
+        ):
+            keep.add(circuit.name)
+    return keep
 
 
 def _automatic_keep(
@@ -128,14 +218,7 @@ def _automatic_keep(
     compared hierarchy before flattening could erase its instances (#11995).
     """
 
-    declared: set[str] = set()
-    instantiated: set[str] = set()
-    for circuit in layout_netlist.each_circuit():
-        if _is_pin_only(circuit):
-            name = spice_name_key(circuit.name)
-            declared.add(name)
-            if any(True for _ in circuit.each_ref()):
-                instantiated.add(name)
+    declared, instantiated = _layout_stub_names(layout_netlist)
     rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
     supplies = rails | POWER_PINS
     master_pins = {

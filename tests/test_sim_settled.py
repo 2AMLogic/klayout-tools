@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from klayout_tools import sim, sim_batch, sim_settled, sim_validate
+from klayout_tools import sim, sim_batch, sim_save_lines, sim_settled, sim_validate
 from klayout_tools.sim_errors import SimError
 
 BODY = {
@@ -212,7 +212,7 @@ def test_control_lines(tmp_path):
 
 
 def test_required_save_vectors_cover_all_three_signals():
-    vectors = sim._required_save_vectors((), [{"name": "m", "settled": BODY}])
+    vectors = sim_save_lines.required_save_vectors((), [{"name": "m", "settled": BODY}])
     assert {"v(clk)", "v(vout)", "i(l1)"} <= set(vectors)
 
 

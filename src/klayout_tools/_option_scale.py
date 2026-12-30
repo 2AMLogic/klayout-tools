@@ -67,6 +67,17 @@ def _scale_value(raw: str) -> float | None:
     return None
 
 
+def spellings(lines: Iterable[str]) -> Iterator[str]:
+    """The value of every ``scale=`` on an options card of ``lines``, as
+    written: for a reader that needs the decimal, not :func:`declared`'s
+    float."""
+    for line in lines:
+        card = strip_spice_inline_comment(line.strip())
+        head = card.split(None, 1)[:1]
+        if head and head[0].lower() in _OPTION_CARDS:
+            yield from (match.group(1) for match in _SCALE_RE.finditer(card))
+
+
 def declared(lines: Iterable[str]) -> float | None:
     """The ``.option scale`` ``lines`` declare, or ``None`` when they declare
     none. Equal declarations count as one; the first spelling seen is the
@@ -74,21 +85,15 @@ def declared(lines: Iterable[str]) -> float | None:
     from .netlist_normalize import NormalizeError  # keeps the pair acyclic
 
     seen: dict[float, str] = {}
-    for line in lines:
-        card = strip_spice_inline_comment(line.strip())
-        head = card.split(None, 1)[:1]
-        if not head or head[0].lower() not in _OPTION_CARDS:
-            continue
-        for match in _SCALE_RE.finditer(card):
-            raw = match.group(1)
-            value = _scale_value(raw)
-            if value is None:
-                raise NormalizeError(
-                    f"'.option scale={raw}' is not a positive SPICE number "
-                    "(e.g. 1.0u or 1e-6), so the device geometry of this "
-                    "netlist cannot be read -- write a plain value"
-                )
-            seen.setdefault(value, raw)
+    for raw in spellings(lines):
+        value = _scale_value(raw)
+        if value is None:
+            raise NormalizeError(
+                f"'.option scale={raw}' is not a positive SPICE number "
+                "(e.g. 1.0u or 1e-6), so the device geometry of this "
+                "netlist cannot be read -- write a plain value"
+            )
+        seen.setdefault(value, raw)
     if not seen:
         return None
     if len(seen) > 1:

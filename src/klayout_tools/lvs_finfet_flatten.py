@@ -18,7 +18,7 @@ def flatten_layout_netlist(
     finfet: bool,
     warnings: list[dict[str, Any]],
     top: str | None = None,
-    keep: list[str] | None = None,
+    keep: set[str] | None = None,
 ) -> None:
     """Flatten the layout netlist (appending any flatten warning to
     ``warnings``); for a FinFET layout re-merge the exactly-parallel fingers the

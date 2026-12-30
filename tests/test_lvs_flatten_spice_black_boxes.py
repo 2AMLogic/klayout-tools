@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import klayout.db as kdb
@@ -18,10 +17,7 @@ import pytest
 
 import test_lvs as base
 from klayout_tools.lvs import run_lvs
-from klayout_tools.lvs_flatten_black_boxes import (
-    layout_black_boxes,
-    reference_flatten,
-)
+from klayout_tools.lvs_flatten import _spice_stub_keep, layout_keep
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -159,6 +155,38 @@ def test_a_keep_list_keeps_the_black_box_stubs_too(tmp_path, keep, reference, st
     assert report["status"] == status, report["mismatches"]
 
 
+def test_both_flattens_compare_black_boxes_inside_the_selected_top(tmp_path):
+    wrapper = ".subckt outer A B C\nXT A B C top\n"
+    layout = _PAIR + wrapper + ".ends\n"
+    # The extra CELL in the reference's outer wrapper is outside the comparison.
+    outer = wrapper + "Xextra A C CELL\n.ends\n"
+    assert _lvs(tmp_path, layout, _PAIR + outer, _BOTH)["status"] == "match"
+
+    extra_inside = _CELL + _top(_X1, _X2, _X3) + outer
+    assert _lvs(tmp_path, layout, extra_inside, _BOTH)["status"] == "mismatch"
+
+
+def test_a_user_glob_can_keep_a_reference_wrapper_alongside_a_black_box(tmp_path):
+    options = {"flatten_layout": True, "flatten_reference": ["bL*"]}
+
+    assert _lvs(tmp_path, _PAIR, _WRAPPED, _BOTH)["status"] == "match"
+    assert _lvs(tmp_path, _PAIR, _WRAPPED, options)["status"] == "mismatch"
+
+
+def test_a_flattened_wrapper_and_a_missing_cell_have_distinct_spice_names(tmp_path):
+    """KLayout distinguishes MAß from MASS. Python uppercases both to MASS."""
+    layout = _WRAPPED.replace(".subckt blk", '.subckt "Maß"').replace(
+        "out blk", "out Maß"
+    )
+    reference = _CELL + ".subckt MASS A Y\n.ends\n" + _top(_X1, _X2, "X3 in out MASS")
+
+    assert _lvs(tmp_path, layout, _PAIR, _BOTH)["status"] == "match"
+    report = _lvs(tmp_path, layout, reference, _BOTH)
+
+    assert report["status"] == "mismatch"
+    assert report["category_error_counts"].get("topology", 0) > 0
+
+
 def test_a_glob_character_in_a_cell_name_is_literal(tmp_path):
     """A kept name is matched as written, not as an ``fnmatch`` pattern."""
     text = ".subckt CELL[1] A Y\n.ends\n" + _top("X1 in mid CELL[1]")
@@ -183,47 +211,12 @@ def _netlist(text: str, tmp_path: Path, name: str) -> kdb.Netlist:
     return netlist
 
 
-def _opts(
-    flatten_reference: bool | list[str] = True,
-    *,
-    flatten_layout: bool = True,
-    supply_nets: tuple[str, ...] = (),
-) -> SimpleNamespace:
-    """The run options the two keep-lists read."""
-    return SimpleNamespace(
-        flatten_layout=flatten_layout,
-        flatten_reference=flatten_reference,
-        supply_nets=list(supply_nets),
-    )
+def test_an_unrelated_hierarchy_cannot_supply_the_spice_layout_keep_list(tmp_path):
+    unrelated = ".subckt unrelated A Y\nX1 A Y CELL\n.ends\n"
+    layout = _netlist(_CELL + unrelated + _top(), tmp_path, "layout.spice")
 
-
-@pytest.mark.parametrize(
-    ("reference_spec", "opts"),
-    [
-        ({}, _opts(False)),
-        ({}, _opts([])),
-        ({}, _opts(flatten_layout=False)),
-        ({"form": "gate-level-verilog"}, _opts()),
-        ({"form": "subckt-call", "gate_level_verilog": "block.v"}, _opts()),
-    ],
-    ids=[
-        "reference-not-flattened",
-        "empty-list",
-        "layout-not-flattened",
-        "gate-level",
-        "composite",
-    ],
-)
-def test_no_black_box_is_kept_without_both_flattens_of_a_spice_reference(
-    tmp_path, reference_spec, opts
-):
-    netlist = _netlist(_PAIR, tmp_path, "layout.spice")
-
-    assert layout_black_boxes(netlist, "top", reference_spec, opts) is None
-    assert (
-        reference_flatten(reference_spec, netlist, netlist, {"CELL"}, opts)
-        == opts.flatten_reference
-    )
+    assert layout_keep(layout, {}, True, "top") is None
+    assert layout_keep(layout, {}, True, "unrelated") == {"CELL"}
 
 
 def test_a_feed_through_is_not_a_black_box(tmp_path):
@@ -234,7 +227,7 @@ def test_a_feed_through_is_not_a_black_box(tmp_path):
         "layout.spice",
     )
 
-    assert layout_black_boxes(netlist, "top", {}, _opts()) == ["CELL"]
+    assert layout_keep(netlist, {}, True, "top") == {"CELL"}
 
 
 @pytest.mark.parametrize(
@@ -244,7 +237,7 @@ def test_a_feed_through_is_not_a_black_box(tmp_path):
         # an uncalled circuit behind. The called one also makes the layout one
         # with black boxes, so the signal cells it lacks are kept.
         (_top("X1 VDD VSS FILL"), ["CELL", "FILL", "SIG"]),
-        (_top(), True),
+        (_top(), []),
         # Absent altogether from a layout with black boxes: a signal cell is
         # missing, a rail-only one is a physical-only cell and is flattened.
         (_CELL + _top(_X1), ["CELL", "SIG"]),
@@ -264,11 +257,11 @@ def test_which_rail_only_stubs_are_kept(tmp_path, layout, keep):
         tmp_path,
         "reference.spice",
     )
-    names = {circuit.name.upper() for circuit in layout_netlist.each_circuit()}
+    names = {circuit.name for circuit in layout_netlist.each_circuit()}
 
-    result = reference_flatten({}, reference, layout_netlist, names, _opts())
+    result = _spice_stub_keep(reference, layout_netlist, names, [])
 
-    assert (result if result is True else sorted(result)) == keep
+    assert sorted(result) == keep
 
 
 def test_a_declared_supply_net_counts_as_a_rail(tmp_path):
@@ -278,7 +271,6 @@ def test_a_declared_supply_net_counts_as_a_rail(tmp_path):
     layout = _netlist(stub + _top(), tmp_path, "layout.spice")
     reference = _netlist(stub + _top("X1 VPB VNB TAP"), tmp_path, "reference.spice")
     names = {"TAP", "TOP"}
-    rails = _opts(supply_nets=("VPB", "VNB"))
 
-    assert reference_flatten({}, reference, layout, names, _opts()) == ["TAP"]
-    assert reference_flatten({}, reference, layout, names, rails) is True
+    assert _spice_stub_keep(reference, layout, names, []) == {"TAP"}
+    assert _spice_stub_keep(reference, layout, names, ["VPB", "VNB"]) == set()

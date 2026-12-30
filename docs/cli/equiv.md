@@ -1142,13 +1142,13 @@ so a report without them is from a strict proof.
 | Field | Type | Description |
 | --- | --- | --- |
 | `ignore_gold_x` | boolean | `true`: the verdict treats gold `x` bits as don't-care. |
-| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887) stops it), or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
+| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887-10911) stops it), or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
 
 The scan is a second Yosys run over the proof's own miter, one `sat` query per
 gold output (`equiv_gold_x.ys` / `equiv_gold_x.log` beside the other
 artifacts). It has its own `timeout_s` budget, so the proof and the scan can
 take up to twice that, not counting the
-[opaque-instance check](#opaque-instances-issues-9652-10887) of a request that
+[opaque-instance check](#opaque-instances-issues-9652-10887-10911) of a request that
 declares a blackbox; an incomplete scan leaves `status` as the proof set it.
 
 **Counterexamples.** The replay applies the same rule: it confirms only on a
@@ -1312,7 +1312,7 @@ already wrap their own port lists.
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
 | `ignore_gold_x` | boolean \| omitted | Issue #11742. **`"yosys"` only.** `true` treats a gold output bit that is `x` as don't-care; default `false`. See [Don't-care `x` on the gold side](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742). |
-| `timeout_s` | number | Wall-clock budget in seconds (default `60`, overridden by `--timeout-s`). Must be positive. Each sequential stage (stage 1, register-transition check, stage 2) has its own budget, as does the reset base case for a mapped proof (#10176). The opaque-instance check has its own budget. With `opaque_cut`, the planning pass covers that check. A sequential run can take up to 3x the budget for the proof stages, plus the applicable checks (see "Timeout and the inconclusive verdict"). |
+| `timeout_s` | number | Wall-clock budget in seconds (default `60`, overridden by `--timeout-s`). Must be positive. Each sequential stage (stage 1, register-transition check, stage 2) has its own budget, as does the reset base case for a mapped proof (#10176). The opaque-instance check has its own budget, whether it runs for a declared blackbox or after a proof script stopped at an instance nothing declares (#10911; the stopped run is charged to its stage). With `opaque_cut`, the planning pass covers that check. A sequential run can take up to 3x the budget for the proof stages, plus the applicable checks (see "Timeout and the inconclusive verdict"). |
 | `replay_compile_timeout_s` | number \| `null` \| omitted | Issue #11624. Budget in seconds for the simulator **compile** step of the counterexample replay, whichever `sim_backend` runs it; `null` is the same as omitted. Must be a positive finite number, at most `2000000` (exit `1`, named, before any proof runs). Omitted, each backend keeps its own default: `30` for `"iverilog"`, `300` for `"verilator"`. Independent of `timeout_s`, which bounds the Yosys proof only. See "Replay compile budget" above. |
 | `transition_first` | boolean | For `"yosys-sequential"`, try the register-transition check before stage 1. Defaults to `false`. Ignored by the combinational engine. |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
@@ -1807,7 +1807,8 @@ at `0`. If the check falls back, stage 1 can reuse its usual verified record.
     checks the declared input files before committing stage 1. A record from
     an earlier version could have fingerprinted different bytes than Yosys read.
     Version 3 imports Liberty set/reset flip-flops as the file states them
-    (issue #12114).
+    (issue #12114), version 4 the latches too (issue #12155), and version 5
+    stops at blackbox instances the request did not declare (issue #10911).
     The **elaborated RTLIL digest** replaces the per-side fields when a proof
     has an FSM map (issue #10176) or when its run directory needs quoting
     and it has no opaque cut. A mapped proof also fingerprints the **map bytes**.
@@ -2143,8 +2144,10 @@ Python validation. The planner checks the remaining time between instances,
 before each subprocess, and before stage 1. If it times out no proof was
 built to judge, so the run is an application error (exit `1`), not an
 inconclusive verdict. Without a cut, the opaque-instance check has its own
-budget on both engines. Its timeout ends the run with `process_timeout` and
-an `"inconclusive"` verdict before any proof stage runs.
+budget on both engines. It runs before the proof when the request declares a
+blackbox, and otherwise only after a proof script stopped at an instance
+("Opaque instances" below). Either way its timeout ends the run with
+`process_timeout` and an `"inconclusive"` verdict.
 
 Which proof stage timed out decides what happens next:
 
@@ -2207,20 +2210,40 @@ module.** Run `klt equiv <request>` once without `--resume` so Yosys
 checks the logic that the earlier proof skipped. For checkpoint compatibility
 across upgrades, see "Resumable runs" above.
 
-## Opaque instances (issues #9652, #10887)
+## Opaque instances (issues #9652, #10887, #10911)
 
-A side that declares an opaque module (`blackbox_verilog` / `blackbox_liberty`
-— a hard macro) elaborates, but neither engine can *prove* anything through
-an instance of it: Yosys has no SAT model for a cell with no logic. **An
-instance on either side outside a validated `opaque_cut` ends the run
-`status: "inconclusive"` (exit `4`) before a proof is built**, with a diagnostic
+A side with an opaque module — a hard macro — elaborates, but neither engine
+can *prove* anything through an instance of it: Yosys has no SAT model for a
+cell with no logic. **An instance on either side outside a validated
+`opaque_cut` ends the run `status: "inconclusive"` (exit `4`) with no proof**,
+and a diagnostic
 
 ```json
 {"severity": "error", "code": "opaque_cell_unprovable",
  "message": "cell 'gold.u_sub.u_sram' instantiates 'sram_256x32', a declared blackbox with no logic model (a hard macro): the proof cannot reason through it, so equivalence is neither proven nor refuted -- inconclusive, not 'equivalent'; gate instantiates no declared blackbox; to prove the logic around one macro, use yosys-sequential with opaque_cut"}
 ```
 
-- **The check.** Without a cut, both engines elaborate each side first — the same
+- **What is opaque.** Every module of a `blackbox_verilog` or
+  `blackbox_liberty` file, and every module the `sources` themselves make a
+  black box, whether or not the request declares any (issue #10911):
+  - a module with `(* blackbox *)` set, written inline or in an `` `include``d
+    file;
+  - an **empty module**: Yosys marks a module with no body `blackbox` on its
+    own. This covers a sink written only to silence a lint warning; put
+    `(* blackbox = 0 *)` on such a module to have it compared as (empty) logic;
+  - a port-less physical-only stub (`(* blackbox *) module tapcell();
+    endmodule`) once instantiated, although it connects to nothing.
+
+  A `(* whitebox *)` module in `sources` is logic ("`(* whitebox *)` modules"
+  above).
+- **When the check runs.** A request that declares a blackbox is checked
+  before any proof. Any other request is proven as usual, but every proof
+  script asserts, after `hierarchy` and `proc` and before the first
+  `opt_clean`, that nothing instantiates a black box
+  (`select -assert-none =* * %d %C * %i`). When that assertion fails, the
+  script stops and the same check runs to name the instances. A design with no
+  such instance launches no extra Yosys run.
+- **The check.** Without a cut, both engines elaborate each side — the same
   reads, `hierarchy -check`, `proc` — and dump the design as JSON *before*
   the `opt_clean` of the regular side preparation, the pass that would
   otherwise remove an instance whose outputs nothing reads. The dump is
@@ -2230,7 +2253,6 @@ instance on either side outside a validated `opaque_cut` ends the run
   planner's hierarchy before flattening can erase a stub. It skips only
   the selected instance paths. An unselected copy of the same submodule
   is still checked.
-  `blackbox_verilog` and `blackbox_liberty` declarations are both covered.
   Every module of a declared file counts as opaque, whatever its attributes:
   `-lib` reads a `(* blackbox=0 *)` stub empty too. Any other module counts
   only when Yosys reads its `blackbox` or `whitebox` attribute as set, so a
@@ -2264,7 +2286,8 @@ instance on either side outside a validated `opaque_cut` ends the run
   as ext4, XFS, Btrfs and tmpfs do. On other platforms any directory change
   counts. The same rule covers opaque-cut planning. The private input copy does
   not compare directories: it checks the files it opened (see "Input edits").
-- **One source for the proof.** The check also writes each side's elaborated
+- **One source for the proof.** For a request that declares a blackbox, the
+  check also writes each side's elaborated
   design as RTLIL (`equiv_opaque_{gold,gate}.il`, or `equiv_seq_opaque_*` for
   the sequential engine), and every proof stage reads those files, not the
   sources. A file a source reads without the request declaring it (an
@@ -2291,17 +2314,18 @@ instance on either side outside a validated `opaque_cut` ends the run
   `"yosys-sequential"` stage-2 and transition artifacts are `null`, since no
   stage ran. With a cut the script and log come from planning and its
   elapsed time includes the check. Otherwise the check's two Yosys runs
-  count in `elapsed_s` and share their own `timeout_s` budget. A timeout gives the
+  count in `elapsed_s` and share their own `timeout_s` budget, as does the
+  proof run that stopped at an undeclared instance. A timeout gives the
   `process_timeout` diagnostic and a Yosys elaboration error gives exit `1`.
-  `--resume` runs the check before it reads a
-  stage record, so an `all_proven` record committed for such a design before
-  the check existed is never adopted into `"equivalent"`.
+  `--resume` runs a declared check before it reads a stage record, and ignores
+  records committed before proof scripts stopped at undeclared instances, so an
+  `all_proven` record from before either check existed is never adopted into
+  `"equivalent"`.
 
-A request that declares no blackbox is not checked and behaves as before: for
-it a `No SAT model available for cell <name> (<type>)` abort stays the
-exit-`1` application error it always was, as does every other failure. A
-proof of a checked request that stops at an instance anyway is classified the
-same way.
+For a request that declares no blackbox, any other failure — including a
+`No SAT model available for cell <name> (<type>)` abort — stays the exit-`1`
+application error it always was. A proof of a request with a declaration that
+stops at such an abort anyway is classified as `opaque_cell_unprovable`.
 
 To prove the logic around one or more macros, select their instance names
 with `opaque_cut` on the `"yosys-sequential"` engine.
@@ -2568,7 +2592,8 @@ The run also publishes copies under `.klt/equiv/` at their content-addressed nam
 proves combinational logic too, so a combinational design with a macro uses
 that engine rather than `"yosys"`. The cut does not change how any *other*
 opaque instance is treated. An instance outside the selection, including one
-with unused outputs (#10887), still ends the run with `"inconclusive"` and
+with unused outputs (#10887) or of a module only the sources declare (#10911),
+still ends the run with `"inconclusive"` and
 an `opaque_cell_unprovable` diagnostic naming it.
 
 To cut another instance, change the request (add it to the list): the whole
@@ -2731,7 +2756,7 @@ surviving engine still has only its own output paths.
 | `1` | Failed to run at all — bad request (including an unusable `pdk` selector, issue #10194), unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), an `opaque_cut` that names no instance or whose two declarations disagree (issue #10869), a Yosys elaboration/miter-construction error, a missing `yosys` binary, or an output lock failure (`outdir_locked` after the bounded wait, or `outdir_lock_unavailable`, also emitted by `--check --rerun`). See [Output-directory ownership](../json-contract.md#output-directory-ownership-outdir_locked-issue-2770). |
 | `2` | Usage error (missing argument, bad `--format`/`--timeout-s` value) — from argparse. |
 | `3` | Ran successfully, proven non-equivalent (`status: "counterexample"`). |
-| `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223), or an unselected instance of a declared opaque module on either side (issues #9652/#10887, "Opaque instances"). `status: "inconclusive"`. Never `0`. |
+| `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223), or an unselected instance of an opaque module on either side (issues #9652/#10887/#10911, "Opaque instances"). `status: "inconclusive"`. Never `0`. |
 
 This is `klt sim`'s 0/1/2/3/4 precedent: a formal equivalence proof has the
 same third "ran, but the result isn't trustworthy" outcome a PVT corner sweep

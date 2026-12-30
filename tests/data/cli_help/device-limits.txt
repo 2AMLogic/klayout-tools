@@ -1,0 +1,12 @@
+Read a SPICE netlist and its .include closure, and report device instances
+whose drawn size is outside the PDK's per-device DRC limits, before any layout
+exists. Limit data ships for SG13G2 MIM capacitors (MIM.f, MIM.g); no
+installed PDK is needed. See docs/cli/device-limits.md.
+
+positional arguments:
+  netlist SPICE netlist to check
+
+options:
+  -h, --help show this help message and exit
+  --pdk PDK PDK variant whose limits apply (e.g. ihp-sg13g2); overrides $PDK
+  --format {text,json} output format (default: text)

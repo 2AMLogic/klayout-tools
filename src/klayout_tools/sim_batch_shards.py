@@ -16,6 +16,7 @@ from . import (
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
     sim_batch_shard_nonce,
+    sim_batch_unrun_signal,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
@@ -33,6 +34,7 @@ from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     request_sha256,
     resume_request_sha256,
     shard_map_request_fields,
+    timeout_hint,
     without_submission_only,
 )
 from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
@@ -138,7 +140,10 @@ def shard_map_mismatch(
         else "re-run with exactly the request file, overrides (--max-units-per-job, "
         "--budget-s, --max-workers, --pdk-root) and environment used at --submit-only"
     )
-    return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+    return (
+        f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+        f"{timeout_hint(document, request)}"
+    )
 
 
 def shard_attach_scope(
@@ -395,13 +400,14 @@ def hold_for_submitter(fleet: Any, index: int, job_id: str) -> None:
 
 def warn_unlaunched(manifest: Any, hosts: int) -> None:
     """Tell the caller about shards left submitted but never launched, and how
-    to launch them (issue #3896)."""
+    to launch them (issue #3896): ``--resume``, or a plain ``--attach`` of the
+    map when ``--resume`` refuses it (issue #12042)."""
     if manifest is None or not manifest.unlaunched():
         return
     print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched. For verifiable inputs, rerun with "
-        f"--resume and the same outdir to launch them (shard map: {manifest.path})"
+        "submitted but never launched. "
+        f"{sim_batch_unrun_signal.unlaunched_remedy(manifest.path)}"
     )
 
 

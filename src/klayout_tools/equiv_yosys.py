@@ -37,19 +37,18 @@ from .equiv_flatten import flatten_command
 from .equiv_gold_x import bits_differ, miter_proof_lines
 from .equiv_liberty_ff import liberty_logic_reads
 
-#: Environment-variable overrides for this module's three wrapped engine
-#: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
-#: ``lvs_netgen.py``'s ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
-#: the matching ``request.<name>_binary`` field and before the bare name on
-#: ``PATH``. ``request.<name>_binary`` rather than an ``options.<name>_binary``
-#: sub-object: unlike ``klt lvs``'s ``options`` block, every other
-#: ``klt equiv`` request field (``engine``, ``timeout_s``, ``sim_backend``,
-#: ``induction_depth``) already sits directly on the request document, so
-#: these three match that existing convention instead of introducing a new
-#: nesting shape this module has never had.
+#: Environment-variable override for the wrapped Yosys binary (issue #2423, the
+#: port of ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
+#: ``request.yosys_binary`` and before the bare name on ``PATH``. The request
+#: field sits directly on the document, like every other ``klt equiv`` field,
+#: not in an ``options`` sub-object as ``klt lvs`` has it.
 _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
+
+#: Aborts a proof at an instance of any module Yosys treats as a black box,
+#: however declared (#10911): ``=*`` includes boxed modules, ``*`` does not.
+INSTANCE_GUARD = "select -assert-none =* * %d %C * %i"
 
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
@@ -282,7 +281,7 @@ def _side_prep_lines(
         else:
             lines = _side_read_lines(side)
             # Module-qualified overrides defer elaboration until hierarchy (#9770).
-            lines += [f"hierarchy -check -top {side['top']}", "proc"]
+            lines += [f"hierarchy -check -top {side['top']}", "proc", INSTANCE_GUARD]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs

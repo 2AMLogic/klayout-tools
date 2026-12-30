@@ -410,6 +410,7 @@ def _device_only_result_fields(
     device_only_parity: dict[str, Any] | None,
     *,
     repo_root: Any,
+    published_path: str | None = None,
 ) -> dict[str, Any]:
     """Additive report fields (issue #3298), present only under
     ``--device-only-leg`` so a run without it is byte-identical to before.
@@ -419,8 +420,9 @@ def _device_only_result_fields(
         return {}
     return {
         "device_only_netlist": env_provenance.repo_relative_path(
-            device_only_netlist_path or None, repo_root=repo_root
+            published_path or device_only_netlist_path, repo_root=repo_root
         ),
+        # The hash is of the run's own file: a published copy can be shared.
         "device_only_netlist_sha256": content_hash(device_only_netlist_path),
         **(device_only_parity or {}),
     }

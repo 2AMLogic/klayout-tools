@@ -209,11 +209,11 @@ def add_sim_parser(
         action="store_true",
         default=False,
         help=(
-            "recover a Monte Carlo shard map written before #8390 keyed the "
-            "drawn seeds (resume_fingerprint_mismatch on an unchanged request): "
-            "with --resume, verify its request digest and adopt it under the "
-            "current fingerprint; with --attach <shard map> --collect-partial, "
-            "report its finished units without writing it. See docs/cli/sim.md."
+            "recover a shard map an older client wrote: a Monte Carlo one from "
+            "before #8390 keyed the drawn seeds (--resume, or --attach <map> "
+            "--collect-partial to report it), or with --resume one from before "
+            "#11270 keyed init lines, asserting its jobs ran without "
+            "options.ngspice_init lines. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
