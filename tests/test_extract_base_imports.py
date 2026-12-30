@@ -42,6 +42,13 @@ import pytest
             "assert 'klayout_tools.extract_parasitics' not in sys.modules",
         ),
         (
+            "extract_parasitics_neighbours",
+            "region = kdb.Region(kdb.Box(0, 0, 10, 10))\n"
+            "assert m.neighbour_index([region])(region, 0) == [0]\n"
+            "assert [n for n in sys.modules if n.startswith('klayout_tools.')] "
+            "== ['klayout_tools.extract_parasitics_neighbours']",
+        ),
+        (
             "extract_parasitics_cross",
             "from klayout_tools.decks import sky130\n"
             "n = len(sky130.PARASITICS.metals)\n"

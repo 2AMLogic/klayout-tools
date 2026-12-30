@@ -200,8 +200,9 @@ def _active_spice_items(
             yield _SourceCard(source_path, number, line)
 
 
-def read_spice_text(path: str) -> str:
-    """Read plain or gzip-compressed SPICE, detecting gzip like KLayout."""
+def read_spice_text(path: str, *, newline: str | None = None) -> str:
+    """Read plain or gzip-compressed SPICE, detecting gzip like KLayout.
+    Line breaks become LF unless ``newline=""`` keeps them as written."""
     try:
         with open(path, "rb") as raw:
             stream = (
@@ -209,7 +210,9 @@ def read_spice_text(path: str) -> str:
                 if raw.peek(2).startswith(b"\x1f\x8b")
                 else raw
             )
-            with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as text:
+            with io.TextIOWrapper(
+                stream, encoding="utf-8", errors="replace", newline=newline
+            ) as text:
                 return text.read()
     except (EOFError, zlib.error) as exc:
         raise OSError(f"invalid gzip stream: {exc}") from exc
