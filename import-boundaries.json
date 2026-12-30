@@ -738,6 +738,7 @@
         "klayout_tools.gen_cap_describe",
         "klayout_tools.gen_cap_level",
         "klayout_tools.gen_cap_vpp",
+        "klayout_tools.gen_cmos_row",
         "klayout_tools.gen_pdk_cell",
         "klayout_tools.gen_cap_stack",
         "klayout_tools.gen_cap_parallel",
@@ -1779,7 +1780,8 @@
         "klayout_tools.verilog_pin_bind",
         "klayout_tools.runset_deck_vars",
         "klayout_tools.runset_launch",
-        "klayout_tools.klayout_app"
+        "klayout_tools.klayout_app",
+        "klayout_tools.signoff_publish"
       ]
     },
     "signoff": {
@@ -1892,7 +1894,6 @@
         "klayout_tools.signoff_power_delivery_routed_def",
         "klayout_tools.signoff_power_delivery_routed_def_grid",
         "klayout_tools.signoff_power_delivery_tie_coverage",
-        "klayout_tools.signoff_publish",
         "klayout_tools.signoff_records",
         "klayout_tools.signoff_records_drift",
         "klayout_tools.signoff_records_guard",
@@ -2818,6 +2819,11 @@
       "consumer": "functional_verification",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "gen",
+      "exporter": "netlist",
+      "reason": "Issue #11302: `klt gen cmos_row` runs the CMOS row pipeline (`cmos_row*`, grouped with `netlist` since it starts from a SPICE subcircuit) and reports its row error codes."
     },
     {
       "consumer": "gen",

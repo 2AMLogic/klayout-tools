@@ -1,0 +1,12 @@
+{
+  "netlist": "sky130.spice",
+  "top": "nand2",
+  "rails": {
+    "vdd": "VPWR",
+    "vss": "VGND"
+  },
+  "bodies": {
+    "n": "VGND",
+    "p": "VPWR"
+  }
+}

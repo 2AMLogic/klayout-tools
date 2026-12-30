@@ -1,0 +1,12 @@
+{
+  "netlist": "gf180mcu.spice",
+  "top": "nor2",
+  "rails": {
+    "vdd": "VPWR",
+    "vss": "VGND"
+  },
+  "bodies": {
+    "n": "VGND",
+    "p": "VPWR"
+  }
+}

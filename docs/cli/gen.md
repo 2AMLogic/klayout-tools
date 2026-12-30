@@ -84,6 +84,11 @@ data (see below) — the tables in this section are never hand-maintained
 separately from the PCell declarations that back them
 (`src/klayout_tools/gen.py`).
 
+`cmos_row` is the exception to this page. It takes a SPICE subcircuit rather
+than PCell params, needs no PDK install and prints a
+`klt.cmos_row.report/1` document instead of the response below. See
+[`klt gen cmos_row`](gen-cmos-row.md).
+
 ### `resistor_strip` (phase 1 reference generator)
 
 A row of parametrized rectangles standing in for a unit-resistor string
@@ -3943,8 +3948,10 @@ Enumerates every registered generator and its `params` schema — the same data
 }
 ```
 
-`params[].type` is one of `int`, `double`, `string`, `bool`, or `list` (the
-KLayout PCell parameter types this harness supports). A `list` param takes a
+`params[].type` is one of `int`, `double`, `string`, `bool`, `list` (the
+KLayout PCell parameter types this harness supports) or `object` (a JSON
+object; only [`cmos_row`](gen-cmos-row.md) has such params, and its
+`default` is always `null`). A `list` param takes a
 JSON array — `well_island`'s `isolate_from` is the only one today; its
 element *shape* is that generator's own business, documented in its section
 above and validated by it. Implementation-only
