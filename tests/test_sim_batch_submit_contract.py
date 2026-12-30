@@ -107,8 +107,8 @@ def test_a_retry_cannot_revise_the_settings_of_uploaded_jobs(
     for argv in runner.calls:
         if pair := job_upload_of(argv):
             index = jobs.index(job_id_of(pair[1]))
-            assert argv[argv.index("--metadata") + 1] == (
-                f"request-sha256={digest},unit-count=2,shard-index={index},shard-count=2"
+            assert argv[argv.index("--metadata") + 1].startswith(  # + #12097 keys
+                f"request-sha256={digest},unit-count=2,shard-index={index},shard-count=2,"
             )
 
 
