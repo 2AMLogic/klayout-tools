@@ -4,8 +4,9 @@ cocotb test, even though every INTERCONNECT endpoint resolves.
 
 Measured with cocotb 2.1.0 + Icarus 13.0: the same flat netlist and entries
 with the root cell spelled `(INSTANCE)` annotate and pass.
-`_reject_sdf_unresolvable_cell_instance` turns the abort into a named
-`FunctionalVerificationError` before `vvp` starts.
+The SDF preflight checks INTERCONNECT endpoints first, then reports an
+unresolvable CELL instance with a `FunctionalVerificationError` before
+`vvp` starts.
 """
 
 from __future__ import annotations
@@ -68,9 +69,11 @@ def _stage(tmp_path: Path, sdf_text: str) -> tuple[str, list[str]]:
     return str(sdf_path), [str(tmp_path / "top.v"), str(tmp_path / "cells.v")]
 
 
-def _check(tmp_path: Path, sdf_text: str, scope: str | None = None) -> None:
+def _check(tmp_path: Path, sdf_text: str) -> None:
     sdf_path, sources = _stage(tmp_path, sdf_text)
-    fvi._reject_sdf_unresolvable_cell_instance(sdf_path, sources, "top", scope)
+    context = fvi._load_sdf_scope_context(sdf_path, sources, "top", None)
+    assert context is not None
+    fvi._raise_sdf_unresolvable_cell_instances(*context)
 
 
 @pytest.mark.parametrize("instance", ["top", "nosuch", "nosuch/u1"])
@@ -84,6 +87,7 @@ def test_cell_instance_not_in_the_netlist_is_rejected(tmp_path, instance):
 
 
 def test_dot_divider_cell_instance_is_checked(tmp_path):
+    _check(tmp_path, _sdf("u1.inner", divider="."))
     with pytest.raises(FunctionalVerificationError, match=r"INSTANCE nosuch\.u1"):
         _check(tmp_path, _sdf("nosuch.u1", divider="."))
 
@@ -97,22 +101,31 @@ def test_cell_without_interconnect_entries_is_not_checked(tmp_path):
     _check(tmp_path, _sdf("nosuch", entries="(IOPATH A Z (0.1:0.1:0.1))"))
 
 
-def test_noop_when_the_instance_list_cannot_be_derived(tmp_path):
+def test_missing_module_has_no_scope_context(tmp_path):
     sdf_path, sources = _stage(tmp_path, _sdf("top"))
-    fvi._reject_sdf_unresolvable_cell_instance(sdf_path, sources, "absent")
+    assert fvi._load_sdf_scope_context(sdf_path, sources, "absent", None) is None
 
 
-def test_noop_on_an_unreadable_sdf(tmp_path):
+def test_unreadable_sdf_has_no_scope_context(tmp_path):
     _, sources = _stage(tmp_path, "")
-    fvi._reject_sdf_unresolvable_cell_instance(
-        str(tmp_path / "missing.sdf"), sources, "top"
-    )
+    missing = str(tmp_path / "missing.sdf")
+    assert fvi._load_sdf_scope_context(missing, sources, "top", None) is None
+
+
+def test_unsupported_divider_has_no_scope_context(tmp_path):
+    sdf_path, sources = _stage(tmp_path, _sdf("nosuch", divider=":"))
+    assert fvi._load_sdf_scope_context(sdf_path, sources, "top", None) is None
 
 
 def test_combined_guard_still_names_the_endpoint_first(tmp_path):
     """The #3740 endpoint guard runs ahead of the CELL-instance guard."""
     sdf_path, sources = _stage(
-        tmp_path, _sdf("", entries="(INTERCONNECT top/a u1/A (0.1:0.1:0.1))")
+        tmp_path,
+        """(DELAYFILE (SDFVERSION "3.0") (DESIGN "top") (DIVIDER /) (TIMESCALE 1ns)
+          (CELL (CELLTYPE "top") (INSTANCE nosuch)
+            (DELAY (ABSOLUTE (INTERCONNECT u1/Z u2/A (0.1:0.1:0.1)))))
+          (CELL (CELLTYPE "top") (INSTANCE)
+            (DELAY (ABSOLUTE (INTERCONNECT top/a u1/A (0.1:0.1:0.1))))))""",
     )
     with pytest.raises(FunctionalVerificationError, match=r"top/a"):
         fvi._reject_sdf_unresolvable_scopes(sdf_path, sources, "top")
@@ -160,4 +173,4 @@ def test_real_icarus_aborts_on_the_guarded_shape(tmp_path):
     assert sim.returncode != 0
 
     with pytest.raises(FunctionalVerificationError, match="not in 'top'"):
-        fvi._reject_sdf_unresolvable_cell_instance(sdf_path, sources, "top")
+        fvi._reject_sdf_unresolvable_scopes(sdf_path, sources, "top")
