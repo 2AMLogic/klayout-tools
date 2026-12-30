@@ -94,7 +94,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 78 verbs
+(the badge above always shows the current release); `main` has 79 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -190,6 +190,7 @@ klt seam-check row.gds --tiling TILE --layer 68/20 --band 0,0,30,2  # abutting c
 klt keepout-check design.gds --forbidden '[[67,20]]' --margin 10 --cells SPIRAL  # nothing on the forbidden layers within a margin of a cell
 klt fill design.gds --pdk sky130 --layers '[[68,20]]' --boundary prBoundary --spacing 0.5 -o filled.gds  # density fill on the PDK fill layers (not a sign-off density check)
 klt fill routed.gds --pdk ihp-sg13g2 --boundary prBoundary -o filled.gds  # IHP preset: every routing metal, each with its own filler rules
+klt abut-check inv.gds nand2.gds --deck sky130  # DRC every ordered pair of cells abutted, mirrored and stacked; violations keyed by (A, B, orientation)
 klt array-check column.gds --cell BIT --pitch 2.72 --count 8  # unit-cell placements abut at the pitch; add --mirror-axis x --at 10 --layers '[[68,20]]' for layer-wise symmetry
 klt tap-distance design.gds --subject '65/20' --taps '65/44' --max-distance-um 15  # every diffusion point within a Euclidean distance of a tap
 klt components design.gds --conductors '[{"name":"m1","layer":[68,20]}]'  # connected components, no deck
@@ -258,7 +259,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 78 verbs, and the from-source install above
+shows its version); `main` has 79 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development

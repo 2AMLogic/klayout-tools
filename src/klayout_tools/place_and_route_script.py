@@ -13,7 +13,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._dont_use import effective_patterns
+from ._dont_use import dont_use_lines as _dont_use_lines
+from ._dont_use import hold_repair_exclusions
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
@@ -610,15 +611,6 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     ]
 
 
-def _dont_use_lines(
-    cell_library: str, library: dict[str, Any] | None = None
-) -> list[str]:
-    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
-    return [
-        f"set_dont_use {{{glob}}}" for glob in effective_patterns(cell_library, library)
-    ]
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -731,6 +723,7 @@ def _stage_script_lines(
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
     # the first resizer-driven step, and is re-emitted in each OpenROAD process.
     lines += _dont_use_lines(cell_library, library)
+    hold = hold_repair_exclusions(cell_library, library)  # lifted for hold repair
     lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
@@ -755,7 +748,7 @@ def _stage_script_lines(
                 timing_margins,
             ),
             "estimate_parasitics -placement",
-            *resizer_pass_lines(unconstrained, timing_margins),
+            *resizer_pass_lines(unconstrained, timing_margins, hold),
             *audit.before_legalization,
             "detailed_placement",
         ]
@@ -775,6 +768,7 @@ def _stage_script_lines(
             hdl_toplevel,
             timing_margins,
             fence=audit,
+            hold=hold,
         )
     else:  # stage == "route"
         routing_range = _required_signal_layer_range(cell_library, library)

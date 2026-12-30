@@ -33,6 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._dont_use import HoldRepairExclusions
 from ._jsonnum import is_finite_number
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
 from .place_and_route_corner_decks import (
@@ -97,6 +98,18 @@ class TimingRepairMargins:
             "repair_timing" + "".join(f" {flag}" for flag in prefix_flags) + self.flags
         )
 
+    def setup_and_hold_lines(self, hold: HoldRepairExclusions) -> list[str]:
+        """Setup, then hold: the bare ``repair_timing``, or, when ``hold``
+        lifts a default, the same two phases as separate calls with the same
+        margin flags, so that only the hold one runs with it lifted."""
+        if not hold.lifted:
+            return [self.repair_timing_line()]
+        return [self.repair_timing_line("-setup"), *self.hold_lines(hold)]
+
+    def hold_lines(self, hold: HoldRepairExclusions) -> list[str]:
+        """``repair_timing -hold``, inside ``hold``'s lift."""
+        return hold.around(self.repair_timing_line("-hold"))
+
     def applied_fields(self) -> dict[str, bool]:
         """The two switches as the response's ``applied`` block states them:
         the request's choice, and ``False`` for both on an unconstrained run,
@@ -104,6 +117,14 @@ class TimingRepairMargins:
         return {
             field: self.constrained and getattr(self, field) for field in SWITCH_FIELDS
         }
+
+    def reaches_repair(self, target_stage: str) -> bool:
+        """Can the run reach the first setup and hold repair in place?"""
+        return (
+            self.constrained
+            and self.resizer_repair
+            and STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
+        )
 
     def response_block(
         self, target_stage: str, corners: RepairCorners = NO_REPAIR_CORNERS
@@ -115,21 +136,14 @@ class TimingRepairMargins:
         constrained run with ``resizer_repair`` on whose ``target_stage`` is
         ``place`` or later -- and ``null`` otherwise. ``corners`` (issue
         #12204) adds the list repair loaded, when the request named one."""
-        repaired = self.applied_fields()["resizer_repair"] and _reaches_repair(
-            target_stage
-        )
         return {
             "setup_margin_ns": self.setup_ns,
             "hold_margin_ns": self.hold_ns,
-            "parasitic_basis": PARASITIC_BASIS if repaired else None,
+            "parasitic_basis": PARASITIC_BASIS
+            if self.reaches_repair(target_stage)
+            else None,
             **corners.response_fields(target_stage),
         }
-
-
-def _reaches_repair(target_stage: str) -> bool:
-    """True when ``target_stage`` is ``place`` or later, i.e. the run
-    reaches the first ``repair_timing`` call."""
-    return STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
 
 
 def _validate_switch(request: dict[str, Any], field: str) -> bool:
