@@ -15,7 +15,6 @@ from ._provenance import build_provenance
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
 from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
 from .klayout_app import (
-    KLAYOUT_EXECUTABLE,
     KLAYOUT_PROBE_TIMEOUT_ENV_VAR,
     KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S,
     KLAYOUT_VERSION_PROBE_TIMEOUT_S,
@@ -24,10 +23,7 @@ from .klayout_app import (
     klayout_binary_source,
     klayout_probe_timeout_s,
     resolve_klayout_executable,
-    soft_probe_timeout_s,
 )
-
-_KLAYOUT_EXECUTABLE = KLAYOUT_EXECUTABLE
 
 
 def _resolve_klayout_executable(
@@ -172,9 +168,6 @@ def _klayout_probe_timeout_s() -> float:
     :class:`DrcError` (issue #8383): an invalid
     ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` is a DRC error naming the variable."""
     return klayout_probe_timeout_s(error_cls=DrcError)
-
-
-_soft_probe_timeout_s = soft_probe_timeout_s
 
 
 def _host_load_clause() -> str:
