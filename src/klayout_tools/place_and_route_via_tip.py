@@ -12,10 +12,11 @@ deck (``klt drc --engine klayout --deck-file``) reports hundreds of
 tip-spacing violations against the very geometry the router inserted -- the
 disagreement issue #4495 asks this stage to surface.
 
-The sibling landing repair can remove redundant pads, shrink protrusions, and
+The sibling landing repair can remove redundant pads, shrink protrusions,
 lengthen facing M1 edges at a pair of placed landings or between a
-cut-flush landing and a wire. This checker measures the resulting geometry,
-including residual wire tips and unsafe landing pairs. It only reads geometry.
+cut-flush landing and a wire, and lengthen an edge a pad cut to a tip. This
+checker measures the resulting geometry, including residual wire tips and
+unsafe landing pairs. It only reads geometry.
 
 What it measures
 ----------------

@@ -51,6 +51,11 @@ from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
+from .signoff_power_delivery_route import (
+    _pdn_branch_reason,
+    _require_route_for_drc,
+    _strap_layers,
+)
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
@@ -58,7 +63,6 @@ from .signoff_power_delivery_substrate import (
     substrate_undecidable_gate,
 )
 from .signoff_power_delivery_supply_pairing import (
-    _REASON_LVS_SUPPLY_UNPROVEN,
     _analog_branch_reason,
     _closed_over_tie_groups,
     _erc_spec_same_net_as,
@@ -77,7 +81,6 @@ from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_INVALID_EVIDENCE,
     _REASON_NO_EVIDENCE,
-    _REASON_NO_PDN,
     _REASON_STALE_EVIDENCE,
     _REASON_UNGRADEABLE_BY_BUILD,
     _REASON_UNVERIFIABLE_PROVENANCE,
@@ -267,8 +270,10 @@ _POWER_PORT_EDGES: tuple[str, ...] = ("left", "bottom", "right", "top")
 #: :data:`~klayout_tools.signoff._REASON_WRONG_KIND` -- it proves nothing
 #: about power delivery, and
 #: item 11 must never reach ``"met"`` by borrowing an unrelated check's pass.
+#: ``drc`` (issue #11758) is accepted only beside a ``place-and-route`` part,
+#: as evidence for the technology-LEF rules that route skipped.
 _POWER_DELIVERY_KINDS: frozenset[str] = frozenset(
-    {"erc", "lvs", "place-and-route", "socket-check", "lef-abstract"}
+    {"erc", "lvs", "place-and-route", "socket-check", "lef-abstract", "drc"}
 )
 
 #: Citation order of item 11's parts (the leading ``erc`` part first).
@@ -278,6 +283,7 @@ _POWER_DELIVERY_PART_ORDER: tuple[str, ...] = (
     "place-and-route",
     "socket-check",
     "lef-abstract",
+    "drc",
 )
 
 
@@ -623,21 +629,6 @@ def _erc_supply_findings(
     return offending
 
 
-def _strap_layers(envelope: dict[str, Any]) -> list[str]:
-    """Every ``power.straps[].layer`` a `klt place-and-route` response
-    reports, in the response's own bottom-to-top order -- ``[]`` when the
-    request carried no ``power`` block (``docs/cli/place-and-route.md``)."""
-    power = envelope.get("power") or {}
-    straps = power.get("straps")
-    if not isinstance(straps, list):
-        return []
-    return [
-        strap["layer"]
-        for strap in straps
-        if isinstance(strap, dict) and isinstance(strap.get("layer"), str)
-    ]
-
-
 def _resolve_power_delivery_parts(
     specs: list[dict[str, Any]],
     repo_root: str | Path | None = None,
@@ -689,58 +680,7 @@ def _resolve_power_delivery_parts(
         if kind in by_kind:
             return None, _REASON_INVALID_EVIDENCE
         by_kind[kind] = resolution
-    return by_kind, None
-
-
-def _pdn_branch_reason(
-    par: dict[str, Any],
-    lvs: dict[str, Any],
-    supply_spec: dict[str, Any],
-    erc: dict[str, Any],
-) -> tuple[str | None, dict[str, Any]]:
-    """T1 item 11's **PDN branch** (issue #2025) -- the extra conditions a
-    cited `klt place-and-route` response brings with it. ``(None, {})`` when
-    they all hold; otherwise the ``reason`` that does not and the ``detail``
-    naming it.
-
-    Four conditions, in the order a reader would debug them: the response
-    itself must pass (a P&R run that errored proves nothing); it must report
-    ``power.pdn: true`` (:data:`_REASON_NO_PDN`) with a
-    ``power.tapcell_master`` named, or ``power.tapless: true`` for a library
-    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); every
-    ``power.straps[].layer`` it reports must be covered by the ERC spec's own
-    stackup, a ``--from-def`` part's by drawn GDS layer too
-    (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
-    looked at the layers the supply is routed on says nothing about the grid
-    this response built); and the LVS half tightens: with a PDN in play the
-    same report's ``power_connectivity.status`` must be ``"match"``, and
-    ``"unchecked"`` does **not** satisfy item 11 even though it satisfies
-    item 4.
-
-    A ``--from-def`` response (issue #11569) is first tied to the layout the
-    cited ``erc``/``lvs`` parts hashed, and last re-hashed, by
-    :mod:`.signoff_power_delivery_routed_def`.
-    """
-    from .signoff import _check_passed
-
-    if not _check_passed("place-and-route", par["envelope"]):
-        return _REASON_CHECK_FAILED, {}
-    refusal = _routed_def.routed_def_correspondence_refusal(par, erc, lvs, supply_spec)
-    if refusal is not None:
-        return refusal
-    power = par["envelope"].get("power") or {}
-    if power.get("pdn") is not True:
-        return _REASON_NO_PDN, {}
-    if not power.get("tapcell_master") and power.get("tapless") is not True:
-        return _REASON_NO_TAPCELL_MASTER, {}
-    layers, stackup = _strap_layers(par["envelope"]), supply_spec["stackup"]
-    outside = _routed_def.stackup_refusal(par, layers, stackup)
-    if outside is not None:
-        return _REASON_SUPPLY_SPEC_INCOMPLETE, outside
-    power_connectivity = lvs["envelope"].get("power_connectivity") or {}
-    if power_connectivity.get("status") != "match":
-        return _REASON_LVS_SUPPLY_UNPROVEN, {}
-    return _routed_def.late_refusal(par, erc, supply_spec)
+    return _require_route_for_drc(by_kind)
 
 
 #: The item-11 reason each of `klt erc`'s *disclosed* ``erc.missing_tie``
@@ -1690,7 +1630,7 @@ def _grade_power_delivery(
     par = by_kind.get("place-and-route")
     branch_detail: dict[str, Any] = {}
     if par is not None:
-        reason, branch_detail = _pdn_branch_reason(par, lvs, supply_spec, erc)
+        reason, branch_detail = _pdn_branch_reason(by_kind, supply_spec)
     else:
         reason, branch_detail = _analog_branch_reason(lvs["envelope"], supply_spec)
     if reason is not None:
@@ -1777,6 +1717,9 @@ def _grade_power_delivery(
     )
     # Issues #4199/#11569: `tapless` and, for a `--from-def` part, its DEF/GDS.
     citation["power_delivery"].update(_routed_def.pdn_part_citation_fields(par))
+    # Issue #11758: present only for an `ok_partial` route, naming each skipped
+    # rule and how it was resolved, so it never reads as a plain `ok` route.
+    citation["power_delivery"].update(branch_detail)
     # Issue #2839: present only when the port-accessibility half was graded,
     # so a block that does not opt in renders this citation exactly as before.
     citation["power_delivery"].update(
