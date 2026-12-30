@@ -428,3 +428,30 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
     layout.transform(kdb.ICplxTrans(1.0 / float(factor)))
     layout.dbu = target_dbu
     return factor
+
+
+def off_grid_cells(layout: Any, spacing: int) -> list[Any]:
+    """The cells whose own stored geometry dividing by ``spacing`` database
+    units would round (issue #12174): a polygon or box vertex, a path point,
+    width or extension, a text anchor or an instance vector. A text's *size*
+    is presentation, not geometry, and is not measured."""
+    cells = (layout.cell(index) for index in range(layout.cells()))
+    return [cell for cell in cells if _draws_off_grid(layout, cell, spacing)]
+
+
+def _draws_off_grid(layout: Any, cell: Any, spacing: int) -> bool:
+    import klayout.db as kdb
+
+    if _shape_vertex_offender(layout, [cell], spacing) is not None:
+        return True
+    if _instance_vector_offender(layout, [cell], spacing) is not None:
+        return True
+    flags = kdb.Shapes.SPaths | kdb.Shapes.STexts
+    for layer_index in layout.layer_indexes():
+        for shape in cell.shapes(layer_index).each(flags):
+            if shape.is_path():
+                if _path_off_grid(shape.path, spacing) is not None:
+                    return True
+            elif shape.text.x % spacing or shape.text.y % spacing:
+                return True
+    return False

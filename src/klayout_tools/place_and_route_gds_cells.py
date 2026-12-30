@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import os
 import tempfile
+from fractions import Fraction
 from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
+from .gen_compose_dbu import off_grid_cells
 from .place_and_route_base import PlaceAndRouteError
 
 
@@ -84,6 +86,7 @@ def _merge_gds_view(
     provides: frozenset[str] | None = None,
     reserved: frozenset[str] = frozenset(),
     sources: dict[str, str] | None = None,
+    rounded: list[dict[str, Any]] | None = None,
 ) -> None:
     """Merge a GDS view (the standard-cell library GDS, or a macro's own
     declared ``gds``) into ``main_layout``, preserving ``main_layout``'s own
@@ -111,10 +114,20 @@ def _merge_gds_view(
     passes none): its cells are first settled against those the stream
     already defines (:func:`resolve_shared_cells`, issue #11290), so
     ``Layout.read`` never lays one definition over another.
+
+    A view finer than ``main_layout`` can draw off its grid, and scaling
+    then rounds it. ``rounded`` gains one entry naming those cells (issue
+    #12174).
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
+    view_dbu = scratch.dbu
+    off_grid: list[Any] = []
     if scratch.dbu != main_layout.dbu:
+        # Scaling is exact when every stored value is a multiple of this.
+        ratio = Fraction(main_layout.dbu / scratch.dbu).limit_denominator(10**6)
+        if rounded is not None and ratio.numerator > 1:
+            off_grid = off_grid_cells(scratch, ratio.numerator)
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
     if provides is not None:
@@ -127,6 +140,10 @@ def _merge_gds_view(
             reserved=reserved,
             sources={} if sources is None else sources,
         )
+    if rounded is not None and off_grid:
+        # Read the names now: a shared cell may just have been renamed.
+        names = [cell.name for cell in off_grid]
+        rounded.append({"gds": gds_path, "gds_dbu_um": view_dbu, "cells": names})
 
     # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
     # the in-memory byte API is 0.30-only (issue #5768).

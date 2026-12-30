@@ -8324,6 +8324,7 @@ def test_merge_def_to_gds_success(tmp_path):
             "reason": "no layer map resolved",
             "layers": [],
         },
+        "gds_view_rounding": {"status": "exact", "grid_um": 0.001, "views": []},
     }
 
 
@@ -8442,6 +8443,7 @@ def test_merge_def_to_gds_applies_family_fallback_layer_map_for_gf180mcu(tmp_pat
         "m4_grid_repair": _skipped_m4_grid_repair("gf180mcuC"),
         # Issue #5700: no dual-purpose (split NET / PIN) layer in this map.
         "pin_conductor": {"status": "unchanged", "layers": []},
+        "gds_view_rounding": {"status": "exact", "grid_um": 0.001, "views": []},
     }
 
 

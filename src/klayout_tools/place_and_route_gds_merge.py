@@ -30,6 +30,14 @@ from .pdk_output_dbu import required_stream_dbu
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
 from .place_and_route_gds_cells import _merge_gds_view, macro_gds_views
+from .place_and_route_gds_grid import (
+    copy_for_finer_output,
+    drawn_cell_names,
+    draws_any,
+    refine_cells_in_place,
+    restore_exact_cells,
+    view_rounding_report,
+)
 from .place_and_route_m4_grid import repair_m4_grid
 from .place_and_route_merge_checks import (
     check_die_area_bounds,
@@ -56,10 +64,14 @@ from .place_and_route_via_pad import trim_via_pads
 
 def _merge_library_views(
     kdb: Any, layout: Any, cell_gds: str, macros: list[dict[str, Any]]
-) -> None:
+) -> list[dict[str, Any]]:
+    """Merge every GDS view into ``layout``; returns the cells each view had
+    rounded onto its dbu (issue #12174)."""
+    rounded: list[dict[str, Any]] = []
+
     def merge_view(path: str, kind: str, **options: Any) -> None:
         try:
-            _merge_gds_view(kdb, layout, path, **options)
+            _merge_gds_view(kdb, layout, path, rounded=rounded, **options)
         except Exception as exc:
             raise PlaceAndRouteError(
                 f"could not read {kind} GDS view '{path}' for GDS merge: {exc}"
@@ -69,6 +81,7 @@ def _merge_library_views(
     sources: dict[str, str] = {}
     for gds, provides, reserved in macro_gds_views(kdb, macros):
         merge_view(gds, "macro", provides=provides, reserved=reserved, sources=sources)
+    return rounded
 
 
 def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -250,6 +263,9 @@ def _merge_def_to_gds(
     :func:`~klayout_tools.place_and_route_m4_grid.repair_m4_grid`'s report
     (issue #7817), surfaced as the sibling ``m4_grid_repair`` response field.
     ``pin_conductor`` reports derived-map staging (issue #5700).
+    ``gds_view_rounding`` names any library cell the written stream does not
+    hold exactly (issue #12174,
+    :mod:`~klayout_tools.place_and_route_gds_grid`).
 
     ``output_dbu_um`` names the dbu the GDS is written at: the request's own
     value when given, else the family's declared stream dbu
@@ -307,7 +323,10 @@ def _merge_def_to_gds(
                 cell.clear()
 
     with post_route_pass("library_merge", note=_SILENT_UNTIL_IT_RETURNS):
-        _merge_library_views(kdb, main_layout, cell_gds, macros)
+        def_only = copy_for_finer_output(
+            main_layout, output_dbu_um or required_stream_dbu(pdk_info)
+        )
+        rounded = _merge_library_views(kdb, main_layout, cell_gds, macros)
 
         # Issues #4482/#11211: resolve the output dbu before any further work
         # so a non-integer request fails fast with no output written. An
@@ -325,6 +344,16 @@ def _merge_def_to_gds(
         top_only.dbu = main_layout.dbu
         top = top_only.create_cell(hdl_toplevel)
         top.copy_tree(main_layout.cell(hdl_toplevel))
+
+        # Issue #12174: merge again on the finer output grid, which can hold
+        # what the LEF grid rounded; restored after the repairs.
+        exact, grid_um = None, main_layout.dbu
+        if dbu_step > 1 and draws_any(top_only, rounded):
+            exact, grid_um = def_only, target_dbu
+            exact_top = exact.cell(hdl_toplevel)
+            refine_cells_in_place(exact, exact_top, dbu_step, target_dbu)
+            def_cells = drawn_cell_names(exact)
+            rounded = _merge_library_views(kdb, exact, cell_gds, macros)
 
     # Some invalid layouts fail before any pass needs the map. Cache the NET
     # result only for this merge so a later invocation sees a changed map.
@@ -429,6 +458,9 @@ def _merge_def_to_gds(
     with post_route_pass("dbu_refine", note=_SILENT_UNTIL_IT_RETURNS):
         if dbu_step < 0:
             _coarsen_dbu(top_only, target_dbu)
+        elif exact is not None:
+            refine_cells_in_place(top_only, top, dbu_step, target_dbu)
+            restore_exact_cells(top_only, top, exact, def_cells)
         else:
             _refine_dbu(top_only, top, dbu_step, main_layout.dbu)
     with post_route_pass("gds_write", note=_SILENT_UNTIL_IT_RETURNS):
@@ -445,6 +477,9 @@ def _merge_def_to_gds(
         "m4_grid_repair": m4_grid_info,
         "via_pad_trim": via_pad_info,
         "pin_conductor": pin_conductor_info,
+        "gds_view_rounding": view_rounding_report(
+            top_only, rounded, grid_um, main_layout.dbu
+        ),
     }
 
 
