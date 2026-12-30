@@ -444,6 +444,7 @@ def test_legacy_positional_inductor_constructor_preserves_provenance():
         two_terminal.port_b_label,
         two_terminal.centre_tap_label,
         two_terminal.provenance,
+        pins_join_every_winding=two_terminal.pins_join_every_winding,
     )
 
     assert rebuilt == two_terminal

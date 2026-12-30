@@ -91,6 +91,16 @@ runset area identifies *candidate* metal roles. A match requires exactly one
 candidate, equal island geometry, and no equally good non-metal source.
 This distinguishes a via inside a pad from the metal that surrounds it.
 
+One derivation of a metal mask is also accepted (issue #12242): for a winding
+metal of one of the curated deck's inductor entries, the mask minus that
+entry's marker, which is the IHP runset's own conductor (`topmetal1_con =
+topmetal1.not(topmetal1_res).not(ind_drw)`). The same equal-islands test
+applies, to identification and to the frame check alike. The inductor's pins
+on winding metal inside the marker are its terminals: like a via, they are a
+known non-conductor layer and are not probed. Without both, a coil with routed
+leads had no identified metal at all, and its nets were reported as
+`coordinate_mismatch` or `unidentified_layer`.
+
 An exact copy of a metal on another layer/datatype is such an equally good
 source (issue #11907). Nothing in the database says which of the two an
 anonymous layer came from, and neither an unnamed source mask nor its absence

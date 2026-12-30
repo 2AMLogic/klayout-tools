@@ -184,10 +184,10 @@ def _coordinates_agree(
     gds_by_role: Mapping[str, tuple[int, int]],
     roles: Mapping[int, str],
     landings: Mapping[int, Any],
+    clipped: Mapping[int, Any],
 ) -> bool:
-    """Check the frame and the actual islands before interpreting integer points."""
-    import klayout.db as kdb
-
+    """Check the frame and the actual islands before interpreting integer points.
+    ``clipped`` replaces the drawn source mask of the layers it names."""
     layout = cell.layout()
     # The text LVS database rounds its DBU to 12 significant digits.
     if not math.isclose(lvs.internal_layout().dbu, layout.dbu, rel_tol=1e-11):
@@ -207,13 +207,14 @@ def _coordinates_agree(
             if info.layer >= 0
             else gds_by_role[roles[layer]]
         )
-        stream_layer = layout.find_layer(*pair)
         region = union_of_net_regions(lvs, nets, layer)
         if region.is_empty():
             continue
-        if stream_layer is None:
-            return False
-        source = kdb.Region(cell.begin_shapes_rec(stream_layer)).merged()
+        source = (
+            clipped[layer]
+            if layer in clipped
+            else _stream_region(layout, cell, pair).merged()
+        )
         covered = source.overlapping(region)
         if covered.is_empty() or not (covered ^ region).is_empty():
             return False
@@ -230,11 +231,13 @@ def build_probes(
     poly: tuple[int, int] | None = None,
     diffusion: tuple[int, int] | None = None,
     ignored: Collection[tuple[int, int]] = (),
+    inductors: Sequence[Any] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Probe every identified metal polygon and record gaps in net coverage.
 
     ``ignored`` names source layer/datatypes declared as unread by the runset,
-    which anonymous layers are not compared with.
+    which anonymous layers are not compared with. ``inductors`` are the deck's
+    :class:`~klayout_tools.decks.InductorDevice` entries.
 
     Probes of candidate roles on an unidentified layer can rule out another
     net's exclusive match. They never establish a match or disagreement.
@@ -255,8 +258,8 @@ def build_probes(
             "net correspondence: the runset database carries no circuit named "
             f"'{top}', so its nets cannot be joined with the curated deck's"
         )
-    roles, uncertain, coincident = layer_roles(
-        lvs, circuit, layout, top_cell, metals, ignored, poly
+    roles, uncertain, coincident, clipped = layer_roles(
+        lvs, circuit, layout, top_cell, metals, ignored, poly, inductors
     )
     # Poly is a fallback with its own rules, so keep it out of the metal stack.
     poly_layers = {layer: "poly" for layer, role in roles.items() if role == "poly"}
@@ -265,12 +268,12 @@ def build_probes(
     gds_by_role = {f"metal{i}": pair for i, pair in enumerate(metals)}
     gds_by_role |= {"poly": poly} if poly is not None else {}
     agrees = partial(_coordinates_agree, lvs, circuit, top_cell, gds_by_role)
-    if not agrees(stack, landings):
+    if not agrees(stack, landings, clipped):
         return [], [
             {"runset_cluster_id": net.cluster_id, "reason": "coordinate_mismatch"}
             for net in circuit.each_net()
         ]
-    if poly_layers and not agrees(roles, landings):
+    if poly_layers and not agrees(roles, landings, clipped):
         poly_layers = {}  # disagreeing poly withholds poly alone
     probe_roles = {**stack, **poly_layers, **dict.fromkeys(landings, "metal0")}
     probes = []

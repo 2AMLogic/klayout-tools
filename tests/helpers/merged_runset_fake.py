@@ -14,6 +14,7 @@ gate (issue #11528).
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 
 import klayout.db as kdb
@@ -89,7 +90,9 @@ def write_lvsdb(
 
 def install_fake_runset(monkeypatch, tmp_path, state: dict) -> None:
     """Answer ``klayout -v`` and the runset launch from ``state`` instead of
-    running a binary: every other ``subprocess.run`` call is the real one."""
+    running a binary: every other ``subprocess.run`` call is the real one.
+    A ``database`` path in ``state`` is handed back as the runset's ``.lvsdb``
+    in place of one built by :func:`write_lvsdb`."""
     fake_bin = tmp_path / "klayout"
     fake_bin.write_text("#!/bin/sh\n")
     fake_bin.chmod(0o755)
@@ -102,6 +105,9 @@ def install_fake_runset(monkeypatch, tmp_path, state: dict) -> None:
         if cmd[1:] == ["-v"]:
             return subprocess.CompletedProcess(cmd, 0, "KLayout 0.30.12\n", "")
         args = dict(c.split("=", 1) for c in cmd if "=" in c and c != "-rd")
+        if "database" in state:
+            shutil.copy(state["database"], args["report"])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         write_lvsdb(
             args["input"],
             args["schematic"],
