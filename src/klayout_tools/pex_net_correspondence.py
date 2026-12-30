@@ -25,6 +25,7 @@ from typing import Any
 
 from .pex_errors import PexError
 from .pex_layer_roles import layer_roles, union_of_net_regions
+from .pex_probe_hits import LONE_OUTLINE, probe_hits, settle_lone_outlines
 from .pex_probe_regions import join_probe_regions
 
 
@@ -94,6 +95,7 @@ def _layer_probes(
     certain: bool,
     dbu_um: float,
     coincident: Sequence[str] = (),
+    lone_outline: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     probes = []
     missing_point = False
@@ -120,8 +122,12 @@ def _layer_probes(
     incomplete = []
     if not certain:
         reason = "ambiguous_layer" if len(roles) > 1 else "unidentified_layer"
-        fits = {"coincident_layers": list(coincident)} if coincident else {}
-        incomplete.append({**details, "reason": reason, **fits})
+        extra: dict[str, Any] = {}
+        if coincident:
+            extra["coincident_layers"] = list(coincident)
+        if lone_outline and not missing_point:
+            extra[LONE_OUTLINE] = True
+        incomplete.append({**details, "reason": reason, **extra})
     if missing_point:
         incomplete.append({**details, "reason": "no_interior_probe"})
     return probes, incomplete
@@ -240,7 +246,9 @@ def build_probes(
     :class:`~klayout_tools.decks.InductorDevice` entries.
 
     Probes of candidate roles on an unidentified layer can rule out another
-    net's exclusive match. They never establish a match or disagreement.
+    net's exclusive match. They never establish a match or disagreement. They
+    can settle a layer ambiguity that makes no difference to one
+    (:func:`~klayout_tools.pex_probe_hits.settle_lone_outlines`).
 
     A net with nothing in the metal stack (a bare poly gate line) is probed
     on its identified ``poly`` instead, outside the source's ``diffusion``
@@ -258,7 +266,7 @@ def build_probes(
             "net correspondence: the runset database carries no circuit named "
             f"'{top}', so its nets cannot be joined with the curated deck's"
         )
-    roles, uncertain, coincident, clipped = layer_roles(
+    roles, uncertain, coincident, clipped, lone = layer_roles(
         lvs, circuit, layout, top_cell, metals, ignored, poly, inductors
     )
     # Poly is a fallback with its own rules, so keep it out of the metal stack.
@@ -295,6 +303,7 @@ def build_probes(
                 certain=layer in probe_roles,
                 dbu_um=layout.dbu,
                 coincident=coincident.get(layer, ()),
+                lone_outline=layer in lone,
             )
             probes.extend(points)
             incomplete.extend(gaps)
@@ -304,31 +313,6 @@ def build_probes(
 # --------------------------------------------------------------------------- #
 # The join over probe results
 # --------------------------------------------------------------------------- #
-
-
-def _probe_hits(
-    probe_results: Sequence[Mapping[str, Any]],
-) -> tuple[dict[int, set[tuple[str, int]]], set[tuple[str, int]], set[int]]:
-    """Return confirmed hits, possible cluster hits and nets with a probe miss."""
-    hits: dict[int, set[tuple[str, int]]] = defaultdict(set)
-    possible: set[tuple[str, int]] = set()
-    missed: set[int] = set()
-    for result in probe_results:
-        parts = str(result.get("name") or "").split("|")
-        if len(parts) != 4 or parts[0] not in {"kltcorr", "kltmaybe"}:
-            continue
-        if not parts[2].isdecimal():
-            continue
-        cluster = int(parts[2])
-        if result.get("found"):
-            hit = (str(result["net"]), int(result["cluster_id"]))
-            if parts[0] == "kltcorr":
-                hits[cluster].add(hit)
-            else:
-                possible.add(hit)
-        elif parts[0] == "kltcorr":
-            missed.add(cluster)
-    return hits, possible, missed
 
 
 def correspondence(
@@ -342,12 +326,13 @@ def correspondence(
     Runset report rows provide display names. Curated probe results identify
     hits, and the parasitic rows enumerate even clusters with no probe hit.
     """
-    hits, possible, missed = _probe_hits(probe_results)
+    hits, maybes, missed = probe_hits(probe_results)
     names = {entry["net_id"]: entry["name"] for entry in runset_nets}
     gaps = [
         {**gap, "runset_net": names[gap["runset_cluster_id"]]}
-        for gap in incomplete_geometry
+        for gap in settle_lone_outlines(incomplete_geometry, hits, maybes)
     ]
+    possible = set().union(*maybes.values())
     gaps.extend(
         {"runset_cluster_id": i, "runset_net": names[i], "reason": "unresolved_probe"}
         for i in sorted(missed)

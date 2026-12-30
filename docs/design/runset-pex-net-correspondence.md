@@ -110,6 +110,20 @@ identity. The nets stay withheld, and the report names every fitting pair
 `correspondence_ignore_layers` declaration in the parasitics file. It is
 refused for a pair the deck reads or the database itself connects (shapes or
 text labels), and it is echoed in the report.
+A via landing pad is the one case the join may settle (issue #12276). The
+conductors above and below it can cover it. Its outline is then one metal's
+alone, yet containment makes all of them candidates. The outline does not
+identify it: a derived layer of a neighbor can have the same islands, and
+without a via the metal under or over the pad is another net (R3's stacked
+pads). So the layer stays unidentified and every candidate role is probed as
+before. If every probe of a net's fragment on that layer, on every candidate
+role, hits the one curated cluster that the same runset net's identified
+geometry hits, the net it reaches is the same whichever metal it is. The gap
+is then dropped and those hits stop withholding that cluster. The gap stays
+when a probe misses or reaches another cluster, when the net has no
+identified hit of its own, or when no metal or several source layers
+reproduce the outline. The probes never assign the layer a role.
+
 The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact
