@@ -25,6 +25,8 @@ from test_equiv_opaque_cut_two_state import _top as _cut_top
 from test_equiv_transition import _request
 from test_equiv_transition_first import _options
 from test_equiv_transition_groups import _run
+from test_equiv_transition_inversion import _SHIFT, _SHIFT_MAPPED
+from test_equiv_transition_inversion import _run as _run_mapped
 
 needs_yosys = pytest.mark.skipif(shutil.which("yosys") is None, reason="needs yosys")
 
@@ -451,3 +453,43 @@ def test_a_latch_clock_gate_reading_a_cut_macro(tmp_path, enable, proven):
     assert check["register_types"] == {"$_DFF_P_": 2, "$_DLATCH_": 1}
     assert (report["status"] == "equivalent") is proven
     assert check["status"] == ("proven" if proven else "not_proven")
+
+
+#: A latch beside the inverted-storage shift register. ``lo`` is inverted so
+#: that the port is not a second name of the latch's Q net.
+_PORTS_LINE = "module top(input clk, input rst_n, input d, output y);"
+_LATCH_PORTS = (
+    "module top(input clk, input rst_n, input d, input en, output y, output lo);"
+)
+
+
+def _with_latch(netlist: str) -> str:
+    assert netlist.count(_PORTS_LINE) == 1
+    body = "  reg l; always @* if (en) l = d;\n  assign lo = ~l;\nendmodule"
+    return netlist.replace(_PORTS_LINE, _LATCH_PORTS).replace("endmodule", body)
+
+
+@needs_yosys
+def test_a_named_latch_beside_bits_stored_inverted_is_proven(tmp_path):
+    report = _run_mapped(tmp_path, _with_latch(_SHIFT), _with_latch(_SHIFT_MAPPED))
+
+    assert report["status"] == "equivalent"
+    check = report["transition_check"]
+    assert check["status"] == "proven"
+    assert check["register_types"]["$_DLATCH_"] == 1
+    assert check["complemented_registers"] == ["q[0]", "q[1]"]
+    message = report["diagnostics"][-1]["message"]
+    assert "2 stored complemented" in message
+    assert "flip-flop and latch input bit(s)" in message
+
+
+@needs_yosys
+def test_a_latch_without_a_name_is_not_paired_by_simulation(tmp_path):
+    gate = _with_latch(_SHIFT_MAPPED).replace("reg l;", "reg other;")
+    gate = gate.replace("l = d;", "other = d;").replace("lo = ~l;", "lo = ~other;")
+
+    report = _run_mapped(tmp_path, _with_latch(_SHIFT), gate)
+
+    check = report["transition_check"]
+    assert check["status"] == "unsupported"
+    assert "incomplete register map" in check["reason"]

@@ -20,6 +20,7 @@ from typing import Any
 
 from ._paths import resolve_tool_binary as resolve_tool_binary
 from .equiv_errors import EquivError as EquivError
+from .equiv_gold_x import bits_differ
 from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     _IVERILOG_BINARY_ENV_VAR,
     _IVERILOG_BINARY_NAMES,
@@ -63,9 +64,25 @@ def _parse_replay_outputs(stdout: str) -> tuple[dict[str, str], dict[str, str]]:
     return sim_gold, sim_gate
 
 
-def diverging_names(gold: dict[str, str], gate: dict[str, str]) -> list[str]:
-    """Output names present on both sides whose replayed bits differ."""
-    return sorted(name for name in gold if name in gate and gold[name] != gate[name])
+def diverging_names(
+    gold: dict[str, str],
+    gate: dict[str, str],
+    solver_gold: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Output names present on both sides whose replayed bits differ.
+
+    ``solver_gold`` (the counterexample's ``gold_outputs``) selects the
+    ``ignore_gold_x`` rule: a bit counts only where gold is ``x`` in neither
+    the replay nor that model."""
+
+    def _differs(name: str) -> bool:
+        if solver_gold is None:
+            return gold[name] != gate[name]
+        entry = solver_gold.get(name)
+        masks = () if entry is None else (entry["bin"],)
+        return bits_differ(gold[name], gate[name], *masks)
+
+    return sorted(name for name in gold if name in gate and _differs(name))
 
 
 def explains_two_state(canonical: str | None, cross: str | None) -> bool:
@@ -418,6 +435,7 @@ def confirm_counterexample(
     sim_backend: str = DEFAULT_SIM_BACKEND,
     request_doc: dict[str, Any],
     request_dir: str,
+    ignore_gold_x: bool = False,
 ) -> None:
     """Independently confirm ``counterexample`` by actually running it
     through the flattened netlists: the combinational single-vector mode
@@ -428,12 +446,21 @@ def confirm_counterexample(
     ``x``-against-a-value difference can leave that list empty or short
     while the 4-state replay shows the port diverging. The list becomes
     the sorted union with the replay's own; ``gold_outputs`` /
-    ``gate_outputs`` stay the solver's model."""
+    ``gate_outputs`` stay the solver's model.
+
+    Under ``ignore_gold_x`` (#11742) a replayed bit counts only where neither
+    the replay nor the solver's model holds gold ``x``. The solver's half
+    covers what a replay cannot show as ``x``: every bit under a two-state
+    backend, and an undriven gold bit, which Icarus reads as ``z``."""
+
+    solver_gold = counterexample["gold_outputs"]
 
     def _summary(stdout):
         gold, gate = _parse_replay_outputs(stdout)
         fields = {"gold_outputs": gold, "gate_outputs": gate}
-        fields["diverging_outputs"] = diverging_names(gold, gate)
+        fields["diverging_outputs"] = diverging_names(
+            gold, gate, solver_gold if ignore_gold_x else None
+        )
         return fields, {0: {"gold": gold, "gate": gate}}
 
     run_counterexample_confirmation(

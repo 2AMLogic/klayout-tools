@@ -189,7 +189,7 @@ def test_unit_cap_adds_a_job_beside_a_running_sibling(tmp_path, monkeypatch):
     assert bounds == [240, 240]
 
 
-def _uneven_map(tmp_path, monkeypatch, *, check):
+def _uneven_map(tmp_path, monkeypatch, *, check, **overrides):
     """A retained map of four units: a running one-unit shard beside a
     three-unit one whose job is gone, under a two-unit ceiling."""
     monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "360")
@@ -216,7 +216,9 @@ def _uneven_map(tmp_path, monkeypatch, *, check):
     }
     (tmp_path / sb.BATCH_SHARDS_FILENAME).write_text(json.dumps(document))
     manifest = sb._ShardManifest.open(str(tmp_path), "fp", 2, resume=True)
-    config = _config(tmp_path, job_ceiling_check=check, max_job_seconds=360)
+    config = _config(
+        tmp_path, job_ceiling_check=check, max_job_seconds=360, **overrides
+    )
     ceiling = sb.assess_job_ceiling(
         unit_count=4, per_unit_timeout_s=120.0, config=config, hosts=2
     )
@@ -238,6 +240,7 @@ def test_enforce_refuses_a_job_the_running_shards_leave_no_host_to_split(
 
     assert error.value.code == sb.BATCH_JOB_CEILING_CODE
     assert "set remote.hosts to at least 3" in str(error.value)
+    assert 'under job_ceiling_check "warn" or "split"' in str(error.value)
     assert ceiling == planned
     assert shards(hosts=3) == [points[:1], points[1:3], points[3:]]
 
@@ -250,7 +253,18 @@ def test_warn_reports_the_bound_of_a_job_larger_than_planned(tmp_path, monkeypat
     assert ceiling["exceeds_ceiling"] is True
     assert ceiling["recommended_hosts"] == 3
     assert "set remote.hosts to at least 3" in ceiling["warning"]
+    assert "request.batch.max_units_per_job (--max-units-per-job)" in ceiling["warning"]
     assert "--resume would submit a job of 3 units" in ceiling["warning"]
+
+
+def test_the_offered_unit_cap_clears_the_resume_warning(tmp_path, monkeypatch):
+    points, ceiling, shards = _uneven_map(
+        tmp_path, monkeypatch, check="warn", max_units_per_job=2
+    )
+
+    assert shards() == [points[:1], points[1:3], points[3:]]
+    assert ceiling["exceeds_ceiling"] is False
+    assert "warning" not in ceiling
 
 
 @pytest.mark.usefixtures("bare_name_ngspice_resolution")
