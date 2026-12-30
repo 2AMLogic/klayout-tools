@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         bottom_endcap_um: float
         cols: int
         contact_fixed_size_um: float
+        gap_contact_enclosure_um: float
         contact_gate_offset_um: float
         contact_layer: kdb.LayerInfo
         device_well_enclosure_um: float

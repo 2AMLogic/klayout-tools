@@ -14,7 +14,12 @@ from .gen_layer_params import (
     mfg_grid_um,
     pdk_family,
 )
-from .gen_snap import _GRID_DBU_UM, _snap_cut_box_dbu, _snap_square_box_um
+from .gen_ring_gap import (
+    _boxes_overlap,
+    _contacts_clear_of_gap,
+    _fit_ring_to_drawn_gap,
+)
+from .gen_snap import _GRID_DBU_UM, _snap_square_box_um
 from .gen_spec import _GeneratorSpec
 from .pdk import resolve_pdk_dbu
 
@@ -124,7 +129,7 @@ def _resolved_mos_array_layout(
         and layer["well_present"]
         and layer["well_tap_implant_present"]
     )
-    return _mos_array_layout(
+    info = _mos_array_layout(
         params["w_um"],
         params["l_um"],
         params["fingers"],
@@ -158,6 +163,12 @@ def _resolved_mos_array_layout(
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
         dummy_rows=params["dummy_rows"],
+    )
+    return _fit_ring_to_drawn_gap(
+        info,
+        layer["gap_contact_enclosure_um"],
+        layer["mfg_grid_um"],
+        layer["contact_fixed_size_um"],
     )
 
 
@@ -312,48 +323,6 @@ def _ring_gap_layout(
         "opening_um": gap_um,
         "span_um": span,
     }
-
-
-def _boxes_overlap(
-    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
-) -> bool:
-    """Whether two axis-aligned boxes overlap with non-zero area (a shared
-    edge alone is not an overlap)."""
-    eps = 1e-9
-    return (
-        min(a[2], b[2]) - max(a[0], b[0]) > eps
-        and min(a[3], b[3]) - max(a[1], b[1]) > eps
-    )
-
-
-def _contacts_clear_of_gap(
-    boxes_um: list[tuple[float, float, float, float]],
-    gap: dict[str, Any],
-    enclosure_um: float,
-    dbu: float,
-    mfg_grid_um: float,
-    fixed_cut_um: float,
-) -> list[tuple[float, float, float, float]]:
-    """Keep contacts with sufficient Comp past their final drawn edges."""
-    from .gen import _ring_grid_dbu, _snap_ring_box_um
-
-    snapped_gap = _snap_ring_box_um(gap["box_um"], mfg_grid_um, dbu)
-    left, bottom, right, top = (round(edge / dbu) for edge in snapped_gap)
-    enclosure = round(enclosure_um / dbu)
-    if gap["side"] in ("N", "S"):
-        keepout = (left - enclosure, bottom, right + enclosure, top)
-    else:
-        keepout = (left, bottom - enclosure, right, top + enclosure)
-
-    fixed_dbu = round(fixed_cut_um / dbu)
-    grid_dbu = _ring_grid_dbu(mfg_grid_um, dbu)
-    retained = []
-    for box in boxes_um:
-        x0, y0, x1, y1 = (round(edge / dbu) for edge in box)
-        drawn_box = _snap_cut_box_dbu((x0, y0, x1, y1), fixed_dbu, grid_dbu)
-        if not _boxes_overlap(drawn_box, keepout):
-            retained.append(box)
-    return retained
 
 
 def _ring_layout(

@@ -215,6 +215,7 @@ def _diff_pair_describe(
         mfg_grid_um,
         pdk_family,
     )
+    from .gen_ring_gap import _fit_ring_to_drawn_gap
     from .gen_ring_ports import _optional_guard_ring_report
     from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
 
@@ -248,6 +249,13 @@ def _diff_pair_describe(
         strap_grid_um=strap_grid_um,
         pitch_x_um=params["pitch_x_um"],
         dummy=params["dummy"],
+    )
+    layer = _diff_pair_layer_params(pdk_info, params)
+    info = _fit_ring_to_drawn_gap(
+        info,
+        layer["gap_contact_enclosure_um"],
+        layer["mfg_grid_um"],
+        layer["contact_fixed_size_um"],
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]

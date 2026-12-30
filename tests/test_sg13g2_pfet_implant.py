@@ -176,3 +176,45 @@ def test_missing_implant_on_independent_hierarchical_stream(
         assert [w["cell"] for w in warnings] == (["TOP"] if warns else [])
         if warns:
             assert "pSD (14/0)" in warnings[0]["description"]
+
+
+# Judged in the ring's own frame, this opening starts past the north tap
+# port. Placed and snapped onto the 5 nm grid, it covers the port.
+_PORT_EDGE_GAP = {
+    "l_um": 0.3,
+    "pitch_x_um": 2.105,
+    "ring_gap_um": 0.505,
+    "ring_gap_offset_um": 0.2545,
+}
+
+
+@pytest.mark.parametrize(
+    ("generator", "params", "open_port"),
+    [
+        ("mos_array", {"ring_padding_um": 0, "ring_gap_um": 1.90}, True),
+        ("diff_pair", {"ring_padding_um": 0.25, "ring_gap_um": 0.85}, True),
+        ("mos_array", {"ring_padding_um": 0.0015, **_PORT_EDGE_GAP}, True),
+        ("diff_pair", {"ring_padding_um": 0.25, **_PORT_EDGE_GAP}, True),
+        # An opening well clear of the midpoint keeps the north port.
+        ("diff_pair", {"ring_gap_um": 0.5, "ring_gap_offset_um": 0.6}, False),
+    ],
+)
+def test_ring_contacts_and_ports_follow_the_drawn_opening(
+    tmp_path, generator, params, open_port
+):
+    path, layout, report = _generate_layout(
+        tmp_path,
+        generator,
+        {"flavor": "pfet", "add_guard_ring": True, "ring_gap_side": "N", **params},
+    )
+    drc = run_drc(str(path), "sg13g2")
+    assert drc["violation_count"] == 0, drc["violations"]
+
+    metal = _region(layout, 8)
+    ports = {p["name"]: p for p in report["ports"] if p["name"].startswith("TAP_")}
+    sides = "SEW" if open_port else "NSEW"
+    assert set(ports) == {f"TAP_{side}" for side in sides}
+    for port in ports.values():
+        x, y = (round(port[axis] / layout.dbu) for axis in ("x_um", "y_um"))
+        probe = kdb.Region(kdb.Box(x - 1, y - 1, x + 1, y + 1))
+        assert not (probe & metal).is_empty(), port

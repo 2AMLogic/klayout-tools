@@ -1803,6 +1803,8 @@ def _device_layer_params(
         **npc_layer_params(family),
         "device_well_enclosure_um": _device_well_enclosure_um(family, params),
         "sd_implant_min_space_um": sd_implant_space,
+        # Cnt.c: Activ enclosure of the guard ring's contacts at its opening.
+        "gap_contact_enclosure_um": 0.07 if family == "sg13g2" else 0.0,
     }
     if mos_cap_mark is not None:
         # Only `mos_array` declares these PCell params (`diff_pair` shares this

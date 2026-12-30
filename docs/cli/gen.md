@@ -2371,6 +2371,10 @@ opening through the ring's band so a route can pass through it instead:
   past each cut face. The generator rejects narrower widths before writing
   a layout and drops contacts that would have less than 0.07 µm of Comp
   enclosure at either face after grid snapping.
+  The rings composed by `mos_array` and `diff_pair` judge contacts and tap
+  ports against the same drawn (placed and grid-snapped) opening. On SG13G2
+  they also drop contacts with less than 0.07 µm of Activ enclosure at either
+  face (`Cnt.c`).
 - The opening is reported as a `GAP_<side>` entry in `ports[]` on the layer a
   route would cross the ring on: `x_um`/`y_um` is the opening's centre on the
   ring's own centre line, **`width_um` is the opening's length along that

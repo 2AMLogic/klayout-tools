@@ -18,6 +18,7 @@ from ._common_params import (
     declare_mos_array_extra_params,
     declare_mos_stack_params,
     declare_mos_well_tie_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
     declare_ring_well_margin,
     declare_voltage_flavor_mark_params,
@@ -67,6 +68,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _mos_array_layout,
         _pcell_tap_reach_um,
     )
+    from klayout_tools.gen_ring_gap import _fit_ring_to_drawn_gap
     from klayout_tools.gen_voltage_flavor import _draw_voltage_flavor_marks
 
     class _MosArrayPCell(_MosArrayAttrs, kdb.PCellDeclarationHelper):
@@ -262,6 +264,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_ring_implant_params(self, kdb)
+            declare_ring_gap_contact_enclosure(self)
             declare_tap_pad_param(self, GUARD_RING_DEFAULT_WIDTH_UM)
             self.param(
                 "interior_channel_um",
@@ -379,6 +382,12 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 dogbone_terminals=self.dogbone_terminals,
                 gate_contacts=self.gate_contacts,
                 dummy_rows=self.dummy_rows,
+            )
+            info = _fit_ring_to_drawn_gap(
+                info,
+                self.gap_contact_enclosure_um,
+                self.mfg_grid_um,
+                self.contact_fixed_size_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(
