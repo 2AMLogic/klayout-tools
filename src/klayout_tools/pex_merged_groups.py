@@ -16,6 +16,8 @@ its counterpart and gives every unit the same share of the group's leg R.
 - **A group pairs** with a group of the other extraction only when the join's
   allowed pairs, taken over every matched net at once, connect the two to each
   other and to nothing else, and both hold the same number of units.
+- **A refusal is explained** (issue #12072) by the set of groups those allowed
+  pairs link: they are what the join could not tell apart.
 
 The two engines name device classes their own way, so class and parameters
 are compared within each extraction, never across them.
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from typing import Any
 
 from .pex_merged_unmapped import leg_resistance
@@ -36,6 +38,17 @@ from .pex_merged_unmapped import leg_resistance
 #: How a group leg's value was derived: the group's curated leg values on the
 #: net and terminal, summed and divided evenly over its runset units.
 EVEN_SHARE = "even_share"
+
+#: Why the devices of a linked set stayed ``ambiguous_device``: more than one
+#: group is an allowed partner; the two groups hold different unit counts; or
+#: they pair, but could not move as a whole on the net and terminal.
+MULTIPLE_PARTNER_GROUPS = "multiple_partner_groups"
+GROUP_SIZE_MISMATCH = "group_size_mismatch"
+GROUP_NOT_WHOLE = "group_not_whole"
+
+#: Why a net could not check one device against another.
+UNMATCHED_NET = "unmatched_net"
+AMBIGUOUS_LABEL = "ambiguous_label"
 
 #: Device parameters that describe a unit's surroundings, not which device it
 #: is: an end unit and an inner unit of one array differ in these alone.
@@ -91,18 +104,126 @@ def pair_groups(
     that the ``allowed`` ``(curated device, runset device)`` pairs -- over
     every matched net -- connect to each other and to nothing else. Groups of
     one are the join's own unique pairing and are not listed."""
-    forward: dict[Group, set[Group]] = defaultdict(set)
-    back: dict[Group, set[Group]] = defaultdict(set)
+    return [
+        (groups[0], others[0])
+        for groups, others in _linked_groups(curated, runset, allowed)
+        if len(groups) == len(others) == 1 and len(groups[0]) == len(others[0]) > 1
+    ]
+
+
+def _linked_groups(
+    curated: Mapping[str, Group],
+    runset: Mapping[str, Group],
+    allowed: Iterable[tuple[str, str]],
+) -> list[tuple[list[Group], list[Group]]]:
+    """``(curated groups, runset groups)`` for every set of groups the
+    ``allowed`` device pairs link, directly or through one another."""
+    links: dict[tuple[int, Group], set[tuple[int, Group]]] = defaultdict(set)
     for curated_device, runset_device in allowed:
-        forward[curated[curated_device]].add(runset[runset_device])
-        back[runset[runset_device]].add(curated[curated_device])
-    return sorted(
-        (group, other)
-        for group, others in forward.items()
-        if len(others) == 1
-        for other in others
-        if len(back[other]) == 1 and len(group) == len(other) > 1
-    )
+        ours, theirs = (0, curated[curated_device]), (1, runset[runset_device])
+        links[ours].add(theirs)
+        links[theirs].add(ours)
+    seen: set[tuple[int, Group]] = set()
+    linked = []
+    for start in sorted(links):
+        if start in seen:
+            continue
+        seen.add(start)
+        queue = [start]
+        found: tuple[list[Group], list[Group]] = ([], [])
+        while queue:
+            node = queue.pop()
+            found[node[0]].append(node[1])
+            fresh = links[node] - seen
+            seen |= fresh
+            queue.extend(fresh)
+        linked.append((sorted(found[0]), sorted(found[1])))
+    return linked
+
+
+def _cause(groups: Sequence[Group], others: Sequence[Group]) -> str:
+    """Why a linked set of curated ``groups`` and runset ``others`` can leave a
+    terminal ambiguous."""
+    if len(groups) > 1 or len(others) > 1:
+        return MULTIPLE_PARTNER_GROUPS
+    if len(groups[0]) != len(others[0]):
+        return GROUP_SIZE_MISMATCH
+    return GROUP_NOT_WHOLE
+
+
+def _unverified_nets(
+    sides: Sequence[tuple[str, Sequence[Mapping[str, Any]], Cluster]],
+    matched: Container[int],
+) -> list[dict[str, Any]]:
+    """The nets the join could not check these devices against each other on:
+    a label it cannot resolve to one net, or -- on a terminal where one side's
+    devices sit on different nets -- a curated net the correspondence left
+    unmatched."""
+    terminals: dict[str, set[tuple[str, str, int | None]]] = defaultdict(set)
+    for side, devices, cluster in sides:
+        for device in devices:
+            for terminal, net in device["nets"].items():
+                if net is not None:
+                    found = cluster(device["name"], terminal, net)
+                    terminals[terminal].add((side, net, found))
+    unverified: set[tuple[str, str, int | None, str]] = set()
+    for seen in terminals.values():
+        # Devices all on one net could not be told apart by it anyway.
+        differ = any(
+            len({found for other, _, found in seen if other == side}) > 1
+            for side, _, _ in sides
+        )
+        for side, net, found in seen:
+            if found is None:
+                unverified.add((side, net, None, AMBIGUOUS_LABEL))
+            elif differ and side == "curated" and found not in matched:
+                unverified.add((side, net, found, UNMATCHED_NET))
+    return [
+        {"side": side, "net": net, "cluster_id": found, "reason": reason}
+        for side, net, found, reason in sorted(
+            unverified, key=lambda item: (item[0], item[1], item[3], item[2] or 0)
+        )
+    ]
+
+
+def explain_refusals(
+    curated: Mapping[str, Group],
+    runset: Mapping[str, Group],
+    allowed: Iterable[tuple[str, str]],
+    *,
+    curated_side: tuple[Mapping[str, Mapping[str, Any]], Cluster],
+    runset_side: tuple[Mapping[str, Mapping[str, Any]], Cluster],
+    matched: Container[int],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """``({curated device: record}, {runset device: record})``: what the join
+    could not tell each device apart from, for its ``ambiguous_device`` rows.
+    A ``*_side`` is one extraction's ``{name: device}`` and its cluster
+    lookup; ``matched`` holds the matched curated cluster ids."""
+    explained: tuple[dict, dict] = ({}, {})
+    for groups, others in _linked_groups(curated, runset, allowed):
+        members = [
+            [name for group in side for name in group] for side in (groups, others)
+        ]
+        record = {
+            "cause": _cause(groups, others),
+            "curated_groups": [list(group) for group in groups],
+            "runset_groups": [list(group) for group in others],
+            "unverified_nets": _unverified_nets(
+                [
+                    (label, [devices[name] for name in names], cluster)
+                    for label, names, (devices, cluster) in zip(
+                        ("curated", "runset"),
+                        members,
+                        (curated_side, runset_side),
+                        strict=True,
+                    )
+                ],
+                matched,
+            ),
+        }
+        for names, by_device in zip(members, explained, strict=True):
+            by_device.update(dict.fromkeys(names, record))
+    return explained
 
 
 def group_shares(

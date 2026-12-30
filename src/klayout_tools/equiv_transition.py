@@ -45,6 +45,8 @@ a pair that is equivalent. This stage proves such a pair from the
    For an uninitialized group the shared bit can take the initial value of
    its sole reader-visible member. Every unread member can then differ from
    the shared bit without affecting outputs or any flip-flop's inputs.
+   A circuit too hard to prove in one query is asked in groups
+   (:mod:`klayout_tools.equiv_transition_groups`, issue #12078).
 
 Soundness: the map is only a *hint*; the SAT proof is the evidence, and a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -74,6 +76,7 @@ from .equiv_elaboration import paired_design_lines
 from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
+from .equiv_transition_groups import progress, proof_summary, prove
 from .equiv_transition_map import duplicate_groups, plan
 from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
 from .equiv_transition_outcome import (
@@ -83,7 +86,6 @@ from .equiv_transition_outcome import (
     _diagnostic,
     _fallback,
     _outcome,
-    classify,
 )
 from .equiv_transition_startup import (
     require_defined,
@@ -330,18 +332,20 @@ def _prove(
     budget: Budget,
     paths: dict[str, str | None],
 ) -> TransitionOutcome:
-    """Write the comparison circuit and script, run ``sat`` and classify its
-    verdict. A circuit with nothing to assert proves nothing, so an empty
-    comparison list is ``unsupported`` before any proof artifact is written.
-    Building and writing the circuit are charged against ``budget``, and the
-    proof run gets only what is left: with none left it does not start.
-    Never raises: every failure is an outcome to fall back from. The proven
-    message names the separator normalisation when it mapped (issue #11218)."""
+    """Write the comparison circuit and script and have :func:`prove` ask
+    ``sat``, in groups if the whole circuit is too much (issue #12078). A
+    circuit with nothing to assert proves nothing, so an empty comparison list
+    is ``unsupported`` before any proof artifact is written. Building and
+    writing the circuit are charged against ``budget``, and the proof runs get
+    only what is left: with none left they do not start. Never raises: every
+    failure is an outcome to fall back from. The proven message names the
+    separator normalisation when it mapped (issue #11218)."""
 
     gold, gate, pairs, normalised, as_stored = mapped
     expired = budget.spent("mapping the registers")
     if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
+        details = _details(pairs, None)
+        return _fallback("inconclusive", expired, budget.elapsed, paths, details)
     miter, comparisons = build_miter(gold, gate, pairs)
     if as_stored:
         require_defined(miter, comparisons)
@@ -353,56 +357,40 @@ def _prove(
             budget.elapsed,
             paths,
         )
-    if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
-    miter_path = os.path.join(output_dir, MITER_JSON)
-    script_path = os.path.join(output_dir, PROOF_SCRIPT)
-    paths["miter_path"], paths["script_path"] = miter_path, script_path
-    try:
-        with open(miter_path, "w", encoding="utf-8") as handle:
-            json.dump({"creator": "klt equiv transition", "modules": miter}, handle)
-        _write_proof_script(
-            script_path,
-            miter_path=miter_path,
-            sat_timeout_s=max(1, round(budget.remaining)),
-            merge_cells=as_stored,
-        )
-    except OSError as exc:
-        return _fallback(
-            "inconclusive",
-            f"could not write the proof artifacts ({exc})",
-            budget.elapsed,
-            paths,
-        )
-    expired = budget.spent("writing the proof artifacts")
-    if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
-    proof_timeout = max(round(budget.remaining, 3), 0.001)
-    proof = run_yosys(script_path, proof_timeout, yosys_binary)
-    log_path = os.path.join(output_dir, PROOF_LOG)
-    paths["log_path"] = log_path
-    budget.record_run(proof, log_path)
-    elapsed = budget.elapsed
-    if proof.timed_out:
-        return _fallback(
-            "inconclusive",
-            f"the proof did not complete within {proof_timeout}s (process killed)",
-            elapsed,
-            paths,
-        )
-    if proof.returncode != 0:
-        return _fallback(
-            "inconclusive",
-            yosys_error_message(proof.stdout, proof.stderr, proof.returncode),
-            elapsed,
-            paths,
-        )
-    status, violations, reason = classify(proof.stdout, comparisons)
     compared = {
         "output_bits": sum(c.label.startswith("out.") for c in comparisons),
         "register_input_bits": sum(c.label.startswith("reg.") for c in comparisons),
     }
-    details = _details(pairs, compared)
+    details = _details(pairs, compared) | progress(comparisons, frozenset())
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths, details)
+    miter_path = os.path.join(output_dir, MITER_JSON)
+    script_path = os.path.join(output_dir, PROOF_SCRIPT)
+    paths["miter_path"], paths["script_path"] = miter_path, script_path
+
+    def write_script(path: str, circuit_path: str, sat_timeout_s: int) -> None:
+        _write_proof_script(
+            path,
+            miter_path=circuit_path,
+            sat_timeout_s=sat_timeout_s,
+            merge_cells=as_stored,
+        )
+
+    verdict = prove(
+        miter,
+        comparisons,
+        miter_path=miter_path,
+        script_path=script_path,
+        log_path=os.path.join(output_dir, PROOF_LOG),
+        output_dir=output_dir,
+        yosys_binary=yosys_binary,
+        run_yosys=run_yosys,
+        budget=budget,
+        write_script=write_script,
+    )
+    paths["log_path"], elapsed = verdict.log_path, budget.elapsed
+    status, violations, reason = verdict.status, verdict.violations, verdict.reason
+    details |= progress(comparisons, verdict.proven)
     if status == "equivalent":
         joined = sum(
             len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
@@ -429,6 +417,8 @@ def _prove(
             paths,
         )
     reason = undefined_reason(violations) or reason
+    if status == "inconclusive" and verdict.log_path:
+        reason = f"{reason}; {proof_summary(details)}"
     return _fallback(status, reason or "", elapsed, paths, details, violations)
 
 
