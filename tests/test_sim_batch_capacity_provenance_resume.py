@@ -117,7 +117,8 @@ def test_a_shard_resubmitted_under_a_spent_deadline_reports_the_configured_budge
     real_launch = sb.launch_job
 
     def _launch(config, job_id, **kwargs):
-        budgets[job_id] = config.capacity_wait_s
+        budgets[job_id] = kwargs["deadline"] - clock.now
+        assert config.capacity_wait_s == 600.0
         return real_launch(config, job_id, **kwargs)
 
     monkeypatch.setattr(sb, "_run_subprocess", _run)

@@ -112,6 +112,7 @@ from . import (
     sim_batch_owner,
     sim_batch_pdk,
     sim_batch_receipt,
+    sim_batch_spawn,
     sim_batch_transport,
     sim_staging,
 )
@@ -484,7 +485,6 @@ class BatchConfig(JobIdentityFields):
     #: arguments so a positional capacity_retries still sets the retry count.
     capacity_backoff_cap_s: float | None = None
     launch_timeout_s: float = _BATCH_LAUNCH_TIMEOUT_S  #: Per paid launch (#11162).
-    capacity_spent: bool = False  #: A run-wide budget ran out: send nothing (#12243).
 
     reuse_matching: bool = False  #: Strict store reads and exact collected unit IDs.
 
@@ -1076,10 +1076,10 @@ def _run_subprocess(
     argv: list[str], timeout_s: float
 ) -> subprocess.CompletedProcess[str]:
     env = sim_batch_transport.subprocess_env()
-    with sim_batch_owner.spawn_slot(argv, _SPAWN_SEMAPHORE):
+    with sim_batch_owner.spawn_slot(argv, sim_batch_spawn.slot(_SPAWN_SEMAPHORE)):
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
             sim_batch_observer.admit_launch()
-        return launch_process.run(argv, timeout_s, env)
+        return launch_process.run(argv, sim_batch_spawn.timeout(timeout_s), env)
 
 
 def job_uri(config: BatchConfig, job_id: str) -> str:
@@ -1124,6 +1124,7 @@ def launch_job(
     history: CapacityWaitLedger | None = None,
     abort: Callable[[], None] | None = None,
     bounded: bool = False,
+    deadline: float | None = None,
     shard: int | None = None,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
@@ -1150,8 +1151,10 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
-    bounds = LaunchBounds(config, job_id, monotonic, shard) if bounded else None
-    wait = RefusalWait(config, monotonic, on_phase, run, sleep, abort)
+    bounds = (
+        LaunchBounds(config, job_id, monotonic, shard, deadline) if bounded else None
+    )
+    wait = RefusalWait(config, monotonic, on_phase, run, sleep, abort, bounds=bounds)
     attempts, refusal = 0, None
     while True:
         attempts += 1
@@ -1187,7 +1190,9 @@ def launch_job(
                 on_refusal(exc, attempts)
             cap = config.capacity_backoff_cap_s
             delay = min(_capacity_backoff_s(attempts - 1, jitter, cap), remaining)
-            tally.slept(wait.backoff(exc, delay))
+            tally.slept(
+                wait.backoff(exc, delay if bounds is None else bounds.cap(delay))
+            )
 
 
 #: Coarse cadence of the stderr heartbeat :func:`poll_status` prints while a
@@ -2872,7 +2877,6 @@ class _BatchFleetRun:
         self.measurements_spec = measurements_spec
         self.request_dir = request_dir
         self.captured_netlist = captured_netlist
-        self.started = time.monotonic()
         self.abort = threading.Event()
         self.version_refusal = FleetVersionRefusal()
         self.recovery = (
@@ -2880,7 +2884,6 @@ class _BatchFleetRun:
             if attach_only
             else None
         )
-        self.budget_spent = threading.Event()
         #: Shards refused for capacity on their last attempt (#5567).
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
@@ -2897,17 +2900,6 @@ class _BatchFleetRun:
                 prior = manifest.prior.get(str(index))
                 self.watch.seed(index, None if prior is None else prior.get("state"))
         self.abortable_sleep = _abortable_sleep(self.abort)
-
-    def shard_config(self) -> BatchConfig:
-        if self.config.capacity_wait_s <= 0:
-            return self.config
-        remaining = self.config.capacity_wait_s
-        if not self.watch.per_shard_budget(self.config.max_concurrent_jobs):
-            remaining -= time.monotonic() - self.started
-        if spent := remaining <= 0:
-            self.budget_spent.set()  # no launch command is sent
-        remaining = max(remaining, 0.0)
-        return replace(self.config, capacity_wait_s=remaining, capacity_spent=spent)
 
     def _phase_hook(
         self, index: int | None, job_id: str, points: list[CornerPoint]
@@ -2932,15 +2924,18 @@ class _BatchFleetRun:
 
         return _on_phase
 
-    def _launch_kwargs(
-        self, shard_config: BatchConfig, index: int | None
-    ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"history": self.capacity_history, "shard": index}
-        kwargs["abort"] = partial(_client_interrupted, self.abort)
+    def _launch_kwargs(self, index: int | None) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "history": self.capacity_history,
+            "shard": index,
+            "deadline": self.watch.deadline(self.config),
+            "monotonic": self.watch.monotonic,
+            "abort": partial(_client_interrupted, self.abort),
+        }
         # The shard watch owns refusals even with no wait between launches.
         if index is not None:
             kwargs["on_refusal"] = lambda exc, _n: self.watch.refused(index, exc)
-        if shard_config.capacity_wait_s > 0:
+        if self.config.capacity_wait_s > 0:
             kwargs["sleep"] = self.abortable_sleep
         return kwargs
 
@@ -2961,7 +2956,7 @@ class _BatchFleetRun:
             if self.keep_artifacts
             else self.artifacts_dir
         )
-        shard_config = self.shard_config()
+        shard_config = self.config
         if launching:
             shard_config = replace(
                 shard_config, unstarted_limit_s=_LAUNCHING_UNSTARTED_LIMIT_S
@@ -3002,7 +2997,7 @@ class _BatchFleetRun:
                 on_phase=self._phase_hook(index, job_id, shard_points),
                 on_state=_interrupted_state_hook(self.manifest, index, job_id),
                 sleep=self.abortable_sleep,
-                launch_kwargs=self._launch_kwargs(shard_config, index),
+                launch_kwargs=self._launch_kwargs(index),
                 admit_dispatch=(
                     self.recovery.admit if self.recovery else self.version_refusal.admit
                 ),
@@ -3027,10 +3022,10 @@ class _BatchFleetRun:
         if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
             prefix = f"shard {index}: " if index is not None else ""
             raise BatchError(f"{prefix}{exc}", code=exc.code) from exc
-        if type(exc) is not BatchError:
-            raise exc
         if index is not None and exc.code in UNLAUNCHED_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
+        if type(exc) is not BatchError:
+            raise exc
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
@@ -3108,7 +3103,12 @@ class _BatchFleetRun:
             self.watch.finished(index)
 
     def _budget_note(self, exc: BatchError) -> str:
-        if self.budget_spent.is_set() and "exhausted" not in str(exc):
+        deadline = self.watch.deadline(self.config)
+        if (
+            deadline is not None
+            and self.watch.monotonic() >= deadline
+            and "exhausted" not in str(exc)
+        ):
             return f" ({refusal_reason(exc, self.config.capacity_wait_s)})"
         return ""
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,7 +25,6 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_launch
 from klayout_tools import sim_batch_launch_bounds as bounds
 from klayout_tools import sim_batch_launch_process as launch_process
-from klayout_tools.sim_batch_capacity import CapacityWait
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
     FAKE_BUCKET,
@@ -31,7 +32,6 @@ from test_sim_batch import (
     _FakeClock,
     _FakeRunner,
 )
-from test_sim_batch_capacity_budget import _fleet_run
 
 _EXPIRED = "batch_launch_budget_expired"
 
@@ -167,35 +167,18 @@ def test_a_spent_run_wide_budget_sends_no_paid_command(tmp_path):
     """A shard of an uncapped fan-out starting after the shared deadline."""
     clock = _FakeClock()
     runner = _ClockedRunner(clock)
-    config = _config(
-        tmp_path,
-        capacity_wait_s=0.0,
-        capacity_spent=True,
-        capacity_wait=CapacityWait(600.0, "flag"),
-    )
+    clock.now = 601.0
+    config = _config(tmp_path, capacity_wait_s=600.0)
     phases: list[str] = []
 
     with pytest.raises(sb.BatchError) as err:
-        _launch(config, runner, clock, on_phase=phases.append)
+        _launch(config, runner, clock, deadline=600.0, on_phase=phases.append)
 
     assert err.value.code == _EXPIRED
     assert "budget of 600s exhausted" in str(err.value)
     assert "was not launched" in str(err.value)
     assert runner.calls == []
     assert phases == ["launching", "launch_skipped"]  # recorded as not sent
-
-
-@pytest.mark.parametrize(("now", "spent"), [(250.0, False), (700.0, True)])
-def test_a_shared_deadline_marks_a_late_shard_as_spent(
-    tmp_path, monkeypatch, now, spent
-):
-    clock = _FakeClock()
-    fleet, _ = _fleet_run(
-        tmp_path, monkeypatch, clock, hosts=3, max_concurrent=None, wait_s=600
-    )
-    clock.now = now
-
-    assert fleet.shard_config().capacity_spent is spent
 
 
 @pytest.mark.parametrize(
@@ -214,7 +197,7 @@ def test_a_command_needs_time_to_answer_only_after_a_wait(
 
     refused = contextlib.nullcontext() if sent else pytest.raises(sb.BatchError)
     with refused:
-        limits.check("queued at the launch gate")
+        limits.checked_remaining("queued at the launch gate")
 
 
 def _slow_record(clock, seconds):
@@ -228,7 +211,9 @@ def _slow_record(clock, seconds):
 
 
 @pytest.mark.parametrize("report", [None, 2], ids=["apply-only", "with-report"])
-def test_slow_set_up_does_not_skip_the_first_launch_of_a_short_wait(tmp_path, report):
+def test_record_write_that_outlasts_a_short_wait_skips_the_first_launch(
+    tmp_path, report
+):
     """A loaded host spends a tiny wait before anything is sent (PR #12275 CI)."""
     clock = _FakeClock()
     runner = _ClockedRunner(clock)
@@ -237,22 +222,71 @@ def test_slow_set_up_does_not_skip_the_first_launch_of_a_short_wait(tmp_path, re
         runner.queue("launch", fake_completed())
     config = _config(tmp_path, capacity_wait_s=0.05, max_launch_attempts=report)
 
-    _launch(config, runner, clock, on_phase=_slow_record(clock, 0.5))
+    with pytest.raises(sb.BatchError) as err:
+        _launch(config, runner, clock, on_phase=_slow_record(clock, 0.5))
 
-    assert runner.of("apply") == [0.05]
+    assert err.value.code == _EXPIRED
+    assert runner.of("apply") == []
     assert len(runner.of("report")) == bool(report)
 
 
-def test_set_up_that_outlasts_the_prompt_window_sends_nothing(tmp_path):
+def test_a_short_wait_only_sends_the_time_remaining(tmp_path):
     clock = _FakeClock()
     runner = _ClockedRunner(clock)
     config = _config(tmp_path, capacity_wait_s=0.05)
+    _launch(config, runner, clock, on_phase=_slow_record(clock, 0.03))
+    assert runner.of("apply") == pytest.approx([0.02])
 
+
+def test_minimum_paid_window_respects_the_per_call_limit(tmp_path):
+    clock = _FakeClock()
+    runner = _ClockedRunner(clock)
+    runner.takes["report"] = 35
+    runner.queue("launch", fake_completed("launch attempts: 0 of 2"))
+    config = _config(
+        tmp_path, capacity_wait_s=60, max_launch_attempts=2, launch_timeout_s=2
+    )
+    _launch(config, runner, clock)
+    assert runner.of("apply") == [2]
+
+
+def test_report_credential_backoff_stops_at_deadline(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    # A timed out IMDS lookup is eligible for a replay of the read-only report.
+    runner = _ClockedRunner(clock)
+    runner.takes["report"] = 0.04
+    runner.queue(
+        "launch",
+        fake_completed(
+            returncode=1,
+            stderr='Connect timeout on endpoint URL: "http://169.254.169.254/latest/api/token"',
+        ),
+    )
+    monkeypatch.setattr(sim_batch_launch.sim_batch_transport, "sleep", clock.sleep)
     with pytest.raises(sb.BatchError) as err:
-        _launch(config, runner, clock, on_phase=_slow_record(clock, bounds.PROMPT_S))
-
+        _launch(
+            _config(tmp_path, capacity_wait_s=0.05, max_launch_attempts=2),
+            runner,
+            clock,
+        )
     assert err.value.code == _EXPIRED
-    assert runner.calls == []
+    assert runner.of("report") == [0.05] and runner.of("apply") == []
+    assert clock.now == pytest.approx(0.05)
+
+
+def test_reporting_a_refusal_cannot_add_backoff_after_expiry(tmp_path):
+    clock = _FakeClock()
+    runner = _ClockedRunner(clock)
+    runner.queue("launch", fake_completed(returncode=1, stderr=_CAPACITY_REFUSAL))
+    with pytest.raises(sb.BatchError) as err:
+        _launch(
+            _config(tmp_path, capacity_wait_s=60),
+            runner,
+            clock,
+            on_refusal=lambda *_: clock.sleep(60),
+        )
+    assert err.value.code == "batch_no_capacity"
+    assert runner.of("apply") == [60] and clock.now == 60
 
 
 def test_a_short_wait_spent_on_a_command_is_not_set_up(tmp_path):
@@ -283,7 +317,7 @@ def test_a_hung_launch_report_leaves_the_job_unlaunched(tmp_path):
 
 
 def test_a_launch_queued_at_the_gate_leaves_at_its_deadline(tmp_path, monkeypatch):
-    gate = sim_batch_launch.LaunchGate(poll_s=0.01, limit=1)
+    gate = sim_batch_launch.LaunchGate(poll_s=30.0, limit=1)
     monkeypatch.setattr(sim_batch_launch, "_launch_gate", gate)
     runner = _FakeRunner()
 
@@ -298,6 +332,54 @@ def test_a_launch_queued_at_the_gate_leaves_at_its_deadline(tmp_path, monkeypatc
     assert err.value.code == _EXPIRED
     assert "queued at the launch gate" in str(err.value)
     assert runner.calls == []
+
+
+def test_spawn_slot_wait_expires_before_dispatch(tmp_path, monkeypatch):
+    slot = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(sb, "_SPAWN_SEMAPHORE", slot)
+    monkeypatch.setattr(launch_process, "run", lambda *_: pytest.fail("launched"))
+    config = _config(tmp_path, capacity_wait_s=0.15)
+    phases = []
+    # A watchdog releases the slot even if the acquisition regresses to unbounded.
+    slot.acquire()
+    watchdog = threading.Timer(2.0, slot.release)
+    watchdog.start()
+    try:
+        start = time.monotonic()
+        with pytest.raises(sb.BatchError) as err:
+            sb.launch_job(config, "job-a", bounded=True, on_phase=phases.append)
+        assert time.monotonic() - start < 1.5
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+    assert err.value.code == _EXPIRED and "subprocess slot" in str(err.value)
+    assert phases == ["launching", "launch_skipped"]
+
+
+def test_recovery_reads_include_the_wait_for_a_slot(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    slot_waits = []
+
+    class BusySlot:
+        def acquire(self, *, timeout):
+            slot_waits.append(timeout)
+            clock.sleep(timeout)
+            return False
+
+    monkeypatch.setattr(sb, "_SPAWN_SEMAPHORE", BusySlot())
+    monkeypatch.setattr(launch_process, "run", lambda *_: pytest.fail("spawned"))
+
+    def runner(argv, timeout):
+        if "--apply" in argv:
+            clock.sleep(timeout)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return sb._run_subprocess(argv, timeout)
+
+    with pytest.raises(sb.BatchError) as err:
+        _launch(_config(tmp_path, capacity_wait_s=60), runner, clock)
+    assert err.value.code == "batch_launch_unknown"
+    assert slot_waits == [bounds.RECOVERY_BOUND_S - 10, 10]
+    assert clock.now == 60 + bounds.RECOVERY_BOUND_S
 
 
 def test_diagnostics_repeat_codes_and_never_raw_output():

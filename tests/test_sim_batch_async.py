@@ -135,7 +135,7 @@ def test_job_status_pending_when_no_status_json_yet(tmp_path, monkeypatch):
 
 def test_job_status_unknown_job_is_an_error_with_code(tmp_path, monkeypatch):
     runner = _FakeRunner()
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed(returncode=1, stderr="NoSuchKey"))
     runner.queue(
         "head-object",
         fake_completed("", returncode=254, stderr="An error occurred (404): Not Found"),
@@ -240,7 +240,7 @@ def test_submit_status_attach_round_trip(tmp_path, monkeypatch):
 
 def test_cli_job_status_unknown_job_exits_1_with_code(tmp_path, monkeypatch, capsys):
     runner = _FakeRunner()
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed(returncode=1, stderr="NoSuchKey"))
     runner.queue("head-object", fake_completed("", returncode=254, stderr="Not Found"))
     path = _setup(tmp_path, monkeypatch, runner)
 

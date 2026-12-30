@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
+from . import sim_batch_spawn
 from .sim_batch_contract import BatchError
 from .sim_batch_refusal import (
     BUDGET_EXPIRED_CODE,
@@ -47,9 +48,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: The least time a paid command is sent with under a deadline (or half of a
 #: shorter budget). One cut off part way leaves the launch outcome unknown.
 MIN_PAID_WINDOW_S = 30.0
-#: Until this much of the budget is spent, and with no queue or failed command
-#: behind it, nothing has been waited for: the client's own set-up does not end a
-#: launch, so its first command is sent however short the budget is.
+#: Apply the minimum paid window after this much admission time. Expiry itself
+#: is unconditional, including during the first launch record write.
 PROMPT_S = 1.0
 #: What may follow a paid command that timed out: ending its process group and
 #: the reads that look for the job. The documented bound is 60 s; the margin
@@ -176,6 +176,15 @@ _COMMAND: contextvars.ContextVar[_Command | None] = contextvars.ContextVar(
 )
 
 
+def shared_deadline(config: BatchConfig, shards: int, started: float) -> float | None:
+    """Uncapped shards share the pass deadline. A cap that queues shards gives
+    each admitted launch its own budget, starting after its upload."""
+    cap = config.max_concurrent_jobs
+    if config.capacity_wait_s <= 0 or (cap is not None and cap < shards):
+        return None
+    return started + config.capacity_wait_s
+
+
 class LaunchBounds:
     """The deadline, progress and recovery bound of one ``launch_job`` call."""
 
@@ -185,23 +194,19 @@ class LaunchBounds:
         job_id: str,
         monotonic: Callable[[], float],
         shard: int | None = None,
+        deadline: float | None = None,
     ) -> None:
         self.job_id = job_id
         self.monotonic = monotonic
         self.label = (
             f"job {job_id}" if shard is None else f"shard {shard} (job {job_id})"
         )
-        window_s = config.capacity_wait_s
-        #: The budget as configured, which a shard's share of it may be less than.
-        self.budget_s = max(config.capacity_wait.requested_s, window_s)
+        self.budget_s = config.capacity_wait_s
+        self._launch_limit_s = config.launch_timeout_s
         self.started = self.spoke = monotonic()
-        self.deadline = self.started + window_s if window_s > 0 else None
-        #: A run-wide budget ran out before this launch: nothing is sent.
-        self.spent = config.capacity_spent
-        if self.spent:
-            self.deadline = self.started
-        #: Set once the launch has queued or had a command fail.
-        self._waited = False
+        self.deadline = deadline
+        if deadline is None and self.budget_s > 0:
+            self.deadline = self.started + self.budget_s
         self.attempt = 0
         self._slowest_refusal_s = 0.0
         self.diagnostics: list[str] = []
@@ -216,41 +221,26 @@ class LaunchBounds:
         if self.deadline is None:
             return 0.0
         floor = min(MIN_PAID_WINDOW_S, self.budget_s / 2)
-        return max(floor, self._slowest_refusal_s)
+        return min(self._launch_limit_s, max(floor, self._slowest_refusal_s))
 
     def refused(self, took_s: float) -> None:
         self._slowest_refusal_s = max(self._slowest_refusal_s, took_s)
 
-    def check(self, phase: str, *, paid: bool = True) -> None:
-        """Raise :class:`BatchLaunchBudgetExpired` when no further command may
-        be sent: the deadline passed (unless only set-up spent it), or too
-        little is left for a paid one."""
+    def checked_remaining(self, phase: str, *, paid: bool = True) -> float | None:
+        """Remaining command time, raising if dispatch is no longer permitted."""
         left = self.remaining()
         if left is None:
-            return
-        if left <= 0:
-            expired = not self._unwaited()
-        else:
-            waited = self.budget_s - left >= PROMPT_S
-            expired = paid and waited and left < self.window_s()
-        if expired:
+            return None
+        waited = self.budget_s - left >= PROMPT_S
+        if left <= 0 or (paid and waited and left < self.window_s()):
             raise BatchLaunchBudgetExpired(self.job_id, self.budget_s, phase)
-
-    def _unwaited(self) -> bool:
-        """Whether only the client's own set-up has spent the budget so far."""
-        left = self.remaining()
-        if left is None or self.spent or self._waited:
-            return False
-        return self.budget_s - left < PROMPT_S
+        return left
 
     def cap(self, timeout_s: float) -> float:
-        """``timeout_s``, or what is left before the deadline if that is less. A
-        budget under :data:`PROMPT_S` that only set-up has spent is still whole."""
+        """Limit a command or wait to the time left before dispatch expires."""
         left = self.remaining()
         if left is None:
             return timeout_s
-        if self.budget_s < PROMPT_S and self._unwaited():
-            left = self.budget_s
         return min(timeout_s, max(left, 0.0))
 
     def say(self, news: str) -> None:
@@ -259,7 +249,6 @@ class LaunchBounds:
 
     def queued(self) -> None:
         """Called while waiting at the launch gate."""
-        self._waited = True
         if self.monotonic() - self.spoke < PROGRESS_INTERVAL_S:
             return
         left = self.remaining()
@@ -275,18 +264,28 @@ class LaunchBounds:
         )
 
     @contextlib.contextmanager
-    def watching(self, phase: str, timeout_s: float) -> Iterator[None]:
-        """Report on, and bound, the launcher command run inside this block."""
-        command = _Command(self, phase, timeout_s)
-        token = _COMMAND.set(command)
-        try:
-            yield
-        except BaseException:
-            self._waited = True  # a failed command is time waited on the fleet
-            raise
-        finally:
-            _COMMAND.reset(token)
-            self.diagnostics = command.seen
+    def watching(self, phase: str, limit_s: float, *, paid: bool) -> Iterator[float]:
+        """Supply the dispatch timeout and report on the command as it runs."""
+        command = _Command(self, phase, limit_s)
+        scope = (
+            contextlib.nullcontext()
+            if self.deadline is None
+            else sim_batch_spawn.Deadline(
+                self.deadline,
+                self.monotonic,
+                lambda: BatchLaunchBudgetExpired(
+                    self.job_id, self.budget_s, "waiting for a subprocess slot"
+                ),
+            ).active()
+        )
+        with scope:
+            token = _COMMAND.set(command)
+            try:
+                left = self.checked_remaining(phase, paid=paid)
+                yield limit_s if left is None else min(limit_s, left)
+            finally:
+                _COMMAND.reset(token)
+                self.diagnostics = command.seen
 
     def timeout_note(self, cause: subprocess.TimeoutExpired, limit_s: float) -> str:
         """What is known about a paid command cut off by its timeout."""
@@ -326,15 +325,7 @@ class LaunchBounds:
         )
         deadline = self.monotonic() + left
 
-        def _bounded(
-            argv: list[str], limit_s: float
-        ) -> subprocess.CompletedProcess[str]:
-            remaining = deadline - self.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(argv, 0)
-            return run(argv, min(limit_s, remaining))
-
-        return _bounded, left
+        return sim_batch_spawn.bounded_runner(run, deadline, self.monotonic), left
 
 
 def capped_timeout(argv: list[str], timeout_s: float) -> float:
@@ -343,8 +334,10 @@ def capped_timeout(argv: list[str], timeout_s: float) -> float:
     command = _COMMAND.get()
     if command is None:
         return timeout_s
-    command.bounds.check("waiting for a subprocess slot", paid="--apply" in argv)
-    return command.bounds.cap(timeout_s)
+    left = command.bounds.checked_remaining(
+        "waiting for a subprocess slot", paid="--apply" in argv
+    )
+    return timeout_s if left is None else min(timeout_s, left)
 
 
 def communicate(process: subprocess.Popen[str], timeout_s: float) -> tuple[str, str]:
@@ -353,7 +346,7 @@ def communicate(process: subprocess.Popen[str], timeout_s: float) -> tuple[str, 
     command = _COMMAND.get()
     if command is None:
         return process.communicate(timeout=timeout_s)
-    end = time.monotonic() + timeout_s
+    end = time.monotonic() + command.bounds.cap(timeout_s)
     while True:
         left = end - time.monotonic()
         try:

@@ -286,7 +286,7 @@ class _ConcurrentFleet(_ResumedBootFleet):
         self.listed = None
         self.listed_during_poll = None
         self.other_launched = threading.Event()
-        self.first_withdrawn = threading.Event()
+        self.replacement_launched = threading.Event()
 
     def __call__(self, argv, timeout):
         queued, sibling = self.jobs["request"], self.jobs["second"]
@@ -295,6 +295,8 @@ class _ConcurrentFleet(_ResumedBootFleet):
             self.jobs[member].append(argv[3])
             if member == "second":
                 self.other_launched.set()
+            elif len(queued) == 2:
+                self.replacement_launched.set()
         if argv[1:3] == ["status", "--json"]:
             assert self.other_launched.wait(5)
             if self.listed is None:
@@ -306,12 +308,14 @@ class _ConcurrentFleet(_ResumedBootFleet):
             return fake_completed(json.dumps(inventory()))
         if argv[-2].endswith("/status.json"):
             job = argv[-2].split("/")[-2]
+            # Neither poller may advance the shared fake clock in the middle
+            # of the other member's initial or replacement launch.
+            if [job] == queued[:1]:
+                assert self.other_launched.wait(5)
             if [job] == sibling[:1]:
-                assert self.first_withdrawn.wait(5)
+                assert self.replacement_launched.wait(5)
             if job in queued[:1] + sibling[:1] and job not in self.cancelled:
                 return fake_completed('{"state":"pending"}')
-        if argv[1] == "cancel-queued" and argv[2] == queued[0]:
-            self.first_withdrawn.set()
         return super().__call__(argv, timeout)
 
 

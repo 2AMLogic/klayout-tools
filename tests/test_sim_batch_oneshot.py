@@ -79,7 +79,12 @@ def _cancel(tmp_path, runner):
 
 def test_a_spent_budget_runs_nothing_more(clock):
     ran: list[float] = []
-    bounded = oneshot.BoundedRunner(lambda argv, limit: ran.append(limit), 20.0)
+
+    def run(argv, limit):
+        ran.append(limit)
+        return fake_completed()
+
+    bounded = oneshot.BoundedRunner(run, 20.0)
 
     bounded(["aws"], 900.0)
     clock.now = 14.0
@@ -89,7 +94,6 @@ def test_a_spent_budget_runs_nothing_more(clock):
         bounded(["aws"], 900.0)
 
     assert ran == [oneshot.CORE_READ_TIMEOUT_S, 6.0]
-    assert bounded.cut
 
 
 @pytest.mark.parametrize(
@@ -129,7 +133,61 @@ def test_a_hung_optional_read_leaves_a_successful_status(
     assert clock.now <= 40.0
     assert max(runner.timeouts[1:]) <= oneshot.OPTIONAL_READ_TIMEOUT_S
     err = capsys.readouterr().err
-    assert "some status fields may be missing" in err
+    assert JOB in err and "did not answer in time" in err
+
+
+def test_status_unreadable_with_missing_descriptor_preserves_the_read_error(tmp_path):
+    runner = _FakeRunner()
+    for _ in range(2):
+        runner.queue(
+            "status.json",
+            fake_completed(
+                returncode=1,
+                stderr="An error occurred (SlowDown) when calling GetObject",
+            ),
+        )
+    runner.queue("head-object", fake_completed(returncode=1, stderr="404"))
+    with pytest.raises(sim.SimError) as err:
+        _status_of(tmp_path, runner)
+    assert err.value.code == "batch_status_unreadable"
+    assert "SlowDown" in str(err.value) and f"--job-status {JOB}" in str(err.value)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "failed to read https://example.invalid/?Signature=private-marker",
+        "An error occurred (private-marker) when calling GetObject",
+    ],
+)
+def test_recovery_error_omits_unrecognized_provider_text(tmp_path, cancel, raw):
+    runner = _FakeRunner()
+    runner.default = fake_completed(returncode=27, stderr=raw)
+    if cancel:
+        runner.queue(" cancel ", subprocess.TimeoutExpired("cancel", 45))
+    with pytest.raises(sim.SimError) as err:
+        (_cancel if cancel else _status_of)(tmp_path, runner)
+    assert "exit 27" in str(err.value)
+    assert "private-marker" not in str(err.value)
+
+
+def test_denied_optional_read_preserves_core_status_with_warning(tmp_path, capsys):
+    runner = _FakeRunner()
+    runner.queue("status.json", fake_completed(_status("failed", exit_code=3)))
+    runner.queue("head-object", fake_completed('{"Metadata":{}}'))
+    runner.queue(
+        "report.json",
+        fake_completed(
+            returncode=1,
+            stderr="An error occurred (AccessDenied): private-marker",
+        ),
+    )
+    status = _status_of(tmp_path, runner)
+    assert status["state"] == "failed" and "exit_reason" not in status
+    captured = capsys.readouterr()
+    assert JOB in captured.err and "AccessDenied" in captured.err
+    assert "private-marker" not in captured.err and not captured.out
 
 
 def test_credential_replays_stay_inside_the_status_budget(tmp_path, clock, monkeypatch):

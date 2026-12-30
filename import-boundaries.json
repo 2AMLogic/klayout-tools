@@ -1990,6 +1990,7 @@
         "klayout_tools.sim_batch_launch_process",
         "klayout_tools.sim_batch_launch_supervisor",
         "klayout_tools.sim_batch_transport",
+        "klayout_tools.sim_batch_spawn",
         "klayout_tools.sim_batch_paid_launch",
         "klayout_tools.sim_batch_cancel",
         "klayout_tools.sim_batch_oneshot",

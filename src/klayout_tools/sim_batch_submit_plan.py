@@ -25,6 +25,7 @@ from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
+from .sim_batch_launch_bounds import shared_deadline
 from .sim_batch_refusal import attach_through
 from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
@@ -442,6 +443,7 @@ def _dispatch_shards(
     runner: remote_transport.CommandRunner | None,
 ) -> list[dict[str, Any]]:
     """Dispatch a published plan with every new upload already staged locally."""
+    deadline = shared_deadline(config, len(shards), sim_batch.time.monotonic())
     identities: list[dict[str, Any]] = []
     with sim_batch_transport.scope_sharded_metadata_env():
         for entry in manifest._merged_entries():
@@ -478,6 +480,7 @@ def _dispatch_shards(
                         runner=runner,
                         on_phase=partial(manifest.mark, index),
                         bounded=True,
+                        deadline=deadline,
                         shard=index,
                     )
                 manifest.mark(index, "launched")

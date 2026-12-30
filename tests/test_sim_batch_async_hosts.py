@@ -23,9 +23,11 @@ from test_sim_batch import (
     _batch_request,
     _ceiling_request,
     _corner_points,
+    _FakeClock,
     _FakeRunner,
     _grade_shard_reports,
     _install_fake_batch_transport,
+    _SbTime,
     _split_runner,
     _write_body,
 )
@@ -86,6 +88,33 @@ def test_submit_only_client_hosts_shards_the_submit(tmp_path, _fleet):
     assert len(runner.argvs_matching("launch", "--apply")) == 3
     document = json.loads(open(payload["manifest_path"]).read())
     assert document["hosts"] == 3
+
+
+def test_submit_only_dispatches_uncapped_shards_under_one_deadline(
+    tmp_path, _fleet, monkeypatch
+):
+    clock = _FakeClock()
+    monkeypatch.setattr(sb, "time", _SbTime(clock))
+    fleet, _ = _fleet
+    paid = []
+
+    def runner(argv, timeout_s):
+        if "--apply" in argv:
+            paid.append((clock.now, timeout_s))
+            clock.sleep(30)
+        return fleet(argv, timeout_s)
+
+    with pytest.raises(SimError) as err:
+        _submit(tmp_path, hosts=3, batch={"capacity_wait_s": 60}, runner=runner)
+
+    assert err.value.code == "batch_launch_budget_expired"
+    assert paid == [(0, 60), (30, 30)]
+    path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
+    assert [entry["state"] for entry in json.loads(path.read_text())["shards"]] == [
+        "launched",
+        "launched",
+        "submitted",
+    ]
 
 
 @pytest.mark.parametrize(

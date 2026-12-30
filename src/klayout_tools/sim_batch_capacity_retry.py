@@ -86,8 +86,6 @@ def retry_capacity_refused(
 ) -> Merged:
     """Run up to ``retries`` retry passes and return the re-merged
     ``(corners, engine_version, remote_environment)``."""
-    from . import sim_batch
-
     passes = fleet.passes
     corners, engine_version, environment = merged
     environment = {**(environment or {}), "capacity_retry_passes": passes.counts}
@@ -112,8 +110,6 @@ def retry_capacity_refused(
         try:
             passes.begin(fleet.capacity_refused, fleet.abortable_sleep)
             refused = sorted(fleet.capacity_refused)
-            fleet.started = sim_batch.time.monotonic()
-            fleet.budget_spent.clear()
             fleet.watch.start_retry_pass(refused)
             outcomes = _run_pass(
                 fleet, shards, refused, fleet.config.max_concurrent_jobs

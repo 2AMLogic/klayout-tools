@@ -319,11 +319,12 @@ def run(
 ) -> subprocess.CompletedProcess[str]:
     """``subprocess.run`` with captured text, except that a launcher's process
     group is tied to this process."""
+    timeout_s = launch_bounds.capped_timeout(argv, timeout_s)
     if argv[1:3] != ["launch", "--job"] or os.name != "posix":
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout_s, env=env
         )
-    return _run_launcher(argv, launch_bounds.capped_timeout(argv, timeout_s), env)
+    return _run_launcher(argv, timeout_s, env)
 
 
 def _recovery(job_id: str, *, outstanding: bool) -> str:

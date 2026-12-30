@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 from .sim_terminal_voltage import CHECK_KEY
@@ -133,18 +132,9 @@ def failed_job_exit_reason(
     exit (3/4), from one bounded read of ``outputs/report.json``. Any read or
     parse failure yields ``{}`` -- never turns a good status read into an
     error (issue #5019)."""
-    from .sim_batch import _aws_argv, job_uri  # it imports this module at load time
+    from .sim_batch_oneshot import read_optional_object
 
     if status_exit_code(status) not in (3, 4):
         return {}
-    argv = _aws_argv(
-        config, "s3", "cp", f"{job_uri(config, job_id)}/outputs/report.json", "-"
-    )
-    try:
-        result = run(argv, 60.0)
-        if result.returncode != 0:
-            return {}
-        report = json.loads(result.stdout or "")
-    except Exception:  # - best-effort enrichment
-        return {}
-    return exit_reason_env(status, report) if isinstance(report, dict) else {}
+    report = read_optional_object(config, job_id, "outputs/report.json", run)
+    return exit_reason_env(status, report) if report is not None else {}

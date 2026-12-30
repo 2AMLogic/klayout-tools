@@ -100,16 +100,14 @@ def run_paid_launch(
             hold_launch(job_id, abort, bounds=bounds),
             sim_batch_observer.launch_phase(on_phase),
         ):
-            watching: AbstractContextManager[None] = contextlib.nullcontext()
+            watching: AbstractContextManager[float] = contextlib.nullcontext(limit_s)
             if bounds is not None:
-                bounds.check("before the command was sent")
-                timeout_s = bounds.cap(limit_s)
                 sent_at = bounds.monotonic()
                 bounds.attempt += 1
                 phase = f"launch attempt {bounds.attempt}"
-                watching = bounds.watching(phase, timeout_s)
+                watching = bounds.watching(phase, limit_s, paid=True)
             try:
-                with watching:
+                with watching as timeout_s:
                     result = _run_checked(
                         run,
                         argv,

@@ -23,6 +23,7 @@ from test_sim_batch import (
     _config,
     _FakeClock,
     _install_fake_batch_transport,
+    _SbTime,
     _sim_report,
     _status,
     _write_body,
@@ -50,6 +51,7 @@ def _clocked_polls(monkeypatch, clock):
         def __init__(self, *, inventory):
             super().__init__(clock.monotonic, inventory=inventory)
 
+    monkeypatch.setattr(sb, "time", _SbTime(clock))
     monkeypatch.setattr(sim_set_runtime, "_ShardTracker", Tracker)
     monkeypatch.setattr(
         sb.poll_status,

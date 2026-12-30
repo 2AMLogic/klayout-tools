@@ -18,11 +18,10 @@ import os
 import re
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager
 from functools import partial
 from typing import TYPE_CHECKING
 
-from . import remote_transport, sim_batch_observer, sim_batch_transport
+from . import remote_transport, sim_batch_observer, sim_batch_spawn, sim_batch_transport
 from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
@@ -131,13 +130,14 @@ def _verify_launch_limit(
         try:
             # argv[3] is the job id
             with hold_launch(argv[3], abort, paid=False, bounds=bounds):
-                timeout_s = _BATCH_LAUNCH_TIMEOUT_S
-                watching: AbstractContextManager[None] = contextlib.nullcontext()
-                if bounds is not None:
-                    bounds.check(phase, paid=False)
-                    timeout_s = bounds.cap(timeout_s)
-                    watching = bounds.watching("launch report", timeout_s)
-                with watching:
+                watching = (
+                    contextlib.nullcontext(_BATCH_LAUNCH_TIMEOUT_S)
+                    if bounds is None
+                    else bounds.watching(
+                        "launch report", _BATCH_LAUNCH_TIMEOUT_S, paid=False
+                    )
+                )
+                with watching as timeout_s:
                     report = _run_checked(
                         run,
                         argv,
@@ -152,12 +152,14 @@ def _verify_launch_limit(
             raise
         except (BatchError, UnicodeError) as exc:
             if bounds is not None:  # past the deadline, that is what ended it
-                bounds.check(phase, paid=False)
+                bounds.checked_remaining(phase, paid=False)
             # The report launches nothing, so a lookup that timed out is replayed.
             transient = isinstance(exc, BatchCredentialError) and exc.transient
             delay = next(delays, None) if transient else None
             if delay is not None:
-                sim_batch_transport.sleep(delay)
+                sim_batch_transport.sleep(
+                    delay if bounds is None else bounds.cap(delay)
+                )
                 continue
             if isinstance(exc, BatchError) and (
                 exc.code in _RETRYABLE_LAUNCH_CODES
@@ -204,12 +206,18 @@ class RefusalWait:
         run: remote_transport.CommandRunner,
         sleep: Callable[[float], None],
         abort: Callable[[], None] | None = None,
+        *,
+        bounds: LaunchBounds | None = None,
     ) -> None:
         self._budget_s = config.capacity_wait_s
         self._monotonic = monotonic
         self._on_phase = on_phase
-        self._started = monotonic()
+        self._deadline = (
+            monotonic() + self._budget_s if bounds is None else bounds.deadline
+        )
         self._unconfirmed = 0
+        if bounds is not None and bounds.deadline is not None:
+            run = sim_batch_spawn.bounded_runner(run, bounds.deadline, monotonic)
         self._headroom = HeadroomWait(config, run, sleep, monotonic, abort)
 
     def remaining_s(self, exc: BatchError, attempts: int, need_s: float = 0.0) -> float:
@@ -234,7 +242,8 @@ class RefusalWait:
         if self._unconfirmed > RESERVATION_RETRY_LIMIT:
             spent = f"retry limit of {RESERVATION_RETRY_LIMIT} reached"
         else:
-            remaining = self._budget_s - (self._monotonic() - self._started) - need_s
+            assert self._deadline is not None
+            remaining = (self._deadline - need_s) - self._monotonic()
             if remaining > 0:
                 return remaining
             spent = f"capacity wait budget of {self._budget_s:g}s exhausted"
@@ -351,13 +360,14 @@ class LaunchGate:
         *,
         paid: bool = True,
         on_queue: Callable[[bool], None] | None = None,
+        bounds: LaunchBounds | None = None,
     ) -> Iterator[None]:
         """Run one launcher command; only a ``paid`` one that succeeds reopens
         the gate. ``abort`` raises once its client was interrupted; it is only
         ever called while waiting, so a launch that never queues is not held to
         it. ``on_queue`` is told ``True`` when the command has to wait and
         ``False`` when it no longer does."""
-        self._queue(abort, on_queue)
+        self._queue(abort, on_queue, bounds)
         try:
             yield
         except BatchError as exc:
@@ -378,6 +388,7 @@ class LaunchGate:
         self,
         abort: Callable[[], None] | None,
         on_queue: Callable[[bool], None] | None,
+        bounds: LaunchBounds | None,
     ) -> None:
         """Take a place under the gate, after every command queued before."""
         limit = launch_limit() if self._limit is None else self._limit
@@ -393,7 +404,9 @@ class LaunchGate:
                         self._active += 1
                         return
                     if waiting:
-                        self._cond.wait(timeout=self._poll_s)
+                        self._cond.wait(
+                            self._poll_s if bounds is None else bounds.cap(self._poll_s)
+                        )
                 if not waiting:
                     waiting = True
                     if on_queue is not None:
@@ -429,12 +442,13 @@ def hold_launch(
         launch_process.refuse_if_stopped(job_id)
         if bounds is not None:
             bounds.queued()
-            bounds.check("queued at the launch gate", paid=paid)
+            bounds.checked_remaining("queued at the launch gate", paid=paid)
         if abort is not None:
             abort()
 
     return _launch_gate.hold(
         _while_queued,
         paid=paid,
+        bounds=bounds,
         on_queue=partial(sim_batch_observer.report_launch_queued, job_id),
     )

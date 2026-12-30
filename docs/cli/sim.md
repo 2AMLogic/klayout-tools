@@ -3595,10 +3595,11 @@ in time, throttled, access denied, not a JSON object) is tried once more; if it
 fails again, the command exits `1` with
 `error.code: "batch_status_unreadable"`: the state is unknown, even when
 `job.json` shows the job was submitted. Look for the job with `--list-jobs`, or
-retry. (Without `s3:ListBucket`, S3 answers a missing object with access denied,
-which is unreadable too.) When the status read succeeds but an optional read
-gets no answer in time, the command still exits `0`, omits what that read would
-have added and says so on stderr.
+retry. A job is reported missing only when S3 confirms the absence of both
+objects. (Without `s3:ListBucket`, S3 answers a missing object with access denied,
+which is unreadable too.) When the status read succeeds and optional metadata
+cannot be read, the command exits `0` with the known state and reports the
+failed read on stderr.
 
 One
 `head-object` of the job's `job.json` finds its submit token
@@ -4765,18 +4766,16 @@ by `batch.launch_timeout_s` only.
 - **A paid command is sent only with time to answer**: once more than 1 s of
   the budget is spent (queueing, the report, a refusal), at least 30 s (half the
   budget when that is shorter) must be left, and at least as long as the slowest
-  refused attempt took. The last backoff is cut short to leave that room, so the
-  last attempt goes out that long before the deadline, not at it. A launch that
+  refused attempt took, up to the configured per-launch timeout. The last
+  backoff is cut short to leave that room for the next attempt. A launch that
   ends this way keeps its refusal code (`batch_no_capacity` /
   `batch_concurrency_cap`).
 - **No paid command is sent after the deadline.** A launch that reaches it
   without ever having been refused fails with `batch_launch_budget_expired`: the
   job is uploaded and **not launched**. `--capacity-retries` retries it like a
   refusal, and `--resume` launches it.
-- **The client's own set-up does not end a launch.** In its first second, a
-  launch that has not queued and has had no command fail still sends its first
-  command, even past a shorter wait (under 1 s, that command may run for the
-  whole wait). A run-wide budget already spent sends nothing.
+- The deadline also covers writing the launch record and waiting for a subprocess
+  slot. If it expires before dispatch, even the first paid command is skipped.
 - **A paid command cut off part way is not a refusal.** It is reconciled as
   described above and, unconfirmed, fails with `batch_launch_unknown`; it is
   never sent again or cancelled for you. Recovery (ending the launcher's process

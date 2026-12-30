@@ -25,13 +25,12 @@ frozen for that upload once the command has ended.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_finite_number, is_int
-from .sim_batch import _aws_argv, job_uri
 from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_batch_oneshot import read_optional_object
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .remote_transport import CommandRunner
@@ -57,10 +56,6 @@ _EXECUTING = ("running", "executing")
 #: the ``pending`` state :func:`~klayout_tools.sim_batch_async.read_job_status`
 #: reports for a job with no ``status.json`` yet.
 _NEVER_STALE_STATES = frozenset(BATCH_TERMINAL_STATES) | {"pending"}
-
-#: Bound of the one ``job.json`` read, the same as the payload's other
-#: best-effort enrichment reads.
-_SPEC_READ_TIMEOUT_S = 60.0
 
 
 def stale_fields(
@@ -116,27 +111,12 @@ def _executing_stale_after_s(
     the later of :data:`STALE_AFTER_S` and the submitted ``timeout_seconds``
     plus :data:`KILL_GRACE_S` -- or :data:`STALE_AFTER_S` alone when the job
     spec states no timeout the harness would have run the job under."""
-    timeout_s = _submitted_timeout_s(_read_job_spec(config, job_id, run))
+    timeout_s = _submitted_timeout_s(
+        read_optional_object(config, job_id, "job.json", run)
+    )
     if timeout_s is None:
         return STALE_AFTER_S
     return max(STALE_AFTER_S, timeout_s + KILL_GRACE_S)
-
-
-def _read_job_spec(
-    config: BatchConfig, job_id: str, run: CommandRunner
-) -> dict[str, Any] | None:
-    """``job.json`` of ``job_id`` from one bounded read: ``None`` when the
-    object is missing or unreadable, or is not a JSON object. Never raises
-    -- a budget lookup must not fail a status read that succeeded."""
-    argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/job.json", "-")
-    try:
-        result = run(argv, _SPEC_READ_TIMEOUT_S)
-        if result.returncode != 0:
-            return None
-        spec = json.loads(result.stdout or "")
-    except Exception:  # timeout, spawn failure, not JSON
-        return None
-    return spec if isinstance(spec, dict) else None
 
 
 def _submitted_timeout_s(spec: dict[str, Any] | None) -> float | None:

@@ -10,14 +10,13 @@ budgets.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import time
 from typing import TYPE_CHECKING, Any
 
-from . import _warn
+from . import _warn, sim_batch_spawn
 from .sim_batch_contract import BatchError
-from .sim_batch_transport import run_aws
+from .sim_batch_transport import _SERVICE_ERROR, run_aws
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -45,44 +44,94 @@ BATCH_CANCEL_UNCONFIRMED_CODE = "batch_cancel_unconfirmed"
 #: How the fleet's ``cancel`` words a refusal that left the job as it was.
 _CHANGED_NOTHING = ("nothing written", "nothing cancelled")
 
-_AWS_ERROR_CODE = re.compile(r"An error occurred \(([A-Za-z0-9 ._-]+)\)")
+
+# Provider prose, including the contents of an unfamiliar "(...)" field, can
+# contain endpoints or credentials. Report only known object-store error codes.
+_READ_ERROR_CODES = frozenset(
+    {
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+        "AccessDenied",
+        "ExpiredToken",
+        "InternalError",
+        "InvalidAccessKeyId",
+        "InvalidObjectState",
+        "NoSuchBucket",
+        "NoSuchKey",
+        "RequestLimitExceeded",
+        "RequestTimeout",
+        "ServiceUnavailable",
+        "SignatureDoesNotMatch",
+        "SlowDown",
+        "Throttling",
+        "ThrottlingException",
+    }
+)
+
+
+def read_failure(result: subprocess.CompletedProcess[str]) -> str:
+    """Only a service error code and exit status are safe to repeat."""
+    stderr = (result.stderr or "").strip()
+    error = _SERVICE_ERROR.search(stderr)
+    code = error["code"] if error else stderr
+    cause = f", AWS error {code}" if code in _READ_ERROR_CODES else ""
+    return f"failed (exit {result.returncode}{cause})"
 
 
 class BoundedRunner:
     """A command runner whose timeouts fit in what is left of ``budget_s``.
 
     Once the budget is spent it raises ``TimeoutExpired`` without running
-    anything. ``cut`` records that a command got no answer in time."""
+    anything. Queueing for a local subprocess slot consumes the same budget."""
 
     def __init__(self, run: CommandRunner, budget_s: float) -> None:
-        self._run = run
-        self._deadline = time.monotonic() + budget_s
+        self._run = sim_batch_spawn.bounded_runner(
+            run, time.monotonic() + budget_s, time.monotonic
+        )
         self.limit_s = CORE_READ_TIMEOUT_S
-        self.cut = False
 
     def __call__(
         self, argv: list[str], timeout_s: float
     ) -> subprocess.CompletedProcess[str]:
-        left = self._deadline - time.monotonic()
-        if left <= 0:
-            self.cut = True
-            raise subprocess.TimeoutExpired(argv, 0.0)
-        try:
-            return self._run(argv, min(timeout_s, self.limit_s, left))
-        except subprocess.TimeoutExpired:
-            self.cut = True
-            raise
+        return self._run(argv, min(timeout_s, self.limit_s))
 
     def optional(self) -> None:
         """Every later command is an optional follow-up read."""
-        self.limit_s, self.cut = OPTIONAL_READ_TIMEOUT_S, False
+        self.limit_s = OPTIONAL_READ_TIMEOUT_S
 
-    def warn_if_cut(self, job_id: str) -> None:
-        if self.cut:
-            _warn.warn(
-                f"klt sim: warning: an optional read for batch job {job_id} did "
-                "not answer in time; some status fields may be missing"
-            )
+
+def read_optional_object(
+    config: BatchConfig, job_id: str, name: str, run: CommandRunner
+) -> dict[str, Any] | None:
+    """Read an optional JSON object once. Keep the core status on any failure."""
+    from .sim_batch import _aws_argv, job_uri
+
+    argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/{name}", "-")
+    try:
+        result = run(argv, OPTIONAL_READ_TIMEOUT_S)
+        if result.returncode == 0:
+            record = json.loads(result.stdout or "")
+            if isinstance(record, dict):
+                return record
+            why = "is not a JSON object"
+        else:
+            why = read_failure(result)
+    except subprocess.TimeoutExpired:
+        why = "did not answer in time"
+    except Exception:  # optional transport or JSON decoding failure
+        why = "could not be read as JSON"
+    _warn.warn(
+        f"klt sim: warning: {name} for batch job {job_id} {why}; "
+        "some status fields may be missing"
+    )
+    return None
 
 
 def read_core_status(
@@ -106,14 +155,7 @@ def read_core_status(
         lines = (result.stderr or "").strip().splitlines()
         if any(_status_object_missing(line, uri) for line in lines):
             return None, None
-        found = _AWS_ERROR_CODE.search(result.stderr or "")
-        if found:
-            cause = found[1]
-        elif lines:
-            cause = lines[-1].replace(config.bucket, "<bucket>")[:200]
-        else:
-            cause = "no error output"
-        return None, f"the status.json read failed (exit {result.returncode}: {cause})"
+        return None, f"the status.json read {read_failure(result)}"
     try:
         record = json.loads(result.stdout or "")
     except ValueError:
@@ -144,14 +186,18 @@ def read_status_and_head(
             raise
         submitted = "job.json could not be read either"
     else:
-        if head is None:
+        if why is None:
+            if head is not None:
+                return None, head
             raise SimError(
                 f"no batch job {job_id!r} under {config.bucket}/{config.jobs_prefix}/",
                 code=BATCH_JOB_NOT_FOUND_CODE,
             )
-        if why is None:
-            return None, head
-        submitted = "job.json exists, so the job was submitted"
+        submitted = (
+            "job.json was not found"
+            if head is None
+            else "job.json exists, so the job was submitted"
+        )
     raise SimError(
         f"the state of batch job {job_id} is unknown: {why} ({submitted}). This "
         "does not show the job is pending or never started. Retry klt sim "

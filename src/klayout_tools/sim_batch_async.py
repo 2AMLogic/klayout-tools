@@ -394,10 +394,19 @@ def _job_head(
     # A profile can default to text even when we need the metadata as JSON.
     argv = _aws_argv(config, "--output", "json", "s3api", "head-object")
     argv += ["--bucket", config.bucket, "--key", bucket_key]
+    # One-shot recovery also reads this metadata after a successful status.
+    # Its diagnostics must be safe even when a provider echoes credentials.
+    recovery = isinstance(run, sim_batch_oneshot.BoundedRunner)
     try:
         result = run_aws(run, argv, 60.0, what)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
+        if recovery:
+            detail = (
+                "did not answer in time"
+                if isinstance(exc, subprocess.TimeoutExpired)
+                else f"could not be read ({type(exc).__name__})"
+            )
         raise BatchError(f"{what} failed: {detail}") from exc
     if result.returncode == 0:
         try:
@@ -408,6 +417,8 @@ def _job_head(
     detail = (result.stderr or "").strip()
     if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
         return None
+    if recovery:
+        raise BatchError(f"{what} {sim_batch_oneshot.read_failure(result)}")
     raise BatchError(
         f"{what} failed (exit {result.returncode}): "
         f"{detail.replace(config.bucket, '<bucket>')}"
@@ -483,7 +494,6 @@ def read_job_status(
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(status_fields(config, job_id, job_head, run))
-    run.warn_if_cut(job_id)
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance

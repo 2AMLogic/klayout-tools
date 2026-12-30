@@ -25,7 +25,7 @@ from test_sim_batch import _config, _FakeClock, _status, job_id_of
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request
-from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _shards
+from test_sim_set_stall_retry import BUDGET_S, _fast_scan, _launch_clock, _shards
 
 
 @pytest.mark.parametrize("count", [1, 2], ids=["single", "split"])
@@ -34,7 +34,7 @@ def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, alloca
     """The default set must collect allocated jobs even before status arrives."""
     polling = set()
     lock = threading.Lock()
-    past_budget = threading.Event()
+    clock = _launch_clock(monkeypatch)
     scanned = threading.Event()
     finished = threading.Event()
     launches = []
@@ -48,13 +48,11 @@ def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, alloca
 
     class Tracker(original):
         def __init__(self, *, inventory):
-            self.now = 0.0
-            super().__init__(lambda: self.now, inventory=inventory)
+            super().__init__(clock.monotonic, inventory=inventory)
 
         def scan_stall(self, *args):
-            self.now = 2 * BUDGET_S if past_budget.is_set() else 0.0
             result = super().scan_stall(*args)
-            if self.now:
+            if clock.now >= 2 * BUDGET_S:
                 scanned.set()
             return result
 
@@ -74,7 +72,7 @@ def test_deck_launch_budget_without_retries(tmp_path, monkeypatch, count, alloca
             with lock:
                 polling.add(argv[-2].split("/")[-2])
                 if len(polling) == count:
-                    past_budget.set()
+                    clock.now = 2 * BUDGET_S
             assert scanned.wait(5)
             return fake_completed(
                 _status("done") if allocated else '{"state":"pending"}'
@@ -322,6 +320,7 @@ def _pause_split_worker(monkeypatch, blocked_at, release):
 def test_queued_split_shard_never_submits_after_set_returns(
     tmp_path, monkeypatch, capsys, retries, blocked_at
 ):
+    _launch_clock(monkeypatch)
     release = threading.Event()
     finished = threading.Event()
     uploads = []
@@ -401,6 +400,7 @@ def test_closure_during_upload_accounts_for_every_published_job(
     parked at ``in_flight`` and the other shard's launch transport has recorded
     its job id (#10094), so the member closes only after that launch is
     admitted however slowly the runner gets there."""
+    _launch_clock(monkeypatch)
     release = threading.Event()
     both_uploading = threading.Barrier(2, timeout=5)
     blocked = threading.Event()
