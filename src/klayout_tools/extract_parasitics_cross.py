@@ -332,6 +332,8 @@ def _merge_cross_layer_pairs(
     cross_pairs: Mapping[tuple[int, int], list[list[CrossLayerRole]]],
     net_ids: Mapping[kdb.Net, int],
     net_names: Mapping[kdb.Net, str],
+    *,
+    key: str = "cross_layer_pairs",
 ) -> list[dict[str, Any]]:
     """``coupled_pairs`` with the cross-layer pass folded in: a new list,
     still one entry per net pair, so ``_inject_parasitics``'s "one
@@ -340,18 +342,20 @@ def _merge_cross_layer_pairs(
     ``capacitance_ff`` becomes the sum. The additive ``cross_layer_pairs``
     key is written only on the pairs this pass contributed to, so every
     other entry is unchanged. Sorted by ``(net_a, net_b, net_a_id,
-    net_b_id)``, the order :func:`merge_coupled_pairs` uses."""
+    net_b_id)``, the order :func:`merge_coupled_pairs` uses. The poly passes
+    (:mod:`klayout_tools.extract_parasitics_poly`) reuse the fold under their
+    own ``key``."""
     if not cross_ff:
         return coupled_pairs
     names_by_id = {net_ids[net]: name for net, name in net_names.items()}
     merged = [dict(pair) for pair in coupled_pairs]
     by_ids = {frozenset((pair["net_a_id"], pair["net_b_id"])): pair for pair in merged}
-    for key, cross in cross_ff.items():
-        id_a, id_b = key
+    for ids, cross in cross_ff.items():
+        id_a, id_b = ids
         name_a, name_b = names_by_id[id_a], names_by_id[id_b]
         if name_a > name_b:
             id_a, id_b, name_a, name_b = id_b, id_a, name_b, name_a
-        pair = by_ids.get(frozenset(key))
+        pair = by_ids.get(frozenset(ids))
         if pair is None:
             pair = {
                 "net_a": name_a,
@@ -364,7 +368,7 @@ def _merge_cross_layer_pairs(
             }
             merged.append(pair)
         pair["capacitance_ff"] = round(pair["capacitance_ff"] + cross, 6)
-        pair["cross_layer_pairs"] = cross_pairs[key]
+        pair[key] = cross_pairs[ids]
     merged.sort(key=itemgetter("net_a", "net_b", "net_a_id", "net_b_id"))
     return merged
 

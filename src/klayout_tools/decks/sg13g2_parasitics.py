@@ -13,6 +13,12 @@ deck's table (issue #216 "Non-goals"); the comments on the tables below
 carry each row's own citation. The per-cut rows (issue #9895) come from the
 same file's nominal resistance block, ``variants (),(lvs)``.
 
+GatPoly has capacitance but no sheet resistance (issue #12312): the file's
+nominal resistance block has no poly sheet row, so `poly` stays ``None``
+and `poly_capacitance` carries the nominal `variants ()` ``allpoly`` rows
+(ground, sidewall and poly-to-metal overlap). Line numbers are cited at the
+table.
+
 The `metal_sidewalls` lateral-coupling table and its lookback distances
 (issue #9653) carry their full provenance -- corner-block selection, the
 pinned PDK commit, and the 2x-minimum-spacing lookback rationale -- in
@@ -28,6 +34,7 @@ every `sg13g2.PARASITICS` reader is unaffected.
 from __future__ import annotations
 
 from .parasitics import CutRC, LayerRC, ParasiticsDeck
+from .parasitics_poly import PolyCapacitance
 
 # `klt extract --parasitics` RC coefficients (issue #216's addendum,
 # `ParasiticsDeck`) -- all seven declared metal levels (issue #1281,
@@ -87,10 +94,37 @@ from .parasitics import CutRC, LayerRC, ParasiticsDeck
 # (`RSH_RES_METAL3`..`RSH_RES_TOPMETAL2`), which agree exactly -- two
 # independent upstream files, same corner.
 PARASITICS = ParasiticsDeck(
-    # No diffusion/poly role curated (out of scope -- issue #1277's own
-    # scoping, unchanged by #1281's metal-stack extension).
+    # No diffusion role curated (out of scope -- issue #1277's own scoping,
+    # unchanged by #1281's metal-stack extension). No poly sheet resistance
+    # either, so GatPoly is modelled by `poly_capacitance` below, not `poly`.
     diffusion=None,
     poly=None,
+    # GatPoly capacitance (issue #12312). Same file and pinned commit as the
+    # tables below, nominal `variants ()` block. The source states aF/um^2
+    # (area, overlap) and aF/um (perimeter, sidewall); each is divided by 1000.
+    poly_capacitance=PolyCapacitance(
+        # `defaultareacap allpoly active 87.433` (line 200) and
+        # `defaultperimeter allpoly active 44.537` (line 201).
+        cap_area_ff_um2=0.087433,
+        cap_perim_ff_um=0.044537,
+        # `defaultsidewall allpoly active 11.722 -0.023` (line 199). First
+        # parameter only, as for `metal_sidewalls`.
+        sidewall_ff_um=0.011722,
+        # 2x `gatpoly.space.1` (0.18, `Gat.b`), the metal tables' convention.
+        sidewall_lookback_um=0.36,
+        # `defaultoverlap allmN metalN allpoly active`, Metal1..TopMetal2
+        # (lines 233, 259, 290, 326, 367, 413, 464). The file's two
+        # directional `defaultsideoverlap` rows per level are not modelled.
+        metal_overlaps_ff_um2=(
+            0.078653,  # Metal1
+            0.025537,  # Metal2
+            0.014808,  # Metal3
+            0.010427,  # Metal4
+            0.008046,  # Metal5
+            0.006204,  # TopMetal1
+            0.003408,  # TopMetal2
+        ),
+    ),
     metals=(
         # Metal1 (`EXTRACTION_DECK.metals[0]`). `defaultareacap allm1
         # metal1 35.015` / `defaultperimeter allm1 metal1 39.585`

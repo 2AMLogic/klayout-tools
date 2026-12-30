@@ -9,16 +9,14 @@ them), plus the lookup-failure exception
 :class:`UnknownExtractionDeckError`. The other lookup failure these lookups
 raise, :class:`~klayout_tools.decks.InvalidDeckOptionError`, is
 ``_deck_refusal.py``'s with the base it shares. Nothing here references the DRC
-rule domain (``rules.py``) or the extraction device domain
-(``extraction.py``).
+rule domain (``rules.py``) or the extraction device domain (``extraction.py``).
 
 The registry/lookup functions that use these types
 (:func:`get_extraction_deck`, :func:`get_parasitics_deck`, etc.) stay in
 ``decks/__init__.py``, which re-exports the deck types below so existing
 ``from klayout_tools.decks import X`` call sites are unaffected; the helpers
-added since (``device_deck_options``, ``resolve_parasitic_corner``,
-``corner_deck``, :data:`POLY_ROLE`, :data:`GATE_ROLE`, the role sort keys)
-are imported from this module by their callers.
+added since (the corner helpers, the role constants and sort keys) are
+imported from this module by their callers.
 """
 
 from __future__ import annotations
@@ -28,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .._deck_refusal import InvalidDeckOptionError
+from .parasitics_poly import PolyCapacitance
 
 NOMINAL_CORNER = "nominal"
 HIGH_CORNER = "high"
@@ -357,6 +356,7 @@ class ParasiticsDeck:
     sub_metals: tuple[LayerRC | None, ...] = field(default=(), kw_only=True)
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
+    poly_capacitance: PolyCapacitance | None = field(default=None, kw_only=True)
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
 
     @property

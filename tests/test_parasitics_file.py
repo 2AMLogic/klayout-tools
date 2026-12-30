@@ -53,6 +53,8 @@ def test_deckless_file_gives_the_rc_its_numbers_imply(tmp_path):
     report = run_wiring(tmp_path, document(), critical_nets=["VIC"])
     assert report["deck"] is None
     assert report["device_count"] == 0
+    # A wiring-only file declares no active layer for diffusion.
+    assert report["parasitics"]["conductors_without_capacitance_coefficient"] == []
     by_net = nets(report)
 
     # S: metal0 4/0.17 squares x 1.0 ohm/sq, metal1 2/0.17 x 0.5.
