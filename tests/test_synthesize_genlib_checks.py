@@ -19,11 +19,13 @@ import pytest
 from klayout_tools import synthesize_genlib
 from klayout_tools import synthesize_genlib_checks as checks
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
+from klayout_tools.synthesize_tie_undriven import TIE_CELLS
 from test_synthesize import _abs_path, _stub_yosys_success
 from test_synthesize_genlib import (
     _AND2_X,
     _INV,
     _INV_ZN,
+    _LIBRARY,
     _NAND2,
 )
 from test_synthesize_genlib import (
@@ -126,6 +128,35 @@ def test_stubbed_floating_output_fails_only_the_genlib_path(tmp_path, monkeypatc
     report = run_synthesize(_request(tmp_path))
     assert report["status"] == "ok"
     assert report["structural"]["has_critical"] is False
+
+
+#: A lost output that the module also reads, so the scan names it as an
+#: undriven net as well as an undriven output.
+_READ_BACK_NETLIST = """\
+module top(a, y, z);
+  input a;
+  output y;
+  output z;
+  INV _0_ (.A(y), .Y(z));
+endmodule
+"""
+_TIE = '  cell (TIE) { area : 1.0; pin (LO) { direction : output; function : "0"; } }\n'
+
+
+def test_tie_undriven_does_not_hide_a_lost_genlib_output(tmp_path, monkeypatch):
+    """Issue #12094 with #11964: tying that net first would drive the output
+    and let a netlist that lost its driver pass."""
+    _install(tmp_path, monkeypatch, _INV, _NAND2, _TIE)
+    monkeypatch.setitem(TIE_CELLS, _LIBRARY, (("TIE", "HI"), ("TIE", "LO")))
+    _stub_yosys_success(
+        monkeypatch,
+        hdl_toplevel="top",
+        module_stats=_STATS,
+        netlist_body=_READ_BACK_NETLIST,
+    )
+    synthesis = {"abc_genlib": True, "tie_undriven": "zero"}
+    with pytest.raises(SynthesizeError, match=r"output\(s\) undriven.*: top\.y\."):
+        run_synthesize(_request(tmp_path, synthesis=synthesis))
 
 
 # --------------------------------------------------------------------------- #

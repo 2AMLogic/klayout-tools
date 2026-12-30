@@ -12,6 +12,7 @@ from ._netlist_connectivity_lex import (
     _ArrayBounds,
     _bits_in_order,
     _expr_refs,
+    _is_indexed_select,
     _is_name,
     _select_refs,
     _skip_matched,
@@ -44,7 +45,7 @@ def _net_bits(module: _Module, tokens: Sequence[_Tok]) -> Iterator[NetRef]:
     if refs == [(name, None)]:
         raise ValueError
     # _select_refs lists an indexed part-select in increasing index order.
-    if len(select) == 4:
+    if _is_indexed_select(select):
         if not bounds:
             raise ValueError
         if bounds[0] >= bounds[1]:
