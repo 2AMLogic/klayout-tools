@@ -1,0 +1,5 @@
+.include "reference.spice"
+Xdut rail TAPS
+Vdrive drive 0 AC 1
+Rdrive drive rail 1meg
+Vreturn vsubs 0 0

@@ -1,0 +1,10 @@
+{
+  "netlist": "bench.spice",
+  "engine": "ngspice",
+  "models": {"pdk": "ihp-sg13g2", "lib": "libs.tech/ngspice/models/cornerRES.lib"},
+  "corners": {"process": ["res_typ"]},
+  "analysis": {"kind": "ac", "args": "lin 3 500meg 1500meg"},
+  "measurements": [
+    {"name": "rail_v", "spice": ".meas ac rail_v find vm(rail) at=1g", "unit": "V"}
+  ]
+}

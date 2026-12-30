@@ -11,7 +11,8 @@ its poly instead. The layer's role comes from
 an anonymous layer, an unambiguous comparison with complete stream polygons.
 Confirmed hits on multiple curated clusters
 show a split. Hits by multiple runset nets on one cluster show a merge.
-Only a unique match with complete coverage receives parasitics.
+Only a match with complete coverage receives parasitics. An SG13G2 substrate
+tap can identify the rail to carry a cluster shared with its body endpoint.
 """
 
 from __future__ import annotations
@@ -315,11 +316,60 @@ def build_probes(
 # --------------------------------------------------------------------------- #
 
 
+def substrate_taps(
+    deck: str | None, report: Mapping[str, Any]
+) -> dict[tuple[str, str], list[str]]:
+    """SG13G2 ptap1 instances by (TIE rail, WELL body) in the selected circuit."""
+    kinds = report.get("device_class_kinds", {})
+    if deck != "sg13g2" or kinds.get("ptap1") != "resistor":
+        return {}
+    taps: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for device in report["devices"]:
+        nets = device["nets"]
+        if device["class"] != "ptap1" or nets.keys() != {"tie", "well"}:
+            continue
+        if nets["tie"] is not None and nets["well"] is not None:
+            taps[nets["tie"], nets["well"]].append(device["name"])
+    return taps
+
+
+def _attachment(
+    fragments: Sequence[int],
+    names: Mapping[int, str],
+    taps: Mapping[tuple[str, str], Sequence[str]],
+) -> dict[str, Any] | None:
+    """Choose one runset node for a completely probed curated cluster."""
+    if len(fragments) == 1:
+        (node,) = fragments
+        return {"runset": names[node], "runset_cluster_id": node}
+    if len(fragments) != 2:
+        return None
+    rail, body = fragments
+    forward = taps.get((names[rail], names[body]))
+    reverse = taps.get((names[body], names[rail]))
+    if bool(forward) == bool(reverse):  # no bridge, or conflicting TIE terminals
+        return None
+    if reverse:
+        rail, body = body, rail
+    return {
+        "runset": names[rail],
+        "runset_cluster_id": rail,
+        "retained_tap": {
+            "class": "ptap1",
+            "instances": forward or reverse,
+            "body": names[body],
+            "body_cluster_id": body,
+        },
+    }
+
+
 def correspondence(
     runset_nets: Sequence[Mapping[str, Any]],
     probe_results: Sequence[Mapping[str, Any]],
     curated_parasitic_nets: Sequence[Mapping[str, Any]],
     incomplete_geometry: Sequence[Mapping[str, Any]] = (),
+    *,
+    substrate_taps: Mapping[tuple[str, str], Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Classify the two extractions by cluster ID on each side.
 
@@ -341,43 +391,17 @@ def correspondence(
     # A fragment with no probe can belong to any curated cluster, including
     # one reached from another metal through vias. No peer can prove exclusivity.
     unbounded = any(gap["reason"] == "no_interior_probe" for gap in gaps)
+    # Only a measured rail network can move to TIE. An unmeasured substrate
+    # reference can be the return for other capacitors and must stay distinct.
+    measured = {entry["net_id"] for entry in curated_parasitic_nets}
+    taps = substrate_taps or {}
     matched: list[dict[str, Any]] = []
-    unmatched_runset: list[str] = []
     disagreements: list[dict[str, Any]] = []
     reverse: dict[tuple[str, int], list[int]] = defaultdict(list)
     for runset_net in names:
-        for hit in hits.get(runset_net, ()):
-            reverse[hit].append(runset_net)
-    for (name, cluster), fragments in sorted(reverse.items()):
-        if len(fragments) > 1:
-            disagreements.append(
-                {
-                    "kind": "merge",
-                    "curated_net": name,
-                    "cluster_id": cluster,
-                    "runset_nets": sorted(names[i] for i in fragments),
-                }
-            )
-    for runset_net in names:
         net_hits = sorted(hits.get(runset_net, ()))
-        if (
-            len(net_hits) == 1
-            and len(reverse[net_hits[0]]) == 1
-            and net_hits[0] not in possible
-            and not unbounded
-            and runset_net not in incomplete
-        ):
-            name, cluster = net_hits[0]
-            matched.append(
-                {
-                    "runset": names[runset_net],
-                    "runset_cluster_id": runset_net,
-                    "curated": name,
-                    "cluster_id": cluster,
-                }
-            )
-            continue
-        unmatched_runset.append(names[runset_net])
+        for hit in net_hits:
+            reverse[hit].append(runset_net)
         if len(net_hits) > 1:
             disagreements.append(
                 {
@@ -387,7 +411,27 @@ def correspondence(
                     "curated_cluster_ids": [cluster for _, cluster in net_hits],
                 }
             )
-
+    for (name, cluster), fragments in sorted(reverse.items()):
+        if (
+            not unbounded
+            and (name, cluster) not in possible
+            and all(len(hits[i]) == 1 and i not in incomplete for i in fragments)
+        ):
+            eligible_taps = taps if cluster in measured else {}
+            attachment = _attachment(fragments, names, eligible_taps)
+            if attachment is not None:
+                matched.append({**attachment, "curated": name, "cluster_id": cluster})
+                continue
+        if len(fragments) > 1:
+            disagreements.append(
+                {
+                    "kind": "merge",
+                    "curated_net": name,
+                    "cluster_id": cluster,
+                    "runset_nets": sorted(names[i] for i in fragments),
+                }
+            )
+    unmatched_runset = names.keys() - {m["runset_cluster_id"] for m in matched}
     matched_clusters = {entry["cluster_id"] for entry in matched}
     unmatched = sorted(
         (entry["net"], entry["net_id"])
@@ -396,7 +440,7 @@ def correspondence(
     )
     return {
         "matched": sorted(matched, key=lambda entry: entry["runset"]),
-        "unmatched_runset_nets": sorted(unmatched_runset),
+        "unmatched_runset_nets": sorted(names[i] for i in unmatched_runset),
         "unmatched_curated_nets": [name for name, _ in unmatched],
         "unmatched_curated_clusters": [
             {"curated": name, "cluster_id": cluster} for name, cluster in unmatched

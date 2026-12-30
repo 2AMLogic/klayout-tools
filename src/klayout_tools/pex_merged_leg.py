@@ -63,6 +63,7 @@ from .pex_net_correspondence import (
     build_probes,
     correspondence,
     preferred_renames,
+    substrate_taps,
 )
 from .pex_runset import PexExtractOptions, carry_critical_net_selectors
 
@@ -318,9 +319,7 @@ def merged_runset_extract(
     (issue #12071) picks the form a matched net with no mappable terminal
     takes -- the screening ``shielding`` branch by default, or no R with the
     capacitors on the net's own node -- and the report warns about every net
-    left in the former. The curated leg selects port
-    names and the geometric correspondence binds their physical clusters to
-    runset nodes.
+    left in the former. Correspondence binds curated ports to runset nodes.
 
     The three pin-promotion controls ``--top-cell-pins`` / ``--def-pins`` /
     ``--pin-source-cells`` (issue #9556) are refused too: a merged leg's top
@@ -432,6 +431,7 @@ def merged_runset_extract(
             curated.get("probes") or [],
             parasitics.get("nets") or [],
             incomplete,
+            substrate_taps=substrate_taps(deck_name, report),
         )
         corr["deck"] = deck_name
         if ignored:

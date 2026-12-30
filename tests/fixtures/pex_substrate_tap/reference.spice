@@ -1,0 +1,3 @@
+.subckt TAPS VSS
+Xtap VSS SUB ptap1
+.ends TAPS
