@@ -327,6 +327,45 @@ def test_a_request_that_abstracts_nothing_is_untouched(tmp_path):
     assert "abstracted_cells" not in report
 
 
+@pytest.mark.parametrize(
+    "options", [{"flatten_reference": True}, _BOTH_FLAT], ids=["one", "both"]
+)
+@pytest.mark.parametrize(
+    "pattern", ["NO_MATCH", "leaf"], ids=["unrelated", "wrong-case"]
+)
+def test_an_unmatched_abstraction_leaves_placed_cells_unverified(
+    tmp_path, options, pattern
+):
+    report = _array_lvs(tmp_path, "WL", "BUS LEAF", options, abstract_cells=[pattern])
+
+    assert report["abstracted_cells"] == []
+    assert report["status"] == "match", report["mismatches"]
+    (warning,) = [
+        m for m in report["mismatches"] if m["category"] == "topology.flattened"
+    ]
+    assert warning["details"] == {"uncompared_cells": ["LEAF"]}
+
+
+def test_abstracting_one_type_leaves_other_cell_types_unverified(tmp_path):
+    request = _array_request(
+        tmp_path, "WL", "BUS LEAF", _BOTH_FLAT, abstract_cells=["LE*"]
+    )
+    reference = tmp_path / "reference.spice"
+    reference.write_text(
+        ".subckt ROUTE W\n.ends\n"
+        + reference.read_text().replace(".ends PROBE", "XR BUS ROUTE\n.ends PROBE")
+    )
+
+    report = run_lvs(json.dumps(request))
+
+    assert [entry["cell"] for entry in report["abstracted_cells"]] == ["LEAF"]
+    assert report["status"] == "match", report["mismatches"]
+    (warning,) = [
+        m for m in report["mismatches"] if m["category"] == "topology.flattened"
+    ]
+    assert warning["details"] == {"uncompared_cells": ["ROUTE"]}
+
+
 @pytest.mark.parametrize("options", [{}, _BOTH_FLAT], ids=["unflattened", "both-flat"])
 def test_a_stub_the_compared_reference_never_instantiates_stays_unreported(
     tmp_path, options

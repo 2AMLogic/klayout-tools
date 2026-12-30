@@ -24521,7 +24521,7 @@ X1 c b e sub stub
     )
 
     assert _unresolved_call_findings(report) == []
-    assert report["status"] == "match"
+    assert report["status"] == "mismatch"  # #12245: the layout never calls `stub`
 
 
 def test_unresolved_call_with_a_same_named_layout_circuit_is_not_reported(tmp_path):
@@ -24557,7 +24557,7 @@ X1 a b macro
     [
         (False, False, "match"),
         (True, True, "match"),
-        (True, False, "mismatch"),
+        (True, False, "match"),  # #12245: the layout keeps its black box
         (False, True, "mismatch"),
     ],
     ids=["neither", "both", "layout-only", "reference-only"],

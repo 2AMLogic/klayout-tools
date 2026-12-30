@@ -28,7 +28,6 @@ from .lvs_progress import REFERENCE_PREPARATION, staged
 from .lvs_reference_parameters import reference_parameter_report
 from .lvs_source_cards import SourceCard, apply_source_cards
 from .netlist_normalize import sim_model_classes
-from .netlist_normalize_scan import spice_name_key
 
 if TYPE_CHECKING:
     from .lvs_layout_stage import LayoutCircuitNames
@@ -62,8 +61,8 @@ class _ReferenceStage(NamedTuple):
     #: library cells beneath the top, read before any flatten -- ``[]`` off
     #: the FinFET gate-level route, where nothing grades them.
     ungraded_cells: list[dict[str, Any]]
-    #: Active declarations in the expanded FinFET reference for deferred flattening.
-    expanded_subckts: frozenset[str]
+    #: `_stack_normalise`'s name arguments, for the deferred flatten.
+    flatten_names: dict[str, Any]
 
 
 @crash_stage("reference read")
@@ -170,6 +169,12 @@ def _read_reference_stage(
     # A nested CDL call can survive conversion without its definition. Collect
     # headers from the converted, top-selected file that KLayout actually reads.
     expanded = reference_form == "gate-level-verilog" and opts.finfet_layout
+    # Inline SPICE abstraction globs also need the original-case declarations.
+    collect_headers = (expanded and opts.flatten_reference is True) or (
+        gate_level_form != "gate-level-verilog"
+        and opts.flatten_reference
+        and layout_spec.get("abstract_cells")
+    )
     headers: list[tuple[str, str]] = []
     # Issue #10538: record which instance parameters the conversion of a
     # `subckt-call` reference reads from each card it converts.
@@ -197,9 +202,7 @@ def _read_reference_stage(
             gate_level_converted=converted_text,
             finfet=opts.finfet_layout,
             finfet_top=reference_spec.get("top"),
-            subckt_headers=headers
-            if expanded and opts.flatten_reference is True
-            else None,
+            subckt_headers=headers if collect_headers else None,
             mos_flavour_classes=opts.compare_mos_flavour,
             source_cards=opts.source_cards,
             source_card_records=reference_source_card_records,
@@ -246,7 +249,7 @@ def _read_reference_stage(
         converted_cards, reference_form, opts.strict_reference_parameters
     )
 
-    expanded_subckts = frozenset(spice_name_key(name) for name, _ in headers)
+    reference_subckts = frozenset(name for name, _ in headers)
     if expanded:
         # Issue #4462: the expanded reference carries the cells' own rails, so
         # only the port-alias join applies (no stub power report / prune).
@@ -375,9 +378,10 @@ def _read_reference_stage(
             layout_netlist,
             gate_level=gate_level_form == "gate-level-verilog",
             supply_nets=opts.supply_nets,
-            expanded_subckts=expanded_subckts,
-            layout_top=layout_spec.get("top"),
-            layout_reachable=layout_circuit_names.reachable,
+            reference_subckts=reference_subckts,
+            layout_spec=layout_spec,
+            layout_hierarchy=layout_circuit_names.hierarchy,
+            cell_selection=layout_circuit_names.cell_selection,
             master_pin_orders=binding.master_pin_orders if binding else None,
             composite=composite is not None,
             layout_flattened=opts.flatten_layout,
@@ -407,7 +411,10 @@ def _read_reference_stage(
         reference_parameter_coverage=parameters.coverage,
         gate_level_form=gate_level_form,
         ungraded_cells=ungraded_cells,
-        expanded_subckts=expanded_subckts,
+        flatten_names={
+            "reference_subckts": reference_subckts,
+            "cell_selection": layout_circuit_names.cell_selection,
+        },
     )
 
 

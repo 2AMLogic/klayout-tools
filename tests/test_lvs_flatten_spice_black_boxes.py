@@ -218,7 +218,10 @@ def test_an_uncalled_layout_caller_cannot_hide_a_cell_from_the_deferred_flatten(
     opts = SimpleNamespace(
         normalize_stacks=True, finfet_layout=False, supply_nets=[], **_BOTH
     )
-    request = {"layout": {"top": "top"}, "reference": {"top": "top"}}
+    request = {
+        "layout": {"netlist": "layout.spice", "top": "top"},
+        "reference": {"top": "top"},
+    }
 
     _stack_normalise((layout, reference), request, opts, [])
 
@@ -287,10 +290,10 @@ def test_a_feed_through_is_not_a_black_box(tmp_path):
     ("layout", "keep"),
     [
         # A rail-only stub needs a layout call; a rail label alone can leave
-        # an uncalled circuit behind. The called one also makes the layout one
-        # with black boxes, so the signal cells it lacks are kept.
+        # an uncalled circuit behind. Missing signal cells in a SPICE layout
+        # are retained regardless of whether it also calls a fill cell.
         (_top("X1 VDD VSS FILL"), ["CELL", "FILL", "SIG"]),
-        (_top(), []),
+        (_top(), ["CELL", "SIG"]),
         # Absent altogether from a layout with black boxes: a signal cell is
         # missing, a rail-only one is a physical-only cell and is flattened.
         (_CELL + _top(_X1), ["CELL", "SIG"]),
@@ -310,9 +313,16 @@ def test_which_rail_only_stubs_are_kept(tmp_path, layout, keep):
         tmp_path,
         "reference.spice",
     )
-    names = {c.name for c in _reachable_circuits(layout_netlist, "top", "layout")}
+    callees = {c.name for c in _reachable_circuits(layout_netlist, "top", "layout")[1:]}
 
-    result = _spice_stub_keep(reference, layout_netlist, names, [])
+    result = _spice_stub_keep(
+        reference,
+        layout_netlist,
+        callees,
+        [],
+        layout_flattened=True,
+        expected_cells=None,
+    )
 
     assert sorted(result) == keep
 
@@ -323,7 +333,17 @@ def test_a_declared_supply_net_counts_as_a_rail(tmp_path):
     stub = ".subckt TAP VPB VNB\n.ends\n"
     layout = _netlist(stub + _top(), tmp_path, "layout.spice")
     reference = _netlist(stub + _top("X1 VPB VNB TAP"), tmp_path, "reference.spice")
-    names = {"TOP"}
-
-    assert _spice_stub_keep(reference, layout, names, []) == {"TAP"}
-    assert _spice_stub_keep(reference, layout, names, ["VPB", "VNB"]) == set()
+    assert _spice_stub_keep(
+        reference, layout, set(), [], layout_flattened=True, expected_cells=None
+    ) == {"TAP"}
+    assert (
+        _spice_stub_keep(
+            reference,
+            layout,
+            set(),
+            ["VPB", "VNB"],
+            layout_flattened=True,
+            expected_cells=None,
+        )
+        == set()
+    )

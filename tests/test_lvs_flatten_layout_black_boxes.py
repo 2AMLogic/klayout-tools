@@ -248,7 +248,8 @@ def test_only_instantiated_black_boxes_are_kept():
         ({"form": "gate-level-verilog"}, False, False),
         ({"form": "subckt-call"}, True, True),
         ({}, True, True),
-        ({}, [], False),
+        # Issue #12245: a SPICE reference's layout keeps them on its own.
+        ({}, [], True),
     ],
     ids=[
         "gate-level",
