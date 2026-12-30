@@ -27,6 +27,7 @@ waveform, and came from a simulation klt itself trusts.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 from typing import Any
@@ -36,6 +37,7 @@ from . import sim_window
 from ._jsonnum import is_number
 from .coverage import work_id
 from .sim_errors import SimError
+from .sim_measurement_kind import discard_rawfile
 
 #: The top-level request object, and the one check it can hold. The report
 #: carries each corner's result under the same :data:`CHECK_KEY`.
@@ -174,14 +176,15 @@ def control_lines(config: Config | None) -> list[str]:
     ]
 
 
-def clear_stale(corner_dir: str) -> None:
+def clear_stale(config: Config | None, corner_dir: str) -> None:
     """Remove an earlier run's files from a reused corner directory, so a run
-    that writes nothing cannot be graded on them."""
+    that writes nothing cannot be graded on them. Nothing when the check is
+    off."""
+    if config is None:
+        return
     for name in (_RAW_NAME, _LISTING_NAME):
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(corner_dir, name))
-        except FileNotFoundError:
-            pass
 
 
 # --------------------------------------------------------------------------- #
@@ -291,7 +294,8 @@ def extract_corner(
         ("unrated_pairs", any(_has_unrated(device, config) for device in devices)),
     )
     if waveforms.stop is not None and primitives is not None:
-        clear_stale(corner_dir)
+        for name in (_RAW_NAME, _LISTING_NAME):
+            discard_rawfile(os.path.join(corner_dir, name))
     return {
         "status": "incomplete",
         "simulation_status": None,

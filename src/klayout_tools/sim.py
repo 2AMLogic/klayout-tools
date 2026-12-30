@@ -4842,7 +4842,7 @@ def _run_corner(
             extra_options_card=extra_options_card,
             terminal_voltage=terminal_voltage,
         )
-        sim_terminal_voltage.clear_stale(corner_dir)
+        sim_terminal_voltage.clear_stale(terminal_voltage, corner_dir)
 
         diagnostics: list[dict[str, str]] = list(include_diagnostics)
         diagnostics.extend(_par_call_cap_preflight(deck_path, is_xyce))

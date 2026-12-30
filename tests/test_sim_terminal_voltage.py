@@ -112,6 +112,15 @@ def test_deck_is_unchanged_when_disabled():
     assert _deck_lines(None) == [".control", "tran 0.1n 10n", "quit", ".endc"]
 
 
+def test_stale_files_are_removed_only_when_enabled(tmp_path):
+    raw = tmp_path / "terminal_voltage.raw"
+    raw.write_text("mine")
+    tv.clear_stale(None, str(tmp_path))
+    assert raw.read_text() == "mine"
+    tv.clear_stale({"nm": {"vds": 1.0}}, str(tmp_path))
+    assert not raw.exists()
+
+
 def test_deck_dumps_before_linearize():
     lines = _deck_lines({"n": {"vds": 1.0}}, linearize=True)
     assert "save all" in lines
