@@ -1320,7 +1320,8 @@ number for number. Neither replaces the other. `klt place-and-route`'s
 Each corner runs in its own OpenROAD session: `read_lef` (tech LEF first),
 `read_def`, `define_process_corner -ext_model_index 0 X`, `extract_parasitics
 -ext_model_file <rules> -lef_res`, `write_spef` — LibreLane's `rcx.tcl`
-recipe.
+recipe. After `read_def` the session also prints the design name and net count
+from OpenROAD's database, which is where the report gets them.
 
 ### Report
 
@@ -1352,7 +1353,9 @@ recipe.
 }
 ```
 
-- Files are named `<DEF file stem>.<corner>.spef` in `output_dir`.
+- Files are named `<DEF file stem>.<corner>.spef` in `output_dir`, the stem
+  spelled as the DEF's own name (spaces and all).
+- `design` is the DEF's `DESIGN` name as OpenROAD read it.
 - Paths are the usual `{path, scope}` envelopes, never absolute. A SPEF whose
   path is withheld (`scope: "external"`, for example outside any checkout)
   also carries `request_dir_path`, relative to the request's directory, when
@@ -1361,7 +1364,8 @@ recipe.
   corners ran different builds, the top-level `engine_version` and
   `provenance.engine.version` are `null` and `warnings` names each build.
 - `net_count` is the SPEF's complete `*D_NET` ... `*END` records;
-  `def_net_count` is the DEF's `NETS` count (`null` without a `NETS` section).
+  `def_net_count` is the number of nets OpenROAD read from the DEF that are not
+  special, which is the `NETS` section less any net also in `SPECIALNETS`.
 - `warnings` carries OpenRCX's `[WARNING RCX-...]` lines, prefixed with the
   corner (except the notice that `-ext_model_file` is deprecated, which is
   `klt`'s own choice of option), and a line for each corner with fewer SPEF
@@ -1389,12 +1393,21 @@ Each of these is exit 1 with the usual error envelope, never a report: a DEF,
 LEF or rules file that is missing or unreadable; an unknown corner key; an
 OpenRCX failure (including a crash on a rules file for the wrong PDK); a run
 that writes no SPEF, a SPEF with no nets (OpenRCX exits 0 on an unrouted
-DEF) or one with a cut-off net record; and an input that changes while the run is using it. SPEFs take their
+DEF) or one with a cut-off net record; an input that changes while the run is
+using it; and an `output_dir` where a SPEF, script or metrics file would be
+written over one of the run's own inputs. SPEFs take their
 final names only when every requested corner succeeded, and all together, so
 a failed run leaves earlier SPEFs as they were. A run works in its own
 `.openrcx-*` directory under `output_dir` and removes it afterwards; it remains
 only if a replaced SPEF could not be put back (it is inside), or if the run was
 killed. A second run on a busy `output_dir` is refused with `error.code` `outdir_locked`.
+
+Each SPEF is replaced atomically: a reader that opens a name holding an earlier
+SPEF gets the whole old file or the whole new one. The corners are replaced one
+at a time, though, so a reader opening several while a run is publishing (or
+undoing a failed publication) can get corners from different runs. The output
+lock only keeps other extractions out. Where a consistent set matters, read
+after the run has exited, or give each run its own `output_dir`.
 
 `--backend batch` and `--check` do not support this engine; both refuse it.
 

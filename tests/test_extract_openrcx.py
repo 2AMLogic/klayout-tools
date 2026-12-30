@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import extract_openrcx
+from klayout_tools import extract_openrcx, extract_openrcx_files
 from klayout_tools._openroad_engine import OpenRoadResult
 from klayout_tools._openroad_input_mounts import script_input_files, tcl_words
 from klayout_tools._sta_spef_inputs import resolve_spef_map
@@ -20,6 +20,7 @@ from klayout_tools.extract import ExtractError, check_extract_report
 from klayout_tools.output_lock import OutputDirLockedError
 
 _BANNER = "OpenROAD 26Q3-1510-g6cb3f2b704 \n"
+_DESIGN_LINE = "klt-openrcx-design 2 top\n"
 _DEF = "VERSION 5.8 ;\nDESIGN top ;\nSPECIALNETS 2 ;\nNETS 2 ;\n"
 _CORNERS = ("min", "nom", "max")
 
@@ -76,9 +77,9 @@ def _sha(path: Path) -> str:
 
 
 def _stub_engine(monkeypatch, *, nets=2, stdout=_BANNER, fail=None, during=None):
-    """Stand in for ``openroad``: record each script and write the SPEF its
-    ``write_spef`` names. ``fail`` is a corner whose run exits 1; ``nets=None``
-    writes no SPEF."""
+    """Stand in for ``openroad``: record each script, print the design line its
+    query would, and write the SPEF its ``write_spef`` names. ``fail`` is a
+    corner whose run exits 1; ``nets=None`` writes no SPEF."""
     scripts: dict[str, list[str]] = {}
 
     def fake(script_path, metrics_path, *, error_cls, repo_root):
@@ -94,7 +95,7 @@ def _stub_engine(monkeypatch, *, nets=2, stdout=_BANNER, fail=None, during=None)
             Path(spef).write_text(f"*SPEF {corner}\n{body}", encoding="utf-8")
         if during is not None:
             during()
-        return OpenRoadResult(0, stdout, "", {})
+        return OpenRoadResult(0, stdout + _DESIGN_LINE, "", {})
 
     monkeypatch.setattr(extract_openrcx, "run_openroad", fake)
     return scripts
@@ -118,6 +119,7 @@ def test_script_reads_the_tech_lef_first_and_names_the_rules_file():
         "read_lef /p/c.lef",
         "read_lef /p/m.lef",
         "read_def /d/top.def",
+        extract_openrcx_files.DESIGN_QUERY,
         "define_process_corner -ext_model_index 0 X",
         "extract_parasitics -ext_model_file /p/my\\ rules -lef_res",
         "write_spef /o/top.spef",
@@ -271,7 +273,6 @@ def _put(key, value):
         ),
         (_put("lefs", ["cells.lef", "absent.lef"]), "'lefs[1]' names a file"),
         (_put("file", "absent.def"), "'file' names a file that was not found"),
-        (_put("file", "cells.lef"), "is not a DEF"),
         (
             _put("corners", {"typ": {"tech_lef": "tech_nom.tlef", "rules": "x"}}),
             "unknown interconnect corner 'typ'",

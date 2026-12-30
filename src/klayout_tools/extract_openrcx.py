@@ -39,8 +39,10 @@ from .env_provenance import find_checkout_root
 from .env_provenance_repo import output_root
 from .extract_base import SCHEMA_VERSION, ExtractError
 from .extract_openrcx_files import (
-    def_header,
+    DESIGN_QUERY,
     published,
+    refuse_input_overwrite,
+    reported_design,
     spef_net_count,
     staging_dir,
 )
@@ -72,7 +74,8 @@ _OWN_DEPRECATION = "[WARNING RCX-0514]"
 @dataclass(frozen=True)
 class _Request:
     """A validated request: every path absolute, readable and hashed later.
-    Input paths are fully resolved; ``def_stem`` names the SPEFs."""
+    Input paths are fully resolved; ``def_stem`` names the SPEFs, as the
+    request spells it."""
 
     def_path: str
     def_stem: str
@@ -151,7 +154,7 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
     def_name = os.path.basename(resolve_relative(request["file"], base_dir))
     return _Request(
         def_path=def_path,
-        def_stem=script_stem(os.path.splitext(def_name)[0]),
+        def_stem=os.path.splitext(def_name)[0],
         lefs=tuple(
             _input_file(lef, f"lefs[{index}]", base_dir)
             for index, lef in enumerate(lefs)
@@ -179,6 +182,7 @@ def script_lines(
     return [
         *(f"read_lef {tcl_literal(lef)}" for lef in (tech_lef, *lefs)),
         f"read_def {tcl_literal(def_path)}",
+        DESIGN_QUERY,
         "define_process_corner -ext_model_index 0 X",
         extract,
         f"write_spef {tcl_literal(spef_path)}",
@@ -201,12 +205,18 @@ def _rcx_warnings(stdout: str) -> list[str]:
     ]
 
 
+def _engine_files(req: _Request, corner: str) -> tuple[str, str]:
+    """The Tcl script and metrics file of ``corner``'s run."""
+    # OpenROAD splices the script's own name into Tcl (see `script_stem`).
+    base = os.path.join(req.output_dir, f"openrcx_{script_stem(req.def_stem)}_{corner}")
+    return f"{base}.tcl", f"{base}.metrics.json"
+
+
 def _run_corner(
-    req: _Request, corner: str, *, partial: str, stem: str, checkout: Any
+    req: _Request, corner: str, *, partial: str, checkout: Any
 ) -> dict[str, Any]:
     """Extract one corner into ``partial``; raise unless it holds nets."""
-    script = os.path.join(req.output_dir, f"openrcx_{stem}_{corner}.tcl")
-    metrics = os.path.join(req.output_dir, f"openrcx_{stem}_{corner}.metrics.json")
+    script, metrics = _engine_files(req, corner)
     files = req.corners[corner]
     write_script(
         script,
@@ -237,6 +247,7 @@ def _run_corner(
                 )
             )
         warnings = _rcx_warnings(completed.stdout)
+        design, design_net_count = reported_design(completed.stdout, corner)
         net_count = spef_net_count(partial, corner)
         if net_count == 0:
             raise ExtractError(
@@ -249,6 +260,8 @@ def _run_corner(
                 )
             )
     return {
+        "design": design,
+        "design_net_count": design_net_count,
         "net_count": net_count,
         "version": openroad_banner_version(completed.stdout),
         "warnings": warnings,
@@ -318,8 +331,6 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
         *(path for files in req.corners.values() for path in files.values()),
     )
     digests = _digests(inputs)
-    # Read after hashing, so the re-hash below covers what it saw.
-    design, def_net_count = def_header(req.def_path)
     checkout = find_checkout_root(base_dir)
     # Locator and digest are captured together; neither is looked up again.
     cited = {
@@ -330,13 +341,17 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
         corner: os.path.join(req.output_dir, f"{req.def_stem}.{corner}.spef")
         for corner in req.corners
     }
+    engine_files = [f for corner in req.corners for f in _engine_files(req, corner)]
+    refuse_input_overwrite((*finals.values(), *engine_files), inputs)
 
     with hold_output_dir(req.output_dir):
         try:
             os.makedirs(req.output_dir, exist_ok=True)
             with staging_dir(req.output_dir) as staging:
+                # `write_spef` cannot open a name with a space in it, so it
+                # writes an encoded one and publishing restores the DEF's.
                 partials = {
-                    corner: os.path.join(staging, os.path.basename(path))
+                    corner: os.path.join(staging, script_stem(os.path.basename(path)))
                     for corner, path in finals.items()
                 }
                 runs = {
@@ -344,7 +359,6 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
                         req,
                         corner,
                         partial=partials[corner],
-                        stem=req.def_stem,
                         checkout=checkout,
                     )
                     for corner in req.corners
@@ -367,11 +381,14 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
     warnings = [
         f"{corner}: {line}" for corner, run in runs.items() for line in run["warnings"]
     ]
+    # Every corner read the same DEF.
+    first = next(iter(runs.values()))
+    design, def_net_count = first["design"], first["design_net_count"]
     warnings += [
         f"{corner}: the SPEF has {run['net_count']} nets but the DEF declares "
         f"{def_net_count}; the others have no parasitics"
         for corner, run in runs.items()
-        if def_net_count is not None and run["net_count"] < def_net_count
+        if run["net_count"] < def_net_count
     ]
     version, version_warnings = _engine_version(runs)
     warnings += version_warnings

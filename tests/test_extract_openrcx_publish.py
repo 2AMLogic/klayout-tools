@@ -1,6 +1,7 @@
 """``klt extract`` with ``"engine": "openrcx"`` (issue #12076): how input
-paths, the DEF header and the written SPEFs are read, what publication leaves
-behind, and which inputs and OpenROAD build the report names. Engine-free."""
+paths, the engine's design line and the written SPEFs are read, what
+publication leaves behind, and which inputs and OpenROAD build the report
+names. Engine-free."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import test_extract_openrcx as shared
-from klayout_tools import extract_openrcx, extract_openrcx_files
+from klayout_tools import extract_openrcx
 from klayout_tools._openroad_engine import OpenRoadResult
 from klayout_tools._openroad_input_mounts import tcl_words
 from klayout_tools.cli import main
@@ -115,31 +116,169 @@ def test_a_successful_run_replaces_the_previous_spefs(design, monkeypatch, capsy
     assert _spefs(design) == [f"routed.{c}.spef" for c in sorted(_CORNERS)]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        'VERSION 5.8 ; BUSBITCHARS "[]" ; DESIGN top ; NETS 3 ;\n',
-        "DESIGN\ntop\n;\nSPECIALNETS 1 ;\nEND SPECIALNETS NETS\n3 ;\n",
-        "# DESIGN no ; NETS 9 ;\nHISTORY NETS 9 ;\nDESIGN top;\nNETS 3 ; # c\n",
-        'PROPERTYDEFINITIONS\nDESIGN p STRING "; NETS 9 ;" ;\nEND PROPERTYDEFINITIONS\n'
-        "DESIGN top ;\nNETS 3 ;\n",
-        "DESIGN top ;\nPROPERTYDEFINITIONS\nEND PROPERTYDEFINITIONS\nNETS 3 ;\n",
-        "\ufeffDesign top ;\nnets 3 ;\nend design\n",
-    ],
-    ids=[
-        "one-line",
-        "split",
-        "comments-history",
-        "property-strings",
-        "no-properties",
-        "keyword-case",
-    ],
-)
-def test_the_def_header_is_read_as_statements(tmp_path, text):
-    path = tmp_path / "x.def"
-    path.write_text(text, encoding="utf-8")
+@pytest.mark.parametrize("name", ["top", "block;1", "block#1", "a b", "$m\\N=8"])
+def test_the_design_is_the_one_the_engine_reports(design, monkeypatch, capsys, name):
+    # The DEF's own `DESIGN` line says `top`; klt does not read it.
+    _stub_engine(monkeypatch)
+    stub = extract_openrcx.run_openroad
 
-    assert extract_openrcx_files.def_header(str(path)) == ("top", 3)
+    def reports(*args, **kwargs):
+        done = stub(*args, **kwargs)
+        stdout = done.stdout.replace("design 2 top", f"design 3 {name}")
+        return OpenRoadResult(0, stdout, "", {})
+
+    monkeypatch.setattr(extract_openrcx, "run_openroad", reports)
+
+    code, report = _run(design, _request(("nom",)), capsys)
+
+    assert code == 0, report
+    assert report["design"] == name
+    assert report["def_net_count"] == 3
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["", "klt-openrcx-design \n", "klt-openrcx-design x top\n"],
+    ids=["absent", "empty", "no-count"],
+)
+def test_a_run_without_a_design_line_is_an_error(design, monkeypatch, capsys, line):
+    _stub_engine(monkeypatch)
+    stub = extract_openrcx.run_openroad
+
+    def reports(*args, **kwargs):
+        done = stub(*args, **kwargs)
+        stdout = done.stdout.replace("klt-openrcx-design 2 top\n", line)
+        return OpenRoadResult(0, stdout, "", {})
+
+    monkeypatch.setattr(extract_openrcx, "run_openroad", reports)
+
+    code, payload = _run(design, _request(("nom",)), capsys)
+
+    assert code == 1
+    assert "did not report the design" in payload["error"]["message"]
+    assert _spefs(design) == []
+
+
+@pytest.mark.parametrize(
+    "output, link",
+    [
+        ("routed.nom.spef", None),
+        ("openrcx_routed_nom.tcl", None),
+        ("openrcx_routed_nom.metrics.json", None),
+        ("routed.nom.spef", os.symlink),
+        ("openrcx_routed_nom.tcl", os.link),
+    ],
+    ids=["spef", "script", "metrics", "symlink-to-input", "hard-link-to-input"],
+)
+def test_an_output_that_is_an_input_is_refused(
+    design, monkeypatch, capsys, output, link
+):
+    scripts = _stub_engine(monkeypatch)
+    out = design / "spef"
+    out.mkdir()
+    original = (design / "rules.nom").read_bytes()
+    request = _request(("nom",))
+    if link is None:  # the input is the destination itself
+        (out / output).write_bytes(original)
+        request["corners"]["nom"]["rules"] = f"spef/{output}"
+    else:
+        link(design / "rules.nom", out / output)
+
+    code, payload = _run(design, request, capsys)
+
+    assert code == 1
+    assert "would overwrite its own input" in payload["error"]["message"]
+    assert (out / output).read_bytes() == original
+    assert (design / "rules.nom").read_bytes() == original
+    assert scripts == {}
+    assert [p.name for p in out.iterdir()] == [output]
+
+
+@pytest.mark.parametrize("hard_links", [True, False], ids=["link", "copy"])
+def test_an_old_spef_stays_readable_while_it_is_replaced(
+    design, monkeypatch, capsys, hard_links
+):
+    _stub_engine(monkeypatch)
+    assert _run(design, _request(), capsys)[0] == 0
+    finals = [design / "spef" / f"routed.{c}.spef" for c in _CORNERS]
+    for final in finals:
+        final.write_text("from an earlier run\n", encoding="utf-8")
+    if not hard_links:
+
+        def unsupported(*args, **kwargs):
+            raise OSError("no hard links")
+
+        monkeypatch.setattr(os, "link", unsupported)
+    replace = os.replace
+    seen = []
+
+    def watched(source, target):
+        replace(source, target)
+        if Path(target) in finals:  # what a reader finds after each step
+            seen.append([f.read_text(encoding="utf-8")[:5] for f in finals])
+
+    monkeypatch.setattr(os, "replace", watched)
+
+    code, _ = _run(design, _request(), capsys)
+
+    assert code == 0
+    assert seen == [
+        ["*SPEF", "from ", "from "],
+        ["*SPEF", "*SPEF", "from "],
+        ["*SPEF", "*SPEF", "*SPEF"],
+    ]
+    assert _spefs(design) == sorted(f.name for f in finals)
+    assert not list((design / "spef").glob(".openrcx-*"))
+
+
+@pytest.mark.parametrize("hard_links", [True, False], ids=["link", "copy"])
+def test_a_failed_rename_over_an_old_spef_leaves_nothing_behind(
+    design, monkeypatch, capsys, hard_links
+):
+    _stub_engine(monkeypatch)
+    out = design / "spef"
+    out.mkdir()
+    for corner in ("min", "nom"):
+        (out / f"routed.{corner}.spef").write_text(f"old {corner}\n", "utf-8")
+    if not hard_links:
+
+        def unsupported(*args, **kwargs):
+            raise OSError("no hard links")
+
+        monkeypatch.setattr(os, "link", unsupported)
+    replace = os.replace
+
+    def no_nom(source, target):
+        if str(source).endswith("routed.nom.spef"):
+            raise OSError("no rename")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", no_nom)
+
+    code, _ = _run(design, _request(), capsys)
+
+    assert code == 1
+    for corner in ("min", "nom"):
+        final = out / f"routed.{corner}.spef"
+        assert final.read_text(encoding="utf-8") == f"old {corner}\n"
+    assert _spefs(design) == ["routed.min.spef", "routed.nom.spef"]
+    assert not list(out.glob(".openrcx-*"))
+
+
+def test_spefs_keep_the_def_stem_that_scripts_encode(design, monkeypatch, capsys):
+    (design / ".git").mkdir()
+    (design / "routed.def").rename(design / "top layout.def")
+    scripts = _stub_engine(monkeypatch)
+
+    code, report = _run(design, _request(("nom",), file="top layout.def"), capsys)
+
+    assert code == 0, report
+    assert report["corners"]["nom"]["spef"]["path"] == "spef/top layout.nom.spef"
+    assert _spefs(design) == ["top layout.nom.spef"]
+    assert (design / "spef" / "openrcx_top%20layout_nom.tcl").is_file()
+    # What OpenRCX itself is asked to write holds no space.
+    written = list(tcl_words(scripts["nom"][-1]))[1]
+    assert os.path.basename(written) == "top%20layout.nom.spef"
 
 
 def test_provenance_cites_the_def_revision_that_was_verified(
@@ -177,7 +316,8 @@ def test_engine_identity_comes_from_the_corner_runs(
 
     def fake(*args, **kwargs):
         done = stub(*args, **kwargs)
-        return OpenRoadResult(0, f"OpenROAD {next(banners)} \n", done.stderr, {})
+        stdout = done.stdout.replace("26Q3-1510-g6cb3f2b704", next(banners))
+        return OpenRoadResult(0, stdout, done.stderr, {})
 
     monkeypatch.setattr(extract_openrcx, "run_openroad", fake)
 

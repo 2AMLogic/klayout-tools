@@ -76,3 +76,48 @@ def test_live_openrcx_spefs_annotate_every_sta_net(tmp_path):
         assert annotation["design_nets_total"] > 0
         assert annotation["design_nets_annotated"] == annotation["design_nets_total"]
         assert annotation["design_nets_missing_sample"] == []
+
+
+@_LIVE_ONLY
+def test_live_openrcx_reports_the_names_openroad_reads(tmp_path):
+    _liberty, _corner, pdk_info = post_route_sta._resolve_liberty(
+        "sky130_fd_sc_hd", "tt_025C_1v80", variant="sky130A"
+    )
+    _tech_lef, cell_lef = post_route_sta._resolve_lef("sky130_fd_sc_hd", pdk_info)
+    sky130 = Path(os.environ["PDK_ROOT"]) / "sky130A"
+    # `;` and `#` inside an identifier are part of it; a space is a file name's.
+    routed = tmp_path / "top layout.def"
+    text = _ROUTED_DEF.read_text(encoding="utf-8")
+    routed.write_text(
+        text.replace("DESIGN top ;", "DESIGN block;#1 ;"), encoding="utf-8"
+    )
+
+    report = run_openrcx_extract(
+        {
+            "engine": "openrcx",
+            "file": routed.name,
+            "lefs": [cell_lef],
+            "corners": {
+                "nom": {
+                    "tech_lef": str(
+                        sky130
+                        / "libs.ref/sky130_fd_sc_hd/techlef"
+                        / "sky130_fd_sc_hd__nom.tlef"
+                    ),
+                    "rules": str(
+                        sky130
+                        / "libs.tech/librelane"
+                        / "rules.openrcx.sky130A.nom.spef_extractor"
+                    ),
+                }
+            },
+            "output_dir": "spef",
+        },
+        str(tmp_path),
+    )
+
+    assert report["design"] == "block;#1"
+    assert report["def_net_count"] == 10
+    assert report["warnings"] == []
+    spef = tmp_path / "spef" / "top layout.nom.spef"
+    assert '*DESIGN "block;#1"' in spef.read_text(encoding="utf-8")
