@@ -376,6 +376,8 @@ def merged_runset_extract(
             source.top_cell,
             metals=source.deck.metals,
             contact=source.deck.contact,
+            poly=source.deck.poly,
+            diffusion=source.deck.active,
             ignored=ignored,
         )
         curated = run_extract(
@@ -423,6 +425,7 @@ def merged_runset_extract(
                 report,
                 runset_nets,
                 source,
+                curated.get("probes") or [],
             )
         else:
             _adopt_written_names(report, renames)

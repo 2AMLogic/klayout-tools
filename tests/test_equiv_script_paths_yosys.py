@@ -434,10 +434,11 @@ def test_a_map_based_proof_in_a_quoted_directory(tmp_path):
         r" -encfile \S+\.enc gold gate \w+\n",
         (attempt / "equiv_seq_stage1.ys").read_text(encoding="utf-8"),
     )
-    assert (
-        (attempt / PROOF_SCRIPT)
-        .read_text(encoding="utf-8")
-        .startswith(f'read_json "{design}"\n')
+    # The producer's name counter is restored first, then the design is read.
+    prologue = r"read_rtlil <<EOT\nautoidx [1-9][0-9]*\nEOT\n"
+    assert re.match(
+        prologue + re.escape(f'read_json "{design}"\n'),
+        (attempt / PROOF_SCRIPT).read_text(encoding="utf-8"),
     )
 
 

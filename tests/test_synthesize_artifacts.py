@@ -52,7 +52,7 @@ def test_prior_outputs_cannot_satisfy_a_successful_incomplete_rerun(
     prior = _evidence(prior_dir)
     (root / "gcd.v").write_text(_GCD_RTL.replace("result <= a;", "result <= a ^ 1'b1;"))
 
-    def incomplete(script, *, cwd=None):
+    def incomplete(script, *, cwd=None, abc_log_path=None):
         stats, netlist = _script_output_paths(script, cwd=cwd)
         abc = _script_abc_log_path(script, cwd=cwd)
         outputs = {

@@ -13,6 +13,7 @@ cannot silently diverge again. Kept out of ``equiv.py``/``synthesize.py``/
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -236,7 +237,102 @@ def abc_library_hint_if_applicable(output: str, error_line: str) -> str:
     return ""
 
 
-def synthesis_error_message(completed: subprocess.CompletedProcess) -> str:
+# Issue #12100: which module ABC was mapping, and what it said before failing.
+# Yosys prints the banner per module and prefixes ABC's stdout with `ABC: `;
+# ABC's stderr reaches the process stderr unprefixed.
+_ABC_MODULE_RE = re.compile(r"Extracting gate netlist of module `\\?(.+?)' to ")
+_ABC_FAILURE_RE = re.compile(r"ERROR: (?:Can't open )?ABC\b")
+_ABC_CAUSE_RE = re.compile(r"(?:ABC: )?(?:Error: |\*\* cmd error: (?!aborting ))")
+# Stderr lines that are no diagnostic: Yosys's own, and ABC's boilerplate.
+_ABC_STDERR_NOISE_RE = re.compile(
+    r"\s*$|ERROR: |Warning: |\*\* cmd error: aborting "
+    r"|\(this is likely caused by |without having this file "
+)
+_ABC_ECHO_RE = re.compile(r"ABC: (?:\+ |abc \d+>)")
+_ABC_CONTEXT_LINES = 3
+_ABC_CAUSE_LINES = 6
+
+
+def _abc_command_output(lines: list[str], end: int) -> list[str]:
+    """The ABC output lines directly above ``lines[end]``, back to the echo of
+    the command that printed them."""
+    start = end
+    while start > 0 and end - start < _ABC_CONTEXT_LINES:
+        line = lines[start - 1]
+        if not line.startswith("ABC: ") or _ABC_ECHO_RE.match(line):
+            break
+        start -= 1
+    return lines[start:end]
+
+
+def _abc_failing_module(transcript: str) -> tuple[str | None, str]:
+    """The module of the last extraction banner and the output that follows it
+    (the whole ``transcript`` when it has no banner). Yosys maps one module at
+    a time, so that output is the failing one's."""
+    banners = list(_ABC_MODULE_RE.finditer(transcript))
+    if not banners:
+        return None, transcript
+    return banners[-1].group(1), transcript[banners[-1].end() :]
+
+
+def abc_failure_context(transcript: str, stderr: str) -> str:
+    """`` -- ABC failed ...`` naming the module and ABC's last cause lines
+    (issue #12100), or ``""`` if neither can be read.
+
+    ``transcript`` is the output holding Yosys's ``ERROR:`` line -- the tee'd
+    ``<top>_abc.log`` of a constrained run, else stdout. Cause lines are ABC's
+    stderr diagnostics (not all carry a prefix: ``upsize`` writes a bare
+    ``The current network is not mapped.``), then the transcript's ``Error:`` /
+    ``** cmd error:`` lines, each with the failing command's output above it
+    (``map`` explains itself on stdout); with neither (a crash), the last
+    command's output.
+    """
+    module, section = _abc_failing_module(transcript)
+    lines = section.splitlines()
+
+    causes = [
+        line for line in stderr.splitlines() if not _ABC_STDERR_NOISE_RE.match(line)
+    ]
+    for index, line in enumerate(lines):
+        if _ABC_CAUSE_RE.match(line):
+            causes += [*_abc_command_output(lines, index), line]
+    if not causes:
+        end = len(lines)
+        while end > 0 and not lines[end - 1].startswith("ABC: "):
+            end -= 1
+        causes = _abc_command_output(lines, end)
+    cleaned = (line.removeprefix("ABC: ").strip() for line in causes)
+    causes = list(dict.fromkeys(line for line in cleaned if line))
+
+    if module is None and not causes:
+        return ""
+    where = f" while mapping module '{module}'" if module else ""
+    said = f": {' | '.join(causes[-_ABC_CAUSE_LINES:])}" if causes else ""
+    return f" -- ABC failed{where}{said}"
+
+
+def discard_abc_log(abc_log_path: str | None) -> None:
+    """Remove an ABC log before the run that ``tee``s it, so that
+    :func:`synthesis_error_message` cannot report an earlier run's."""
+    if abc_log_path is not None:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(abc_log_path)
+
+
+def _read_abc_log(abc_log_path: str | None) -> str:
+    """The tee'd ABC log of a failed run, or ``""`` if it never got one."""
+    if abc_log_path is None:
+        return ""
+    try:
+        with open(abc_log_path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def synthesis_error_message(
+    completed: subprocess.CompletedProcess, abc_log_path: str | None = None
+) -> str:
     """Build an actionable error message from a failed ``yosys -s`` run.
 
     Prefers the last ``ERROR:`` line Yosys itself printed (its own error
@@ -268,8 +364,15 @@ def synthesis_error_message(completed: subprocess.CompletedProcess) -> str:
     crashed -- the shared :func:`abc_library_hint_if_applicable` hint quotes
     ABC's own reason and names ``request.synthesis.abc_genlib`` (issue
     #11667); any other ABC failure quotes ABC's own ``Error:`` line.
+
+    ``abc_log_path`` is this run's tee'd ``<top>_abc.log``, if it has one.
+    ``tee -q`` keeps an ``abc`` pass's ``ERROR:`` line off both streams, so
+    the log is searched after them. An ABC failure also gets
+    :func:`abc_failure_context`'s module and cause lines (issue #12100).
     """
-    for stream in (completed.stderr or "", completed.stdout or ""):
+    stdout, stderr = completed.stdout or "", completed.stderr or ""
+    abc_log = _read_abc_log(abc_log_path)
+    for stream in (stderr, stdout, abc_log):
         error_lines = [line.strip() for line in stream.splitlines() if "ERROR:" in line]
         if error_lines:
             message = f"yosys synthesis failed: {error_lines[-1]}"
@@ -283,14 +386,17 @@ def synthesis_error_message(completed: subprocess.CompletedProcess) -> str:
             if macro_hint is not None:
                 message = f"{message} -- {macro_hint}"
             message += _sv_frontend_hint_if_applicable(error_lines[-1])
-            message += abc_library_hint_if_applicable(
-                f"{completed.stderr or ''}\n{completed.stdout or ''}", error_lines[-1]
-            )
+            # The log's earlier modules mapped: nothing in them is a cause.
+            output = f"{stderr}\n{stdout}\n{_abc_failing_module(abc_log)[1]}"
+            message += abc_library_hint_if_applicable(output, error_lines[-1])
+            # An `ERROR:` in the tee'd log was raised inside the `abc` pass.
+            # A log at all means that pass ran: its banners are the ones to read,
+            # not stdout's from the earlier passes that succeeded.
+            if stream is abc_log or _ABC_FAILURE_RE.search(error_lines[-1]):
+                message += abc_failure_context(abc_log or stdout, stderr)
             return message
 
-    tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
+    tail_source = (stderr or stdout).strip().splitlines()
     snippet = " ".join(tail_source[-3:]) if tail_source else "no output captured"
     message = f"yosys exited with code {completed.returncode}: {snippet}"
-    return message + wasm_trap_hint_if_applicable(
-        f"{completed.stderr or ''}\n{completed.stdout or ''}"
-    )
+    return message + wasm_trap_hint_if_applicable(f"{stderr}\n{stdout}")
