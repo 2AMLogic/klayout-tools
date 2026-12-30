@@ -69,7 +69,9 @@ def add_extract_parser(
             "document; anything else is a layout path. A request document is "
             "mutually exclusive with this command's own flags, which it "
             "carries as fields instead -- see docs/cli/extract.md, 'Request "
-            "document'. Omit when using --check (the input path is read from "
+            "document'. A request with engine 'openrcx' takes a routed DEF "
+            "and writes SPEF ('OpenRCX engine'). Omit when using --check (the "
+            "input path is read from "
             "the committed report instead; give it alongside --check to "
             "override that recorded path, issue #2699)"
         ),
