@@ -56,6 +56,28 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
   `--check --rerun` replays the committed report's own recorded cap
   instead (issue #8226) — see "`--check` / `--rerun`" below.
+- `--max-violations-per-rule N` — serialize at most `N` entries of **each
+  rule** (issue #12294), either single engine. `--max-violations` takes the
+  first `N` of a list sorted by rule id, so one dominant rule can use the
+  whole cap and leave the other failing rules with a count and no location;
+  this cap keeps sample locations for every failing rule. Each rule's first
+  `N` entries are kept, unchanged and in the report's uncapped order; `0` is
+  summary-only. Everything said above about `--max-violations` holds here
+  too: counts, `status` and exit code are the true ones, the cap is applied
+  after waivers (a waived marker does not use a rule's quota; `waived[]` is
+  not capped), and the `--negative-control` run is never capped. When the
+  cap omits markers the report gains `violations_truncated: true`,
+  `violations_serialized` (the length of `violations`, which need not equal
+  `N`) and `max_violations_per_rule: N`; when no rule has more than `N`, the
+  report is identical to an uncapped one. Negative `N`, `--engine both` and
+  combining it with `--max-violations` are application errors (exit `1`).
+  Request field: `max_violations_per_rule`. Compatibility: the option and
+  field are additive (`schema_version` unchanged), and a consumer that
+  treats `violations_truncated` as "incomplete list" needs no change. A
+  `klt` that predates the option rejects the request field as unknown
+  (including a `--backend batch` runner that old), and its `--check --rerun`
+  reports a per-rule capped report as `drifted`, never `match`, because its
+  fresh run cannot reproduce `max_violations_per_rule`.
 - `--portable-paths` — rewrite the report's host paths to a form that can be
   committed (issue #8986; either engine, fresh runs only). The report gains
   `portable_paths: true`; `environment.klayout_binary` becomes its basename
@@ -306,6 +328,8 @@ no `$feol`; see "Overriding a deck constant"):
 | `output` | string | `-o/--output` (issue #4393; a path, resolved relative to the request document's own directory like `deck_file`.) |
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
 | `portable_paths` | boolean | `--portable-paths` |
+| `max_violations` | integer | `--max-violations` (`curated` or `klayout`) |
+| `max_violations_per_rule` | integer | `--max-violations-per-rule` (`curated` or `klayout`; not together with `max_violations`) |
 
 `portable_paths` (issue #8986) and `omit_deck_output` (issue #11117) shape the
 report rather than the run. For `portable_paths`, `true` rewrites the returned report's host paths to a committable
@@ -983,7 +1007,7 @@ checkpoint becomes a `klt.drc.partial/1` artifact:
 | `rules.skipped` | Rules evaluated but inapplicable (an input layer absent): the report's `coverage.rules_skipped`. Separate from `completed`. |
 | `rules.pending` | Rules not finished, in deck order. The rule the kill landed in is the first, and is also named `rules.interrupted` (`null` when the kill fell between rules). |
 | `rules.not_selected` | Rules a `--rules` selection left out; they are never pending. |
-| `violations`, `violation_count`, `rule_counts` | The completed rules' findings, in the report's own shape and order, **before** waivers and `--max-violations` (neither is applied to a partial). Under `--tile` they are already restricted to the centre instance. |
+| `violations`, `violation_count`, `rule_counts` | The completed rules' findings, in the report's own shape and order, **before** waivers and `--max-violations`/`--max-violations-per-rule` (none is applied to a partial). Under `--tile` they are already restricted to the centre instance. |
 | `continuation.rules` | The pending rule ids: pass them to `--rules`. |
 
 To finish the run, rerun the same layout, top and deck with only the pending
@@ -6642,6 +6666,8 @@ to the post-waiver `violations` list only, so `violation_count` and
 `rule_counts` are post-waiver and `waived_count`, `waived_rule_counts`,
 `waived` and `source_cell_rollup` are exactly an uncapped run's. `waived[]`
 is **not** capped — one full entry per waived marker.
+`--max-violations-per-rule` (issue #12294) composes the same way: a rule's
+quota is filled from its post-waiver markers only.
 
 **The PDK's own `nfet_10v0_asym` PCell (issues #4949, #5719).**
 The PDK's stock `nfet_10v0_asym` reports 16 markers under the curated gf180mcu
@@ -6884,7 +6910,8 @@ On a run with findings:
 | `violation_count` | integer                  | `len(violations)`, or the true total when `violations_truncated`.        |
 | `rule_counts`     | object\<string, int\>    | Per-rule-id violation counts; keys sorted for determinism.               |
 | `metrics`         | object                   | Declared-namespace re-keying of `violation_count` (issue #1847). See below. |
-| `violations_truncated`, `violations_serialized` | boolean, integer | Present only on a `--max-violations N` run (either engine: issue #4464 for `--engine klayout`, #8215 for `--engine curated`) where more than `N` violations were found — after waivers, on the curated engine: `violations` holds the first `N` in the report's sort order, `violations_serialized` is its length. Absent otherwise. |
+| `violations_truncated`, `violations_serialized` | boolean, integer | Present only on a `--max-violations N` run (either engine: issue #4464 for `--engine klayout`, #8215 for `--engine curated`) where more than `N` violations were found — after waivers, on the curated engine: `violations` holds the first `N` in the report's sort order, `violations_serialized` is its length. Also present on a `--max-violations-per-rule N` run that omitted markers, where `violations` holds the first `N` of each rule. Absent otherwise. |
+| `max_violations_per_rule` | integer | Present only on a `--max-violations-per-rule N` run that omitted markers (issue #12294), always `N` — what `--check --rerun` replays, since `violations_serialized` need not equal it. Absent otherwise. |
 | `repeat` | object | Native stability for `--repeat N` (under `reports.native` with `--engine both`, issues #8141 and #10170): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
 | `violations`      | array\<object\>          | One entry per violating geometry, see below.                             |
 | `coverage`        | object                   | What was actually checked vs. what's present in the input stream, see below. |
@@ -8182,6 +8209,15 @@ recorded negative control below replay together; the control run is never
 capped. `--max-violations` itself is rejected alongside `--check`, cheap or
 `--rerun` (exit `1`): the replay's cap must be the report's own recorded
 evidence, the same rule as `--rules`, `--waivers` and `--tile`.
+
+**Per-rule cap on the rerun (issue #12294).** A report that carries
+`max_violations_per_rule: N` was capped per rule, so `--rerun` replays `N` as
+the fresh run's per-rule cap and ignores `violations_serialized` as a cap (it
+is the list's length, not `N`); the two lengths are still compared like any
+other field. It must accompany `violations_truncated: true` and a valid
+`violations_serialized`, and be a non-negative integer, else the rerun fails
+with the standard error envelope (exit `1`). `--max-violations-per-rule` is
+rejected alongside `--check`, like `--max-violations`.
 
 **Negative control on the rerun (issue #8217).** A report recorded with
 `--negative-control` replays that control first, exactly as a fresh run

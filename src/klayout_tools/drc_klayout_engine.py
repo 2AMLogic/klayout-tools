@@ -95,6 +95,7 @@ from .drc_klayout_selection import (
     selection_fields,
 )
 from .drc_negative_control import run_negative_control
+from .drc_violation_cap import cap_violations, check_caps
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 from .pdk_root_token import deck_token_root, tokenise_pdk_path
 
@@ -153,6 +154,7 @@ def run_drc_klayout_engine(
     keep_deck_artifacts: str | None = None,
     _publish_artifacts_on_success: bool = True,
     expect_deck_hash: str | None = None,
+    max_violations_per_rule: int | None = None,
 ) -> dict[str, Any]:
     """Run a PDK-native KLayout DRC-DSL rule-deck script (``deck_file``,
     typically resolved via :func:`klayout_tools.pdk.drc_deck_file` or an
@@ -276,6 +278,7 @@ def run_drc_klayout_engine(
     launched, the same fail-fast order :func:`run_drc` uses for ``path``),
     or ``pdk_variant``/``pdk_root`` given but no matching PDK found.
     """
+    check_caps(max_violations, max_violations_per_rule, DrcError)
     _validate_expected_rule_categories(expected_rule_categories)
     expected_names = _validate_expected_rule_category_names(
         expected_rule_category_names, expected_rule_categories
@@ -419,9 +422,9 @@ def run_drc_klayout_engine(
 
     # Issue #4464: cap what is serialized, never what is counted.
     violation_count = len(violations)
-    truncated = max_violations is not None and violation_count > max_violations
-    if truncated:
-        violations = violations[:max_violations]
+    violations, cap_fields = cap_violations(
+        violations, max_violations, max_violations_per_rule
+    )
 
     coverage = _klayout_engine_coverage(
         rule_counts,
@@ -472,11 +475,7 @@ def run_drc_klayout_engine(
         # Issue #4464: `coverage` precedes the (possibly huge) violation list
         # so an interrupted write still carries it.
         "coverage": coverage,
-        **(
-            {"violations_truncated": True, "violations_serialized": len(violations)}
-            if truncated
-            else {}
-        ),
+        **cap_fields,
         "violations": violations,
         # Additive (issue #3816): only present when the deck reads globals a
         # caller must supply and the run supplied none. Never alters status.

@@ -8,6 +8,7 @@ from __future__ import annotations
 from .._jsonnum import is_int
 from ..deck_hash_assertion import EXPECTED_FORM
 from ..drc import DrcError
+from . import _request_document as reqdoc
 
 
 def _request_rules(request: dict) -> str | list[str] | None:
@@ -57,3 +58,14 @@ def _expect_deck_hash(request: dict) -> str | None:
             f"(got {value!r})"
         )
     return value
+
+
+def _request_violation_caps(request: dict) -> dict[str, int | None]:
+    """``request["max_violations"]`` and ``request["max_violations_per_rule"]``
+    (issue #12294), keyed by their argparse destinations. The range and
+    mutual-exclusion checks are shared with the argv form
+    (:func:`~klayout_tools.drc_violation_cap.check_caps`)."""
+    return {
+        key: reqdoc.get_int(request, key, verb="drc", error_cls=DrcError)
+        for key in ("max_violations", "max_violations_per_rule")
+    }
