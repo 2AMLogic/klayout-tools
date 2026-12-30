@@ -266,8 +266,7 @@ def _completed_open_report(collected: str, status: dict, note: str) -> dict | No
 
 
 def _runner_deck_hash(report: dict[str, Any]) -> str | None:
-    deck = (report.get("provenance") or {}).get("deck")
-    value = deck.get("content_hash") if isinstance(deck, dict) else None
+    value = get_path(report, ("provenance", "deck", "content_hash"))
     return value if isinstance(value, str) else None
 
 

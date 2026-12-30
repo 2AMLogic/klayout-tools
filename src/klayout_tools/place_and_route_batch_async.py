@@ -1,14 +1,10 @@
 """``klt place-and-route --backend batch`` without holding the session open
 (issue #9761): ``--submit-only``, ``--job-status`` and ``--attach``.
 
-Submit a single unit and write ``.klt/place-and-route/par-submit.json``.
-Attach with the manifest to collect outputs. It records the job identity,
-profile, timeout, flow-defining request digest and submitter's Liberty deck hash.
-
-Refused with ``par_async_unsupported``, before anything is uploaded: a
-multi-corner ``pdk.rebuild_corners``, ``--resume``, ``request.outputs.dir``,
-and any run that resolves to the local backend. OpenROAD is never started on
-this host.
+The submit manifest records the job, fleet profile, timeout, request digest
+and Liberty deck hashes for collection on another host. A multi-corner
+``pdk.rebuild_corners``, ``--resume``, ``request.outputs.dir`` or a local
+backend raises ``par_async_unsupported`` before upload.
 """
 
 from __future__ import annotations
@@ -192,6 +188,13 @@ def read_manifest(path: str) -> dict[str, Any]:
     return manifest
 
 
+def _valid_deck_hash(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+    )
+
+
 def _manifest_error(manifest: dict[str, Any]) -> str | None:
     if manifest.get("schema_version") != ASYNC_SCHEMA_VERSION:
         return (
@@ -207,11 +210,13 @@ def _manifest_error(manifest: dict[str, Any]) -> str | None:
     if timeout is not None and (not is_finite_number(timeout) or timeout <= 0):
         return "has an invalid `job_timeout_s`"
     deck_hash = manifest.get("deck_content_hash")
-    if deck_hash is not None and (
-        not isinstance(deck_hash, str)
-        or not re.fullmatch(r"sha256:[0-9a-f]{64}", deck_hash)
-    ):
+    if deck_hash is not None and not _valid_deck_hash(deck_hash):
         return "has an invalid `deck_content_hash`"
+    repair = manifest.get("repair_deck_hashes", {})
+    if not isinstance(repair, dict) or not all(
+        name and _valid_deck_hash(digest) for name, digest in repair.items()
+    ):
+        return "has invalid `repair_deck_hashes`"
     if not _JOB_ID_RE.match(manifest["job_id"]):
         return f"names an invalid job id {manifest['job_id']!r}"
     return None
@@ -293,6 +298,7 @@ def submit_only(
             "request": os.path.basename(request_path),
             "request_sha256": digest,
             "deck_content_hash": submitted.deck_content_hash,
+            "repair_deck_hashes": submitted.repair_deck_hashes,
             "hdl_toplevel": request.get("hdl_toplevel"),
             "target_stage": request.get("target_stage", "route"),
         },
@@ -342,22 +348,16 @@ def attach(
     )
     unit = _single.single_unit_request(request, corner, request_dir)
     _check_manifest_matches(manifest, manifest_path, unit, config)
-    if "deck_content_hash" in manifest:
-        deck_hash = manifest["deck_content_hash"]
-    else:
-        # Older manifests have no submit-time deck identity.
-        deck_hash = _par_batch._local_deck_hash(
-            unit["pdk"]["cell_library"],
-            unit["pdk"].get("corner"),
-            pdk_variant,
-            pdk_root=pdk_root,
-        )
+    nominal, repair = _single.unit_deck_hashes(
+        unit, pdk_variant, pdk_root, manifest=manifest
+    )
     with tempfile.TemporaryDirectory(prefix="klt-par-batch-") as scratch:
         return _single.collect_single(
             config,
             manifest["job_id"],
             request_dir=request_dir,
-            deck_content_hash=deck_hash,
+            deck_content_hash=nominal,
+            repair_deck_hashes=repair,
             unit=unit,
             scratch=scratch,
             runner=runner,

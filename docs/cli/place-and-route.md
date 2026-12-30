@@ -3465,13 +3465,15 @@ and every `macros[].lib` resolved for it with `read_liberty -corner`.
 `pdk.corner` is always loaded and comes first, whether or not the list names
 it. Corner names are the ones `pdk.sweep_corners` takes.
 
-**The `place` and `cts` timing fields change meaning.** Their slacks,
-total negative slacks, violation counts and `fmax_mhz` are read in the
-multi-corner session, so they are the worst across the loaded corners, not
-`pdk.corner`'s. A violation repair could not fix stays counted there. The
-top-level fields copy the last completed stage, so this applies to them too
-when `target_stage` is `place` or `cts`. `estimated_power_mw` does not change:
-with several corners loaded the power report names `pdk.corner`.
+**At `place` and `cts`, the timing fields cover all loaded repair corners.**
+OpenSTA reports slack, total negative slack and `fmax_mhz` for the combined
+session. The setup and hold counts each count the endpoints in that session's
+violator report, once per failing endpoint per path group. For example, if
+one endpoint fails setup only at TT and another fails setup only at SS, each
+corner alone reports 1 and the combined `setup_violation_count` is 2. An
+endpoint that fails at both corners in the same path group contributes once.
+The top-level fields copy the last completed stage, so these rules apply to
+them when `target_stage` is `place` or `cts`. Power still uses `pdk.corner`.
 
 | With | Behaviour |
 |---|---|
@@ -3486,7 +3488,9 @@ with several corners loaded the power report names `pdk.corner`.
 
 - An unknown corner name is a request error before any stage runs. Every
   signal macro needs a `lib` entry for each loaded corner or a `"default"`
-  model. A macro with only power, ground or no-connect pins can omit `lib`.
+  model. Each selected file must declare the bound macro cell, including
+  when a `"default"` entry supplies it. A macro with only power, ground or
+  no-connect pins can omit `lib`.
 - **The response records the corners** as `timing_repair.corners`,
   `pdk.corner` first. It is `null` when the run stopped before `place`, and
   absent when the field was omitted, in which case the generated Tcl and the
@@ -3502,9 +3506,10 @@ with several corners loaded the power report names `pdk.corner`.
   ([issue #10681](#clock-mode-clock_mode-issue-10681)), so the `cts` slacks
   can be pessimistic.
 - `--resume` re-runs from `place` when a repair corner's Liberty file changes.
-- Batch runs, including `--attach`, require the runner's timing-repair
-  inventory to match the request before installing artifacts. A runner that
-  omits the inventory fails collection with `batch_deck_mismatch`.
+- Batch runs, including `--attach`, check the runner's timing-repair
+  inventory and compare each locally available repair deck's submit-time
+  digest with the runner's provenance before installing artifacts. A missing
+  or mismatched inventory or expected digest fails with `batch_deck_mismatch`.
 
 ### Clock duty cycle (`clock_duty_pct`, `duty_pct`, issue #11014)
 
@@ -7426,8 +7431,8 @@ uncapped.
 | `worst_slack_ns` / `total_negative_slack_ns` | number | WNS/TNS at `stage_reached`, over every setup-side check: data setup, asynchronous **recovery** and clock-gating setup (issue #2741), so a reset released too close to the clock edge can be the check that sets both. Negative values are expected, not an error — a caller wanting a pass/fail gate on timing composes this contract into `klt eval`. A `target_stage: "floorplan"` request with no `constraints` (a clock is not required until `"place"`, see below) reports OpenROAD's own unconstrained-design sentinel (`1e+39`/`0`) rather than a real number — a `constraints`-less floorplan-only run has no clock to measure slack against, and this field is never fabricated to hide that. **That sentinel is not the only way to reach it** — a fully-constrained, fully-routed run of a design with no register-to-register path reports the identical `1e+39`/`0`. Check `timing_status` below before treating this number as a measurement. |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the slack fields in this response are *measurements* at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever **any** slack field in scope carries the sentinel; `null` when the stage reported no slack metric at all (nothing to classify — not a claim either way). **A pass/fail gate on timing must require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so `worst_slack_ns >= 0` on its own reports "timing closed with maximum confidence" on a design that was never timed. The sentinel values themselves are reported verbatim and unchanged — this field is additive and retypes nothing. Restated per stage in `stages[]` and per corner in `corners[]` (and inside `spef_sta`), each computed from that entry's own slack values. See "I/O timing constraints" below for the most common way to *fix* an `"unconstrained"` result rather than merely detect it. |
 | `fmax_mhz` | number \| null | `null` before placement (floorplan-stage ideal-clock STA reports no `fmax`). Also `null` (issue #4914) wherever the same entry's `timing_status` is `"unconstrained"` (top level and each `stages[]` entry): with no timed path it is not an achievable clock. Check `timing_status` first; `"constrained"` and `null` statuses leave the number as reported. The number is the same OpenROAD `timing__fmax` metric `klt sta` reports, whose eligible clock paths exclude opposite-edge (rise-to-fall / fall-to-rise) paths — it can therefore overstate achievable frequency; see [`docs/cli/sta.md`](sta.md)'s `fmax_mhz` row and "Frequency estimate" note for the full basis (issue #7522; the `--format text` output carries the same qualification). |
-| `setup_violation_count` / `hold_violation_count` | integer \| null | `null` at the floorplan stage (no placement-aware timing yet), and `null` (absent from the `stages[]` entry) when that stage's captured stdout does not carry the violator report between both of its markers: a report a truncated capture lost is never read as a clean `0` (issue #11363). Nominal-corner count of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group, not every enumerated path) over the same timing-check families as the nominal setup/hold WNS/TNS: setup = data setup + asynchronous **recovery** + clock-gating setup (`-max_delay -recovery -clock_gating_setup`); hold = data hold + asynchronous **removal** + clock-gating hold (`-min_delay -removal -clock_gating_hold`) (issue #2741). Not swept: the corner-swept `worst_setup_slack_ns`/`worst_hold_slack_ns` below have no count counterpart. See [`docs/cli/sta.md`](sta.md)'s "Violation counts: check families" for the engine evidence and the gating caveats. |
-| `nominal_hold_slack_ns` | number \| null | Additive field (issue #1826). The single, nominal-corner hold WNS (`report_worst_slack_metric -hold`), mirroring `worst_slack_ns` above's setup-side value — a real slack-in-ns margin, not just the pass/fail count `hold_violation_count` already provides. Like that value it covers every check on its side: data hold, asynchronous **removal** and clock-gating hold, the same population `hold_violation_count` counts (issue #2741). Removal compares the release of an asynchronous reset with the clock edge as it reaches that register, so with [propagated clocks](#clock-mode-clock_mode-issue-10681) the tree's delay counts against it, and the check can be the worst hold check in a design whose data paths all have margin (issue #10910; see "A reset port" under "Clock mode"). `null` at the floorplan stage, matching `hold_violation_count`'s own gating. Named `nominal_hold_slack_ns` (not `worst_hold_slack_ns`) specifically to avoid colliding with the corner-swept `worst_hold_slack_ns` aggregate below — the two are independent fields that never replace one another, the same way `worst_slack_ns` and `worst_setup_slack_ns` already coexist (issue #949). |
+| `setup_violation_count` / `hold_violation_count` | integer \| null | `null` at the floorplan stage (no placement-aware timing yet), and `null` (absent from the `stages[]` entry) when that stage's captured stdout does not carry the violator report between both of its markers: a report a truncated capture lost is never read as a clean `0` (issue #11363). Counts **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group). At `place` and `cts` with `pdk.repair_corners`, different endpoints can contribute from different loaded corners and the count can exceed every individual corner's count. Otherwise the count covers `pdk.corner`. The check families match the setup/hold WNS/TNS: setup = data setup + asynchronous **recovery** + clock-gating setup (`-max_delay -recovery -clock_gating_setup`); hold = data hold + asynchronous **removal** + clock-gating hold (`-min_delay -removal -clock_gating_hold`) (issue #2741). The separate post-route sweep reports `worst_setup_slack_ns`/`worst_hold_slack_ns` without a count counterpart. See [`docs/cli/sta.md`](sta.md)'s "Violation counts: check families" for the engine evidence and the gating caveats. |
+| `nominal_hold_slack_ns` | number \| null | Additive field (issue #1826). The stage's hold WNS (`report_worst_slack_metric -hold`), across the loaded repair corners at `place` and `cts` when `pdk.repair_corners` is set and at `pdk.corner` otherwise, mirroring `worst_slack_ns` above's setup-side value — a real slack-in-ns margin, not just the pass/fail count `hold_violation_count` already provides. Like that value it covers every check on its side: data hold, asynchronous **removal** and clock-gating hold, the same population `hold_violation_count` counts (issue #2741). Removal compares the release of an asynchronous reset with the clock edge as it reaches that register, so with [propagated clocks](#clock-mode-clock_mode-issue-10681) the tree's delay counts against it, and the check can be the worst hold check in a design whose data paths all have margin (issue #10910; see "A reset port" under "Clock mode"). `null` at the floorplan stage, matching `hold_violation_count`'s own gating. Named `nominal_hold_slack_ns` (not `worst_hold_slack_ns`) specifically to avoid colliding with the corner-swept `worst_hold_slack_ns` aggregate below — the two are independent fields that never replace one another, the same way `worst_slack_ns` and `worst_setup_slack_ns` already coexist (issue #949). |
 | `antenna_violation_count` | integer \| null | The post-repair antenna-*violating-net* count from `check_antennas`, run right after `repair_antennas`'s own reroute pass and judged at the tech LEF's own limits -- `check_antennas` has no margin, so `antenna_repair_ratio_margin` never lowers it (issue #11366). `null` before the `"route"` stage — this is a DRC-signoff concern (`klt drc` on the merged GDS is the gate this metric tracks), not a connectivity one; `klt lvs` is unaffected by antenna repair. |
 | `antenna_violations` | array\<object\> \| null | Additive field (issue #11119). The violating pins behind `antenna_violation_count`, worst first, at most 100: `{net, instance, pin, layer, check, ratio, limit}`. `[]` on a clean route; `null` before the `"route"` stage and whenever the list cannot be trusted. See "Which pins violate" above. |
 | `antenna_violation_entry_count` | integer \| null | Additive field (issue #11119). Total entries in the report; larger than the length of `antenna_violations` when that list was truncated. `null` exactly when the list is. |
@@ -9825,7 +9830,7 @@ the bucket, region and profile it resolves.
 **The manifest** is the only state the two sessions share, so a new session
 needs nothing but it and the request file. It holds `schema_version`, `job_id`,
 `bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
-name), `request_sha256`, `deck_content_hash`, `hdl_toplevel`, `target_stage`,
+name), `request_sha256`, `deck_content_hash`, `repair_deck_hashes`, `hdl_toplevel`, `target_stage`,
 `image_profile` and the requested `job_timeout_s` (`null` for the default).
 It lives under `.klt/place-and-route/`, which the upload excludes, and stays in
 place after collection (attaching again re-collects the same job). A submit that cannot
@@ -9835,8 +9840,13 @@ write it fails with `par_manifest_write_failed`, naming the launched job id
 `deck_content_hash` is the submitter's selected Liberty deck hash, or `null`
 when the submitter could not resolve or hash the deck. `--attach` uses that
 saved value even if PDK discovery on the attaching host would find another
-install. For older manifests without the field, attach resolves the deck
-locally using the supplied `--pdk-root` or normal PDK discovery.
+install. For runs that reach `place`, `repair_deck_hashes` maps each
+locally hashable requested repair corner to its digest, excluding an
+explicit `pdk.corner`. If the nominal corner was implicit and appears in
+this map, its digest is checked against the runner's nominal deck. The map
+is empty when no repair deck could be hashed or the target is `floorplan`.
+For an older manifest missing either digest field, attach resolves the
+missing field using the supplied `--pdk-root` or normal PDK discovery.
 
 `--attach` matches a job to the request that submitted it. To reproduce
 `request_sha256`, start with the caller's request. Remove `backend`, `batch`
@@ -9853,7 +9863,7 @@ the bucket, region and jobs prefix must match the submitted job.
 | `error.code` | When |
 | --- | --- |
 | `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
-| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `repair_deck_hashes`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. |
 | `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
 | `par_manifest_write_failed` | The job launched but its manifest could not be written. |
 | `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |

@@ -204,6 +204,10 @@ def test_batch_collect_confirms_the_requested_repair_corners(
     report["stage_reached"] = target
     report["provenance"]["deck"]["name"] = f"sky130_fd_sc_hd__{run_corner}"
     report["timing_repair"] = inventory
+    if target != "floorplan":
+        report["provenance"]["repair_decks"] = {
+            name: fake.deck_hash[name] for name in CORNERS if name != run_corner
+        }
     outputs["report.json"] = json.dumps(report)
     fake.outputs[run_corner] = outputs
 

@@ -49,10 +49,13 @@ from typing import Any
 from . import place_and_route_batch as _par_batch
 from . import remote_transport, sim_batch
 from ._report_verify import get_path
+from .pdk import PdkNotFoundError, find_pdk
+from .pdk_cells import default_variant_shipping
 from .place_and_route import PlaceAndRouteError
 from .place_and_route_corner_decks import (
     reaches_repair_stage,
     repair_corner_names,
+    repair_deck_hashes,
     requested_repair_corners,
 )
 from .place_and_route_request import _validate_target_stage
@@ -92,6 +95,30 @@ def _check_deck(
         )
 
 
+def _local_repair_deck_hashes(
+    unit: dict[str, Any], variant: str | None, root: str | None
+) -> dict[str, str]:
+    """Capture each available repair deck, even on a partially installed PDK."""
+    pdk = unit["pdk"]
+    names = requested_repair_corners(pdk)
+    if not names or not reaches_repair_stage(
+        _validate_target_stage(unit.get("target_stage", "route"))
+    ):
+        return {}
+    cell_library = pdk["cell_library"]
+    try:
+        info = default_variant_shipping(
+            cell_library, find_pdk(variant=variant, root=root), variant, root
+        )
+    except PdkNotFoundError:
+        return {}
+    # With an implicit nominal corner the runner tells us which named deck
+    # was nominal. Its digest then lives in provenance.deck on collection.
+    extras = [name for name in names if name != pdk.get("corner")]
+    hashes = repair_deck_hashes(extras, cell_library, info)
+    return {name: digest for name, digest in hashes.items() if digest is not None}
+
+
 def _reported_nominal_corner(report: dict[str, Any], cell_library: str) -> str:
     name = get_path(report, ("provenance", "deck", "name"))
     prefix = f"{cell_library}__"
@@ -101,7 +128,10 @@ def _reported_nominal_corner(report: dict[str, Any], cell_library: str) -> str:
 
 
 def _check_repair_corners(
-    report: dict[str, Any], job_id: str, unit: dict[str, Any]
+    report: dict[str, Any],
+    job_id: str,
+    unit: dict[str, Any],
+    saved_hashes: dict[str, str],
 ) -> None:
     """Require the runner to have honored the request before accepting its output."""
     pdk = unit["pdk"]
@@ -118,17 +148,55 @@ def _check_repair_corners(
         repair.get("corners", "<missing>") if isinstance(repair, dict) else "<missing>"
     )
     stage = report.get("stage_reached")
-    if stage == target and actual == expected and (nominal or expected is None):
-        return
-    raise _par_batch._UnitFailed(
-        f"batch job {job_id}: the runner did not confirm request.pdk.repair_corners "
-        f"{list(names)!r} for target stage '{target}'. The runner reached {stage!r} "
-        f"with timing_repair.corners {actual!r}, expected {expected!r}. "
-        f"Use a fleet image that supports multi-corner timing repair "
-        f"{_par_batch._NO_FALLBACK}",
-        code=_par_batch.BATCH_DECK_MISMATCH_CODE,
-        job_id=job_id,
+    if stage != target or actual != expected or (expected is not None and not nominal):
+        raise _par_batch._UnitFailed(
+            f"batch job {job_id}: the runner did not confirm "
+            f"request.pdk.repair_corners {list(names)!r} for target stage '{target}'. "
+            f"The runner reached {stage!r} "
+            f"with timing_repair.corners {actual!r}, expected {expected!r}. "
+            f"Use a fleet image that supports multi-corner timing repair "
+            f"{_par_batch._NO_FALLBACK}",
+            code=_par_batch.BATCH_DECK_MISMATCH_CODE,
+            job_id=job_id,
+        )
+    for name, saved in saved_hashes.items():
+        digest = (
+            _par_batch._runner_deck_hash(report)
+            if name == nominal
+            else get_path(report, ("provenance", "repair_decks", name))
+        )
+        if digest != saved:
+            raise _par_batch._UnitFailed(
+                f"batch job {job_id}: repair corner '{name}' reported Liberty digest "
+                f"{digest!r}, expected {saved!r} {_par_batch._NO_FALLBACK}",
+                code=_par_batch.BATCH_DECK_MISMATCH_CODE,
+                job_id=job_id,
+            )
+
+
+def unit_deck_hashes(
+    unit: dict[str, Any],
+    variant: str | None,
+    root: str | None,
+    *,
+    manifest: dict[str, Any] | None = None,
+) -> tuple[str | None, dict[str, str]]:
+    """Resolve only the deck hashes a submit manifest has not already recorded."""
+    saved = manifest or {}
+    pdk = unit["pdk"]
+    nominal = (
+        saved["deck_content_hash"]
+        if "deck_content_hash" in saved
+        else _par_batch._local_deck_hash(
+            pdk["cell_library"], pdk.get("corner"), variant, pdk_root=root
+        )
     )
+    repair = (
+        saved["repair_deck_hashes"]
+        if "repair_deck_hashes" in saved
+        else _local_repair_deck_hashes(unit, variant, root)
+    )
+    return nominal, repair
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,6 +208,7 @@ class SubmittedUnit:
     deck_content_hash: str | None
     unit: dict[str, Any]
     request_dir: str
+    repair_deck_hashes: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @property
     def unit_dir(self) -> str:
@@ -179,16 +248,14 @@ def submit_single(
     upload.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    _, cell_library, staged, files, timeout_s, config = _par_batch._preflight(
+    _, _, staged, files, timeout_s, config = _par_batch._preflight(
         request, request_dir, pdk_variant, pdk_root
     )
     job_id = _par_batch.new_job_id()
     tarball = os.path.join(scratch, _par_batch.BATCH_TREE_FILENAME)
     _par_batch._build_tarball(files, tarball)
     unit = single_unit_request(staged, corner, request_dir)
-    deck_content_hash = _par_batch._local_deck_hash(
-        cell_library, unit["pdk"].get("corner"), pdk_variant, pdk_root=pdk_root
-    )
+    nominal_hash, repair_hashes = unit_deck_hashes(unit, pdk_variant, pdk_root)
     spec = _par_batch.build_job_spec(
         request_name=os.path.basename(request_path),
         unit=unit,
@@ -202,7 +269,7 @@ def submit_single(
         sim_batch.launch_job(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
         raise _failure_error(_par_batch._transport_failure(job_id, exc)) from exc
-    return SubmittedUnit(config, job_id, deck_content_hash, unit, request_dir)
+    return SubmittedUnit(config, job_id, nominal_hash, unit, request_dir, repair_hashes)
 
 
 def collect_single(
@@ -211,6 +278,7 @@ def collect_single(
     *,
     request_dir: str,
     deck_content_hash: str | None,
+    repair_deck_hashes: dict[str, str] | None = None,
     unit: dict[str, Any],
     scratch: str,
     runner: remote_transport.CommandRunner | None = None,
@@ -222,7 +290,7 @@ def collect_single(
 
     def validate_report(report: dict[str, Any]) -> None:
         _check_deck(report, job_id, deck_content_hash)
-        _check_repair_corners(report, job_id, unit)
+        _check_repair_corners(report, job_id, unit, repair_deck_hashes or {})
 
     try:
         report, remote = _par_batch._finish_unit(
@@ -275,6 +343,7 @@ def run_single_batch(
             submitted.job_id,
             request_dir=submitted.request_dir,
             deck_content_hash=submitted.deck_content_hash,
+            repair_deck_hashes=submitted.repair_deck_hashes,
             unit=submitted.unit,
             scratch=scratch,
             runner=runner,

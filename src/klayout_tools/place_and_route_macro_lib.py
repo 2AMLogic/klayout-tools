@@ -14,9 +14,8 @@ trace that names no file, cell or pin.
 :func:`check_output_transition_tables` names them instead, before the engine
 starts. It reads each resolved file with the shared Liberty reader
 (:mod:`klayout_tools.liberty_parse`) and raises a request error listing every
-delay-only output arc. A file that reader cannot parse is left alone: the
-engine reads it exactly as it did before this check existed, so nothing
-OpenROAD accepts becomes a new failure here.
+delay-only output arc. A repair-corner deck must also declare each signal
+macro cell bound to that file. Other unparseable files are left to the engine.
 
 The output arcs are those of every group whose ``timing()`` children belong
 to one pin (issue #11223): a ``pin`` group, a ``bus`` or ``bundle`` group,
@@ -46,8 +45,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 
-from .liberty_parse import Group, LibertyParseError, parse_liberty
+from ._jsongz import READ_ERRORS, open_text
+from .liberty_parse import Group, LibertyParseError, parse_liberty, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
 
 #: The groups whose member ``pin`` groups carry arcs of their own and take
@@ -79,7 +80,47 @@ _FOOTER = (
 )
 
 
-def delay_only_output_arc_findings(paths: Iterable[str]) -> list[str]:
+@dataclass(frozen=True)
+class RequiredMacroCell:
+    cell: str
+    instance: str
+    corner: str
+
+    @property
+    def description(self) -> str:
+        return f"signal macro '{self.instance}' ({self.cell}) at corner '{self.corner}'"
+
+
+def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None:
+    """Read a macro deck once and verify every repair binding that uses it."""
+    try:
+        if models:
+            with open_text(path, errors="replace") as handle:
+                library = parse_liberty_text(handle.read(), source=path)
+        else:
+            library = parse_liberty(path)
+    except READ_ERRORS + (LibertyParseError,) as exc:
+        if models:
+            raise PlaceAndRouteError(
+                f"request.pdk.repair_corners cannot read request.macros[].lib "
+                f"'{path}' for {models[0].description}: {exc}"
+            ) from exc
+        return None
+    if models:
+        cells = {group.args[0] for group in library.children("cell") if group.args}
+        for model in models:
+            if model.cell not in cells:
+                raise PlaceAndRouteError(
+                    f"request.pdk.repair_corners requires request.macros[].lib "
+                    f"'{path}' to define cell '{model.cell}' for {model.description}"
+                )
+    return library
+
+
+def delay_only_output_arc_findings(
+    paths: Iterable[str],
+    required_cells: dict[str, list[RequiredMacroCell]] | None = None,
+) -> list[str]:
     """One line per output arc in the Liberty files ``paths`` that states a
     delay table with no matching transition table, in file order -- what
     :func:`check_output_transition_tables` raises on. ``klt liberty check``
@@ -88,24 +129,24 @@ def delay_only_output_arc_findings(paths: Iterable[str]) -> list[str]:
     place_and_route_macro_views.check_timing_model`).
 
     Each distinct path is read once, in order. A path the shared reader
-    cannot parse is skipped: the engine reads it as it did before this
-    check existed (the module docstring).
+    cannot parse is skipped unless a repair corner requires proof of its cell.
     """
     findings: list[str] = []
     for path in dict.fromkeys(paths):
-        try:
-            library = parse_liberty(path)
-        except LibertyParseError:
-            continue
-        findings.extend(_delay_only_output_arcs(library, path))
+        library = _checked_library(path, (required_cells or {}).get(path, []))
+        if library is not None:
+            findings.extend(_delay_only_output_arcs(library, path))
     return findings
 
 
-def check_output_transition_tables(paths: Iterable[str]) -> None:
+def check_output_transition_tables(
+    paths: Iterable[str],
+    required_cells: dict[str, list[RequiredMacroCell]] | None = None,
+) -> None:
     """Raise :class:`PlaceAndRouteError` naming every output arc in the
     Liberty files ``paths`` that states a delay table with no matching
     transition table; return quietly when there is none."""
-    findings = delay_only_output_arc_findings(paths)
+    findings = delay_only_output_arc_findings(paths, required_cells)
     if findings:
         raise PlaceAndRouteError("\n".join([_HEADER, *findings, _FOOTER]))
 

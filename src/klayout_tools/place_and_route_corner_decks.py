@@ -24,7 +24,7 @@ from ._digest import content_hash
 from ._tcl import tcl_literal
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
-from .place_and_route_macro_lib import check_output_transition_tables
+from .place_and_route_macro_lib import RequiredMacroCell, check_output_transition_tables
 
 if TYPE_CHECKING:
     from .place_and_route_request_checks import _RequestLevelChecks
@@ -39,7 +39,7 @@ def _sweep_macro_libs(
     macros: list[dict[str, Any]] | None,
     corner: str,
     *,
-    require_signal_models: bool = False,
+    required_cells: dict[str, list[RequiredMacroCell]] | None = None,
 ) -> list[str]:
     """The ``request.macros[].lib`` paths to read at corner ``corner``, in
     request order (issue #9340) -- ``macro_lib_for_corner``'s own resolution, so a
@@ -49,14 +49,16 @@ def _sweep_macro_libs(
         lib = macro_spec.macro_lib_for_corner(
             {**macro, "cell": macro["cell_name"]}, corner, error_cls=PlaceAndRouteError
         )
+        if required_cells is not None and macro["has_signal_pins"]:
+            model = RequiredMacroCell(macro["cell_name"], macro["instance"], corner)
+            if lib is None:
+                raise PlaceAndRouteError(
+                    f"{_FIELD} requires request.macros[].lib for {model.description} "
+                    "-- add that corner's macro liberty or a 'default' entry"
+                )
+            required_cells.setdefault(lib, []).append(model)
         if lib is not None:
             paths.append(lib)
-        elif require_signal_models and macro["has_signal_pins"]:
-            raise PlaceAndRouteError(
-                f"{_FIELD} requires request.macros[].lib for signal macro "
-                f"'{macro['instance']}' ({macro['cell_name']}) at corner '{corner}' "
-                "-- add that corner's macro liberty or a 'default' entry"
-            )
     return paths
 
 
@@ -127,6 +129,20 @@ def repair_stdcell_decks(
             merge_hint="; drop request.pdk.repair_corners",
         )
     }
+
+
+def repair_deck_hashes(
+    names: list[str], cell_library: str, pdk_info: dict[str, Any]
+) -> dict[str, str | None]:
+    """Hash each named repair deck independently; an unavailable deck maps to None."""
+    hashes: dict[str, str | None] = {}
+    for name in names:
+        try:
+            path = repair_stdcell_decks([name], cell_library, pdk_info)[name]
+            hashes[name] = content_hash(path)
+        except (PlaceAndRouteError, OSError):
+            hashes[name] = None
+    return hashes
 
 
 @dataclass(frozen=True)
@@ -214,6 +230,7 @@ def resolve_repair_corners(
     corner: str,
     liberty_path: str,
     macros: list[dict[str, Any]],
+    required_cells: dict[str, list[RequiredMacroCell]],
 ) -> RepairCorners:
     """The decks for ``names`` plus the run's own ``corner``. A name the cell
     library does not ship or a missing signal macro model is a request error."""
@@ -228,7 +245,7 @@ def resolve_repair_corners(
                 name,
                 (
                     decks[name],
-                    *_sweep_macro_libs(macros, name, require_signal_models=True),
+                    *_sweep_macro_libs(macros, name, required_cells=required_cells),
                 ),
             )
             for name in ordered
@@ -255,6 +272,7 @@ def resolve_run_decks(
         for entry in swept
         for path in _sweep_macro_libs(checks.macros, entry["name"])
     ]
+    required_cells: dict[str, list[RequiredMacroCell]] = {}
     repair = resolve_repair_corners(
         checks.timing_margins.repair_corners,
         cell_library=checks.cell_library,
@@ -262,6 +280,9 @@ def resolve_run_decks(
         corner=corner,
         liberty_path=liberty_path,
         macros=checks.macros,
+        required_cells=required_cells,
     )
-    check_output_transition_tables(macro_libs + swept_libs + repair.macro_paths)
+    check_output_transition_tables(
+        macro_libs + swept_libs + repair.macro_paths, required_cells
+    )
     return macro_libs, swept, repair

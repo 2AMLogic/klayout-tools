@@ -25,26 +25,11 @@ from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_corner_decks import (
     reaches_repair_stage,
     repair_corner_names,
-    repair_stdcell_decks,
+    repair_deck_hashes,
     requested_repair_corners,
 )
 from .place_and_route_macro_views import check_entries as macro_view_checks
 from .place_and_route_request import _validate_target_stage
-
-
-def _repair_deck_hashes(
-    names: list[str], cell_library: str, pdk_info: dict[str, Any]
-) -> dict[str, str | None]:
-    """Re-resolve each secondary deck so a missing one has its own failed check."""
-    hashes: dict[str, str | None] = {}
-    for name in names:
-        try:
-            path = repair_stdcell_decks([name], cell_library, pdk_info)[name]
-        except PlaceAndRouteError:
-            hashes[name] = None
-        else:
-            hashes[name] = content_hash(path)
-    return hashes
 
 
 def _place_and_route_provenance_hashes(
@@ -89,7 +74,7 @@ def _place_and_route_provenance_hashes(
         target_stage = _validate_target_stage(request.get("target_stage", "route"))
         if reaches_repair_stage(target_stage):
             extras = repair_corner_names(names, nominal)[1:]
-            repair_decks = _repair_deck_hashes(extras, cell_library, pdk_info)
+            repair_decks = repair_deck_hashes(extras, cell_library, pdk_info)
     return content_hash(netlist_path), content_hash(liberty_path), repair_decks
 
 

@@ -8,6 +8,7 @@ OpenROAD starts. Which arcs are refused is in
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 
@@ -33,7 +34,11 @@ from test_place_and_route import (
     _stub_merge_def_to_gds,
     _stub_openroad_success,
     _write_macro_lef,
+    _write_macro_lib,
 )
+from test_place_and_route_repair_corners import SS, TT, _env, _macro, _pdk
+from test_place_and_route_resume import _record_stage_runs
+from test_place_and_route_spef_macro import _write_macro_lef_with_ports
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -219,6 +224,58 @@ def test_stubbed_default_keyed_lib_is_parsed_once_across_every_corner(
 
     assert report["status"] == "ok"
     assert parsed == ["analog_any.lib"]
+
+
+@pytest.mark.parametrize(
+    ("bad_corner", "broken"), [(TT, False), (SS, False), (SS, True)]
+)
+def test_repair_model_must_define_the_bound_cell_before_any_stage(
+    tmp_path, monkeypatch, bad_corner, broken
+):
+    _write_macro_lef_with_ports(
+        tmp_path / "analog_block.lef", "analog_block", {"Y": (0, 0, 1, 1)}
+    )
+    _write_macro_lib(tmp_path / "good.lib", cell="bound_macro")
+    bad_lib = tmp_path / "bad.lib"
+    bad_lib.write_text(
+        "not a Liberty file"
+        if broken
+        else "library (bound_macro) { /* cell(bound_macro) */ cell (analog_block) {} }"
+    )
+    libs = {"default": "bad.lib", (SS if bad_corner == TT else TT): "good.lib"}
+    path = _env(
+        tmp_path,
+        monkeypatch,
+        macros=[{**_macro(libs), "cell": "bound_macro"}],
+        pdk=_pdk(repair_corners=[SS], sweep_corners=[]),
+    )
+    (tmp_path / "gcd_synth.v").write_text(
+        "module gcd(input clk, output y);\n  bound_macro u_analog (.Y(y));\nendmodule\n"
+    )
+    ran = _record_stage_runs(monkeypatch)
+    with pytest.raises(PlaceAndRouteError) as error:
+        run_place_and_route(path)
+    assert all(
+        word in str(error.value)
+        for word in ("u_analog", "bound_macro", bad_corner, str(bad_lib))
+    )
+    assert ran == []
+
+
+def test_repair_accepts_a_shared_compressed_library_with_the_bound_cell(
+    tmp_path, monkeypatch
+):
+    _write_macro_lef(tmp_path / "analog_block.lef")
+    with gzip.open(tmp_path / "shared.lib.gz", "wt") as f:
+        f.write('library (vendor) { cell (other) {} cell ("analog_block") {} }')
+    path = _env(
+        tmp_path,
+        monkeypatch,
+        macros=[_macro({"default": "shared.lib.gz"})],
+        pdk=_pdk(repair_corners=[SS], sweep_corners=[]),
+        target_stage="place",
+    )
+    assert run_place_and_route(path)["timing_repair"]["corners"] == [TT, SS]
 
 
 def test_cli_exits_one_with_the_error_envelope(tmp_path, monkeypatch, capsys):
