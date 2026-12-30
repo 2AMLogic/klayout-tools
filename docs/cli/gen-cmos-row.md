@@ -57,10 +57,10 @@ A successful run writes two files and prints the report:
 * the report, byte-identical to the `--format json` stdout.
 
 The two are published together. A run that fails writes neither and leaves
-existing files at both paths as they were. If an output directory moves during
-generation or publication, the run fails and restores the pair in that directory.
-Identical inputs give identical
-bytes: the stream carries no timestamp and the report no path or time.
+existing files at both paths as they were. If either destination directory
+moves after selection, the run fails. Rollback restores each affected file
+in its original directory. Identical inputs give identical bytes. The stream
+carries no timestamp and the report contains no path or time.
 `--format text` prints a summary naming both paths.
 
 ### Report
