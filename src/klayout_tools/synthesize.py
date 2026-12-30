@@ -1185,12 +1185,15 @@ def run_synthesize(
         )
         return generic.with_partial_target(partial_report, liberty_path)
 
-    # Issues #1973, #4872, #5594: drop `signed` qualifiers and host source dirs
-    # (absolute and repo-relative); rewritten only if changed (mtime kept).
+    # Normalize before scanning or hashing the mapped netlist.
     netlist_text = _read_produced_netlist(netlist_path)
-    stripped = _strip_signed_qualifiers(netlist_text)
-    rewrite_netlist(
-        netlist_path, netlist_text, stripped, elab_sources, repo_root=repo_root
+    name_fields = rewrite_netlist(
+        netlist_path,
+        netlist_text,
+        _strip_signed_qualifiers(netlist_text),
+        elab_sources,
+        repo_root=repo_root,
+        preserve_state=abc.preserve_state,
     )
 
     module_stats = _read_stats(
@@ -1500,18 +1503,13 @@ def run_synthesize(
         "netlist_path": env_provenance.repo_relative_path(
             netlist_path, repo_root=out_root
         ),
-        # Issues #2452/#7277: the exact-file digest and its banner-normalised
-        # companion, both from the internal absolute path after final
-        # processing — see `_digest.netlist_digest_fields`.
+        # Exact-file and banner-normalized digests of the final netlist.
         **netlist_digest_fields(netlist_path),
+        **name_fields,
         "script_path": env_provenance.repo_relative_path(
             script_path, repo_root=out_root
         ),
-        # Issue #1870: the script Yosys was actually handed. Equal to
-        # `script_path` whenever no `$PDK_ROOT` token was written (a liberty
-        # outside the resolved install root), and the rehydrated
-        # `synth_<top>.run.ys` sibling otherwise -- so "what ran" is always
-        # nameable, and never has to be inferred from a filename convention.
+        # Yosys may run a rehydrated sibling of the published script (#1870).
         # Additive field, no `schema_version` bump (docs/json-contract.md).
         "run_script_path": env_provenance.repo_relative_path(
             executed_script_path, repo_root=out_root
@@ -3388,6 +3386,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
     {
         "run_id",
         "netlist_path",
+        "netlist_name_map",  # original identifiers may embed this run's sv2v path
         "stats_path",
         "script_path",
         "run_script_path",

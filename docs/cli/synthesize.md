@@ -769,9 +769,11 @@ per bit, in every module, with no change to the RTL:
 - A clock enable or synchronous reset stays as logic in front of a plain
   flip-flop: none is folded into an enable or synchronous-reset flip-flop.
 
-Every variable you declare and assign in a clocked block is a register to
-Yosys, so it is kept too. That includes temporaries and **loop variables**: an
-`integer i` used by a `for` in a clocked block becomes 32 flip-flops.
+When `proc` infers flip-flops for a function or task called in a clocked
+block, `preserve_state: true` keeps each bit of its arguments, locals and
+result. This includes a variable declared in a named block inside a function.
+A loop variable declared as `integer i` or in the loop header as
+`for (int i = 0; ...)` keeps all 32 bits.
 
 **Not covered:**
 
@@ -786,9 +788,10 @@ Yosys, so it is kept too. That includes temporaries and **loop variables**: an
   `status` is `none_detected`, `warnings` carries a `preserve_state_memory`
   entry. A ROM built from a `case` table counts as a memory there and holds no
   state.
-- **Variables that are not registers**: function and task arguments, locals
-  and results, variables declared in a `for` header, and Yosys's own
-  temporaries (such as a memory write's address, data and enable).
+- **Private frontend temporaries.** For example, the flip-flops `proc` creates
+  for a memory write's address, data and enable can be optimized away.
+  Variables declared in unnamed RTL blocks and loop headers are kept even
+  when Yosys gives them private names.
 - A `reg` for which Yosys's `proc` pass infers no flip-flop or latch, such as
   one assigned only in an unreachable branch, is not state to Yosys.
 
@@ -804,6 +807,31 @@ combines with `abc_fast`, `abc_script`, `abc_genlib`, `memory_nordff` and the
 It can change `area_um2`, `instance_count` and timing. The report's
 `synthesis` block records `"preserve_state": true`; with the option off the key
 is absent and the generated script is unchanged.
+
+On a completed run with `preserve_state: true`, the response's
+`netlist_name_map` maps each identifier changed by source-path normalization
+back to its spelling in Yosys's Verilog output. Look up the base name without
+the Verilog escape or its terminating space, then apply the bit index. Use
+the name itself for a missing key. For example, the map can contain
+
+```json
+{"bump$func$ex.v:14$2.x": "bump$func$src/ex.v:14$2.x"}
+```
+
+The values record the actual source spelling, including an absolute directory
+when the runnable script used one. Two sources with the same basename have
+separate entries for their renamed identifiers. If removing directories
+would give two identifiers the same name, the netlist adds a free
+`$klt$N` suffix and the map records that spelling. `--rerun` regenerates the
+map for its own build directory and compares the digest of the final netlist.
+
+For pairing with a separate `proc` run, use the same Yosys frontend, source
+order and elaboration settings. The number after the line in a name such as
+`bump$func$src/ex.v:14$2.x` comes from a global Yosys counter. Reading an
+extra file first can change it. Yosys also assigns private wires, including
+some loop-header variables, numbered names such as `_05_` at `write_verilog`.
+Those numbers can differ between a standalone `proc` export and a mapped
+netlist.
 
 ### Flattening before mapping (`synthesis.flatten`)
 
@@ -1370,8 +1398,9 @@ inside one, and with a defaulted (random) `run_id` — produce
 byte-identical `*_synth.v` and equal `netlist_sha256`; `netlist_sha256`
 is a function of the inputs and is reproducible across build roots. No
 host path, absolute or repo-relative, leaks into a committed netlist. A
-netlist containing no such path is never rewritten. No JSON field
-changes.
+netlist containing no such path needs no path rewrite. With
+`synthesis.preserve_state: true`, the response records the renamed identifiers
+in `netlist_name_map`.
 
 One-time note for callers upgrading: `netlist_sha256` values recorded by
 in-repo runs before the #5594 fix embedded the repo-relative path and
@@ -2808,6 +2837,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `netlist_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `netlist_path` refers to, computed after signed-qualifier stripping (issue #2452). It is computed from the real file even when `netlist_path` is redacted as `external`, so two runs' outputs can be compared from their envelopes alone. It identifies output *bytes* only: it does not prove engine identity or semantic equivalence, and any byte difference (comments, ordering, a different Yosys/abc build) changes it. Additive field; `schema_version` stays 2. |
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `netlist_name_map` | object, optional | On a completed `synthesis.preserve_state: true` run, maps normalized netlist names to the original Yosys identifiers. An empty object means no identifier needed renaming. See [Keeping every register and state encoding](#keeping-every-register-and-state-encoding-synthesispreserve_state). |
 | `fsm_encoding_path` | object \| null | The FSM encoding map `synth -encfile` wrote (issue #10176), `<top>_fsm.enc` beside the netlist, in the same `{path, scope}` shape as `netlist_path` — the recoding of every state machine Yosys detected, in Yosys's own `.fsm`/`.map` text. `null` when none was recoded (Yosys then leaves an empty file, which the response does not name), and always `null` with [`synthesis.preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state). Synthesis output is unchanged by it. Name the file as a [`klt equiv`](equiv.md) request's `fsm_encoding` to prove the RTL against this netlist or a post-route netlist derived from it. Additive field, no `schema_version` bump. Run-scoped bookkeeping for `--rerun`: it lives under the run directory, so it is dropped from that diff like `netlist_path`. |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |

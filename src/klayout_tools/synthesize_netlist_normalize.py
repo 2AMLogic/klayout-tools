@@ -33,6 +33,20 @@ import re
 from collections.abc import Iterable
 
 from . import env_provenance, env_provenance_repo
+from ._verilog_text import VERILOG_TOKEN_RE
+
+
+def _source_spellings(source_paths: Iterable[str], repo_root: str | None) -> set[str]:
+    paths = list(source_paths)
+    spellings = {os.path.abspath(path) for path in paths}
+    if repo_root is not None:
+        for path in paths:
+            normalized = env_provenance.repo_relative_path(
+                path, repo_root=env_provenance_repo.plain_root(repo_root)
+            )
+            if normalized["scope"] == "repo" and isinstance(normalized["path"], str):
+                spellings.add(normalized["path"])
+    return spellings
 
 
 def normalize_source_paths(
@@ -51,22 +65,46 @@ def normalize_source_paths(
     Returns the input unchanged (same object) when no prefix occurs, so a
     caller can rewrite the file only when something actually changed.
     """
-    paths = list(source_paths)
-    dirs = {os.path.dirname(os.path.abspath(path)).rstrip("/") for path in paths}
-    if repo_root is not None:
-        for path in paths:
-            normalized = env_provenance.repo_relative_path(
-                path, repo_root=env_provenance_repo.plain_root(repo_root)
-            )
-            if normalized["scope"] == "repo" and isinstance(normalized["path"], str):
-                # POSIX separators; a source at the repo root has an empty
-                # dirname, which the guard below must never turn into a
-                # strip of "/".
-                dirs.add(os.path.dirname(normalized["path"]).rstrip("/"))
+    dirs = {
+        os.path.dirname(p).rstrip("/")
+        for p in _source_spellings(source_paths, repo_root)
+    }
     # Longest first so a nested directory is not half-stripped by its parent.
     for directory in sorted((d for d in dirs if d), key=len, reverse=True):
         netlist_text = netlist_text.replace(directory + "/", "")
     return netlist_text
+
+
+def _normalize_identifiers(text: str, sources: set[str]) -> tuple[str, dict[str, str]]:
+    """Rewrite source locations in escaped identifiers and record the inverse."""
+    # An included header may live elsewhere. The function/task call site
+    # itself delimits its filename, even when it is absent from the request.
+    locations = [
+        re.escape(p) + r"(?=:\d+)"
+        for p in sorted(sources, key=len, reverse=True)
+        if "/" in p
+    ]
+    locations.append(r"(?<=\$func\$)\S+?(?=:\d+\$\d+)")
+    location = re.compile("|".join(locations))
+    occupied = {t[0] for t in VERILOG_TOKEN_RE.finditer(text) if t[0].startswith("\\")}
+    renames: dict[str, str] = {}
+    for name in sorted(n for n in occupied if "/" in n):
+        stem = location.sub(lambda m: os.path.basename(m[0]), name)
+        if stem == name:
+            continue
+        # The line number's colon makes the new name an escaped identifier
+        # too. Reserve every original spelling before assigning any new one.
+        normalized = stem
+        suffix = 0
+        while normalized in occupied:
+            suffix += 1
+            normalized = f"{stem}$klt${suffix}"
+        occupied.add(normalized)
+        renames[name] = normalized
+
+    if renames:
+        text = VERILOG_TOKEN_RE.sub(lambda token: renames.get(token[0], token[0]), text)
+    return text, {new[1:]: old[1:] for old, new in renames.items()}
 
 
 def rewrite_netlist(
@@ -76,16 +114,24 @@ def rewrite_netlist(
     source_paths: Iterable[str],
     *,
     repo_root: str | None = None,
-) -> None:
+    preserve_state: bool = False,
+) -> dict[str, dict[str, str]]:
     """Write ``new_text`` (already post-processed by the caller) to
     ``netlist_path`` with source paths normalized out, only if the result
     differs from ``original_text`` -- an unaffected netlist is never touched,
-    mtime included.
+    mtime included. Return the reverse name map for a state-preserving run.
     """
-    final_text = normalize_source_paths(new_text, source_paths, repo_root=repo_root)
+    fields = {}
+    if preserve_state:
+        final_text, fields["netlist_name_map"] = _normalize_identifiers(
+            new_text, _source_spellings(source_paths, repo_root)
+        )
+    else:
+        final_text = normalize_source_paths(new_text, source_paths, repo_root=repo_root)
     if final_text != original_text:
         with open(netlist_path, "w", encoding="utf-8") as handle:
             handle.write(final_text)
+    return fields
 
 
 #: Matches a Verilog ``signed`` qualifier immediately following a

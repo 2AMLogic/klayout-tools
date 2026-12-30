@@ -130,6 +130,50 @@ def test_rewrite_netlist_passes_repo_root(tmp_path):
     assert path.read_text() == "$func$f.v:3\n"
 
 
+def test_reverse_map_resolves_collisions_at_declarations_and_uses(tmp_path):
+    original_a = "f$func$left/f.v:3$2.x"
+    original_b = original_a.replace("left/", "right/")
+    short = original_a.replace("left/", "")
+    # A user identifier already owns the short name and another owns suffix 1.
+    names = [short, short + "$klt$1", original_a, original_b, "other/path:4", "left/q"]
+    text = "".join(f"  wire \\{name} ;\n" for name in names)
+    text += f"  assign \\{original_a} = \\{original_b} ;\n"
+    path = tmp_path / "n.v"
+    path.write_text(text)
+    fields = rewrite_netlist(
+        str(path),
+        text,
+        text,
+        ["/repo/left/f.v", "/repo/right/f.v"],
+        repo_root="/repo",
+        preserve_state=True,
+    )
+    assert fields == {
+        "netlist_name_map": {short + "$klt$2": original_a, short + "$klt$3": original_b}
+    }
+    assert path.read_text() == text.replace(original_a, short + "$klt$2").replace(
+        original_b, short + "$klt$3"
+    )
+
+
+def test_included_function_uses_the_headers_basename(tmp_path):
+    original = "bump$func$src/include/nested/function.vh:14$2.x"
+    normalized = "bump$func$function.vh:14$2.x"
+    text = f"wire \\{original} ;\n"
+    path = tmp_path / "n.v"
+    path.write_text(text)
+    fields = rewrite_netlist(
+        str(path),
+        text,
+        text,
+        ["/repo/src/ex.v"],
+        repo_root="/repo",
+        preserve_state=True,
+    )
+    assert fields == {"netlist_name_map": {normalized: original}}
+    assert path.read_text() == f"wire \\{normalized} ;\n"
+
+
 def _run(tmp_path, monkeypatch, name):
     root, variant = _REAL_SKY130_VARIANT
     monkeypatch.setenv("PDK_ROOT", root)
