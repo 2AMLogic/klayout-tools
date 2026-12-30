@@ -5,3 +5,4 @@
   `vgb`, `vdb` and `vsb` of each discovered device. An exceeded rating fails the
   corner; a missing rating, unresolved device or unavailable waveform leaves it
   `inconclusive`, never passing. `batch` needs a runner `klt` >= 0.10.17.
+  `klt sim-merge` refuses shards that differ in this check or its limits.

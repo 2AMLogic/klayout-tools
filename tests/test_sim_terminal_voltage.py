@@ -7,6 +7,10 @@ simulator needed. The real runs are in ``test_sim_terminal_voltage_ngspice.py``.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +24,9 @@ from klayout_tools import (
 )
 from klayout_tools import sim_terminal_voltage as tv
 from klayout_tools import sim_terminal_voltage_data as observed
+from klayout_tools.sim_batch_contract_preflight import (
+    _mandatory_feature_probe_shell,
+)
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -209,7 +216,8 @@ def test_listing_tells_transistors_from_other_osdi_elements(tmp_path):
         "     8 : m1 d g s b nm w=1u\n"
         "     9 : r1 a b 1k\n"
     )
-    found = {p.path: (p.model, p.is_mos) for p in observed.read_listing(str(listing))}
+    parsed = observed.read_listing(str(listing))
+    found = {p.path: (p.model, p.is_mos) for p in parsed.primitives}
     assert found == {
         "x1.nq": ("psp", True),
         "x2.nr": ("res", False),
@@ -355,10 +363,10 @@ def test_each_instance_is_matched_to_at_most_one_card():
         element("x1.msky", "a"),
         element("x2.msky", "a"),
     ]
-    matched, problems = observed.match_instances(devices, primitives)
+    matched, problems = observed.match_instances(devices, observed.Listing(primitives))
     assert [(d.name, d.nodes["gate"]) for d in matched] == [("M1", "a"), ("X2", "a")]
     assert [(p["instance"], p["reason"]) for p in problems] == [
-        ("M2", "ambiguous_instance"),
+        ("M2", "uncertain_binding"),
         ("M3", "not_instantiated"),
         ("X1", "ambiguous_instance"),
     ]
@@ -374,3 +382,109 @@ def test_without_a_listing_no_device_is_graded(tmp_path):
     )
     assert block["devices"] == []
     assert block["reasons"] == ["listing_unavailable"]
+
+
+def _wrapper_match(listed, links=(), uncertain=frozenset()):
+    """``X1`` (drain ``d``, gate ``g``) against the listed transistors."""
+    listing = observed.Listing(
+        [observed.Primitive("x1.m1", "nm", True, (*card, "nm")) for card in listed],
+        links=list(links),
+    )
+    matched, problems = observed.match_instances([_mos("X1", "g")], listing, uncertain)
+    return len(matched), [p["reason"] for p in problems]
+
+
+@pytest.mark.parametrize(
+    ("card", "links", "graded"),
+    [
+        (("d", "g", "0", "0"), (), True),
+        # A node ngspice bound otherwise than the call reads.
+        (("d", "hot", "0", "0"), (), False),
+        # A private node counts only when the call's node also reaches inside.
+        (("d", "x1.gi", "0", "0"), (("x1.rg", ("g", "x1.gi")),), True),
+        (("d", "x1.gi", "0", "0"), (("x1.rg", ("hot", "x1.gi")),), False),
+    ],
+)
+def test_a_wrapper_needs_evidence_of_its_own_nodes(card, links, graded):
+    expected = (1, []) if graded else (0, ["uncertain_binding"])
+    assert _wrapper_match([card], links) == expected
+
+
+@pytest.mark.parametrize("other", ["x1", "x1.xin"])
+def test_a_wrapper_sharing_its_name_is_ambiguous(other):
+    card = ("d", "g", "0", "0")
+    assert _wrapper_match([card], uncertain={other}) == (0, ["ambiguous_instance"])
+
+
+@pytest.mark.parametrize(("load", "unsure"), [('.lib "a.lib" tt\n', True), ("", False)])
+def test_a_conditional_wrapper_beside_a_lib_section_is_unprovable(
+    tmp_path, load, unsure
+):
+    netlist = tmp_path / "dut.cir"
+    netlist.write_text(f"{load}.if (1)\nX1 d g 0 0 nm\n.endif\nX2 d g 0 0 nm\n")
+    _, uncertain = observed.discover(str(netlist), ["nm"])
+    assert uncertain == ({"x1"} if unsure else set())
+
+
+@pytest.mark.parametrize(
+    ("card", "literal"),
+    [
+        ("vg gnd 0 3", True),
+        ("r.x1.r1 a x1.gnd 1k", True),
+        ("r1 bias.gnd 0 1k", False),
+        ("r.x1.r1 a bias.gnd 1k", False),
+    ],
+)
+def test_the_listing_says_whether_gnd_is_still_a_name(tmp_path, card, literal):
+    listing = tmp_path / "l.txt"
+    listing.write_text(f"\t* t\n     4 : {card}\n")
+    assert observed.read_listing(str(listing)).literal_gnd is literal
+
+
+@pytest.mark.parametrize(
+    ("answer", "missing"),
+    [
+        ("request.checks.terminal_voltage.limits is required", ""),
+        # An older development build ignores `checks` and plans the run.
+        ("dry run ok", "checks.terminal_voltage"),
+    ],
+)
+def test_a_same_release_runner_must_show_it_has_the_check(tmp_path, answer, missing):
+    worker = tmp_path / "klt"
+    worker.write_text(f'#!/bin/sh\necho "{answer}"\nexit 1\n')
+    worker.chmod(0o755)
+    shell = "rv=0.10.17.dev251+g4714f7ea16a1; " + _mandatory_feature_probe_shell(
+        ("checks.terminal_voltage",)
+    )
+    proc = subprocess.run(
+        ["bash", "-c", shell + 'printf "%s" "$mmiss"'],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout == missing
+
+
+def test_this_worker_passes_its_own_probe():
+    proc = subprocess.run(
+        ["bash", "-c", f"probe() {tv.WORKER_PROBE}; probe"],
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        },
+    )
+    assert proc.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("limits", "same"),
+    [({"nm": {"vgs": 1.0}}, True), ({"nm": {"vgs": 5.0}}, False), (None, False)],
+)
+def test_shard_ratings_are_compared(limits, same):
+    def report(table):
+        corner = {} if table is None else {"terminal_voltage": {"limits": table}}
+        return {"corners": [corner]}
+
+    first = tv.declared_ratings(report({"nm": {"vgs": 1.0}}))
+    assert (tv.declared_ratings(report(limits)) == first) is same

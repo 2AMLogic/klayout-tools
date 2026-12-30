@@ -28,6 +28,7 @@ waveform, and came from a simulation klt itself trusts.
 from __future__ import annotations
 
 import contextlib
+import json
 import math
 import os
 from typing import Any
@@ -74,6 +75,22 @@ _LISTING_NAME = "terminal_voltage.listing"
 _RANK = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
 
 Config = dict[str, dict[str, float]]
+
+# A development build can share the release segment yet ignore `checks`. A
+# worker that has the check refuses an empty rating table, even in a dry run.
+WORKER_PROBE = """(
+    probe=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$probe"' EXIT
+    echo 'V1 out 0 1' > "$probe/deck.spice" || exit 1
+    cat > "$probe/request.json" <<'KLT_TERMINAL_VOLTAGE_PROBE' || exit 1
+{"netlist":"deck.spice","analysis":{"kind":"tran","args":"1n 4n"},
+ "checks":{"terminal_voltage":{"limits":{}}}}
+KLT_TERMINAL_VOLTAGE_PROBE
+    out=$(klt sim "$probe/request.json" --backend local --dry-run \\
+        --format json 2>&1) || :
+    case "$out" in *checks.terminal_voltage.limits*) exit 0 ;; esac
+    exit 1
+)"""
 
 
 # --------------------------------------------------------------------------- #
@@ -237,8 +254,9 @@ def _grade_device(
     }
 
 
-def _empty_block(reason: str) -> dict[str, Any]:
+def _empty_block(config: Config, reason: str) -> dict[str, Any]:
     return {
+        "limits": config,
         "status": "incomplete",
         "simulation_status": None,
         "window": None,
@@ -268,10 +286,12 @@ def extract_corner(
     entry. Both intermediate files are removed once both were read."""
     if config is None:
         return None
+    listing = observed.read_listing(os.path.join(corner_dir, _LISTING_NAME))
+    literal_gnd = listing is not None and listing.literal_gnd
     try:
-        devices = observed.discover(netlist_path, config)
+        devices, uncertain = observed.discover(netlist_path, config, literal_gnd)
     except (OSError, ValueError, RecursionError):
-        return _empty_block("netlist_unreadable")
+        return _empty_block(config, "netlist_unreadable")
     pairs = dict.fromkeys(
         _node_pair(device, first, second)
         for device in devices
@@ -280,12 +300,11 @@ def extract_corner(
     waveforms = observed.read_waveforms(
         os.path.join(corner_dir, _RAW_NAME), list(pairs)
     )
-    primitives = observed.read_listing(os.path.join(corner_dir, _LISTING_NAME))
     # Only a device matched to a simulated instance is held to a rating.
     matched, unmatched = (
         ([], [])
-        if primitives is None
-        else observed.match_instances(devices, primitives)
+        if listing is None
+        else observed.match_instances(devices, listing, uncertain)
     )
     graded = [_grade_device(device, config, waveforms) for device in matched]
     seen = {entry["status"] for device in graded for entry in device["pairs"].values()}
@@ -293,16 +312,18 @@ def extract_corner(
         ("no_data", waveforms.stop is None),
         ("late_start", waveforms.start is not None and waveforms.start > 0),
         ("truncated_window", _truncated(waveforms, analysis_args)),
-        ("listing_unavailable", primitives is None),
+        ("listing_unavailable", listing is None),
         ("no_mos_devices", not devices),
         ("unresolved_devices", bool(unmatched)),
         ("unavailable_waveform", "unavailable" in seen),
         ("unrated_pairs", any(_has_unrated(device, config) for device in matched)),
     )
-    if waveforms.stop is not None and primitives is not None:
+    if waveforms.stop is not None and listing is not None:
         for name in (_RAW_NAME, _LISTING_NAME):
             discard_rawfile(os.path.join(corner_dir, name))
     return {
+        # The ratings the corner was held to: a shard merge compares them.
+        "limits": config,
         "status": "incomplete",
         "simulation_status": None,
         "window": None
@@ -397,7 +418,18 @@ def finalize(corners: list[dict[str, Any]], config: Config | None) -> None:
         return
     for corner in corners:
         if CHECK_KEY not in corner:
-            attach(corner, _empty_block("no_data"))
+            attach(corner, _empty_block(config, "no_data"))
+
+
+def declared_ratings(report: dict[str, Any]) -> list[str]:
+    """The distinct rating tables behind a report's corners (``null``: the
+    check was off), for the shard merge's consistency refusal."""
+    return sorted(
+        {
+            json.dumps((c.get(CHECK_KEY) or {}).get("limits"), sort_keys=True)
+            for c in report["corners"]
+        }
+    )
 
 
 def raised_by_check(corner: dict[str, Any]) -> bool:
