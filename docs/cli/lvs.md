@@ -9734,11 +9734,19 @@ only the hierarchy around them:
   layout top and its descendants contain no call to that cell. Only calls
   inside this hierarchy count. Selecting a top named `CELL` does not supply
   an instance for a reference call to `CELL`.
-- For a `layout.file`, an absent signal stub is kept when its SPICE declaration
-  matches a case-sensitive `layout.abstract_cells` glob. For example,
-  `["sram_*"]` lets the comparison detect a missing `sram_bank` instance.
-  Other cell types can still be flattened and listed in `uncompared_cells`,
-  even if that glob selected other cell types in the same layout.
+- For a `layout.file`, an absent signal stub is kept when
+  `layout.abstract_cells` selects its cell. For example, `["sram_*"]` lets the
+  comparison detect a missing `sram_bank` instance. Other cell types can still
+  be flattened and listed in `uncompared_cells`, even if that glob selected
+  other cell types in the same layout.
+  - The glob is case-sensitive on GDS cell names. The case of the SPICE
+    `.subckt` header makes no difference, as SPICE names are case-insensitive.
+  - Cells placed under the layout top decide first. A cell with no such
+    placement is selected if any master of its name matches.
+  - A cell the GDS has no master for has no physical spelling, so the glob
+    matches its name in any case.
+  - A parameterized call (`X1 n sram_bank words=2`) counts as a call to its
+    declared cell.
 - A stub with only rail pins (`VDD`, `VSS`, `VNW`, `VPW`, `GND` or an
   `options.supply_nets` entry), such as a fill or tap cell, is kept automatically
   only when the selected layout hierarchy instantiates a black box of that name

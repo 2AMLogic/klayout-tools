@@ -61,8 +61,8 @@ class _ReferenceStage(NamedTuple):
     #: library cells beneath the top, read before any flatten -- ``[]`` off
     #: the FinFET gate-level route, where nothing grades them.
     ungraded_cells: list[dict[str, Any]]
-    #: Original spellings of reference declarations used by the deferred flatten.
-    reference_subckts: frozenset[str]
+    #: `_stack_normalise`'s name arguments, for the deferred flatten.
+    flatten_names: dict[str, Any]
 
 
 @crash_stage("reference read")
@@ -381,6 +381,7 @@ def _read_reference_stage(
             reference_subckts=reference_subckts,
             layout_spec=layout_spec,
             layout_hierarchy=layout_circuit_names.hierarchy,
+            cell_selection=layout_circuit_names.cell_selection,
             master_pin_orders=binding.master_pin_orders if binding else None,
             composite=composite is not None,
             layout_flattened=opts.flatten_layout,
@@ -410,7 +411,10 @@ def _read_reference_stage(
         reference_parameter_coverage=parameters.coverage,
         gate_level_form=gate_level_form,
         ungraded_cells=ungraded_cells,
-        reference_subckts=reference_subckts,
+        flatten_names={
+            "reference_subckts": reference_subckts,
+            "cell_selection": layout_circuit_names.cell_selection,
+        },
     )
 
 

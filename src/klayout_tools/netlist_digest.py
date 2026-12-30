@@ -81,7 +81,7 @@ from __future__ import annotations
 
 import re
 from base64 import b64encode
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import TYPE_CHECKING, Any
 
 from ._spice_tokens import split_spice_tokens
@@ -110,6 +110,27 @@ def _circuit_header_name(token: str, reader: kdb.NetlistSpiceReaderDelegate) -> 
         "data:" + b64encode(declaration).decode("ascii"), kdb.NetlistSpiceReader()
     )
     return netlist.top_circuit().name
+
+
+def header_circuit_names(tokens: Iterable[str]) -> set[str]:
+    """The circuit name keys KLayout reads from ``.subckt`` header words."""
+    import klayout.db as kdb
+
+    reader = kdb.NetlistSpiceReaderDelegate()
+    return {_circuit_header_name(token, reader) for token in tokens}
+
+
+def declaration_name(name: str, declared: Collection[str]) -> str:
+    """The declaration behind the circuit name key ``name``. KLayout suffixes a
+    specialized circuit, while a declared name may itself be parenthesized."""
+    if name in declared:
+        return name
+    bases = (
+        base
+        for base in declared
+        if name.startswith(base) and _PARAMETER_SUFFIX.fullmatch(name[len(base) :])
+    )
+    return max(bases, key=len, default=name)
 
 
 def header_port_tokens(

@@ -11,7 +11,9 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 from .lvs_abstract_cells import layout_str_list
+from .lvs_base import LvsError
 from .lvs_composite_reference import is_composite
+from .netlist_digest import declaration_name, header_circuit_names
 from .netlist_normalize_scan import spice_name_key
 from .verilog_cell_models import POWER_PINS
 from .verilog_netlist import RAIL_PIN_NAMES
@@ -83,32 +85,61 @@ def layout_keep(
     return {circuit.name for circuit in circuits if _is_black_box(circuit)} or None
 
 
-def _expected_spice_cells(
-    layout_spec: dict[str, Any], reference_subckts: Collection[str]
-) -> set[str] | None:
-    """Cell types whose absence the layout can establish, or None for all types.
+def abstraction_selection(
+    layout_spec: Mapping[str, Any],
+    layout_path: str,
+    flatten_reference: bool | list[str],
+) -> dict[str, bool]:
+    """Whether extraction's globs select each GDS cell, keyed by KLayout name.
 
-    Extraction applies case-sensitive globs to cell names. Match the SPICE
-    declarations in their source spelling before KLayout folds their names.
+    The globs are case-sensitive and SPICE names are not, so physical names
+    decide: those placed under the top, or any master if none is placed.
+    ``{}`` without an inline abstraction or a reference flatten to use it.
+    """
+    from ._layout import load_layout
+
+    patterns = tuple(layout_str_list(dict(layout_spec), "abstract_cells"))
+    if "netlist" in layout_spec or not (patterns and flatten_reference):
+        return {}
+    layout = load_layout(layout_path, LvsError)
+    top = layout_spec.get("top")
+    placed = set((layout.cell(top) if top else layout.top_cell()).called_cells())
+    found: dict[str, tuple[bool, bool]] = {}  # name key -> (placed, selected)
+    for cell in layout.each_cell():
+        key = spice_name_key(cell.name)
+        matched = any(fnmatch.fnmatchcase(cell.name, p) for p in patterns)
+        entry = (cell.cell_index() in placed, matched)
+        found[key] = max(entry, found.get(key, entry))
+    return {key: selected for key, (_, selected) in found.items()}
+
+
+def _expected_spice_cells(
+    reference_netlist: Any,
+    layout_spec: dict[str, Any],
+    reference_subckts: Collection[str],
+    cell_selection: Mapping[str, bool],
+) -> set[str] | None:
+    """Reference name keys whose absence the layout can establish, None for all.
+
+    A specialized circuit is selected as its declaration's cell. A cell the
+    GDS lacks has no physical case, so the globs match it in any case.
     """
     if "netlist" in layout_spec:
         return None
-    import klayout.db as kdb
-
-    patterns = layout_str_list(layout_spec, "abstract_cells")
-    reader = kdb.NetlistSpiceReaderDelegate()
-    selected = set()
-    for token in reference_subckts:
-        if token.startswith(("'", '"')):
-            # KLayout decodes a quoted header word before applying SPICE
-            # name escapes. Its native netlist syntax preserves the word's case.
-            declaration = kdb.Netlist()
-            declaration.from_s(f"circuit {token} (); end;")
-            token = declaration.top_circuit().name
-        name = reader.translate_net_name(token)
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
-            selected.add(spice_name_key(name))
-    return selected
+    patterns = [
+        spice_name_key(p) for p in layout_str_list(layout_spec, "abstract_cells")
+    ]
+    declared = header_circuit_names(reference_subckts)
+    expected = set()
+    for circuit in reference_netlist.each_circuit():
+        name = spice_name_key(circuit.name)
+        source = declaration_name(name, declared)
+        selected = cell_selection.get(source)
+        if selected is None:
+            selected = any(fnmatch.fnmatchcase(source, p) for p in patterns)
+        if selected:
+            expected.add(name)
+    return expected
 
 
 def _holds_devices(netlist: Any, top: str | None) -> bool:
@@ -154,6 +185,7 @@ def flatten_reference(
     reference_subckts: frozenset[str],
     layout_spec: dict[str, Any],
     layout_hierarchy: list[str],
+    cell_selection: Mapping[str, bool],
     master_pin_orders: Mapping[str, list[str]] | None = None,
     composite: bool = False,
     layout_flattened: bool = False,
@@ -181,7 +213,9 @@ def flatten_reference(
             set(layout_hierarchy[1:]),
             supply_nets,
             layout_flattened=layout_flattened,
-            expected_cells=_expected_spice_cells(layout_spec, reference_subckts),
+            expected_cells=_expected_spice_cells(
+                netlist, layout_spec, reference_subckts, cell_selection
+            ),
         )
         # Resolve user globs against all circuits, including device-bearing wrappers.
         matches = _keep_matcher(keep)

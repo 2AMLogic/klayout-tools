@@ -32,6 +32,7 @@ from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import (
+    abstraction_selection,
     flatten_reference,
     has_gate_level_reference,
     layout_keep,
@@ -65,6 +66,7 @@ class LayoutCircuitNames(NamedTuple):
 
     declared: set[str]
     hierarchy: list[str]  # Selected root first, followed by its transitive callees.
+    cell_selection: dict[str, bool]  # See `lvs_flatten.abstraction_selection`.
 
 
 class _LayoutStage(NamedTuple):
@@ -355,6 +357,7 @@ def _resolve_layout_stage(
     layout_circuit_names = LayoutCircuitNames(
         {circuit.name.upper() for circuit in layout_netlist.each_circuit()},
         [spice_name_key(circuit.name) for circuit in reachable],
+        abstraction_selection(layout_spec, layout_hash_source, opts.flatten_reference),
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # reference has been read, so the normalisation sees both sides' circuits
@@ -425,6 +428,7 @@ def _stack_normalise(
     flatten_warnings: list[dict[str, Any]],
     *,
     reference_subckts: frozenset[str] = frozenset(),
+    cell_selection: Mapping[str, bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Issue #8191: with ``options.normalize_stacks`` both stages leave their
     optional flatten to here, so the reduction sees every circuit pair the
@@ -479,6 +483,7 @@ def _stack_normalise(
             reference_subckts=reference_subckts,
             layout_spec=layout_spec,
             layout_hierarchy=layout_hierarchy,
+            cell_selection=cell_selection or {},
             layout_flattened=opts.flatten_layout,
         )
         if warning is not None:

@@ -18,6 +18,7 @@ import pytest
 
 import test_lvs as base
 from klayout_tools.lvs import run_lvs
+from test_lvs_abstract_stub_pins import _array_request
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -295,3 +296,90 @@ def test_a_selected_cell_type_absent_from_the_gds_is_a_mismatch(
 
     assert report["status"] == "mismatch", report["mismatches"]
     assert report["category_error_counts"].get("topology", 0) > 0
+
+
+def _array_lvs(
+    tmp_path: Path,
+    patterns: list[str],
+    *,
+    form: str = "subckt-call",
+    declared: str = "LEAF",
+    extra: tuple[str, str] | None = None,
+    unplaced: str | None = None,
+) -> dict[str, Any]:
+    """Four placed ``LEAF`` cells with matching calls, flattened on both sides.
+    ``extra`` adds one ``(declaration, call)`` the layout has no instance for,
+    ``unplaced`` a GDS master of that name which nothing places."""
+    request = _array_request(tmp_path, "WL", "BUS LEAF", _BOTH, abstract_cells=patterns)
+    request["reference"]["form"] = form
+    if unplaced:
+        layout = kdb.Layout()
+        layout.read(request["layout"]["file"])
+        cell = layout.create_cell(unplaced)
+        cell.shapes(layout.layer(30, 0)).insert(kdb.Box(0, 0, 1000, 500))
+        layout.write(request["layout"]["file"])
+    reference = tmp_path / "reference.spice"
+    text = reference.read_text().replace(".subckt LEAF ", f".subckt {declared} ")
+    if extra:
+        declaration, call = extra
+        text = f".subckt {declaration}\n.ends\n" + text
+        text = text.replace(".ends PROBE", f"{call}\n.ends PROBE")
+    reference.write_text(text)
+    report = run_lvs(json.dumps(request))
+    base._assert_lvs_report_conforms(report)
+    return report
+
+
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize(
+    ("declaration", "call"),
+    [
+        ("MissingLeaf WL drive=1", "XM BUS MissingLeaf"),
+        ("MissingLeaf WL drive=1", "XM BUS MissingLeaf drive=2"),
+        ("Missing(A=1) WL drive=1", "XM BUS Missing(A=1) drive=2"),
+    ],
+    ids=["default", "specialized", "parenthesized-name"],
+)
+def test_a_parameterized_call_to_a_selected_absent_cell_is_a_mismatch(
+    tmp_path, form, declaration, call
+):
+    report = _array_lvs(
+        tmp_path, ["LEAF", "Missing*"], form=form, extra=(declaration, call)
+    )
+
+    assert report["status"] == "mismatch", report["mismatches"]
+
+
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize("spelling", ["MissingLeaf", "MISSINGLEAF", "missingleaf"])
+@pytest.mark.parametrize("unplaced", [None, "MissingLeaf"], ids=["absent", "unplaced"])
+def test_the_header_spelling_cannot_hide_a_missing_placement(
+    tmp_path, form, spelling, unplaced
+):
+    report = _array_lvs(
+        tmp_path,
+        ["LEAF", "MissingLeaf"],
+        form=form,
+        extra=(f"{spelling} WL", "XM BUS MISSINGLEAF"),
+        unplaced=unplaced,
+    )
+
+    assert report["status"] == "mismatch", report["mismatches"]
+
+
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize("declared", ["LEAF", "leaf", "Leaf"])
+@pytest.mark.parametrize("unplaced", [None, "leaf"], ids=["alone", "beside-leaf"])
+def test_the_header_spelling_cannot_select_a_placed_cell(
+    tmp_path, form, declared, unplaced
+):
+    """The glob selects no placed cell, not even beside an unplaced ``leaf``
+    master it does name, so the placed ``LEAF`` cells are left unverified."""
+    report = _array_lvs(
+        tmp_path, ["leaf"], form=form, declared=declared, unplaced=unplaced
+    )
+
+    assert report["abstracted_cells"] == []
+    assert report["status"] == "match", report["mismatches"]
+    (flattened,) = _entries(report, "topology.flattened")
+    assert flattened["details"] == {"uncompared_cells": ["LEAF"]}
