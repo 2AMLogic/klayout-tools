@@ -1709,16 +1709,9 @@ def _device_layer_params(
     unit-device drawing (via :func:`_diff_pair_layer_params`) and so inherits
     the resolved clearance with no separate lookup needed.
 
-    Also resolves three more geometry/layer knobs, all issue #1577, all
-    ``0.0``/absent on every family except gf180mcu (whose real signoff deck
-    needs each -- see each constant's own docstring for the exact rule ids):
-    ``contact_gate_offset_um`` (:func:`_contact_gate_extra_offset_um`, a
-    contact-to-gate spacing floor), ``bottom_endcap_um``
-    (:func:`_gate_bottom_endcap_um`, a gate-stripe bottom-edge endcap
-    extension), and ``sd_implant_layer``/``sd_implant_present``/
-    ``sd_implant_margin_um`` (a source/drain implant covering the unit's
-    ``active`` box, selected by ``params.flavor`` between the family's
-    ``"nplus"``/``"pplus"`` roles -- see :func:`_sd_implant_margin_um`)."""
+    The device also receives the family's contact-to-gate offset, bottom and top
+    gate endcaps, and the source/drain implant layer, enclosure and spacing
+    resolved by :func:`_device_implant` for its polarity and voltage class."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
@@ -2183,6 +2176,9 @@ def _ring_layer_params(
     else:
         well_tie = well is not None and params.get("flavor") == "pfet"
     ring_implant = _ring_tap_implant_layer(family, well_tie)
+    gap_enclosure = _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0)
+    if family == "sg13g2" and generator_name in ("mos_array", "diff_pair"):
+        gap_enclosure = 0.07  # Cnt.c: Activ enclosure at each cut face.
     # The standalone ring resolves its own voltage marker (#6025).
     flavor_params = (
         _voltage_flavor_layer_params(family, params.get("voltage_flavor", ""))
@@ -2193,7 +2189,7 @@ def _ring_layer_params(
         **flavor_params,
         "tap_layer": _role_layer_info(family, "tap"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
+        "gap_contact_enclosure_um": gap_enclosure,
         "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
         "contact_fixed_size_um": cut_fixed_size_um(
             family, PDK_ROLE_LAYERS[family].get("contact")

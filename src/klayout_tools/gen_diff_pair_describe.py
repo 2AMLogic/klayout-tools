@@ -215,6 +215,7 @@ def _diff_pair_describe(
         mfg_grid_um,
         pdk_family,
     )
+    from .gen_ring_gap import _drop_covered_tap_port
     from .gen_ring_ports import _optional_guard_ring_report
     from .gen_tap_pads import _ring_clearance_params, _tap_pad_ports, _tap_pad_um
 
@@ -224,7 +225,7 @@ def _diff_pair_describe(
     # and the ports reported here must sit on that drawn metal -- so this must
     # be the same source, not the metal2 role's own grid, which differs on
     # some families (sg13g2: contact 0.005, metal2 none).
-    strap_grid_um = mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact"))
+    grid_um = mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact"))
     info = _diff_pair_layout(
         params["w_um"],
         params["l_um"],
@@ -245,12 +246,13 @@ def _diff_pair_describe(
         tap_reach_um=_tap_reach_um(family),
         tap_pad_um=_tap_pad_um(family),
         strap_splits=params["strap_splits"],
-        strap_grid_um=strap_grid_um,
+        strap_grid_um=grid_um,
         pitch_x_um=params["pitch_x_um"],
         dummy=params["dummy"],
         row_poly_space_um=_diff_pair_row_poly_space_um(family),
         **_ring_clearance_params(family),
     )
+    _drop_covered_tap_port(info, grid_um, dbu)
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     poly_pair = PDK_ROLE_LAYERS[family]["poly"]

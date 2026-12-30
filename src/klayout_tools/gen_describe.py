@@ -116,6 +116,7 @@ from .gen_res_serpentine import (
     _res_serpentine_validate,
 )
 from .gen_res_width import _res_narrow_width_warnings
+from .gen_ring_gap import _drop_covered_tap_port
 from .gen_ring_layout import (
     _resolved_mos_array_layout,
     standalone_ring_cut_params,
@@ -561,11 +562,9 @@ def _mos_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
     family = pdk_family(pdk_info["variant"])
-    info = _resolved_mos_array_layout(
-        params,
-        _mos_array_layer_params(pdk_info, params),
-        tap_reach_um=_tap_reach_um(family),
-    )
+    layer = _mos_array_layer_params(pdk_info, params)
+    info = _resolved_mos_array_layout(params, layer, tap_reach_um=_tap_reach_um(family))
+    _drop_covered_tap_port(info, layer["mfg_grid_um"], dbu)
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     poly_pair = PDK_ROLE_LAYERS[family]["poly"]

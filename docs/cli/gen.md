@@ -964,12 +964,15 @@ variant (`nfet_03v3_nvt`) is not supported. The device is NMOS-only:
 
 **Source/drain implant (issues #2580, #7531).** GF180mcu draws Nplus (32/0)
 or Pplus (31/0) over each unit device. Sky130 uses nsdm or psdm.
-On SG13G2, `mos_array` and `diff_pair` cover each PFET active island
-(including array dummies) with pSD (14/0), extend it by 0.18 µm, and join
-implant islands across gaps below 0.31 µm. NWell encloses the active by at
-least 0.31 µm for low-voltage devices and 0.62 µm for high-voltage devices.
-In ring-enabled LV and HV differential pairs, the curated deck reports zero
-violations and the device pSD stays clear of the separate well-tap active. Check `drc_hints.sd_implant_present`
+On SG13G2, `mos_array` and `diff_pair` draw pSD (14/0) around the active of
+every PFET, including dummies. The implant encloses the channel gate by at
+least 0.30 µm for LV (`pSD.i`) or 0.40 µm for HV (`pSD.i1`). If rounding to the
+output grid reduces this enclosure below the required minimum, generation
+fails before writing the layout. Implant gaps below 0.31 µm are closed. NWell
+encloses active by at least 0.31 µm for LV and 0.62 µm for HV.
+If necessary, the generator increases `ring_padding_um`
+to leave at least 0.03 µm between pSD and the NWell tap (`pSD.d1`). Reported
+tap ports follow the drawn ring. Check `drc_hints.sd_implant_present`
 for the unit-device implant and `drc_hints.notes` for a reported omission.
 
 **SG13CMOS5L PFET implant (issue #12103).** `mos_array` covers each PFET unit's
@@ -2371,6 +2374,10 @@ opening through the ring's band so a route can pass through it instead:
   past each cut face. The generator rejects narrower widths before writing
   a layout and drops contacts that would have less than 0.07 µm of Comp
   enclosure at either face after grid snapping.
+  The rings composed by `mos_array` and `diff_pair` judge contacts and tap
+  ports against the same drawn (placed and grid-snapped) opening. On SG13G2
+  they also drop contacts with less than 0.07 µm of Activ enclosure at either
+  face (`Cnt.c`).
 - The opening is reported as a `GAP_<side>` entry in `ports[]` on the layer a
   route would cross the ring on: `x_um`/`y_um` is the opening's centre on the
   ring's own centre line, **`width_um` is the opening's length along that
@@ -3852,7 +3859,7 @@ family/variant split the resolver doesn't have. The response's
 | `notes` | array\<string\> | Free-form, generator-specific DRC-adjacent notes — e.g. a `params` value that is legal but risks violating the target PDK's DRC deck (the spike's "advisory, not authoritative" semantics: such a value is *not* rejected, only flagged here). Always present, empty when there is nothing to report. |
 | `voltage_flavor` | string \| null | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299): echo of the request's `params.voltage_flavor`, or `null` when omitted/empty — lets a downstream tool (`klt gen-compose`, `klt extract`, `klt lvs`) see the requested device-class marker without re-deriving it from raw geometry. |
 | `voltage_flavor_mark_present` | boolean | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299, #8622): whether a real marker layer was drawn for `voltage_flavor` on the resolved PDK family. `false` when `voltage_flavor` is omitted/empty, when the resolved PDK family has no voltage-flavour table at all, or when `guard_ring` has no well tie to mark (see `notes` for the latter two cases; an unrecognised name on a family with a table is rejected before layout generation). |
-| `sd_implant_present` | boolean | Whether the generator drew the device source/drain implant. Both flavors use drawn implants on gf180mcu and sky130. On SG13G2, `mos_array` and `diff_pair` draw pSD (14/0) for PFETs with a 0.18 µm active enclosure. The device NWell margin is 0.31 µm for LV and 0.62 µm for HV. A missing device implant is described in `notes`. |
+| `sd_implant_present` | boolean | Whether the generator drew the device source/drain implant. Both flavors use drawn implants on gf180mcu and sky130. On SG13G2, `mos_array` and `diff_pair` draw pSD (14/0) for PFETs with at least 0.30 µm gate enclosure for LV or 0.40 µm for HV. The device NWell margin is 0.31 µm for LV and 0.62 µm for HV. A missing device implant is described in `notes`. |
 | `well_net` | string \| null | `well_island` only (issue #1421): the net its tie carries (echo of `params.net`), or `null` when unnamed. |
 | `well_box_um` | object \| null | `well_island` only: `{x0, y0, x1, y1}` of the well rectangle actually drawn, at the resolved (possibly trimmed) enclosure. `null` on a PDK family with no well layer. |
 | `well_separation_um` | number \| null | `well_island` only: the well-to-well clearance actually enforced against `params.isolate_from` — the resolved family's own different-potential rule unless `params.separation_um` raised it. |

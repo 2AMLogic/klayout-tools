@@ -414,7 +414,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     li_contact,
                     dbu,
                     info,
-                    gap_contact_enclosure_um=self.gap_contact_enclosure_um,
+                    gap_contact_enclosure_um=self.gap_contact_enclosure_um or None,
                 )
 
             # Issue #2585: clamp every cut on a fixed-size cut/via layer down
