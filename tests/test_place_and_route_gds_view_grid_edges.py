@@ -3,6 +3,7 @@
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.gen_compose_dbu import common_dbu_ratio
 from klayout_tools.place_and_route_gds_cells import off_grid_view_cells
 from test_place_and_route_gds_view_rounding import (
     _CELL,
@@ -123,9 +124,11 @@ def test_rounding_report_recommends_a_common_grid(tmp_path, monkeypatch, capsys)
     assert report["gds_view_rounding"]["status"] == "exact"
 
 
-def test_an_unrelated_grid_checks_actual_geometry_values():
+def test_a_grid_without_a_validated_ratio_checks_actual_geometry_values():
     layout = kdb.Layout()
-    layout.dbu = 0.00012345678901234567
+    target_dbu = 0.001
+    layout.dbu = target_dbu / (3 + 1e-12)
+    assert common_dbu_ratio(layout.dbu, target_dbu) is None
     layer = layout.layer(*_GATE)
     origin = layout.create_cell("origin")
     origin.shapes(layer).insert(kdb.Text("A", kdb.Trans()))
@@ -136,7 +139,7 @@ def test_an_unrelated_grid_checks_actual_geometry_values():
     polygon = layout.create_cell("polygon")
     polygon.shapes(layer).insert(kdb.Box(0, 0, 2, 3))
 
-    assert {cell.name for cell in off_grid_view_cells(layout, 0.001)} == {
+    assert {cell.name for cell in off_grid_view_cells(layout, target_dbu)} == {
         "path",
         "placed",
         "polygon",
