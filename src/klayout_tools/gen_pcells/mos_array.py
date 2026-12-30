@@ -21,6 +21,7 @@ from ._common_params import (
     declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
     declare_ring_well_margin,
+    declare_tap_clearance_param,
     declare_voltage_flavor_mark_params,
     declare_well_present,
     union_box,
@@ -264,7 +265,6 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_ring_implant_params(self, kdb)
-            declare_ring_gap_contact_enclosure(self)
             declare_tap_pad_param(self, GUARD_RING_DEFAULT_WIDTH_UM)
             self.param(
                 "interior_channel_um",
@@ -325,6 +325,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "byte-for-byte unchanged",
                 default=False,
             )
+            declare_tap_clearance_param(self)
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return f"mos_array({self.rows}x{self.cols},w={self.w_um},l={self.l_um})"
@@ -382,6 +384,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 dogbone_terminals=self.dogbone_terminals,
                 gate_contacts=self.gate_contacts,
                 dummy_rows=self.dummy_rows,
+                tap_poly_space_um=self.tap_poly_space_um,
             )
             info = _fit_ring_to_drawn_gap(
                 info,

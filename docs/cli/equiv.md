@@ -255,10 +255,12 @@ engine already made for `miter`/`sat`. Two stages:
    correspondence via induction is a *proof* technique, not a
    counterexample-*finding* one — an "unproven" cell honestly means "could
    not decide," not "these differ." Stage 2 rebuilds the same pairing with
-   `equiv_make -make_assert` and runs a genuinely bounded (not inductive)
-   `sat -seq <induction_depth> -set-init-zero -prove-asserts` search for an
-   actual violating trace. `-set-init-zero` anchors both sides to an
-   identical, defined starting register state — without it, an
+   `equiv_make -make_assert` and runs a bounded
+   `sat -seq <induction_depth> -set-init-zero` search for a violating trace.
+   After stage 1 blacklists an internal wire, stage 2 compares the gold and
+   gate output ports directly. Otherwise it uses `-prove-asserts` on the
+   original pairing. `-set-init-zero` sets registers without explicit
+   initial values to zero on both sides. Without it, an
    *unconstrained* free initial state diverges trivially regardless of
    whether the designs actually differ once reachable from reset (a known
    formal-verification pitfall, `docs/design/sequential-equivalence-survey.md`
@@ -989,8 +991,31 @@ controls, the replay compiles `equiv_seq_replay_netlist.v`, a copy of
 controls that assert or release in one time step are not ordered by the
 simulator.
 
-Latches are not covered (#12155): Yosys ignores `clear_preset_var*` on a
-`latch` group and lets `preset` win.
+### Liberty latches with `clear` and `preset` (issue #12155)
+
+The same holds for a `latch` group, again under both `liberty` and
+`liberty_fallback`: enabled data transfer, disabled hold, each control on its
+own, and the declared levels while both assert.
+
+Yosys ignores `clear_preset_var*` on a latch and always lets `preset` win.
+Where the declared levels say otherwise, the generated script redefines the
+cell:
+
+| `clear_preset_var1` / `var2` | How it is read |
+|---|---|
+| `H` / `L` | Unchanged: Yosys's own reading is already this. |
+| `L` / `H` | `preset` is gated off while `clear` asserts. |
+| `L` / `L`, `H` / `H` | The second state variable becomes a latch of its own, as `IQN` is then not `~IQ`. |
+| anything else (`X`, `N`, `T`) | A design using the cell is refused (`klt_unsupported_liberty_latch:cell=...`). |
+
+With only one of the two declared, the other variable takes the inverse level.
+A latch that declares neither is read as before. Re-run earlier verdicts on a
+design using a clear-priority latch, as above.
+
+A latch exported to Verilog for replay cannot order its data and enable
+changing in one time step (with or without these attributes), so a
+counterexample that turns on a control's release may replay as
+`counterexample_not_reproduced`.
 
 ## Don't-care `x` on the gold side (`request.ignore_gold_x`, issue #11742)
 

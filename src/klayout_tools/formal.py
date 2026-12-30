@@ -47,6 +47,7 @@ from ._provenance import (
     combined_content_hash,
     wasi_sandbox_hint_if_applicable,
 )
+from .formal_liberty import liberty_reads
 from .request_paths import RequestPaths, resolve_readable_files
 
 
@@ -92,13 +93,6 @@ _SBY_BINARY_ENV_VAR = "KLT_SBY_BINARY"
 _INSTALL_HINT = (
     "Install SymbiYosys (sby) and a solver, e.g. via scripts/install-symbiyosys.sh."
 )
-
-#: ``read_liberty`` flags: ``-overwrite`` lets a cell the netlist's own
-#: sources also define win over the liberty model, ``-ignore_miss_dir``
-#: tolerates pins without a direction, ``-ignore_miss_func`` tolerates cells
-#: without a ``function`` (clock gates etc.). Without ``-lib`` each cell's
-#: ``function``/``ff`` group becomes real logic formal can reason about.
-_READ_LIBERTY_FLAGS = "-overwrite -ignore_miss_dir -ignore_miss_func"
 
 _REQUIRED_REQUEST_FIELDS = ("top",)
 
@@ -382,9 +376,12 @@ def _write_sby(
     script: list[str] = []
     index = 0
     if liberty:
-        name = _staged_name(index, liberty)
-        files.append((name, liberty))
-        script.append(f"read_liberty {_READ_LIBERTY_FLAGS} {name}")
+        files, script = liberty_reads(
+            liberty,
+            _staged_name(index, liberty),
+            os.path.dirname(sby_path),
+            error_cls=FormalError,
+        )
         index += 1
     for path in ([netlist] if netlist else []) + sources:
         name = _staged_name(index, path)

@@ -303,10 +303,14 @@ def _check_capacity_wait_applies(
 ) -> list[dict[str, Any]]:
     """Refuse ``--wait-for-capacity`` where it has nothing to wait for.
 
-    The exception (issue #11793) is a one-unit run that the single-unit rule
-    moved from a ``batch`` host default to ``local``. The caller did not choose
-    ``local``, so the flag is ignored and the returned list holds the note for
-    the report's ``diagnostics[]``. It is empty otherwise.
+    With ``--attach`` it is ignored instead (issue #12097): the collection
+    submits nothing, so the caller drops the flag and the returned list holds
+    the note.
+
+    The other exception (issue #11793) is a one-unit run that the single-unit
+    rule moved from a ``batch`` host default to ``local``. The caller did not
+    choose ``local``, so the flag is ignored and the returned list holds the
+    note for the report's ``diagnostics[]``. It is empty otherwise.
 
     ``pre_yield`` is the backend before that rule was applied (``None`` where
     another rule may also move the run) and ``units`` the run's unit count.
@@ -318,38 +322,33 @@ def _check_capacity_wait_applies(
         return []
     single_unit = units == 1 and pre_yield == "batch" and backend == "local"
     if single_unit and attach_job_id is None:
-        return [_ignored_capacity_wait_note(capacity_wait_s, recovered)]
+        # No `--backend batch` advice: not every one-unit request can run there.
+        reason = (
+            "--resume found this one-unit request's result in its local "
+            "checkpoint, so there is nothing to send to"
+            if recovered
+            else "the single-unit rule kept this one-unit request on this host "
+            "instead of sending it to"
+        )
+        reason = f"{reason} the $KLT_SIM_BACKEND=batch host default"
+        return [_ignored_capacity_wait_note(capacity_wait_s, reason)]
     if backend != "batch":
         raise SimError(
             f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
         )
     if attach_job_id is not None:
-        raise SimError(
-            "--wait-for-capacity cannot be combined with --attach: attach "
-            "launches nothing, so there is no capacity to wait for"
-        )
+        reason = "--attach collects existing jobs and submits none"
+        return [_ignored_capacity_wait_note(capacity_wait_s, reason)]
     return []
 
 
-def _ignored_capacity_wait_note(
-    capacity_wait_s: Any, recovered: bool
-) -> dict[str, Any]:
+def _ignored_capacity_wait_note(capacity_wait_s: Any, reason: str) -> dict[str, Any]:
     """The ``diagnostics[]`` entry for an ignored wait, also said on stderr.
     A bad value is still refused, by the resolver ``batch`` runs apply."""
     from .sim_batch import resolve_capacity_wait_s
 
     resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
-    # No `--backend batch` advice: not every one-unit request can run there.
-    reason = (
-        "--resume found this one-unit request's result in its local "
-        "checkpoint, so there is nothing to send to"
-        if recovered
-        else "the single-unit rule kept this one-unit request on this host "
-        "instead of sending it to"
-    )
-    message = (
-        f"--wait-for-capacity ignored: {reason} the $KLT_SIM_BACKEND=batch host default"
-    )
+    message = f"--wait-for-capacity ignored: {reason}"
     _warn.warn(f"klt sim: note: {message}")
     return {"severity": "info", "code": CAPACITY_WAIT_IGNORED_CODE, "message": message}
 

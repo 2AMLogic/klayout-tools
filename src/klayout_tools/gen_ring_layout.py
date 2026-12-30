@@ -8,12 +8,11 @@ from typing import Any
 
 from . import gen_layer_params
 from .gen_layer_params import (
-    PDK_ROLE_LAYERS,
     _ring_implant_margin_um,
-    _ring_layer_params,
     mfg_grid_um,
     pdk_family,
 )
+from .gen_layer_tables import _PDK_RING_GAP_CONTACT_ENCLOSURE_UM, PDK_ROLE_LAYERS
 from .gen_ring_gap import (
     _boxes_overlap,
     _contacts_clear_of_gap,
@@ -27,17 +26,12 @@ from .pdk import resolve_pdk_dbu
 _GF180_IMPLANT_SPACING_UM = 0.40
 
 
-def _guard_ring_gap_contact_enclosure_um(family: str) -> float:
-    """Comp enclosure at the cut face for a standalone guard ring (CO.4)."""
-    return 0.07 if family == "gf180mcu" else 0.0
-
-
 def standalone_ring_cut_params(family: str) -> dict[str, float]:
     """Cut geometry used by the standalone ring PCells and their reports."""
     layer = PDK_ROLE_LAYERS[family]["contact"]
     return {
         "contact_fixed_size_um": gen_layer_params.cut_fixed_size_um(family, layer),
-        "gap_contact_enclosure_um": _guard_ring_gap_contact_enclosure_um(family),
+        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
         "mfg_grid_um": mfg_grid_um(family, layer),
     }
 
@@ -60,16 +54,6 @@ def standalone_ring_layout(pcell: Any, dbu: float) -> dict[str, Any]:
         mfg_grid_um=pcell.mfg_grid_um,
         contact_fixed_size_um=pcell.contact_fixed_size_um,
     )
-
-
-def _guard_ring_layer_params(
-    pdk_info: dict[str, Any], params: dict[str, Any]
-) -> dict[str, Any]:
-    layers = _ring_layer_params(pdk_info, params)
-    layers["gap_contact_enclosure_um"] = _guard_ring_gap_contact_enclosure_um(
-        pdk_family(pdk_info["variant"])
-    )
-    return layers
 
 
 def _validate_standalone_ring_implant_gap(
@@ -163,10 +147,11 @@ def _resolved_mos_array_layout(
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
         dummy_rows=params["dummy_rows"],
+        tap_poly_space_um=layer["tap_poly_space_um"],
     )
     return _fit_ring_to_drawn_gap(
         info,
-        layer["gap_contact_enclosure_um"],
+        layer.get("gap_contact_enclosure_um", 0.0),  # absent when ringless
         layer["mfg_grid_um"],
         layer["contact_fixed_size_um"],
     )

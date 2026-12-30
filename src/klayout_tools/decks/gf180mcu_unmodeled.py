@@ -13,7 +13,8 @@ from .gf180mcu_unmodeled_feol import UNMODELED_FEOL_RULES
 #: transcribe (issue #3791): the Dualgate (`dualgate.drc`) rules that need
 #: compound/cross-layer expressions `DrcRule` cannot evaluate (DV.1, DV.3,
 #: DV.6-DV.9) and the 5V/6V `_MV` columns of the Comp/Poly2/Nwell/LPW
-#: families, of which only DF.1a/DF.3a/DF.13/DF.14/NW.1a are transcribed. Listed as
+#: families, of which only DF.1a/DF.3a/DF.6/DF.13/DF.14/NW.1a/PL.4/PL.5a/PL.5b
+#: are transcribed. Listed as
 #: `coverage.unmodeled_rules` so a `clean` verdict on a Dualgate layout is not
 #: read as full 5V/6V coverage. Remove an id here when its rule is added.
 UNMODELED_DUALGATE_RULES: tuple[str, ...] = (
@@ -31,7 +32,6 @@ UNMODELED_DUALGATE_RULES: tuple[str, ...] = (
     "DF.4d_MV",
     "DF.4e_MV",
     "DF.5_MV",
-    "DF.6_MV",
     "DF.7_MV",
     "DF.8_MV",
     "DV.1",
@@ -53,9 +53,6 @@ UNMODELED_DUALGATE_RULES: tuple[str, ...] = (
     "PL.1a_MV",
     "PL.2_MV",
     "PL.3b_MV",
-    "PL.4_MV",
-    "PL.5a_MV",
-    "PL.5b_MV",
     "PL.7_MV",
 )
 

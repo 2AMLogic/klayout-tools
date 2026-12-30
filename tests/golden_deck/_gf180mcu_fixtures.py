@@ -1,6 +1,7 @@
 """Hand-authored golden pairs for gf180mcu's derived-region rules.
 
 Issue #11142: `ESD.3a`, `GR.4`, `GR.6` and `NW.1a_MV`. Issue #11308: `CO.7`.
+Issue #12046: `PL.4`, `PL.5a` and `DF.6`.
 None fits a generic builder, whose bare one- or two-layer geometry would derive
 an empty region. `GR.11` is an `"area"` rule, outside `ALLOWED_CHECKS`; its
 pair lives in `tests/test_drc_gf180mcu_esd_guard_ring.py`.
@@ -93,7 +94,48 @@ GF180MCU_CONTACT_FIXTURES: dict[str, tuple[_Fixture, _Fixture]] = {
     ),
 }
 
+
+def _gate(comp_width: int, poly: list[int], mv: bool) -> _Fixture:
+    # One `Comp`, one `Poly2` box, and for the 5V/6V column a `Dualgate` around
+    # both. No implant: unimplanted `Comp` stays clear of the tap-distance rules.
+    dualgate = [((55, 0), [-800, -800, 3000, 2000])] if mv else []
+    return _shapes(
+        ((22, 0), [0, 0, comp_width, 1000]),  # Comp
+        ((30, 0), poly),  # Poly2
+        *dualgate,
+    )
+
+
+# Issue #12046: each pair sits one 10 dbu step either side of its threshold.
+# `PL.4` shortens a gate stripe's end cap, `DF.6` moves the stripe toward the
+# left `Comp` edge and `PL.5a` moves field `Poly2` toward the right one. The
+# 5V/6V `Comp` is wider so its stripe clears `DF.6_MV`'s 400 dbu.
+GF180MCU_GATE_FIXTURES: dict[str, tuple[_Fixture, _Fixture]] = {
+    f"{stem}{infix}.1": (violate, clean)
+    for mv, infix, width, left, overhang, space in (
+        (False, "", 1000, 400, 240, 100),
+        (True, ".mv", 1400, 600, 400, 300),
+    )
+    for stem, violate, clean in (
+        (
+            "poly2.endcap.comp",
+            _gate(width, [left, -210, left + 200, 1210], mv),
+            _gate(width, [left, -220, left + 200, 1220], mv),
+        ),
+        (
+            "comp.enclosing.poly2",
+            _gate(width, [overhang - 10, -300, overhang + 190, 1300], mv),
+            _gate(width, [overhang, -300, overhang + 200, 1300], mv),
+        ),
+        (
+            "poly2.separation.comp",
+            _gate(width, [width + space - 10, 0, width + space + 190, 1000], mv),
+            _gate(width, [width + space, 0, width + space + 200, 1000], mv),
+        ),
+    )
+}
+
 #: Every gf180mcu hand-authored pair, by rule id.
 GF180MCU_FIXTURES: dict[str, tuple[_Fixture, _Fixture]] = (
-    GF180MCU_ESD_GR_FIXTURES | GF180MCU_CONTACT_FIXTURES
+    GF180MCU_ESD_GR_FIXTURES | GF180MCU_CONTACT_FIXTURES | GF180MCU_GATE_FIXTURES
 )

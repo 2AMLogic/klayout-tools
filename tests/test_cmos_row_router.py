@@ -171,10 +171,12 @@ def test_spacing_vias_and_area_independent_of_the_deck(key):
     cut is the fixed square under both pads by the enclosure rule, and
     cuts keep their spacing."""
     doc, routing = routed(key)
-    pdk = key[0]
+    assert_routing_rules(routed_layout(doc, routing), routing, key[0])
+
+
+def assert_routing_rules(loaded, routing, pdk):
     fam = FAMILIES[pdk]
     metals, cut, table = METALS[pdk], CUTS[pdk], STACKS[pdk]
-    loaded = routed_layout(doc, routing)
     top = loaded.top_cell()
     assert {s["role"] for s in routing_shapes(routing, pdk)} == {"route", "via", "pad"}
     for i, metal in enumerate(metals):

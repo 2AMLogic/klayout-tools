@@ -118,14 +118,15 @@ _PDK_CAP_STACK_GEOMETRY_UM: dict[str, dict[str, float]] = {
     },
 }
 
-#: Guard ring sizing `diff_pair` uses for its own, automatically-generated
-#: ring. `GUARD_RING_DEFAULT_PADDING_UM` is the default for `diff_pair`'s own
-#: `ring_padding_um` param (issue #484) -- the ring's thickness itself
-#: (`GUARD_RING_DEFAULT_WIDTH_UM`) stays fixed; use the standalone
-#: `guard_ring` generator directly for a fully-parametrized ring.
+#: Composed rings have a fixed band width and a configurable padding (#484).
+#: The standalone `guard_ring` generator exposes both dimensions.
 GUARD_RING_DEFAULT_WIDTH_UM = 0.42
 GUARD_RING_DEFAULT_CONTACTS_PER_SIDE = 2
 GUARD_RING_DEFAULT_PADDING_UM = 0.5
+#: Comp enclosure at a ring opening (GF180MCU CO.4).
+_PDK_RING_GAP_CONTACT_ENCLOSURE_UM = {"gf180mcu": 0.07}
+#: The same for `mos_array`/`diff_pair` rings, adding SG13G2 (Cnt.c).
+_PDK_DEVICE_RING_GAP_CONTACT_ENCLOSURE_UM = {"gf180mcu": 0.07, "sg13g2": 0.07}
 
 #: Minimum top-metal overlap of a bond pad's passivation opening (um) --
 #: `bond_pad`'s (issue #568) `enclosure_um` default and hard floor. Sourced

@@ -144,6 +144,7 @@ def _candidate_patch(
     direction: tuple[int, int],
     shortfall_dbu2: int,
     min_width_dbu: int,
+    lef_step: int = 1,
 ) -> Any | None:
     """A ``kdb.Box`` abutting ``polygon`` on its ``direction`` side, sized so
     the merged result clears the layer's area floor -- or ``None`` when that
@@ -169,7 +170,7 @@ def _candidate_patch(
     span = high - low
 
     depth = max(min_width_dbu, int(math.ceil(shortfall_dbu2 / span)), 1)
-    depth += depth & 1
+    depth += -depth % (2 * lef_step)
     if dx > 0:
         return kdb.Box(bbox.right, low, bbox.right + depth, high)
     if dx < 0:
@@ -250,6 +251,7 @@ def _repair_one_layer(
     min_width_dbu: int,
     min_space_dbu: int,
     die_box: Any | None,
+    lef_step: int = 1,
 ) -> tuple[int, int, list[Any]]:
     """Repair every sub-minimum-area polygon on one layer of ``top_cell``.
 
@@ -288,6 +290,7 @@ def _repair_one_layer(
                 direction=direction,
                 shortfall_dbu2=shortfall,
                 min_width_dbu=min_width_dbu,
+                lef_step=lef_step,
             )
             if candidate is None:
                 continue
@@ -338,10 +341,14 @@ def repair_min_area(
     variant: str,
     routing_layers: set[tuple[int, int]],
     die_area_um: tuple[float, float, float, float] | None = None,
+    lef_step: int = 1,
 ) -> dict[str, Any]:
     """Floor every routed-metal polygon in ``top_cell`` against its own
     layer's minimum-area DRC rule, and report what was and was not repaired
     (issue #2139).
+
+    ``lef_step`` is the number of ``layout`` database units per tech LEF
+    dbu (issue #12174); patch depths stay even multiples of the LEF dbu.
 
     ``routing_layers`` restricts the pass to the ``(layer, datatype)`` pairs
     this PDK's own KLayout LEF/DEF layer map names as *routed net* geometry
@@ -430,6 +437,7 @@ def repair_min_area(
             min_width_dbu=round(entry["width"] * dbu_scale),
             min_space_dbu=round(entry["space"] * dbu_scale),
             die_box=die_box,
+            lef_step=lef_step,
         )
         if not before:
             continue

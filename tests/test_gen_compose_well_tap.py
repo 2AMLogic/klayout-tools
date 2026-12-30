@@ -109,7 +109,7 @@ def _pfet(f, box):
     box(f["active"], 0.4, 0.6, 1.6, 1.4)
     margin = f["sd_margin"]
     box(f["pimplant"], 0.4 - margin, 0.6 - margin, 1.6 + margin, 1.4 + margin)
-    box(f["poly"], 0.85, 0.45, 0.85 + f["gate"], 1.55)
+    box(f["poly"], 0.85, 0.35, 0.85 + f["gate"], 1.65)
 
 
 def _tie(f, box, margin):

@@ -67,9 +67,11 @@ def _box_is_inside_drawn_geometry(
     return (kdb.Region(box) - covering).is_empty()
 
 
-def _marker_boxes(kdb: Any, point: Any, coarsen_grid: int | None) -> list[Any]:
+def _marker_boxes(
+    kdb: Any, point: Any, coarsen_grid: int | None, lef_step: int = 1
+) -> list[Any]:
     """Try the grid squares that contain or touch the pin centre."""
-    grid = coarsen_grid or 2
+    grid = coarsen_grid or 2 * lef_step
     x0, y0 = grid * (point.x // grid), grid * (point.y // grid)
     if coarsen_grid is not None:
         # On a grid line, either bordering square can carry the name.
@@ -85,7 +87,8 @@ def _marker_boxes(kdb: Any, point: Any, coarsen_grid: int | None) -> list[Any]:
 
     # Keep the even-edged preference (#9197) and centred fallback when the
     # merge can write the marker as drawn.
-    centred = kdb.Box(point.x - 1, point.y - 1, point.x + 1, point.y + 1)
+    half = lef_step
+    centred = kdb.Box(point.x - half, point.y - half, point.x + half, point.y + half)
     even_edged = kdb.Box(x0, y0, x0 + grid, y0 + grid)
     return [even_edged] if even_edged == centred else [even_edged, centred]
 
@@ -133,9 +136,10 @@ def _covered_marker(
     lef_to_gds: dict[str, tuple[int, int]],
     *,
     accepted: _AcceptedMarkers,
+    lef_step: int = 1,
 ) -> tuple[int, Any] | None:
     """Find the first covered marker box and its port layer in LEF order."""
-    dbu = layout.dbu
+    dbu = layout.dbu * lef_step
     for port in ports:
         gds_layer = lef_to_gds.get(port["layer"])
         if gds_layer is None:
@@ -145,9 +149,10 @@ def _covered_marker(
             continue
         x0, y0, x1, y1 = port["bbox_um"]
         point = trans * kdb.Point(
-            round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
+            round((x0 + x1) / 2 / dbu) * lef_step,
+            round((y0 + y1) / 2 / dbu) * lef_step,
         )
-        for marker in _marker_boxes(kdb, point, accepted.coarsen_grid):
+        for marker in _marker_boxes(kdb, point, accepted.coarsen_grid, lef_step):
             if _box_is_inside_drawn_geometry(
                 kdb, top_cell, layer_index, marker, accepted
             ):
@@ -164,6 +169,7 @@ def stamp_single_pin_def_net_names(
     lef_paths: Iterable[str],
     net_layers: Callable[[], dict[str, tuple[int, int]]],
     coarsen_grid: int | None = None,
+    lef_step: int = 1,
 ) -> dict[str, Any]:
     """Give every **unrouted single-pin** DEF net a shape carrying its own DEF
     net name, so ``klt extract --def-net-names`` can recover it (issue #1488).
@@ -239,6 +245,7 @@ def stamp_single_pin_def_net_names(
                 ports,
                 lef_to_gds,
                 accepted=accepted,
+                lef_step=lef_step,
             )
             if marker is not None:
                 accepted.add(*marker, net_name)

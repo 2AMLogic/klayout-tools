@@ -16,7 +16,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance
 from ._report_verify_hints import input_hash_check
 from .lvs_composite_reference import FIELD
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_path
@@ -126,22 +125,10 @@ def staged_composite_problems(
             f"environment.{ENVIRONMENT_KEY} does not record the digests of the "
             f"staged {', '.join(verilog)}"
         )
-    closure = environment.get("reference_netlist_closure")
-    if closure is not None and not (
-        isinstance(closure, list)
-        and [c.get("sha256") for c in closure if isinstance(c, dict)]
-        == [staged[pinned["reference"]]]
-    ):
-        problems.append(
-            "environment.reference_netlist_closure is not the staged "
-            f"{pinned['reference']} alone"
-        )
     return problems
 
 
-def bind_composite_to_caller(
-    bound: dict[str, Any], reference: str, repo_root: str | None
-) -> None:
+def bind_composite_to_caller(bound: dict[str, Any], repo_root: str | None) -> None:
     """``--backend batch``: rewrite, in ``bound``, the composite report's
     runner-side paths to the caller's checkout, as a local run writes them."""
     conversion = bound.get("reference_conversion")
@@ -156,10 +143,6 @@ def bind_composite_to_caller(
         {**r, "path": portable_pin_order_path(r.get("path"), None, repo_root)}
         for r in environment[ENVIRONMENT_KEY]
     ]
-    closure = environment.get("reference_netlist_closure")
-    if closure:  # One entry, the netlist itself (`staged_composite_problems`).
-        entry = env_provenance.repo_relative_path(reference, repo_root=repo_root)
-        environment["reference_netlist_closure"] = [{**closure[0], **entry}]
     bound["environment"] = environment
 
 

@@ -19,6 +19,8 @@ def _draw_composed_guard_ring(
     li_contact: int,
     dbu: float,
     info: dict[str, Any],
+    *,
+    gap_contact_enclosure_um: float = 0.0,
 ) -> None:
     """Draw the translated ring supplied by a composed generator."""
     _draw_ring_shapes(
@@ -30,6 +32,7 @@ def _draw_composed_guard_ring(
         info["ring"],
         offset_um=info["ring_offset_um"],
         implant_layer=pcell.ring_implant_layer if pcell.ring_implant_present else None,
+        gap_contact_enclosure_um=gap_contact_enclosure_um,
     )
 
 
@@ -43,6 +46,7 @@ def _draw_ring_shapes(
     *,
     implant_layer: Any | None,
     offset_um: tuple[float, float] = (0.0, 0.0),
+    gap_contact_enclosure_um: float = 0.0,
 ) -> None:
     """Draw the tap, metal, contacts and implant in per-layer insertion order.
 
@@ -55,6 +59,7 @@ def _draw_ring_shapes(
         _insert_ring,
         _shift_box,
     )
+    from klayout_tools.gen_ring_layout import _contacts_clear_of_gap
 
     ox, oy = offset_um
     gap_box = (
@@ -80,7 +85,18 @@ def _draw_ring_shapes(
         gap_box,
         pcell.mfg_grid_um,
     )
-    _insert_boxes(pcell.cell, li_contact, dbu, ring["contact_boxes_um"], ox, oy)
+    contacts = ring["contact_boxes_um"]
+    if gap_box is not None and gap_contact_enclosure_um > 0.0:
+        contacts = _contacts_clear_of_gap(
+            contacts,
+            ring["gap"],
+            gap_contact_enclosure_um,
+            dbu,
+            pcell.mfg_grid_um,
+            pcell.contact_fixed_size_um,
+            offset_um,
+        )
+    _insert_boxes(pcell.cell, li_contact, dbu, contacts, ox, oy)
     # NP.5b/PP.5b require the implant to extend past each edge of the tap
     # band (#2369, following #1580). Keep the enclosed devices and the
     # routing opening clear when applying that margin.

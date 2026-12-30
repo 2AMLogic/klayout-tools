@@ -18,6 +18,7 @@ import subprocess
 import klayout.db as kdb
 import pytest
 
+from helpers.parasitics_file_fixtures import curated_document, write_file
 from klayout_tools.cli import main
 from klayout_tools.pex import run_pex
 from klayout_tools.pex_errors import PexError
@@ -359,3 +360,63 @@ def test_only_the_selections_own_warnings_reach_the_envelope(
     selected = [w for w in warnings if "--critical-net" in w]
     assert len(selected) == len(expected)
     assert all(fragment in w for fragment, w in zip(expected, selected, strict=True))
+
+
+@pytest.mark.parametrize(
+    "sidewall_ff_um, value, carried", [(1e-8, "0", False), (0.04, "4e-17", True)]
+)
+def test_a_coupling_value_that_rounds_to_zero_is_written_but_carries_nothing(
+    tmp_path, wire_runset, sidewall_ff_um, value, carried
+):
+    """Issue #12071: with no ground C and the R unwritten, a sidewall term
+    the curated report rounds to zero leaves an electrically empty leg, which
+    must not count towards signoff's parasitics."""
+    doc = curated_document("sg13g2")
+    for metal in doc["metals"]:
+        metal.update(cap_area_ff_um2=0.0, cap_perim_ff_um=0.0)
+    doc["metal_overlaps"] = [None] * len(doc["metal_overlaps"])
+    doc["metal_sidewalls"][1] = sidewall_ff_um
+    report, text = _merged_wires(
+        tmp_path,
+        critical_nets=["VIC"],
+        unmapped_net_resistance="unwritten",
+        parasitics_file=str(write_file(tmp_path, doc)),
+    )
+
+    corr = report["net_correspondence"]
+    assert {row["topology"] for row in corr["series_resistance"]} == {"unwritten"}
+    assert _plcc(text) == [f"CAGR_VIC_plcc AGR VIC {value}"]
+    assert corr["attached_card_count"] == int(carried)
+    assert extraction_fields(report)["parasitics_carried"] is carried
+
+
+def test_the_default_form_writes_the_cards_a_submitted_manifest_fingerprints(
+    tmp_path, wire_runset
+):
+    """The literal cards the writer before ``--unmapped-net-resistance`` wrote
+    for this run, zero-valued coupling card included. A bare ``--attach`` of a
+    manifest submitted then rebuilds the netlist and compares its hash, so
+    these must not change."""
+    doc = curated_document("sg13g2")
+    doc["metal_sidewalls"][1] = 1e-8
+    report, text = _merged_wires(
+        tmp_path,
+        critical_nets=["VIC"],
+        parasitics_file=str(write_file(tmp_path, doc)),
+    )
+
+    assert text[text.index(".GLOBAL") :].splitlines() == [
+        ".GLOBAL vsubs",
+        ".SUBCKT TOP",
+        "RAGR_plr AGR AGR__kltph 0.176",
+        "CAGR_plc AGR__kltph vsubs 2.45148e-16",
+        "RFAR_plr FAR FAR__kltph 0.176",
+        "CFAR_plc FAR__kltph vsubs 2.45148e-16",
+        "RVIC_plr VIC VIC__kltph 0.176",
+        "CVIC_plc VIC__kltph vsubs 2.45148e-16",
+        "CAGR_VIC_plcc AGR__kltph VIC__kltph 0",
+        "Rvsubs_dctie vsubs 0 1e+12",
+        ".ENDS TOP",
+    ]
+    # The zero capacitor is the one card of the eight that carries nothing.
+    assert report["net_correspondence"]["attached_card_count"] == 7

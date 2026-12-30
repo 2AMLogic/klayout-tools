@@ -21,14 +21,12 @@ the helpers used exclusively by them (``_voltage_flavor_hints``, the
 ``_ring_ports`` lives next door in :mod:`klayout_tools.gen_ring_ports`,
 which also holds the strap-window spacing lookup it insets by and the
 optional guard ring's shared report, ``_optional_guard_ring_report``).
-``_well_island_layer_params`` comes along too: it is the one ``layer_params``
-resolver #1875 had to leave behind, because it calls
-:func:`_well_island_isolation` to reject an unsatisfiable isolation request
+``_well_island_layer_params`` is here too: #1875 had to leave it behind, since
+it calls :func:`_well_island_isolation` to reject an unsatisfiable request
 before any geometry exists.
 
-Shared constants, validation errors, layer parameters and grid helpers come
-from their defining modules. Functions that need the runner's device layout
-calculations import those helpers at call time.
+Shared constants, errors, layer parameters and grid helpers come from their
+defining modules; device layout helpers are imported at call time.
 """
 
 from __future__ import annotations
@@ -125,7 +123,7 @@ from .gen_ring_layout import (
 )
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
-from .gen_tap_pads import _tap_pad_ports
+from .gen_tap_pads import _esd_clearance_params, _tap_pad_ports
 from .gen_voltage_flavor import _voltage_flavor_hints
 
 
@@ -573,17 +571,15 @@ def _mos_array_describe(
     poly_pair = PDK_ROLE_LAYERS[family]["poly"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     poly_layer = {"layer": poly_pair[0], "datatype": poly_pair[1], "name": None}
-    # #492: with `gate_contact` the gate terminal *is* a metal pad, so it is
-    # reported on the metal role exactly like S/D -- the whole point being
-    # that `klt gen-compose`'s router treats it identically. Without it the
-    # gate stays the bare-poly node #210 established.
+    # #492: with `gate_contact` the gate terminal *is* a metal pad, reported on
+    # the metal role so `klt gen-compose`'s router treats it like S/D. Without
+    # it the gate stays the bare-poly node #210 established.
     gate_layer = metal_layer if params["gate_contact"] else poly_layer
 
     # #781: with `finger_topology == "series"` and `fingers > 1` the unit is
     # genuinely `fingers` transistors, so every S/D segment and every gate
-    # finger is reported -- not just the two end segments and the first
-    # gate. `fingers == 1` has no interior segment either way, so it keeps
-    # reporting the plain `U<i>_S`/`U<i>_D`/`U<i>_G` triple, byte-for-byte
+    # finger is reported, not just the end segments and first gate. With
+    # `fingers == 1` it keeps reporting the plain `U<i>_S`/`_D`/`_G` triple,
     # unchanged under both topologies (#777/#780 pinned this).
     series_fingers = (
         params["finger_topology"] == "series"
@@ -2153,6 +2149,7 @@ def _esd_device_describe(
         _contact_gate_extra_offset_um(family),
         _gate_bottom_endcap_um(family),
         top_endcap_um=_gate_top_endcap_um(family),
+        **_esd_clearance_params(family),
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]

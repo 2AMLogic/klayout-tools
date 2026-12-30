@@ -1671,6 +1671,7 @@ def run_pex(
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
     parasitics_file: str | None = None,
+    unmapped_net_resistance: str | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -1726,23 +1727,22 @@ def run_pex(
       committed ``klt extract`` netlist conventionally occupies (issue
       #10369); an explicit ``output`` is written exactly as given.
 
-    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
-    and the extraction options (``deck_options`` through
-    ``parasitics_file``, except ``tie_nets``) go to
-    :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
-    unless ``runset`` selects the runset engine
-    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
-    multi-top mode (:mod:`klayout_tools.pex_multi_top`). In every other mode
-    an omitted ``output`` keeps `klt extract`'s own ``<layout>.spice`` default.
-    ``device_equivalence`` is compiled up front, so a malformed expression
-    raises :class:`PexError` before any I/O; ``tie_nets`` is applied to the
-    extracted netlists after extraction, before any leg runs. ``backend``,
-    ``timeout_s`` and the batch sharding flags reach every
-    :func:`~klayout_tools.sim.run_sim` call; ``submit_only``/``attach`` run
-    every leg asynchronously (:mod:`klayout_tools.pex_async`, whose refusals
-    and ``"submitted"`` payload the guide details). ``artifacts_dir``
-    (default ``.klt/pex/`` beside ``layout_path``) receives the generated
-    testbench copies and the simulations' artifacts.
+    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output`` and the
+    extraction options (``deck_options`` through ``parasitics_file``, except
+    ``tie_nets``) go to :func:`~klayout_tools.extract.run_extract` with
+    ``parasitics=True``, unless ``runset`` selects the runset engine
+    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select multi-top mode
+    (:mod:`klayout_tools.pex_multi_top`). In every other mode an omitted ``output``
+    keeps `klt extract`'s own ``<layout>.spice`` default; ``unmapped_net_resistance``
+    (issue #12071) is the merged runset route's alone, refused off that route.
+    ``device_equivalence`` is compiled up front, so a malformed expression raises
+    :class:`PexError` before any I/O; ``tie_nets`` is applied to the extracted netlists
+    after extraction, before any leg runs. ``backend``, ``timeout_s`` and the batch
+    sharding flags reach every :func:`~klayout_tools.sim.run_sim` call;
+    ``submit_only``/``attach`` run every leg asynchronously
+    (:mod:`klayout_tools.pex_async`, whose refusals and ``"submitted"`` payload the
+    guide details). ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``)
+    receives the generated testbench copies and the simulations' artifacts.
 
     **The report.** ``status`` (``"pass"``, ``"fail"``, ``"error"`` or
     ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one
@@ -1835,6 +1835,7 @@ def run_pex(
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
         merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
+        unmapped=unmapped_net_resistance,
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1870,9 +1871,7 @@ def run_pex(
             requests,  # issue #10301: each card against its request's stop time
         )
 
-    # Issue #7818: the 27 extraction options every helper downstream of this
-    # entry point reads, bundled once -- the flat keyword signature above is
-    # the public contract and stays unchanged.
+    # Issue #7818: the extraction options, bundled once; the flat signature is public.
     options = pex_runset.PexExtractOptions(
         top=tops[0] if tops else None,
         pdk_variant=pdk_variant,
@@ -1902,6 +1901,7 @@ def run_pex(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         parasitics_file=parasitics_file,
+        unmapped_net_resistance=unmapped_net_resistance,
     )
     work_dir = _pex_work_dir(artifacts_dir, layout_path)
     # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).

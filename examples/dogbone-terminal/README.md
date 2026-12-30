@@ -33,6 +33,9 @@ as your ordinary-width `klt gen mos_array`/`diff_pair` output:
    `klt extract` reads `W` from — at the requested narrow width, unchanged.
    The pads' extra width never reaches the channel, so the extracted `W`
    matches the schematic value, not the widened pad width.
+4. Run the gate poly past the channel by the PDK's end cap minimum (`0.15` µm
+   here for sky130 `poly.8`, `0.22` µm for gf180mcu `PL.4`); spanning only the
+   pad height leaves it short.
 
 `generate.py` does exactly this with `klayout.db`, on the same
 `active`/`poly`/`contact`/`metal` role layers `klayout_tools.gen`'s
