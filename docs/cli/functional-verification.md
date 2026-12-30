@@ -1730,9 +1730,42 @@ five). Any non-zero delay member counts, whatever `options.sdf.corner`
 selects. The refusal's `error.sdf.dropped` still counts the zero-delay
 entries on internal-bus nets
 (`zero_delay_internal_bus_net_interconnect`). **Workaround:** in the simulated
-netlist, connect every pin on that bit to a scalar wire and, if something else
-reads the bus, keep it driven with `assign <bus>[<bit>] = <wire>;`. The SDF
-names pins, so it needs no change.
+netlist, connect every pin on that bit to a scalar wire. The SDF names pins, so
+it needs no change. When only scalar pins read the wire,
+`assign <bus>[<bit>] = <wire>;` keeps the bus driven for anything else that
+needs it. A vector input fed by a concatenation needs the fuller rewrite below.
+
+**A bus bit inside a concatenated vector input** (issue #12252). Icarus 13.0
+also fails to annotate a bus bit that shares a port concatenation with a scalar
+wire, so rewriting one bit is not enough. Move all operands from that bus in the
+concatenation together (and any other bus bit in it), and connect the receiving
+port to the scalar wires directly:
+
+```verilog
+// Fails on d0.Y -> k.a[0]: nb[0] sits beside the scalar s.
+wire [1:0] nb; wire s;
+drv d1(.A(in), .Y(s));
+drv d0(.A(in), .Y(nb[0]));
+vec k(.a({s, nb[0]}));
+
+// Both arcs are delivered, with the same SDF.
+wire [1:0] nb; wire s, s0;
+drv d1(.A(in), .Y(s));
+drv d0(.A(in), .Y(s0));
+vec k(.a({s, s0}));
+drv nb0(.A(s0), .Y(nb[0]));  // only if something else still reads nb[0]
+```
+
+Here `drv` stands for any buffer cell. **Do not drive the old bus back with
+`assign nb[0] = s0;`.** Once any `assign` reads a wire of that concatenation,
+Icarus applies no delay to it at the vector port and prints no diagnostic, so
+the run passes and reports `annotated: true` with the delay missing. Delays are
+also silently misplaced when a second concatenated port reads the same wires,
+and there is no verified rewrite for that case. `klt` detects neither
+([#12254](https://github.com/2AMLogic/klayout-tools/issues/12254)), so compare
+arrival times at the receiving port after a rewrite. The mixed bus/scalar shape
+itself is not refused before the build; it fails on the post-run diagnostic
+gate.
 
 It applies when both endpoints are `<instance><DIVIDER><pin>` pins of the top
 cell whose nets, after `assign` aliases, are the same bit of an internal
