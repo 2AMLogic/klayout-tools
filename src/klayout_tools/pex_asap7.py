@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .parasitics_temperature import REPORT_KEY, temperature_warnings
 from .pex_errors import PexError
 from .pex_layer_roles import coincidence_warnings
 from .pex_runset import critical_net_warnings
@@ -66,9 +67,11 @@ def with_fidelity_warnings(
     Present only when non-empty, so a report with nothing to warn about stays
     byte-identical."""
     correspondence = (extract_report or {}).get("net_correspondence") or {}
+    parasitics = (extract_report or {}).get("parasitics") or {}
     warnings = [
         *fidelity_warnings_for_deck(deck_name),
         *extra,
+        *temperature_warnings(parasitics.get(REPORT_KEY)),
         *critical_net_warnings(extract_report or {}),
         *coincidence_warnings(correspondence.get("incomplete_geometry") or ()),
     ]

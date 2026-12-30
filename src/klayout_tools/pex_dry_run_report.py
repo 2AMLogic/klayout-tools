@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .parasitics_file import recorded_deck_options
-from .parasitics_temperature import REPORT_KEY
+from .parasitics_temperature import REPORT_KEY, temperature_warnings
 
 
 def legs(device_only_leg: bool) -> list[str]:
@@ -36,6 +36,8 @@ def coefficient_fields(
         fields["parasitics_file"] = loaded.report_block(repo_root=repo_root)
     if REPORT_KEY in file_out:
         fields[REPORT_KEY] = file_out[REPORT_KEY].report_block(repo_root)
+        if warnings := temperature_warnings(fields[REPORT_KEY]):
+            fields["warnings"] = warnings
     return fields
 
 

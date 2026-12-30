@@ -27,21 +27,8 @@ and the re-exported :func:`_unique_net_name`, which lives in
 :mod:`klayout_tools.extract_terminal_topology` with the slice-topology property
 keys since issue #8384).
 
-This is a **private implementation module, not part of the public API** --
-mirroring ``extract_spef.py``'s own framing. ``extract.py`` re-exports
-:func:`spice_safe_net_name` (``from .extract_parasitics import
-spice_safe_net_name as spice_safe_net_name``) because it has external
-importers of its own (``lvs.py``, ``netlist_digest.py``) as well as many call
-sites inside ``extract.py`` itself, so every existing ``from klayout_tools.
-extract import spice_safe_net_name`` call site keeps working unchanged.
-:func:`_n_squares`, :func:`_distributed_rc_order`, and
-:func:`_distributed_rc_segments` have no remaining callers in ``extract.py``
-(only ``tests/test_extract.py`` imported them directly) so they are *not*
-re-exported -- that test file's imports were updated to point at this module
-instead. Everything else is reached only through ``run_extract`` (which
-calls :func:`_inject_parasitics`) and ``_extract_netlist`` (which calls
-:func:`_compute_parasitics` and :func:`_detect_dead_metal`), the three call
-sites this subsystem's whole interface narrows down to.
+This private module also supplies :func:`spice_safe_net_name`, re-exported
+by ``extract.py`` for LVS and netlist digest callers.
 
 Shared SPICE naming, substrate-tie constants and geometry formatting live
 in ``extract_base``.
@@ -49,6 +36,7 @@ in ``extract_base``.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -62,6 +50,7 @@ from .extract_base import (
     _PARAM_PRECISION_UM,
     _SPICE_GLOBAL_GROUND_NODE,
     SUBSTRATE_DC_TIE_RESISTANCE_OHM,
+    ExtractError,
     _bbox_um_rounded,
     substrate_tie_mode,
     substrate_tie_written_ohms,
@@ -640,6 +629,12 @@ def _measure_ground_roles(
             top_c_ff,
             top_r_ohm,
         )
+        # All layer terms are nonnegative. These sums catch both an overflowing
+        # sheet-times-squares product and overflow while adding finite terms.
+        if not (math.isfinite(state.base_r_ohm[net]) and math.isfinite(top_r_ohm)):
+            raise ExtractError(
+                f"non-finite parasitic resistance on net {_net_identity_name(net)!r}"
+            )
         state.net_cuts[net] = landing_inventory.finish_net()
         if parasitics_top_cell_only:
             state.top_cell_c_ff[net] = top_c_ff
@@ -1082,11 +1077,7 @@ def _build_ground_entries(
         )
         results.append(
             {
-                # Unescaped identity spelling (issue #1162) -- this feeds
-                # `_inject_parasitics`'s real net/instance-name construction
-                # below; the JSON `parasitics.nets[].net` value is derived
-                # from it via `spice_safe_net_name` at the point it enters
-                # the response, not baked in here.
+                # Keep the identity unescaped until the net enters the report (#1162).
                 "net": _net_identity_name(net),
                 "net_id": net.cluster_id,
                 "resistance_ohm": round(state.base_r_ohm.get(net, 0.0), 4),
@@ -1118,7 +1109,12 @@ def _build_ground_entries(
             results[-1]["poly_dead_end_ohm"] = round(
                 state.net_poly_dead_end_ohm[net], 4
             )
-        graph_collector.attach(results[-1], net, dbu)
+        try:
+            graph_collector.attach(results[-1], net, dbu)
+        except OverflowError as exc:
+            raise ExtractError(
+                f"resistance graph overflows on net {_net_identity_name(net)!r}"
+            ) from exc
 
     results.sort(key=lambda entry: (entry["net"], entry["net_id"]))
     return results
@@ -1702,6 +1698,10 @@ def _record_injected_net(
     c_dropped = drop_c and emission.rc_model == "lumped"
     emitted_c_ff = 0.0 if c_dropped else entry["capacitance_ff"]
     acc.total_r += 0.0 if r_dropped else emission.emitted_r_ohm
+    if not math.isfinite(acc.total_r):
+        raise ExtractError(
+            f"total parasitic resistance overflows at net {entry['net']!r}"
+        )
     acc.total_c_ff += emitted_c_ff
     acc.r_count += emission.r_count
     acc.c_count += emission.c_count

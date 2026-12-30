@@ -2561,15 +2561,20 @@ def run_extract(
         pre_parasitic_device_ids=pre_parasitic_device_ids,
         model_bindings=model_bindings,
         substrate_tied_nets=substrate_tied_nets,
-        parasitics=parasitics_report is not None,
+        parasitics_report=parasitics_report,
         substrate_tie_ohms=substrate_tie_requested,
         coefficient_file=coefficient_file,
     )
-    # The slice's own warnings are also surfaced in the top-level `warnings[]`,
-    # so a caller reading only that (the documented contract) still sees them.
     warnings.extend(_subcircuit_warnings(subcircuit_report))
     port_network_report = write_port_network_deck(
-        resistance_subcircuit, parasitic_nets, declared_ports, netlist, warnings
+        resistance_subcircuit,
+        parasitic_nets,
+        declared_ports,
+        netlist,
+        warnings,
+        temperature_note=_rc_temperature.netlist_temperature_note(
+            parasitics_report, "* parasitic "
+        ),
     )
 
     result = assemble_extract_report(
@@ -2742,7 +2747,7 @@ def _write_subcircuit_deck(
     pre_parasitic_device_ids: frozenset[int],
     model_bindings: Mapping[str, Any] | None,
     substrate_tied_nets: list[str],
-    parasitics: bool,
+    parasitics_report: dict[str, Any] | None,
     substrate_tie_ohms: float = SUBSTRATE_DC_TIE_RESISTANCE_OHM,
     coefficient_file: ParasiticsFile | None = None,
 ) -> dict[str, Any] | None:
@@ -2759,14 +2764,7 @@ def _write_subcircuit_deck(
     if cell_name is None:
         return None
     if circuit is None:
-        # `circuit_by_name(top_cell_name)` is `None` when the deck recognized
-        # no device *anywhere* in the layout (`run_extract` degrades to empty
-        # `devices`/`nets` for that case). A cell can be placed -- so the
-        # placement-count validation above passed -- in a layout that still
-        # contributes zero devices, so this is a real user-facing refusal, not
-        # an invariant: same "refuse rather than guess" shape (and the same
-        # message prefix) `slice_subcircuit` raises for an empty
-        # `selected_ids`.
+        # A placed cell passes the placement check even on a device-free layout.
         raise ExtractError(
             f"--subcircuit {cell_name!r} matched no extracted device -- this "
             "deck recognized no device anywhere in the layout, so there is "
@@ -2807,11 +2805,7 @@ def _write_subcircuit_deck(
         )
     )
     writer.use_net_names = True
-    # Only the *first* description line is comment-prefixed by
-    # `NetlistSpiceWriter`; every continuation line has to carry its own `* `
-    # or ngspice reads it as a card (verified: an unprefixed prose line aborts
-    # the run with "Undefined parameter"). Same convention
-    # `_parasitic_model_header_comment` already follows.
+    # NetlistSpiceWriter only comments the first line. Prefix every continuation.
     description = (
         netlist_deck_description(deck_name, coefficient_file)
         + f" --subcircuit {cell_name}\n"
@@ -2820,7 +2814,10 @@ def _write_subcircuit_deck(
         f"(ground/coupling) parasitics belong to the parent deck\n"
         "* see docs/cli/extract.md, section: Sub-circuit isolation"
     )
-    if parasitics:
+    if parasitics_report is not None:
+        description += _rc_temperature.netlist_temperature_note(
+            parasitics_report, "\n* parasitic "
+        )
         description += "\n" + _parasitic_model_header_comment(substrate_tie_ohms)
     try:
         write_spice_netlist(netlist, subcircuit_path, writer, description)

@@ -120,10 +120,12 @@ def _submit_request(args: argparse.Namespace) -> dict:
     for key in ("timeout_s", "resistance_graph_max_net_seconds"):
         if request.get(key) is None:
             request.pop(key, None)
+    # Keep symlink/.. traversal intact when attach reopens the submitter's files.
+    cwd = os.getcwd()
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
-            request[key] = os.path.abspath(request[key])
-    request["testbenches"] = [os.path.abspath(t) for t in args.testbenches]
+            request[key] = os.path.join(cwd, request[key])
+    request["testbenches"] = [os.path.join(cwd, t) for t in args.testbenches]
     return request
 
 

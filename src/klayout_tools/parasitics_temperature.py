@@ -97,12 +97,17 @@ class AppliedTemperature:
         assert parasitics_report is not None  # the request requires parasitics
         repo_root = env_provenance_repo.checkout_root_for(layout_path)
         parasitics_report[REPORT_KEY] = self.report_block(repo_root)
-        held = self.block["held_at_reference"]
-        if held:
-            warnings.append(
-                "resistance temperature: no coefficient for "
-                f"{', '.join(held)}; held at the reference-temperature resistance"
-            )
+        warnings.extend(temperature_warnings(self.block))
+
+
+def temperature_warnings(block: Mapping[str, Any] | None) -> list[str]:
+    """The run-level warning shared by extract and PEX, including merged runs."""
+    if not block or not (held := block["held_at_reference"]):
+        return []
+    return [
+        "resistance temperature: no coefficient for "
+        f"{', '.join(held)}; held at the reference-temperature resistance"
+    ]
 
 
 def _temperature(where: str, value: Any) -> float:

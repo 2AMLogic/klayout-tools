@@ -30,6 +30,13 @@ from test_pex_multi_top import _make_two_top_resistor_layout, _two_top_request
 from test_pex_multi_top_runs import _PROMOTED_TAP_LABELS
 
 
+def _assert_one_temperature_warning(report):
+    held = report["extraction"]["resistance_temperature"]["held_at_reference"]
+    warnings = [w for w in report.get("warnings", []) if "resistance temperature:" in w]
+    assert len(warnings) == 1
+    assert held and all(role in warnings[0] for role in held)
+
+
 def _row(result: dict, field: str) -> dict:
     (row,) = [check for check in result["checks"] if check["field"] == field]
     return row
@@ -58,7 +65,9 @@ def test_pex_check_verifies_the_file(tmp_path):
     (tmp_path / ".git").mkdir()
     request = ResistanceTemperature(str(_tempco(tmp_path)), 75)
     report = tmp_path / "pex.json"
-    report.write_text(json.dumps(_pex(tmp_path, resistance_temperature=request)))
+    result = _pex(tmp_path, resistance_temperature=request)
+    _assert_one_temperature_warning(result)
+    report.write_text(json.dumps(result))
     assert check_pex_report(str(report))["status"] == "match"
 
     (tmp_path / "tc.json").unlink()
@@ -73,6 +82,8 @@ def test_dry_run_reports_the_treatment_and_refuses_what_a_run_would(tmp_path):
     report = run_pex_dry_run(_gds(tmp_path), [], "gf180mcu", **kwargs)
     assert report["resistance_temperature"]["applied_temperature_c"] == 75.0
     assert "cuts[0]" in report["resistance_temperature"]["held_at_reference"]
+    (warning,) = report["warnings"]
+    assert "cuts[0]" in warning
     _tempco(tmp_path, {"nope": {"tc1_per_c": 0.001}})
     with pytest.raises(PexError, match="does not model"):
         run_pex_dry_run(_gds(tmp_path), [], "gf180mcu", **kwargs)
@@ -97,6 +108,7 @@ def test_every_top_reports_the_temperature(tmp_path, monkeypatch):
         artifacts_dir=str(tmp_path / "art"),
         resistance_temperature=ResistanceTemperature(str(_tempco(tmp_path, roles)), 75),
     )
+    _assert_one_temperature_warning(report)
     blocks = [report["extraction"], *(top["extraction"] for top in report["tops"])]
     assert [b["resistance_temperature"]["applied_temperature_c"] for b in blocks] == [
         75.0,
@@ -113,6 +125,7 @@ def test_merged_runset_route_prices_its_cards_at_the_temperature(
     roles = {"metals[0]": {"tc1_per_c": 0.004}}
     request = ResistanceTemperature(str(_tempco(tmp_path, roles)), 75)
     report = _extract_only(tmp_path, runset_engine=True, resistance_temperature=request)
+    _assert_one_temperature_warning(report)
     block = report["extraction"]["resistance_temperature"]
     assert block["applied_temperature_c"] == 75.0
     text = (tmp_path / "out.spice").read_text()

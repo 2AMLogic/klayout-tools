@@ -7651,8 +7651,9 @@ and the graph's selected resistance that `klt pex --resistance-graph` writes).
 
 **One temperature per netlist.** The written `R` cards carry no `tc1`/`tc2`, so
 a simulator's `.temp` does not move them. The netlist header states the
-temperature, the reference and the file's SHA-256. Extract once per temperature
-corner and simulate each netlist at its own temperature.
+temperature, the reference and the file's SHA-256. The standalone SPICE decks
+from `--subcircuit` and `--resistance-subcircuit` carry the same note. Extract
+once per temperature corner and simulate each netlist at its own temperature.
 
 **Not covered.** A resistance you supply directly is used as given:
 `--mom-rlc-resistance-ohm` and `--substrate-tie-ohms` are not re-priced. Nor is
@@ -7665,6 +7666,8 @@ resistivity rather than from any conductor or cut role.
 - either flag without `--parasitics` (a usage error, exit `2`);
 - a temperature outside the range, or not finite;
 - a coefficient set that gives a zero, negative or non-finite scale factor;
+- a sheet resistance times its measured squares, or a sum of resistances,
+  that overflows. The error identifies the net where this occurred;
 - `--resistance-graph-r-cut`, which replaces the per-cut values the
   coefficients apply to;
 - `--engine klayout-runset` without parasitics, and `--backend batch` on

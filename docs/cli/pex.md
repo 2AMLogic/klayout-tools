@@ -798,8 +798,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   testbench simulates at: the written resistors carry no `tc1`/`tc2`, so one
   run holds at one temperature, and a corner grid over temperature needs one
   `klt pex` run per temperature. The schematic leg is not touched. Echoed as
-  `extraction.resistance_temperature`. The file format, range, held-at-reference
-  roles and refusals are [`extract.md`](extract.md#parasitic-resistance-at-a-temperature---resistance-temperature-c-issue-12122).
+  `extraction.resistance_temperature`. If any roles have no coefficient, one
+  run-level warning names all the roles held at reference, including on a dry
+  run. The file format, range and refusals are described in [`extract.md`](extract.md#parasitic-resistance-at-a-temperature---resistance-temperature-c-issue-12122).
 - `--mom-rlc-net` / `--mom-rlc-resistance-ohm` / `--mom-rlc-capacitance-ff` /
   `--mom-rlc-inductance-nh` — passed through to `klt extract --mom-rlc-net`
   (issue #988, Epic #709 Phase 3a). Substitutes a caller-supplied,

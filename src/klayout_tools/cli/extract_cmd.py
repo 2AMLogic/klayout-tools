@@ -410,17 +410,11 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
-    """The ``--backend batch`` run (issue #4613): the request document is
-    forwarded whole; the argv form forwards ``extract_batch.ARGV_FORWARDED``
-    plus ``--deck-option`` and refuses any other flag, since the runner's
-    request is built from exactly what is shipped."""
-    if getattr(args, "parasitics_file", None):
-        _refuse_batch_coefficient_file("--parasitics-file")
+    """Forward the request document or build one from the supported argv fields."""
+    _refuse_batch_coefficient_inputs(vars(args), argv=True)
     if args.file is not None and looks_like_request_document(args.file):
         request, base_dir = load_request_arg(args.file)
-        for field in ("parasitics_file", "resistance_tempco_file"):
-            if request.get(field):
-                _refuse_batch_coefficient_file(field)
+        _refuse_batch_coefficient_inputs(request)
         reqdoc.check_schema(
             request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
         )
@@ -453,9 +447,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
             {**vars(args), "deck_options": _parse_deck_options(args.deck_options)}
         )
         base_dir, output = os.getcwd(), args.output
-    # The request document was not read when `run()` checked the argv engine,
-    # so re-check the engine the request itself declares -- the one a
-    # `--backend batch` run actually honours.
+    # The request document can select an engine independently of argv.
     refuse_batch(request.get("engine", DEFAULT_ENGINE), request.get("deck_file"))
     if not request.get("deck"):
         raise ExtractError("argument --deck is required")
@@ -470,15 +462,22 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def _refuse_batch_coefficient_file(field: str) -> None:
-    """Issue #11236: the batch runner executes on another host, which the
-    coefficient file does not reach, so the flag (argv form) and the request
-    field are each refused by name rather than forwarded."""
-    raise ExtractError(
-        f"{field} cannot be used with --backend batch: the coefficient file "
-        "would have to reach the executing host. Run it locally "
-        "(--backend local)"
+def _refuse_batch_coefficient_inputs(
+    fields: dict[str, Any], *, argv: bool = False
+) -> None:
+    """Batch extraction cannot stage the coefficient files used by these options."""
+    local_only = (
+        "parasitics_file",
+        "resistance_tempco_file",
+        "resistance_temperature_c",
     )
+    for key in local_only:
+        if fields.get(key) is not None:
+            name = "--" + key.replace("_", "-") if argv else key
+            raise ExtractError(
+                f"{name} cannot be used with --backend batch: the coefficient file "
+                "is a local input. Use --backend local"
+            )
 
 
 def _run_check(args: argparse.Namespace) -> int:
