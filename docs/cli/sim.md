@@ -4636,6 +4636,10 @@ by `batch.launch_timeout_s` only.
   without ever having been refused fails with `batch_launch_budget_expired`: the
   job is uploaded and **not launched**. `--capacity-retries` retries it like a
   refusal, and `--resume` launches it.
+- **The client's own set-up does not end a launch.** In its first second, a
+  launch that has not queued and has had no command fail still sends its first
+  command, even past a shorter wait (under 1 s, that command may run for the
+  whole wait). A run-wide budget already spent sends nothing.
 - **A paid command cut off part way is not a refusal.** It is reconciled as
   described above and, unconfirmed, fails with `batch_launch_unknown`; it is
   never sent again or cancelled for you. Recovery (ending the launcher's process

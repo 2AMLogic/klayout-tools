@@ -47,8 +47,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: The least time a paid command is sent with under a deadline (or half of a
 #: shorter budget). One cut off part way leaves the launch outcome unknown.
 MIN_PAID_WINDOW_S = 30.0
-#: Until this much of the budget is spent nothing has been waited for, so a paid
-#: command is sent however short the budget is.
+#: Until this much of the budget is spent, and with no queue or failed command
+#: behind it, nothing has been waited for: the client's own set-up does not end a
+#: launch, so its first command is sent however short the budget is.
 PROMPT_S = 1.0
 #: What may follow a paid command that timed out: ending its process group and
 #: the reads that look for the job. The documented bound is 60 s; the margin
@@ -195,8 +196,12 @@ class LaunchBounds:
         self.budget_s = max(config.capacity_wait.requested_s, window_s)
         self.started = self.spoke = monotonic()
         self.deadline = self.started + window_s if window_s > 0 else None
-        if config.capacity_spent:  # a run-wide budget ran out before this launch
+        #: A run-wide budget ran out before this launch: nothing is sent.
+        self.spent = config.capacity_spent
+        if self.spent:
             self.deadline = self.started
+        #: Set once the launch has queued or had a command fail.
+        self._waited = False
         self.attempt = 0
         self._slowest_refusal_s = 0.0
         self.diagnostics: list[str] = []
@@ -218,18 +223,35 @@ class LaunchBounds:
 
     def check(self, phase: str, *, paid: bool = True) -> None:
         """Raise :class:`BatchLaunchBudgetExpired` when no further command may
-        be sent: the deadline passed, or too little is left for a paid one."""
+        be sent: the deadline passed (unless only set-up spent it), or too
+        little is left for a paid one."""
         left = self.remaining()
         if left is None:
             return
-        waited = self.budget_s - left >= PROMPT_S
-        if left <= 0 or (paid and waited and left < self.window_s()):
+        if left <= 0:
+            expired = not self._unwaited()
+        else:
+            waited = self.budget_s - left >= PROMPT_S
+            expired = paid and waited and left < self.window_s()
+        if expired:
             raise BatchLaunchBudgetExpired(self.job_id, self.budget_s, phase)
 
-    def cap(self, timeout_s: float) -> float:
-        """``timeout_s``, or what is left before the deadline if that is less."""
+    def _unwaited(self) -> bool:
+        """Whether only the client's own set-up has spent the budget so far."""
         left = self.remaining()
-        return timeout_s if left is None else min(timeout_s, max(left, 0.0))
+        if left is None or self.spent or self._waited:
+            return False
+        return self.budget_s - left < PROMPT_S
+
+    def cap(self, timeout_s: float) -> float:
+        """``timeout_s``, or what is left before the deadline if that is less. A
+        budget under :data:`PROMPT_S` that only set-up has spent is still whole."""
+        left = self.remaining()
+        if left is None:
+            return timeout_s
+        if self.budget_s < PROMPT_S and self._unwaited():
+            left = self.budget_s
+        return min(timeout_s, max(left, 0.0))
 
     def say(self, news: str) -> None:
         self.spoke = self.monotonic()
@@ -237,6 +259,7 @@ class LaunchBounds:
 
     def queued(self) -> None:
         """Called while waiting at the launch gate."""
+        self._waited = True
         if self.monotonic() - self.spoke < PROGRESS_INTERVAL_S:
             return
         left = self.remaining()
@@ -258,6 +281,9 @@ class LaunchBounds:
         token = _COMMAND.set(command)
         try:
             yield
+        except BaseException:
+            self._waited = True  # a failed command is time waited on the fleet
+            raise
         finally:
             _COMMAND.reset(token)
             self.diagnostics = command.seen

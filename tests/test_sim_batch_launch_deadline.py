@@ -217,6 +217,58 @@ def test_a_command_needs_time_to_answer_only_after_a_wait(
         limits.check("queued at the launch gate")
 
 
+def _slow_record(clock, seconds):
+    """An ``on_phase`` whose launch record takes ``seconds`` to write."""
+
+    def on_phase(phase):
+        if phase == "launching":
+            clock.now += seconds
+
+    return on_phase
+
+
+@pytest.mark.parametrize("report", [None, 2], ids=["apply-only", "with-report"])
+def test_slow_set_up_does_not_skip_the_first_launch_of_a_short_wait(tmp_path, report):
+    """A loaded host spends a tiny wait before anything is sent (PR #12275 CI)."""
+    clock = _FakeClock()
+    runner = _ClockedRunner(clock)
+    if report:
+        runner.queue("launch", fake_completed(f"launch attempts: 1 of {report}"))
+        runner.queue("launch", fake_completed())
+    config = _config(tmp_path, capacity_wait_s=0.05, max_launch_attempts=report)
+
+    _launch(config, runner, clock, on_phase=_slow_record(clock, 0.5))
+
+    assert runner.of("apply") == [0.05]
+    assert len(runner.of("report")) == bool(report)
+
+
+def test_set_up_that_outlasts_the_prompt_window_sends_nothing(tmp_path):
+    clock = _FakeClock()
+    runner = _ClockedRunner(clock)
+    config = _config(tmp_path, capacity_wait_s=0.05)
+
+    with pytest.raises(sb.BatchError) as err:
+        _launch(config, runner, clock, on_phase=_slow_record(clock, bounds.PROMPT_S))
+
+    assert err.value.code == _EXPIRED
+    assert runner.calls == []
+
+
+def test_a_short_wait_spent_on_a_command_is_not_set_up(tmp_path):
+    """The set-up allowance ends once a command has used the budget."""
+    clock = _FakeClock()
+    runner = _ClockedRunner(clock)
+    runner.hang = {"report"}
+    config = _config(tmp_path, capacity_wait_s=0.05, max_launch_attempts=2)
+
+    with pytest.raises(sb.BatchError) as err:
+        _launch(config, runner, clock)
+
+    assert err.value.code == _EXPIRED
+    assert runner.of("report") == [0.05] and runner.of("apply") == []
+
+
 def test_a_hung_launch_report_leaves_the_job_unlaunched(tmp_path):
     clock = _FakeClock()
     runner = _ClockedRunner(clock)

@@ -428,8 +428,8 @@ def hold_launch(
     def _while_queued() -> None:
         launch_process.refuse_if_stopped(job_id)
         if bounds is not None:
-            bounds.check("queued at the launch gate", paid=paid)
             bounds.queued()
+            bounds.check("queued at the launch gate", paid=paid)
         if abort is not None:
             abort()
 
