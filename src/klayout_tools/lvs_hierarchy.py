@@ -21,11 +21,13 @@ from .lvs_mismatch import _mismatch
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+    from .lvs_run_options import _LvsRunOptions
+
 
 def _hierarchy_mismatch_warnings(
     layout_netlist: kdb.Netlist,
     reference_netlist: kdb.Netlist,
-    flatten_reference: bool | list[str],
+    opts: _LvsRunOptions,
 ) -> list[dict[str, Any]]:
     """Issues #4548/#5756: advisory ``topology.hierarchy_mismatch`` warnings.
 
@@ -50,15 +52,16 @@ def _hierarchy_mismatch_warnings(
     reference hierarchical, so that shape is not flagged.
 
     Called after both sides' optional flatten, so the netlists already
-    reflect the post-flatten state: ``options.flatten_layout: true`` leaves
-    the layout side a single circuit and this warning cannot fire. Returns
-    a one-entry list, else an empty one. Warning-only: never changes
-    ``status``.
+    reflect the post-flatten state. The layout direction never fires under
+    ``options.flatten_layout``, which it would only advise again: the circuits
+    a gate-level compare still holds beside the top are the black boxes that
+    flatten keeps (issue #12209). Returns a one-entry list, else an empty one.
+    Warning-only: never changes ``status``.
     """
 
     layout_circuits = sum(1 for _ in layout_netlist.each_circuit())
     reference_circuits = sum(1 for _ in reference_netlist.each_circuit())
-    if not flatten_reference:
+    if not opts.flatten_reference:
         # Issue #4548: flat layout against a still-hierarchical reference.
         if layout_circuits != 1 or reference_circuits <= 1:
             return []
@@ -77,7 +80,7 @@ def _hierarchy_mismatch_warnings(
         ]
     # Issue #5756: hierarchical layout against a reference the tool itself
     # flattened to a single circuit.
-    if layout_circuits <= 1 or reference_circuits != 1:
+    if opts.flatten_layout or layout_circuits <= 1 or reference_circuits != 1:
         return []
     return [
         _mismatch(

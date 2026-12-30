@@ -18,12 +18,14 @@ def flatten_layout_netlist(
     finfet: bool,
     warnings: list[dict[str, Any]],
     top: str | None = None,
+    keep: list[str] | None = None,
 ) -> None:
     """Flatten the layout netlist (appending any flatten warning to
     ``warnings``); for a FinFET layout re-merge the exactly-parallel fingers the
     flatten brought together (the extractor only merges within one circuit).
-    ``top`` names the circuit the compare will select (issue #10816)."""
-    warning = _flatten_netlist_safely(netlist, "layout", top=top)
+    ``top`` names the circuit the compare will select (issue #10816) and
+    ``keep`` the black boxes left in place (issue #12209)."""
+    warning = _flatten_netlist_safely(netlist, "layout", keep=keep, top=top)
     if warning is not None:
         warnings.append(warning)
     if finfet:
