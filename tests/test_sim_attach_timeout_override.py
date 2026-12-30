@@ -53,7 +53,18 @@ def _cli(capsys, *argv):
 class _Submitted:
     """A job (or two shard jobs) submitted and not yet collected."""
 
-    def __init__(self, tmp_path, monkeypatch, capsys, sharded, submit_only, **request):
+    def __init__(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        sharded,
+        submit_only,
+        *,
+        timeout_s="600",
+        interrupt=False,
+        **request,
+    ):
         if sharded:
             monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
             self.runner, _ = _split_runner(monkeypatch)
@@ -68,10 +79,18 @@ class _Submitted:
         self.write(**request)
         self.out = tmp_path / "out"
 
-        flags = ["--timeout-s", "600"]
+        flags = [] if timeout_s is None else ["--timeout-s", timeout_s]
         flags += ["--hosts", "2"] if sharded else []
         flags += ["--submit-only"] if submit_only else []
-        _cli(capsys, self.path, *flags, "-o", self.out)
+        argv = [self.path, *flags, "-o", self.out]
+        if interrupt:
+            restore = _interrupt_before_second_launch(monkeypatch)
+            with pytest.raises(KeyboardInterrupt):
+                _cli(capsys, *argv)
+            restore()
+            capsys.readouterr()
+        else:
+            _cli(capsys, *argv)
 
         if sharded:
             self.record = self.out / sb.BATCH_SHARDS_FILENAME
@@ -92,6 +111,9 @@ class _Submitted:
 
     def assert_nothing_launched(self):
         assert self.runner.argvs_matching("launch", "--apply") == []
+        self.assert_no_job_created()
+
+    def assert_no_job_created(self):
         # No replacement job was created: nothing uploaded a `job.json`.
         assert not [
             argv
@@ -116,23 +138,43 @@ class _Submitted:
         self.assert_nothing_launched()
 
 
+def _interrupt_before_second_launch(monkeypatch):
+    """Stop the client between two shard launches; returns the undo."""
+    launch, calls = sb.launch_job, []
+
+    def interrupted(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(sb, "launch_job", interrupted)
+    return lambda: monkeypatch.setattr(sb, "launch_job", launch)
+
+
 def _is_blocking_map(sharded, submit_only):
     """A blocking sharded run's map records no request digest to refuse with."""
     return sharded and not submit_only
 
 
+@pytest.mark.parametrize("timeout_s", ["600", "600.5"])
 @pytest.mark.parametrize(("sharded", "submit_only"), SUBMITS)
 def test_attach_without_the_flag_collects_or_names_it(
-    tmp_path, monkeypatch, capsys, sharded, submit_only
+    tmp_path, monkeypatch, capsys, sharded, submit_only, timeout_s
 ):
-    job = _Submitted(tmp_path, monkeypatch, capsys, sharded, submit_only)
+    job = _Submitted(
+        tmp_path, monkeypatch, capsys, sharded, submit_only, timeout_s=timeout_s
+    )
 
     code, report = job.attach()
 
     if _is_blocking_map(sharded, submit_only):
         job.assert_collected(code, report)
     else:
-        assert "--timeout-s 600" in job.assert_refused(code, report)
+        message = job.assert_refused(code, report)
+        assert f"pass --timeout-s {timeout_s}" in message
+        # Every job was launched, so there is nothing to warn about.
+        assert "launches" not in message
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["recorded", "older-record"])
@@ -192,30 +234,74 @@ def test_flag_equal_to_the_request_field_is_named(
     job.assert_collected(*job.attach("--timeout-s", "600"))
 
 
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [
+        (900, "options.timeout_s 900, an integer"),
+        (0.0, "options.timeout_s 0.0, a value"),
+        (-2.5, "options.timeout_s -2.5, a value"),
+    ],
+    ids=["integer", "zero-float", "negative-float"],
+)
 @pytest.mark.parametrize("sharded", [False, True], ids=["job", "map"])
-def test_edited_request_field_is_not_answered_with_the_flag(
-    tmp_path, monkeypatch, capsys, sharded
+def test_a_value_the_flag_cannot_express_is_not_answered_with_it(
+    tmp_path, monkeypatch, capsys, sharded, value, named
 ):
-    """No flag at submit: the file's integer cannot be typed as ``--timeout-s``,
-    which would digest as a float and be refused again."""
-    job = _Submitted(tmp_path, monkeypatch, capsys, sharded, True)
-    job.write(options={"timeout_s": 900})
-    flags = ["--hosts", "2"] if sharded else []
-    submitted = tmp_path / "second"
-    _cli(capsys, job.path, "--submit-only", *flags, "-o", submitted)
-    if sharded:
-        job.record = submitted / sb.BATCH_SHARDS_FILENAME
-        job.target = str(job.record)
-    else:
-        job.record = submitted / sb.BATCH_RECEIPT_FILENAME
-        job.target = json.loads(job.record.read_text())["job_id"]
-    job.out = submitted
-    job.runner.calls.clear()
+    """No flag at submit: an integer typed as ``--timeout-s`` digests as a float,
+    and the flag rejects zero and below. Restoring the file collects."""
+    job = _Submitted(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        sharded,
+        True,
+        timeout_s=None,
+        options={"timeout_s": value},
+    )
     job.write(options={"timeout_s": 30})
 
     message = job.assert_refused(*job.attach())
 
-    assert "options.timeout_s 900, an integer" in message
+    assert named in message
+    assert "set it in the request file" in message
     assert "pass --timeout-s" not in message
-    job.write(options={"timeout_s": 900})
+    job.write(options={"timeout_s": value})
     job.assert_collected(*job.attach())
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["plain", "collect-partial"])
+def test_following_the_hint_after_an_interrupted_submit(
+    tmp_path, monkeypatch, capsys, partial
+):
+    """The one attach that launches: a plain map attach finishes a submit that
+    stopped between launches, under the recorded job id. The refusal says so,
+    and names the form that launches nothing."""
+    job = _Submitted(tmp_path, monkeypatch, capsys, True, True, interrupt=True)
+    rows = json.loads(job.record.read_text())["shards"]
+    assert [row["state"] for row in rows] == ["launched", "submitted"]
+    job_id = rows[1]["job_id"]
+
+    message = job.assert_refused(*job.attach())
+
+    assert "pass --timeout-s 600" in message
+    assert "a plain --attach or --resume launches it" in message
+    assert "(--attach --collect-partial launches nothing)" in message
+
+    # The unstarted job publishes no status: the probe, then the launch's check.
+    for _ in range(2):
+        job.runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    flags = ["--collect-partial"] if partial else []
+    code, report = job.attach("--timeout-s", "600", *flags)
+
+    if partial:
+        job.assert_nothing_launched()
+        unfinished = report["environment"]["remote"]["unfinished_shards"]
+        assert [(s["job_id"], s["state"]) for s in unfinished] == [
+            (job_id, "unlaunched")
+        ]
+    else:
+        launches = job.runner.argvs_matching("launch", "--apply")
+        assert [argv[3] for argv in launches] == [job_id]
+        job.assert_no_job_created()
+        assert [c["status"] for c in report["corners"]] == ["pass"] * 4, report
+        assert (code, report["status"]) == (4, "not_checked")
