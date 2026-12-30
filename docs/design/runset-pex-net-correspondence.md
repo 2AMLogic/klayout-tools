@@ -74,10 +74,17 @@ false`.
 ## The landed rule
 
 Use the runset layer's original GDS layer and datatype when available.
-Verify that each identified layer reproduces the complete source islands it
-overlaps. Either the full circuit bounding box or a whole nonempty source
-mask must agree in source coordinates. A mismatch withholds every pairing. For
-anonymous layers, compare the selected circuit's per-layer union with the
+The saved DBU must agree with the source DBU, and each identified layer must
+reproduce the complete source islands it overlaps. An equal circuit bounding
+box or an equal nonempty mask anchors the coordinate frame. A partial mask
+can also anchor it if its islands span the source layer's full bounding box
+and include an island of minimum source area. Shrinking the islands would
+reduce their span. Enlarging them would increase their minimum area. At unit
+scale, translating them would move at least one edge of the bounding box.
+This lets a derived device shape extend the circuit boundary while the metal
+still establishes the frame. A coordinate mismatch withholds every pairing.
+
+For anonymous layers, compare the selected circuit's per-layer union with the
 complete overlapping islands of each original mask. This comparison allows
 the circuit to omit whole islands. Containment of at least 99 % of the
 runset area identifies *candidate* metal roles. A match requires exactly one
@@ -238,6 +245,7 @@ node accompany the item-7 citation so a reader can assess the return path.
 | inverter fixture with its gate left as bare poly and a text `X` on the deck's poly label layer, stand-in and pinned IHP runset | `--pins X` binds the port: the gate's metal-less cluster is probed on poly and matched to `X` (`declared_ports`, `.SUBCKT TOP X`); 0 disagreements, the source/drain nets match their own labels, and the substrate cluster — which on the pinned runset carries the channel under the bar on a device layer — is never probed |
 | two such inverters in a chain, the first driving the second | the middle net's two driver drains and two receiver gates sit on four distinct leg nodes with 0.72 Ω each between them and the hub — shorting the parasitic `R` cards would merge terminals that were distinct |
 | inverter fixture, IHP PDK runset | 3 of 4 runset nets matched (VGND, Y and A), 0 disagreements, 7 cards |
+| inverter fixture with an `rsil`, sg13cmos5l PDK runset (#12133) | The saved circuit extends 5 DBU beyond the source. Five of seven Metal1 islands survive, including the smallest. They span the full Metal1 bounds. VGND, A and the same Y island keep their R/C values. Both resistor terminals receive an R/C pair, for 11 cards including one substrate tie. Declaring A and VGND writes `.SUBCKT TOP A VGND` in both layouts. |
 | inverter fixture, runset contact-to-metal joins omitted | every labelled curated net reported as a merge over exactly its 2 fragments; 0 matches; no cards — and no stray ground tie |
 | inverter fixture, diffusion bridged to gate (deliberate wrong join) | 2 split disagreements naming the curated nets each bridged cluster spans; the one cluster left whole still matches |
 | `pnpMPA` PDK testcase (the flagship gap) | curated leg extracts **nothing but `vsubs`** — its labels sit on `10/25` (the deck reads `.pin` `10/2`) and its vias are KLayout PCell instances the pip `klayout.db` curated engine cannot resolve — so all four runset nets are reported (PAD/VDD unmatched, `$1`+`VSS` a merge onto `vsubs`), 0 cards, `parasitics_carried: false` |

@@ -296,6 +296,27 @@ def test_unmatched_pin_refusal_names_its_cause():
         assert "--label-layer" not in message
 
 
+@pytest.mark.parametrize(("gapped", "implicated"), [(1, True), (2, False)])
+def test_coincident_layers_are_named_only_for_the_nets_reaching_the_pin(
+    gapped, implicated
+):
+    """Runset cluster 1 probes the pin's curated cluster; cluster 2 does not."""
+    nets = [{"net_id": 3, "pin_index": 0, "label_positions_um": [{"text": "X"}]}]
+    hit = {"name": "kltmaybe|metal1|1|0-0", "found": True, "cluster_id": 3}
+    gap = {
+        "runset_cluster_id": gapped,
+        "runset_net": "N",
+        "coincident_layers": ["8/0", "8/7"],
+    }
+    corr = {"matched": [], "incomplete_geometry": [gap]}
+    with pytest.raises(PexError) as raised:
+        _resolve_ports(frozenset({"X"}), nets, corr, None, [hit])
+    message = str(raised.value)
+    assert message.startswith("merged PEX pin 'X': no unique runset correspondence")
+    assert ("8/0, 8/7" in message) is implicated
+    assert ("correspondence_ignore_layers" in message) is implicated
+
+
 @pytest.mark.parametrize(
     ("rename", "expected"), [(False, "SUPPLY|VPWR"), (True, "VPWR")]
 )

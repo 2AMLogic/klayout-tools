@@ -19,7 +19,7 @@ import pytest
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools import place_and_route
 from klayout_tools.cli import main
-from klayout_tools.gen_compose_dbu import off_grid_cells
+from klayout_tools.gen_compose_dbu_grid import off_grid_cells
 from klayout_tools.place_and_route_gds_grid import restore_exact_cells
 from test_place_and_route import (
     _base_request,
@@ -91,6 +91,9 @@ def _write_view(
     child_polygon: kdb.Polygon | None = None,
     gate_right: int = 480,
     coordinate_scale: int = 1,
+    m1_boxes: tuple[kdb.Box, ...] = (kdb.Box(0, 0, 400, 400),),
+    m2_box: kdb.Box | None = None,
+    wrapped_root: str | None = None,
 ) -> None:
     """The master draws a Gate bar and a pin and places a child twice."""
     layout = kdb.Layout()
@@ -98,7 +101,14 @@ def _write_view(
     gate = layout.layer(*_GATE)
     cell = layout.create_cell(master)
     cell.shapes(gate).insert(kdb.Box(400, 200, gate_right, gate_top))
-    cell.shapes(layout.layer(*_M1)).insert(kdb.Box(0, 0, 400, 400))
+    for box in m1_boxes:
+        cell.shapes(layout.layer(*_M1)).insert(box)
+    if m2_box is not None:
+        cell.shapes(layout.layer(20, 0)).insert(m2_box)
+    if wrapped_root is not None:
+        wrapper = layout.create_cell("LIB_WRAPPER")
+        root = layout.create_cell(wrapped_root)
+        wrapper.insert(kdb.CellInstArray(root.cell_index(), kdb.Trans()))
     child = layout.create_cell(child_name)
     child.shapes(gate).insert(
         kdb.Box(0, 0, 80, child_height) if child_polygon is None else child_polygon
@@ -167,6 +177,7 @@ def _from_def(
     macro=None,
     die_size=8000,
     expected_status=0,
+    single_pin=False,
     **view,
 ):
     """Run ``--from-def`` on a fresh install; returns the report, the source
@@ -189,6 +200,10 @@ def _from_def(
         ]
         views["macro"] = tmp_path / "mac.gds"
     _write_def(tmp_path / "top.def", macro=macro is not None, die_size=die_size)
+    if single_pin:
+        routed = tmp_path / "top.def"
+        text = routed.read_text("utf-8").replace("NETS 1 ;", "NETS 2 ;")
+        routed.write_text(text.replace("END NETS", "- n2 ( u1 A ) ;\nEND NETS"))
     request_path = _write_request(tmp_path / "request.json", body)
     args = ["place-and-route", request_path, "--from-def", str(tmp_path / "top.def")]
     status = main([*args, "--format", "json"])

@@ -1,0 +1,1 @@
+- `klt sta` reports the smallest slack and its pin across all evaluated pulse-width and period checks, including passing checks, for each corner (#12129).

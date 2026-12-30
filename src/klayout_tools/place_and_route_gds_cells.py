@@ -29,7 +29,8 @@ from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
-from .gen_compose_dbu import common_dbu_ratio, dbu_matches, off_grid_cells
+from .gen_compose_dbu import DbuReconcileError, assert_scale_fits, dbu_matches
+from .gen_compose_dbu_grid import common_dbu_ratio, off_grid_cells
 from .place_and_route_base import PlaceAndRouteError
 
 
@@ -118,20 +119,25 @@ def _merge_gds_view(
     ``Layout.read`` never lays one definition over another.
 
     A view finer than ``main_layout`` can draw off its grid, and scaling
-    then rounds it. ``rounded`` gains one entry naming those cells (issue
-    #12174).
+    then rounds it. ``rounded`` gains one entry naming those cells, and
+    those left with no drawn area (issue #12174).
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
     view_dbu = scratch.dbu
     off_grid: list[Any] = []
+    collapsed: list[Any] = []
     if scratch.dbu != main_layout.dbu:
         if rounded is not None:
             off_grid = off_grid_view_cells(scratch, main_layout.dbu)
         if provides is None and off_grid:
             _check_def_collisions(main_layout, gds_path, off_grid)
-        scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
+        factor = scratch.dbu / main_layout.dbu
+        _check_view_fits(scratch, factor)
+        drawn = [cell for cell in off_grid if _draws_area(kdb, cell)]
+        scratch.transform(kdb.ICplxTrans(factor))
         scratch.dbu = main_layout.dbu
+        collapsed = [cell for cell in drawn if not _draws_area(kdb, cell)]
     if provides is not None:
         resolve_shared_cells(
             kdb,
@@ -144,8 +150,14 @@ def _merge_gds_view(
         )
     if rounded is not None and off_grid:
         # Read the names now: a shared cell may just have been renamed.
-        names = [cell.name for cell in off_grid]
-        rounded.append({"gds": gds_path, "gds_dbu_um": view_dbu, "cells": names})
+        rounded.append(
+            {
+                "gds": gds_path,
+                "gds_dbu_um": view_dbu,
+                "cells": [cell.name for cell in off_grid],
+                "collapsed": [cell.name for cell in collapsed],
+            }
+        )
 
     # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
     # the in-memory byte API is 0.30-only (issue #5768).
@@ -154,6 +166,32 @@ def _merge_gds_view(
         write_layout(scratch, scratch_path, PlaceAndRouteError)
         with native_stdout_to_stderr():
             main_layout.read(scratch_path, kdb.LoadLayoutOptions())
+
+
+def _check_view_fits(layout: Any, factor: float) -> None:
+    """Refuse to scale a view up past the signed 32-bit coordinate range,
+    where KLayout wraps a coordinate without an error. The rounded LEF-grid
+    copy of the view does not bound its source coordinates."""
+    if factor <= 1:
+        return
+    if dbu_matches(factor, round(factor)):
+        factor = round(factor)
+    for top in layout.top_cells():
+        try:
+            assert_scale_fits(layout, top, factor)
+        except DbuReconcileError as exc:
+            raise PlaceAndRouteError(f"the view {exc}") from exc
+
+
+def _draws_area(kdb: Any, cell: Any) -> bool:
+    """Whether ``cell`` or its children draw any polygon area. A box or path
+    scaled to zero width keeps its shape record but draws nothing."""
+    # In floating point: an integer area truncates a sliver's half dbu to 0.
+    return any(
+        polygon.to_dtype(1.0).area() > 0
+        for index in cell.layout().layer_indexes()
+        for polygon in kdb.Region(cell.begin_shapes_rec(index)).each()
+    )
 
 
 def off_grid_view_cells(layout: Any, target_dbu: float) -> list[Any]:

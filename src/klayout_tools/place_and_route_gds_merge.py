@@ -1,7 +1,8 @@
 """Merge DEF and library GDS, validate the output hierarchy, and write GDS.
 
-Repairs run on the tech LEF grid. A finer output grid can recover library
-geometry rounded by that grid (issue #12174).
+Views are merged on the tech LEF grid. When a finer output grid recovers
+library geometry that grid rounded (issue #12174), the recovered cells are
+swapped in before any repair, so every pass judges the geometry written.
 """
 
 from __future__ import annotations
@@ -88,8 +89,12 @@ def _merge_library_grids(
     macros: list[dict[str, Any]],
     target_dbu: float,
     dbu_step: int,
-) -> tuple[Any, Any, Any | None, frozenset[str], list[dict[str, Any]]]:
-    """Build the repair layout and, when needed, the finer output hierarchy."""
+) -> tuple[Any, Any, int, list[dict[str, Any]]]:
+    """Build the layout the repair passes edit.
+
+    Returns it with its top cell, its database units per tech LEF dbu (``1``
+    unless it was refined to hold exact library cells) and the rounded views.
+    """
     fine = layout.dup() if dbu_step > 1 else None
     rounded = _merge_library_views(kdb, layout, cell_gds, macros)
     repair = kdb.Layout()
@@ -98,14 +103,16 @@ def _merge_library_grids(
     top.copy_tree(layout.cell(top_name))
 
     if fine is None or not draws_any(repair, rounded):
-        return repair, top, None, frozenset(), rounded
+        return repair, top, 1, rounded
 
     fine_top = fine.cell(top_name)
     refine_cells_in_place(fine, fine_top, dbu_step, target_dbu)
     def_cells = drawn_cell_names(fine)
     rounded = _merge_library_views(kdb, fine, cell_gds, macros)
     prune_unused_library_cells(fine, fine_top)
-    return repair, top, fine, def_cells, rounded
+    refine_cells_in_place(repair, top, dbu_step, target_dbu)
+    restore_exact_cells(repair, top, fine, def_cells)
+    return repair, top, dbu_step, rounded
 
 
 def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -135,13 +142,20 @@ def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
 def _refine_dbu(layout: Any, top: Any, factor: int, base_dbu: float) -> None:
     """Lossless integer dbu refinement: every coordinate scales by ``factor``
     and the dbu shrinks by the same factor, so micron geometry is unchanged.
-    Refused, before anything is scaled, when a result would not fit."""
+    Refused, before anything is scaled, when a result would not fit.
+
+    Cell names survive: ``Layout.transform`` scales each cell in place, where
+    ``Layout.scale_and_snap`` splits a master placed in several orientations
+    into ``<name>$VAR<n>`` copies, which no longer correspond to the DEF's
+    masters (issue #12081)."""
     if factor > 1:
         try:
             assert_scale_fits(layout, top, factor)
         except DbuReconcileError as exc:
             raise PlaceAndRouteError(f"the merged GDS {exc}") from exc
-        layout.scale_and_snap(top, 1, factor, 1)
+        import klayout.db as kdb
+
+        layout.transform(kdb.ICplxTrans(float(factor)))
         layout.dbu = base_dbu / factor
 
 
@@ -257,7 +271,9 @@ def _merge_def_to_gds(
     value when given, else the family's declared stream dbu
     (:func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`, ``0.001`` on
     gf180mcu, whose native deck's ``DBU`` rule rejects the tech LEF's own
-    ``0.0005``), else the tech LEF's (issue #11211).
+    ``0.0005``; ``0.00025`` on asap7, whose packaged FinFET extraction deck
+    refuses the tech LEF's own ``0.001``, issue #12081), else the tech LEF's
+    (issue #11211).
     ``via_pad_max_placements`` overrides ``via_pad_trim``'s default placement
     bound (issue #11779).
 
@@ -313,7 +329,9 @@ def _merge_def_to_gds(
         # so a non-integer request fails fast with no output written. An
         # explicit `output_dbu_um` wins; without one, a family declaring a
         # required stream dbu (gf180mcu: 0.001, which its native deck's `DBU`
-        # rule demands) gets it, as `klt gen` and `klt gen-compose` write it.
+        # rule demands; asap7: 0.00025, which its packaged FinFET extraction
+        # deck insists on, #12081) gets it, as `klt gen` and `klt
+        # gen-compose` write it.
         target_dbu = (
             output_dbu_um
             if output_dbu_um is not None
@@ -321,7 +339,7 @@ def _merge_def_to_gds(
         ) or main_layout.dbu
         dbu_step = _output_dbu_step(main_layout.dbu, target_dbu)
 
-        top_only, top, fine, def_cells, rounded = _merge_library_grids(
+        top_only, top, lef_step, rounded = _merge_library_grids(
             kdb, main_layout, hdl_toplevel, cell_gds, macros, target_dbu, dbu_step
         )
 
@@ -346,19 +364,17 @@ def _merge_def_to_gds(
             lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
             net_layers=net_layers,
             coarsen_grid=-dbu_step if dbu_step < 0 else None,
+            lef_step=lef_step,
         )
 
     with post_route_pass("merge_checks"):
-        # A definition can collapse on the repair grid and still be present
-        # in the hierarchy that will be written.
-        checked = fine if fine is not None else top_only
-        view_grid_um = checked.dbu
-        check_collapsed_library_cells(checked, rounded)
-        check_empty_and_orphan_cells(checked, hdl_toplevel, macros)
+        view_grid_um = top_only.dbu
+        check_collapsed_library_cells(top_only, rounded)
+        check_empty_and_orphan_cells(top_only, hdl_toplevel, macros)
         die_area_um = check_die_area_bounds(
             def_path,
-            checked,
-            checked.cell(hdl_toplevel),
+            top_only,
+            top,
             tech_lef_header,
             cell_lef,
             read_lef_header,
@@ -383,6 +399,7 @@ def _merge_def_to_gds(
             variant=pdk_info["variant"],
             routing_layers=set(net_layers().values()),
             die_area_um=die_area_um,
+            lef_step=lef_step,
         )
 
     # Issue #6909: repair the pdngen M2 -> M5 power stack's deck-measured
@@ -427,21 +444,20 @@ def _merge_def_to_gds(
             lef_to_gds=net_layers(),
             def_path=def_path,
             max_placements=via_pad_max_placements,
+            lef_step=lef_step,
         )
 
     # write_layout() (see _layout.py, #320) always disables KLayout's default
     # wall-clock GDS2 BGNLIB/BGNSTR timestamps, so re-running an identical
     # place-and-route request twice produces a byte-identical merged GDS --
     # not just a byte-identical DEF (#1367).
-    # The repairs above measure their rules at the tech LEF's dbu, so the
-    # stream is converted only here (issue #11211): exactly, or refused.
+    # Unless exact library cells already put the layout on the output dbu
+    # (`lef_step`), the stream is converted only here (issue #11211):
+    # exactly, or refused.
     with post_route_pass("dbu_refine", note=_SILENT_UNTIL_IT_RETURNS):
         if dbu_step < 0:
             _coarsen_dbu(top_only, target_dbu)
-        elif fine is not None:
-            refine_cells_in_place(top_only, top, dbu_step, target_dbu)
-            restore_exact_cells(top_only, top, fine, def_cells)
-        else:
+        elif lef_step == 1:
             _refine_dbu(top_only, top, dbu_step, main_layout.dbu)
     with post_route_pass("gds_write", note=_SILENT_UNTIL_IT_RETURNS):
         write_layout(top_only, out_path, PlaceAndRouteError)

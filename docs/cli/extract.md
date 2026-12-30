@@ -7,7 +7,7 @@ first-order lumped RC interconnect parasitics (see "Parasitic (RC)
 extraction" below).
 
 ```
-klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
+klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--load-solve <case.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
 klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
@@ -383,7 +383,8 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`; capped
   at 64 MiB uncompressed) plus a generated `request.json` the runner executes
   as `klt extract request.json`. The layout and any `def_pins`,
-  `def_net_connections`, `net_names_from_lvs` or `abstract_cell_lef` input
+  `def_net_connections`, `net_names_from_lvs`, `load_solve` or
+  `abstract_cell_lef` input
   must be tracked files under the root. `--pdk` is required (it selects the runner image and its
   PDK).
 - **What is forwarded.** A [request document](#request-document) is forwarded
@@ -521,6 +522,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `on_resistance_ports` | array\<object\|string\> | repeatable `--on-resistance-port` (issue #12011): exactly two, spelled like `resistance_ports` entries without `terminals`; requires `parasitics`. See "Switch on-resistance between two ports" |
 | `on_resistance_channels` | array\<object\|string\> | repeatable `--on-resistance-channel`: each `{"class", "ohm_um", "contact_ohm"}` (`contact_ohm` optional), or the flag's own spec string |
 | `on_resistance_current` / `on_resistance_max_nodes` | number / integer | `--on-resistance-current` (A, positive) / `--on-resistance-max-nodes` |
+| `load_solve` | string | `--load-solve` (issue #12099): path of the load-case JSON file, relative to the document's directory; requires `parasitics`. See "Load-vector DC solve" |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
 | `resistance_paths` | array\<object\> | repeatable `--resistance-path NET_ID FROM TO` (issue #2765). Each entry is exactly `{"net_id": <int>, "from": <string>, "to": <string>}`; any other shape (a missing/extra key, a non-integer `net_id`, a bare array) is rejected. |
@@ -612,7 +614,7 @@ reads its inputs from the committed report and never from a request document.
 ### Relative paths
 
 Relative paths inside the document (`file`, `output`, `spef`, `def_pins`,
-`def_net_connections`, `abstract_cell_lef`, `pdk_root`) resolve against **the
+`def_net_connections`, `abstract_cell_lef`, `pdk_root`, `load_solve`) resolve against **the
 document's own directory** for the file form, and against the current working
 directory for the `-` (stdin) and inline-JSON forms — there is no request file
 to anchor them to in those cases. `~` and `$VAR` are expanded. This is
@@ -4718,7 +4720,7 @@ Under `--format json` the error envelope carries `error.code`
 | `error.code` | Raised for |
 | --- | --- |
 | `finfet_malformed_geometry` | A gate finger over active with no crossing fin. A fin clipped by the active edge. A fin that does not cross from source to drain. A channel without exactly two source/drain neighbours. A gate length outside the deck's declared set (ASAP7: 20 nm). Active under a gate with neither, or both, select implants. A PMOS channel not inside the well, or an NMOS channel inside it. A channel touching two VT markers. |
-| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. |
+| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. `klt place-and-route`, `klt gen` and `klt gen-compose` write asap7 streams at 0.00025 um by default (issue #12081), so the default route stream is not refused; a request that overrides `output_dbu_um` to another dbu is. |
 
 `error.message` lists each finding (up to 20) with its bounding box in
 micrometres.
@@ -7019,30 +7021,24 @@ the substrate internally, but no separate substrate pin is emitted on the
 
 ### Device-card node order matches the bound subcircuit's own declared order (issue #1673)
 
-Every bound `X` card's terminal order comes from a **fixed, hand-curated
-tuple per device kind** — `pdk_models.DeviceBinding.terminals` — not from
-KLayout's own extraction order, and not derived dynamically from the
-resolved subcircuit at bind time. The writer joins nets in exactly that
-tuple's order (`_ModelBindingSpiceWriterDelegate.write_device`: `pins = "
-".join(net_str(terminal) for terminal in binding.terminals)`), so the
-position of, say, a MOS gate on the emitted card is a property of the
-*device kind*, verified once against the real vendor subcircuit's own
-declaration — never a property of the particular extraction run, the
-layout, or the order KLayout happened to discover the device's terminals
-in:
+The SPICE writer emits each bound `X` card's nodes in the order given by
+`pdk_models.DeviceBinding.terminals`. For sky130 MiM capacitors, the first
+subcircuit pin (`c0`) is the **top plate** and the second (`c1`) is the
+**bottom plate**. This also applies to the device's nodes after
+`--parasitics` inserts series resistances. The default KLayout LVS engine
+accepts either reference plate order, so check the `X` card itself when
+verifying which electrode is `c0`.
 
 | Device kind | Node order on the `X` card | Matches |
 |---|---|---|
 | `mos` (`nfet`/`pfet`) | `D G S B` | sky130's/gf180mcu's/sg13g2's MOS subcircuits' own `d g s b` declaration |
 | `resistor` (2-terminal) | `A B` | the target `.subckt`'s own two-pin declaration |
 | `resistor` (bulk-tied — sg13g2's `rsil`/`rppd`/`rhigh`) | `A B W` | the target `.subckt`'s own three-pin declaration, bulk tie last |
-| `capacitor` | `A B` | the target `.subckt`'s own two-pin declaration |
+| `capacitor` (sky130 MiM) | `B A` | `sky130_fd_pr__cap_mim_m3_1` takes capm then met3. `sky130_fd_pr__cap_mim_m3_2` takes capm2 then met4. Both match Magic's `ext2spice` order. |
+| `capacitor` (gf180mcu, sg13g2) | `A B` | the extraction terminals in their existing binding order |
 | `bipolar` (sky130 `pnp`) | `C B E` | the vendor subcircuit's own `c b e` declaration |
 
-This is identical across every curated family — `resolve_device_bindings`
-builds the same per-kind tuple regardless of `family` (sky130, gf180mcu,
-sg13g2), so a caller does not need to special-case a PDK to know where a
-gate sits on a card. Two real emitted cards confirming the `mos` row:
+The MOS gate is pin 2 across the curated families. Both cards below put gate `A` there.
 
 ```
 XM1 Y A VGND VGND sky130_fd_pr__nfet_01v8 L=0.15u W=0.65u   # D=Y G=A S=VGND B=VGND
@@ -7081,13 +7077,9 @@ Only the MOS case reorders; every other class this repo extracts writes its
 bare card in the same order `terminal_definitions()` reports. **Do not
 assume `terminal_definitions()` order for an unbound MOS card** — check the
 actual written card (or KLayout's own writer source) instead, not the raw
-terminal declaration. For every device kind this repo curates, the unbound
-order above happens to coincide with the bound order in the first table
-(`D G S B`, `A B[ W]`, `C B E`) — so the receiver/driver classification
-described above holds identically whether or not `--pdk` was given, even
-though the bound and unbound orders are produced by two unrelated
-mechanisms (a hand-curated tuple checked against the vendor subcircuit, vs.
-KLayout's own built-in primitive-card writer).
+terminal declaration. A bare sky130 MiM `C` card writes `A B` (bottom then
+top). Reading a bound sky130 MiM subcircuit call back into a plain-element
+netlist restores that order. For MOS, the gate is pin 2 in both forms.
 
 **Scope limits** (deliberately narrower than the general PDK-device-metadata
 resolver `docs/design/pdk-device-corner-metadata-spike.md` proposes as a
@@ -12049,6 +12041,142 @@ cuts 0.579), 148096 nodes, 236160 edges, 1 excitation,
 `spreading_mesh_reduced`. The contact and channel values are illustrative.
 
 `--check --rerun` does not replay `--parasitics` or these flags; use `--check`.
+
+### Load-vector DC solve (`--load-solve`, issue #12099)
+
+`--resistance-graph` answers every terminal pair of a net: an `N × N` matrix
+from `N − 1` injections. A static current pattern on a supply or ground rail
+asks something smaller, one load vector. `--load-solve CASE.json` solves that:
+it holds the reference ports at their voltages, injects each load's current
+and reports the voltage at every load. No matrix is built, and there is no
+terminal cap.
+
+It requires `--parasitics` and not `--resistance-graph`, and it solves only the
+net the case names. It adds the `load_solve` block to the report; the
+`parasitics` block and the written netlist are unchanged.
+
+This is a 100 × 1 µm GF180 Metal1 ground rail with a 0 V pad at its left end
+and 1 mA returning into it at x = 40 µm:
+
+```bash
+klt draw --cell-name RAIL -o rail.gds --params '{"shapes": [{"layer": [34, 0], "rect_um": [0, 0, 100, 1]}], "labels": [{"layer": [34, 10], "text": "VSS", "at_um": [50, 0.5]}]}'
+cat > case.json <<'JSON'
+{
+  "net": "VSS",
+  "ports": [{"name": "pad", "layer": "metal0", "edge": "left"}],
+  "loads": [
+    {"name": "load", "layer": "metal0", "box": [39.999, 0, 40.001, 1], "current_into_net_a": 0.001}
+  ]
+}
+JSON
+klt extract rail.gds --deck gf180mcu --top RAIL --parasitics --load-solve case.json --format json
+```
+
+The report's `load_solve` is 40 squares of 0.090 Ω at 1 mA:
+
+```json
+{
+  "status": "ok",
+  "net": "VSS",
+  "ports": [{"name": "pad", "voltage_v": 0.0, "current_into_net_a": -0.001, "status": "ok"}],
+  "terminals": [{"name": "load", "current_into_net_a": 0.001, "voltage_v": 0.00359991, "status": "ok"}],
+  "conservation": {
+    "terminal_current_into_net_a": 0.001,
+    "port_current_into_net_a": -0.001,
+    "residual_a": 0.0,
+    "unsolved_current_into_net_a": 0.0
+  },
+  "solver": {"method": "direct", "iterations": 0, "residual": null},
+  "nodes": 5,
+  "edges": 4,
+  "diagnostics": []
+}
+```
+
+#### The load case
+
+| Key | Meaning |
+|---|---|
+| `net` | The net, spelled as in `parasitics.nets[].net`. |
+| `ports` | The reference ports, at least one. Each is a place plus `voltage_v` (volts, default `0`). |
+| `loads` | The load terminals, at least one. Each is a place plus `current_into_net_a` (amperes, required). |
+| `limits` | Optional object; see "Limits". |
+
+A **place** is `name`, `layer` and one of `box` or `edge`, or `terminals`, with
+the meanings given under
+["Declared measurement ports"](#declared-measurement-ports---resistance-port-issue-10675),
+and without `net`. `box` is four numbers in micrometres. Names are unique
+across `ports` and `loads`. A `terminals` entry is named by its selection when
+it gives no `name`, so one device terminal per load reads
+`{"terminals": "$1.S", "current_into_net_a": 1e-6}`.
+
+- **Sign.** Every current is the current **into the net**. A load drawing from
+  a supply rail is negative; one returning current to a ground rail is
+  positive. Voltages share the reference of `voltage_v`, so a supply rail held
+  at `1.8` with negative loads reads below `1.8`.
+- **A place is one potential.** A box load ties all the net's metal inside the
+  box together, so its current leaves an equipotential patch, not a point. In
+  the example a box from x = 39 to 41 would read the voltage at x = 39. Keep
+  boxes narrow where that matters. Boxes that cover common metal are tied to
+  each other and read one voltage.
+- **Device terminals** (`terminals`) reach a MOS `S` or `D` through its
+  diffusion contact, on the same decks as a `--resistance-port` tie: GF180,
+  SG13G2, or a `sub_metals` cut with `"joins": "diffusion"`. On other decks,
+  place each load with a `box`.
+
+#### The network
+
+The conductors, mesh and cut resistances are those of `--resistance-graph`, at
+the corner selected by `--deck-option parasitic_corner=…` or from
+`--parasitics-file`. MOS diffusion is modelled only under the terminals a load
+or port selects. Three differences matter:
+
+- `--resistance-graph-r-cut` and the `--resistance-graph-max-*` flags do not
+  apply.
+- A cut with no resistance value makes the whole net `unsupported`
+  (`via_resistance_unknown`). The built-in sg13cmos5l deck does this on a rail
+  with a Metal1 to Metal2 via; `--parasitics-file` can supply the value.
+- A `spreading_mesh_reduced` diagnostic means the mesh around small contacts
+  was coarsened to stay within a budget, so voltage drops may read high.
+
+#### Result
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`; `incomplete` (some load or port has no voltage); `not_converged`; or `unsupported` (nothing is solved, or ports at different voltages are shorted together). |
+| `ports[]` | `name`, `voltage_v`, `current_into_net_a` (what the port delivers), `status`. The current is `null` when the port is not solved, or when several ports share one electrode, which has no defined split. |
+| `terminals[]` | One entry per load, in case order: `name`, `current_into_net_a`, `voltage_v`, `status`. |
+| `conservation` | `terminal_current_into_net_a` (solved loads), `port_current_into_net_a`, `residual_a` (their sum) and `unsolved_current_into_net_a` (loads with no voltage, outside the balance). `null` when nothing is solved. |
+| `solver` | `method` (`direct` or `iterative`), `iterations`, `residual` (`null` for `direct`). `null` when nothing is solved. |
+| `nodes`, `edges` | Size of the network. |
+| `diagnostics[]` | `{code, message, detail}`. |
+
+A load or port without a voltage reads `voltage_v: null` (a port keeps the
+`voltage_v` you gave it) and is never left out. Its `status` says why:
+
+| `status` | Meaning |
+|---|---|
+| `unattached` | It reaches none of the net's metal (`unattached_port`). |
+| `no_path_to_port` | Its part of the net has no conducting path to any reference port. |
+| `not_converged` | The iterative solve on its part of the net hit its iteration cap. |
+| `conflicting_port_voltage` | Its part of the net shorts ports held at different voltages. |
+| `not_solved` | Nothing was solved: the network is `unsupported`, or a reference port is unattached (`reference_port_unattached`). |
+
+The run still exits `0`: **gate on `load_solve.status`**. A malformed case, an
+unknown net, layer, device or terminal, or a terminal on another net is an
+error (exit `1`). `--check --rerun` does not replay this flag, so use cheap
+`--check` on a committed report that has it.
+
+#### Limits
+
+`limits` holds integers:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_nodes` | 2,000,000 | Network nodes; edges get four times as many. Over it the run is `unsupported` with `graph_too_large`. |
+| `max_mesh_cells` | `max_nodes` | Mesh cells of one conductor polygon. |
+| `max_direct_work` | 300,000,000 | Link updates the direct sparse elimination may make before the iterative (conjugate gradient) solver runs instead. `0` goes straight to the iterative one. |
+| `max_iterations` | the solver's own | Cap on the iterative solver. |
 
 ### Curated-coefficient gaps: `metals_without_coefficient` (issue #547)
 

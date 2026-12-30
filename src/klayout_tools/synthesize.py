@@ -310,8 +310,9 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_cell_exclusions import (
+    check_exclusions_against_netlist,
     dfflibmap_dont_use_globs,
-    report_sequential_exclusions,
+    synthesis_library_defaults,
     unmappable_register_hint,
 )
 from .synthesize_cell_exclusions import (
@@ -333,7 +334,7 @@ from .synthesize_constrained_timing import (
     _resolve_clocks as _resolve_clocks,
 )
 from .synthesize_driving_cell import (
-    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
+    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,  # noqa: F401 -- re-export
 )
 from .synthesize_driving_cell import (
     LATCH_MAP_PIN_KEYS as _LATCH_MAP_PIN_KEYS,
@@ -963,7 +964,7 @@ def run_synthesize(
     dont_use_validated = _validate_dont_use_against_liberty(
         dont_use_requested, liberty_path
     )
-    library_defaults = _ABC_DONT_USE_GLOBS.get(cell_library, ())
+    library_defaults = synthesis_library_defaults(cell_library)
     resolved_globs = resolve_dont_use_globs(
         library_defaults, dont_use_requested, dont_use_mode
     )
@@ -1097,6 +1098,7 @@ def run_synthesize(
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
         state=abc.state,
+        flatten_command=abc.flatten_command(),
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1136,10 +1138,7 @@ def run_synthesize(
 
     # Publish a repo-relative, PDK-tokenized script and run its rehydrated copy.
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        state=engine_options.state,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1161,7 +1160,6 @@ def run_synthesize(
         parameters=parameters,
         defines=defines,
         stats_capture=stats_capture,
-        genlib_path=genlib_path,
     )
 
     try:
@@ -1230,8 +1228,8 @@ def run_synthesize(
     }
     macro_instance_count = sum(macro_instance_counts_by_type.values())
     cells_without_area = _cells_without_area(cell_facts, instance_counts_by_type)
-    # Issue #11930: corrects `cell_exclusions` against what was written.
-    sequential_exclusion_warning = report_sequential_exclusions(
+    # Issues #11930, #12036: checks `cell_exclusions` against what was written.
+    netlist_exclusion_warnings = check_exclusions_against_netlist(
         cell_exclusions,
         liberty_path=liberty_path,
         instance_counts=instance_counts_by_type,
@@ -1257,6 +1255,7 @@ def run_synthesize(
         defines=defines,
         macro_inputs=tuple(macro_inputs),
         state=engine_options.state,
+        flatten_command=engine_options.flatten_command,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -1296,7 +1295,7 @@ def run_synthesize(
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
             **engine_options.state.warnings(memory_mapping),
-            **sequential_exclusion_warning,
+            **netlist_exclusion_warnings,
             **_macro_area_warning(
                 cells_without_area,
                 macro_cells,
@@ -2313,10 +2312,9 @@ def _validate_dont_use_against_liberty(
     response discloses as ``cell_exclusions.validated`` rather than passing
     off an unchecked list as a checked one.
 
-    Only *request-supplied* patterns are checked. The built-in
-    :data:`_ABC_DONT_USE_GLOBS` entries deliberately are not: each was already
-    cross-checked against its library's real installed liberty when it was
-    added (see that table's docstring), and they are library-scoped by
+    Only *request-supplied* patterns are checked. The built-in entries (shared
+    and synthesis-only) deliberately are not: each was cross-checked against its
+    library's installed liberty when added, and they are library-scoped by
     construction, so re-deriving them per run would only add a way for a
     partial liberty read to fail a run that is correct.
 
@@ -2371,6 +2369,7 @@ def _write_script(
     stats_capture: AbcStatsCapture | None = None,
     state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
+    flatten_command: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2593,6 +2592,7 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        flatten_command=flatten_command,
         state=state,
     )
     frontend, tail = render(repo_root=repo_root)

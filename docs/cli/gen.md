@@ -865,7 +865,7 @@ diffusion *inside* `NWell` (`EXTRACTION_DECK.tap_nplus`) — `flavor="pfet"`
 additionally draws one small well-tie tap pad (active + contact + local
 metal, implanted with `nSD`, plus a fixed `"WELL_TAP"` net-name label so the
 tied well is never KLayout's anonymous `$<n>` placeholder) clear of every
-unit device's own diffusion by `MIN_SAME_LAYER_SPACING_UM`, and reports it
+unit device's own diffusion by at least `MIN_SAME_LAYER_SPACING_UM`, and reports it
 as a shared `WELL_TAP` port (`ports[]`) a caller can route externally —
 `klt extract --deck sg13cmos5l` on the result reports an empty
 `unbiased_pmos_body_nets[]`. This is deliberately scoped to `sg13cmos5l`
@@ -968,6 +968,18 @@ least 0.31 µm for low-voltage devices and 0.62 µm for high-voltage devices.
 In ring-enabled LV and HV differential pairs, the curated deck reports zero
 violations and the device pSD stays clear of the separate well-tap active. Check `drc_hints.sd_implant_present`
 for the unit-device implant and `drc_hints.notes` for a reported omission.
+
+**SG13CMOS5L PFET implant (issue #12103).** `mos_array` covers each PFET unit's
+active (including array dummies) with pSD (14/0), grown by 0.30 µm, or 0.40 µm
+with `voltage_flavor: "hv"`, and joins implant islands across gaps below
+0.31 µm. The gate ends on the active's edge, so these are the PDK's PFET-gate
+enclosures `pSD.i`/`pSD.i1`, which only the PDK's maximal deck checks; both
+also clear `pSD.c`'s 0.18 µm. NWell encloses the active by at least 0.31 µm
+(0.62 µm for `hv`), and the `WELL_TAP` pad stays outside the pSD (moved
+0.03 µm further out for `hv`). `flavor="nfet"` draws no implant. A clean
+curated deck is not a PDK sign-off: the maximal deck reports other findings on
+this generator's output that the curated deck does not check (e.g. `Act.c`,
+`Gat.c`).
 
 **Marker over the ring's well (issues #6025, #6458).** With `add_guard_ring` on a
 `flavor="pfet"` `mos_array` or `diff_pair` (`diff_pair`'s default is a ring), the
@@ -3640,6 +3652,16 @@ every GDS the gf180mcu install itself ships is at 0.001, and every
 generator's default `params` geometry sits on the 0.001µm grid, so the
 coarser write is exact by construction.
 
+The requirement can also run the other way. **asap7's packaged FinFET
+extraction deck measures gate length and fin pitch at `0.00025µm` and
+refuses any other dbu (`finfet_dbu_mismatch`)**, while the pinned
+`asap7_tech.lef` declares `DATABASE MICRONS 1000` (0.001µm). An install that
+ships that tech LEF therefore resolved its `klt gen` output at 0.001µm — a
+stream the deck could not read — until the family declared its required
+stream dbu (issue #12081); every asap7 stream, `klt gen`'s included, is now
+written at `0.00025µm`, the grid the `asap7_finfet` and `asap7_tap`
+generators already draw on.
+
 The stream dbu and the tech-LEF dbu answer **different questions**, and the
 toolkit keeps both:
 
@@ -3783,7 +3805,7 @@ family/variant split the resolver doesn't have. The response's
 | `cell_name` | string | Name of the top cell written into `gds_path`. |
 | `gds_path` | string | Resolved output path (echoes `options.output`, or the computed default). |
 | `pdk` | object | The resolved PDK reference, echoing `klt pdk find`'s own `variant`/`version` fields — see the request section's deviation note. |
-| `dbu_um` | number | Database unit (µm) the output stream was written at — the PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule), else resolved from the PDK's tech LEF (`DATABASE MICRONS`) — see "Output database unit (dbu)" above. Every block handed to [`klt gen-compose`](gen-compose.md) must agree on this value (or sit at an exactly-related dbu `gen-compose` can reconcile). |
+| `dbu_um` | number | Database unit (µm) the output stream was written at — the PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule; asap7's `0.00025`, its FinFET deck's grid, issue #12081), else resolved from the PDK's tech LEF (`DATABASE MICRONS`) — see "Output database unit (dbu)" above. Every block handed to [`klt gen-compose`](gen-compose.md) must agree on this value (or sit at an exactly-related dbu `gen-compose` can reconcile). |
 | `bbox_um` | object | Bounding box of the generated cell in micrometres — `_um` suffix per this repo's units-in-field-name convention (`dbu_um` in `klt layers`). |
 | `device_count` | integer | Number of unit instances placed (`resistor_strip`'s `num`). |
 | `ports` | array\<object\> | Named terminals for downstream connection — see below. |

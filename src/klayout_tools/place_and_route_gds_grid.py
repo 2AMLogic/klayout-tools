@@ -8,7 +8,8 @@ finished stream cannot bring those vertices back.
 So when the stream is written finer than the LEF grid and a cell it draws was
 rounded, the views are merged a second time, into a copy of the DEF-only
 layout already at the output dbu, and those exact cells replace the rounded
-ones after the repairs. The repairs themselves keep measuring on the LEF grid.
+ones before the repairs, which then judge the geometry that is written. The
+geometry a repair draws still takes whole LEF database units.
 Whatever the written grid still cannot hold is reported (``gds_view_rounding``
 plus a warning), never dropped silently.
 """
@@ -21,9 +22,9 @@ from typing import Any
 from .gen_compose_dbu import (
     DbuReconcileError,
     assert_scale_fits,
-    common_dbu_ratio,
     reconcile_block_dbu,
 )
+from .gen_compose_dbu_grid import common_dbu_ratio
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_gds_cells import _is_empty
 
@@ -60,9 +61,8 @@ def drawn_cell_names(layout: Any) -> frozenset[str]:
 def check_collapsed_library_cells(layout: Any, rounded: list[dict[str, Any]]) -> None:
     """Name definitions lost to grid conversion before checking for unmatched cells."""
     for view in rounded:
-        for name in view["cells"]:
-            cell = layout.cell(name)
-            if cell is not None and cell.is_empty():
+        for name in view["collapsed"]:
+            if layout.cell(name) is not None:
                 raise PlaceAndRouteError(
                     f"cell '{name}' from GDS view '{view['gds']}' "
                     f"(dbu {view['gds_dbu_um']} um) collapsed on the "
@@ -71,18 +71,19 @@ def check_collapsed_library_cells(layout: Any, rounded: list[dict[str, Any]]) ->
 
 
 def prune_unused_library_cells(layout: Any, top: Any) -> None:
-    """Keep the design's hierarchy, including children shared by other trees."""
-    for cell in layout.top_cells():
-        if cell.cell_index() != top.cell_index():
-            layout.prune_cell(cell.cell_index(), -1)
+    """Keep ``top`` and its descendants. Pruning from the other top cells
+    would delete ``top`` itself when a library cell references its name."""
+    keep = {top.cell_index(), *top.called_cells()}
+    unused = [c.cell_index() for c in layout.each_cell() if c.cell_index() not in keep]
+    for index in unused:
+        layout.delete_cell(index)
 
 
 def restore_exact_cells(
     layout: Any, top: Any, exact: Any, def_cells: frozenset[str]
 ) -> None:
     """Replace each library cell of ``layout`` with its definition in
-    ``exact``, which is at the same dbu. ``def_cells`` are left as the repairs
-    made them."""
+    ``exact``, which is at the same dbu. ``def_cells`` are left as they are."""
     # Parents first, so a child only `exact` names (two definitions the LEF
     # grid could not tell apart) exists before it is filled.
     for index in list(exact.each_cell_top_down()):

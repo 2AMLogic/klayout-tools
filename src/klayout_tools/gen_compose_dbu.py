@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
-from fractions import Fraction
 from itertools import chain
 from typing import Any
 
@@ -249,25 +248,85 @@ def _extent_corners(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
             yield what, box.p2
 
 
-def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
+def _stored_shape_values(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """Each path's centerline points, width and end extensions and each
+    text's size across ``cells``, with a description of it (a scalar comes as
+    a ``(value, 0)`` point). A negative end extension leaves a centerline
+    point outside the outline, so no bounding box covers the points."""
+    import klayout.db as kdb
+
+    flags = kdb.Shapes.SPaths | kdb.Shapes.STexts
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            for shape in cell.shapes(layer_index).each(flags):
+                info = layout.get_info(layer_index)
+                where = f"on layer {info.layer}/{info.datatype} in cell '{cell.name}'"
+                if shape.is_text():
+                    yield f"a text size {where}", kdb.Point(shape.text.size, 0)
+                    continue
+                path = shape.path
+                for point in path.each_point():
+                    yield f"a path point {where}", point
+                for value in (path.width, path.bgn_ext, path.end_ext):
+                    yield f"a path width or extension {where}", kdb.Point(value, 0)
+
+
+def _shape_extents(
+    layout: Any, cells: list[Any], span_limit: float
+) -> Iterator[tuple[str, Any]]:
+    """The bounding box of each shape, and of each path's centerline, that
+    could be wider or taller than ``span_limit``, with a description of it. A
+    cell layer whose whole extent is within the limit needs only its paths
+    walked: a negative end extension puts a centerline outside that extent."""
+    import klayout.db as kdb
+
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            box = cell.bbox_per_layer(layer_index)
+            wide = not box.empty() and max(box.width(), box.height()) > span_limit
+            flags = kdb.Shapes.SAll if wide else kdb.Shapes.SPaths
+            for shape in cell.shapes(layer_index).each(flags):
+                info = layout.get_info(layer_index)
+                where = f"on layer {info.layer}/{info.datatype} in cell '{cell.name}'"
+                yield f"a shape {where}", shape.bbox()
+                if shape.is_path():
+                    centerline = kdb.Box()
+                    for point in shape.path.each_point():
+                        centerline += point
+                    yield f"a path centerline {where}", centerline
+
+
+def assert_scale_fits(layout: Any, top_cell: Any, factor: float) -> None:
     """Raise :class:`DbuReconcileError` if multiplying the stored values under
     ``top_cell`` by ``factor`` would leave the signed 32-bit coordinate range,
-    where KLayout wraps them without an error.
+    where KLayout wraps them without an error, or make one shape wider or
+    taller than ``2**31 - 1``, where it reads a polygon back as empty.
 
     Each cell is measured in its own coordinates: a far-off child can sit
     under an opposite displacement, so the top cell's bounding box alone does
-    not bound what is stored. Text sizes are not measured because
-    ``Layout.scale_and_snap`` does not scale them."""
-    limit = MAX_DBU_FACTOR // factor
+    not bound what is stored. ``Layout.transform`` also scales path points,
+    widths, extensions and text sizes, which an outline does not bound, so
+    those are measured too."""
+    lowest = -((MAX_DBU_FACTOR + 1) // factor)
+    highest = MAX_DBU_FACTOR // factor
     cells = _reachable_cells(layout, top_cell)
     for what, point in chain(
-        _instance_vectors(layout, cells), _extent_corners(layout, cells)
+        _instance_vectors(layout, cells),
+        _extent_corners(layout, cells),
+        _stored_shape_values(layout, cells),
     ):
-        if max(abs(point.x), abs(point.y)) > limit:
+        if min(point.x, point.y) < lowest or max(point.x, point.y) > highest:
             raise DbuReconcileError(
                 f"cannot be refined by a factor of {factor}: {what} carries "
                 f"coordinate ({point.x}, {point.y}) dbu, which scales past the "
-                f"signed 32-bit limit of {MAX_DBU_FACTOR}"
+                f"signed 32-bit limit of [{-MAX_DBU_FACTOR - 1}, {MAX_DBU_FACTOR}]"
+            )
+    for what, box in _shape_extents(layout, cells, highest):
+        if max(box.width(), box.height()) > highest:
+            raise DbuReconcileError(
+                f"cannot be refined by a factor of {factor}: {what} spans "
+                f"{box.width()} x {box.height()} dbu, and scaled its width and "
+                f"height may not exceed {MAX_DBU_FACTOR}"
             )
 
 
@@ -309,7 +368,8 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
     rescale warning.
 
     ``src_layout.dbu > target_dbu`` (#1514's refinement direction) scales
-    integer coordinates *up* by the exact integer ratio -- always lossless.
+    integer coordinates *up* by the exact integer ratio -- lossless as long as
+    every scaled value fits, which :func:`assert_scale_fits` checks first.
     ``src_layout.dbu < target_dbu`` (#5721's coarsening direction) divides
     coordinates, which is exact only when every coordinate is already a
     multiple of the ratio: :func:`_assert_grid_exact` measures the whole
@@ -337,6 +397,7 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
                 f"cannot be refined: factor {ratio} exceeds the signed 32-bit "
                 f"limit of {MAX_DBU_FACTOR}"
             )
+        assert_scale_fits(src_layout, top_cell, ratio)
         import klayout.db as kdb
 
         src_layout.transform(kdb.ICplxTrans(float(ratio)))
@@ -429,57 +490,3 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
     layout.transform(kdb.ICplxTrans(1.0 / float(factor)))
     layout.dbu = target_dbu
     return factor
-
-
-def common_dbu_ratio(source_dbu: float, target_dbu: float) -> Fraction | None:
-    """The ratio of two DBUs as multiples of a common, representable grid.
-
-    Prefer small factors to absorb noise from the stream's encoded units.
-    Every candidate must reproduce the input ratio at stream precision.
-    """
-    ratio = target_dbu / source_dbu
-    limit = int(MAX_DBU_FACTOR / max(1.0, ratio))
-    if not limit or not 0 < ratio:
-        return None
-    measured = Fraction(ratio)
-    candidates = (
-        measured.limit_denominator(min(10**6, limit)),
-        Fraction(str(target_dbu)) / Fraction(str(source_dbu)),
-        measured.limit_denominator(limit),
-    )
-    return next(
-        (
-            candidate
-            for candidate in candidates
-            if max(candidate.numerator, candidate.denominator) <= MAX_DBU_FACTOR
-            and dbu_matches(float(candidate), ratio)
-        ),
-        None,
-    )
-
-
-def off_grid_cells(layout: Any, spacing: int) -> list[Any]:
-    """Cells with stored geometry or label anchors off the integer grid."""
-    if spacing == 1:
-        return []
-    return [
-        cell for cell in layout.each_cell() if _draws_off_grid(layout, cell, spacing)
-    ]
-
-
-def _draws_off_grid(layout: Any, cell: Any, spacing: int) -> bool:
-    import klayout.db as kdb
-
-    if _shape_vertex_offender(layout, [cell], spacing) is not None:
-        return True
-    if _instance_vector_offender(layout, [cell], spacing) is not None:
-        return True
-    flags = kdb.Shapes.SPaths | kdb.Shapes.STexts
-    for layer_index in layout.layer_indexes():
-        for shape in cell.shapes(layer_index).each(flags):
-            if shape.is_path():
-                if _path_off_grid(shape.path, spacing) is not None:
-                    return True
-            elif shape.text.x % spacing or shape.text.y % spacing:
-                return True
-    return False
