@@ -279,3 +279,10 @@ def test_an_empty_phase_claims_no_count():
 def test_phases_are_noops_without_an_active_timer():
     phase("first")
     assert list(counted("second", [1, 2], unit="nets")) == [1, 2]
+
+
+def test_a_phase_outside_any_stage_is_a_noop():
+    timer = StageTimer(progress=True, stream=io.StringIO())
+    with active_timer(timer):
+        assert list(counted("first", [1], unit="nets")) == [1]
+        assert timer._heartbeat_line() is None
