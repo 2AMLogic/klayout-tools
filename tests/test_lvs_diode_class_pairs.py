@@ -1,8 +1,10 @@
 """Diode coverage follows the layout-side scope KLayout uses for a class pair."""
 
+import klayout.db as kdb
 import pytest
 
 from helpers.lvs_ideal_passive_fixtures import entries, property_names, run
+from klayout_tools import lvs
 from test_lvs_layout_form_netgen import validate_schema
 
 
@@ -183,3 +185,52 @@ def test_documented_gate_sees_crossed_pairs_scoped_differently(tmp_path):
         if p["reason"] in ("secondary", "varies_by_layout_class")
     ]
     assert unverified == ["A", "P", "A", "P"]
+
+
+@pytest.mark.parametrize(
+    "layout_classes",
+    [("DA", "DC"), ("DC", "DA")],
+    ids=["plain-first", "extended-first"],
+)
+def test_group_discloses_parameter_declared_by_only_one_layout_class(
+    tmp_path, monkeypatch, layout_classes
+):
+    # A deck can extend a diode with a parameter that a plain SPICE diode lacks.
+    read_netlist = lvs.read_netlist
+
+    def read_with_deck_parameter(netlist, path, reader):
+        read_netlist(netlist, path, reader)
+        extended = netlist.device_class_by_name("DC")
+        if extended is not None:
+            extended.add_parameter(
+                kdb.DeviceParameterDefinition("PERIM2", "Second perimeter", 0.0, False)
+            )
+
+    monkeypatch.setattr(lvs, "read_netlist", read_with_deck_parameter)
+    report = run(
+        tmp_path,
+        {"netlist": _two_diodes("DA", "DC", 2), "top": "TOP"},
+        {"netlist": _two_diodes("DB", "DB", 2), "top": "TOP"},
+        device_class_pairs=dict.fromkeys(layout_classes, "DB"),
+        compare_parameters={"DA": ["A"], "DC": ["A"]},
+    )
+
+    assert report["status"] == "match"
+    rows = report["device_parameter_coverage"]
+    assert [row["class"] for row in rows] == ["DA", "DB", "DC"]
+    for row in rows:
+        assert row["compared"] == ["A"]
+        assert row["not_compared"] == [
+            {"parameter": "P", "reason": "secondary"},
+            {
+                "parameter": "PERIM2",
+                "reason": "varies_by_layout_class",
+                "by_layout_class": {"DA": "not_declared", "DC": "secondary"},
+            },
+        ]
+    warnings = entries(report, "device.geometry_not_compared")
+    assert [w["device"]["class"] for w in warnings] == ["DA", "DB", "DC"]
+    for warning in warnings:
+        assert warning["details"]["not_compared_parameters"] == ["P", "PERIM2"]
+        assert "declared by all members" in warning["description"]
+    validate_schema(report)

@@ -1023,8 +1023,8 @@
               "by_layout_class": {
                 "type": "object",
                 "minProperties": 2,
-                "description": "For varies_by_layout_class (the parameter is not guaranteed compared for any device of the group), each layout diode class grouped by device_class_pairs maps to its configured scope: compared, or the reason this parameter is outside it. Not a record of what KLayout enforced.",
-                "additionalProperties": {"enum": ["compared", "secondary", "placeholder_value", "compare_parameters", "deck"]}
+                "description": "For varies_by_layout_class (the parameter is not guaranteed compared for any device of the group), each layout diode class grouped by device_class_pairs maps to its configured scope. The value not_declared means the class has no definition for this parameter.",
+                "additionalProperties": {"enum": ["compared", "secondary", "placeholder_value", "compare_parameters", "deck", "not_declared"]}
               }
             },
             "if": {"properties": {"reason": {"const": "varies_by_layout_class"}}},

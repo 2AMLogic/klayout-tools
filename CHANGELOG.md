@@ -40,7 +40,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   the grouped layout classes' scopes under every name of the group. When
   those scopes differ, KLayout does not guarantee which one applies, so the
   parameter is not listed as `compared`; `varies_by_layout_class` records
-  each class's configured scope. When two `compare_parameters` keys reach
+  each class's configured scope, including `not_declared` when only some
+  members declare the parameter. When two `compare_parameters` keys reach
   one class and a later one re-enables a parameter, that parameter is no
   longer reported as excluded, for any device class, and a difference in it
   is classified as `device.property`. Otherwise resistor, capacitor and MOS

@@ -257,23 +257,29 @@ def _coverage_parameters(
         dc.name: _parameter_scope(
             dc, placeholder_excluded, deck_narrowed, compare_scoped_narrowed
         )
-        for dc in scope_classes
+        for dc in sorted(scope_classes, key=lambda cls: cls.name)
     }
     compared = []
     not_compared = []
-    for name, reason in next(iter(scopes.values())).items():
-        if any(scope[name] != reason for scope in scopes.values()):
+    # Preserve declaration order within each class, independent of pair order.
+    names = dict.fromkeys(name for scope in scopes.values() for name in scope)
+    for name in names:
+        by_layout_class = {
+            dc: scope.get(name, "not_declared") for dc, scope in scopes.items()
+        }
+        reasons = set(by_layout_class.values())
+        if len(reasons) > 1:
             not_compared.append(
                 {
                     "parameter": name,
                     "reason": "varies_by_layout_class",
-                    "by_layout_class": {dc: scopes[dc][name] for dc in sorted(scopes)},
+                    "by_layout_class": by_layout_class,
                 }
             )
-        elif reason == "compared":
+        elif "compared" in reasons:
             compared.append(name)
         else:
-            not_compared.append({"parameter": name, "reason": reason})
+            not_compared.append({"parameter": name, "reason": reasons.pop()})
     return compared, not_compared
 
 
@@ -298,13 +304,17 @@ def _geometry_warning_description(
             scope = "Every parameter is secondary in this comparison scope."
         else:
             scope = "The remaining parameters were separately excluded from this run."
-        owners = "every grouped" if varying else "the participating"
+        remedy = (
+            "For parameters declared by all members, set options.compare_parameters "
+            "for every grouped layout class to compare them"
+            if varying
+            else "Name them in options.compare_parameters for the participating "
+            "layout class to compare them"
+        )
         return (
             f"The {undisclosed} parameter(s) of diode class '{class_name}' "
             f"are NOT verified. {scope} "
-            f"Name them in options.compare_parameters for {owners} layout "
-            "class to compare them (see docs/cli/lvs.md, "
-            "'device.geometry_not_compared')"
+            f"{remedy} (see docs/cli/lvs.md, 'device.geometry_not_compared')"
         )
 
     scope = (
