@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from ._report_verify import get_path
@@ -20,6 +21,8 @@ from .env_provenance_repo import prime_exclusions
 from .env_provenance_walk import common_repo_root
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
+from .lvs_gzip_input import decompressed, is_gzip_file
+from .lvs_netgen_includes import anchor_includes, library_includes
 from .lvs_netgen_pins import pin_comparison_script
 from .lvs_portable import explicit_pdk_root
 from .pdk import PdkNotFoundError, find_pdk
@@ -124,6 +127,13 @@ def prepare_netgen_command(
     if source_inputs is not None:
         empty_verilog = os.path.join(work_dir, "empty.v")
         open(empty_verilog, "w", encoding="utf-8").close()
+        library_paths = [
+            _netgen_library(path, work_dir, f"library{index}")
+            for index, path in enumerate(source_inputs.library_paths)
+        ]
+        reference_path = _netgen_readable(
+            source_inputs.reference_path, work_dir, "verilog"
+        )
         layout_top = tcl_word(source_inputs.layout_top)
         ref_top = tcl_word(source_inputs.reference_top)
         lines = [
@@ -133,9 +143,9 @@ def prepare_netgen_command(
             f"set circuit2 [readnet verilog {tcl_word(empty_verilog)}]",
             *(
                 f"readnet spice {tcl_word(lib_path)} $circuit2"
-                for lib_path in source_inputs.library_paths
+                for lib_path in library_paths
             ),
-            f"readnet verilog {tcl_word(source_inputs.reference_path)} $circuit2",
+            f"readnet verilog {tcl_word(reference_path)} $circuit2",
             f"set cell1 [klt_find_cell $circuit1 {layout_top} layout]",
             f"set cell2 [klt_find_cell $circuit2 {ref_top} reference]",
         ]
@@ -159,6 +169,43 @@ def prepare_netgen_command(
     with open(script_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     return [binary, "-batch", "source", script_path]
+
+
+def _netgen_readable(
+    path: str,
+    work_dir: str,
+    slot: str,
+    rewrite: Callable[[str, bytes], bytes] | None = None,
+) -> str:
+    """The file Netgen should read for ``path``: itself unless gzipped, else a
+    plain copy under ``work_dir``, passed through ``rewrite``. Netgen 1.5.133
+    cannot read gzip: it parses a compressed Verilog file as text, and calls a
+    compressed SPICE file "binary" yet carries on without it (issue #12282).
+    The copy drops ``.gz`` from the name: Netgen names a cell after the file."""
+    if not is_gzip_file(path):
+        return path
+    body = decompressed(Path(path).read_bytes(), path)
+    directory = os.path.join(work_dir, slot)
+    os.makedirs(directory, exist_ok=True)
+    name = os.path.basename(path).removesuffix(".gz") or "netlist"
+    copy = os.path.join(directory, name)
+    Path(copy).write_bytes(rewrite(path, body) if rewrite else body)
+    return copy
+
+
+def _netgen_library(path: str, work_dir: str, slot: str) -> str:
+    """:func:`_netgen_readable` for a pin-order source. Netgen follows its
+    includes itself, so a gzipped include target is refused."""
+    for record in library_includes(path, Path(path).read_bytes()):
+        included = record.get("path")
+        if included and is_gzip_file(included):
+            raise LvsError(
+                f"the netgen engine cannot read the gzipped file '{included}', "
+                f"which pin-order source '{path}' includes: Netgen follows the "
+                "include itself and cannot decompress it. Decompress that file, "
+                "or use engine 'klayout'"
+            )
+    return _netgen_readable(path, work_dir, slot, anchor_includes)
 
 
 def _write_netgen_spice(

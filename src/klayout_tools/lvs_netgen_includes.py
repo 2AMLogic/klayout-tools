@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from .lvs_base import LvsError
+from .lvs_gzip_input import decompressed
 
 #: A ``.include``/``.inc`` directive as Netgen's SPICE reader sees it, found
 #: in bytes (a library can be a 12 MB file): the directive, then its arguments
@@ -44,6 +45,32 @@ def include_targets(text: bytes) -> list[str]:
         if target:
             targets.append(target)
     return targets
+
+
+def anchor_includes(library: str, text: bytes) -> bytes:
+    """``text``, the contents of ``library``, with each include target made
+    absolute against ``library``'s directory, for a copy of it written
+    elsewhere. Netgen takes the target as one token, so a resolved path it
+    would cut short is an error."""
+    base = os.path.dirname(os.path.abspath(library))
+
+    def anchored(match: re.Match[bytes]) -> bytes:
+        targets = include_targets(match.group(0))
+        if not targets:
+            return match.group(0)
+        path = os.path.join(base, targets[0])
+        if any(char.isspace() or char in "\"'" for char in path):
+            raise LvsError(
+                f"the netgen engine cannot read gzipped pin-order source "
+                f"'{library}': its include of '{targets[0]}' resolves to "
+                f"'{path}', which Netgen cannot take from a decompressed copy "
+                "(whitespace or a quote in the path). Decompress the source, "
+                "or use engine 'klayout'"
+            )
+        directive = text[match.start() : match.start("args")]
+        return directive + b" " + os.fsencode(path)
+
+    return _INCLUDE_DIRECTIVE.sub(anchored, text)
 
 
 def _follow_include(
@@ -73,7 +100,7 @@ def _follow_include(
 
 def library_includes(library: str, text: bytes) -> list[dict[str, Any]]:
     """Every file Netgen reads through ``library``'s include directives (its
-    contents ``text``), nested ones too, in discovery order, as ``{"path",
+    stored bytes ``text``), nested ones too, in discovery order, as ``{"path",
     "sha256"}`` -- or ``{"target", "sha256": null, "unhashed_reason"}`` for a
     target whose content cannot be pinned: ``"env_var"`` (a ``$`` target,
     left unexpanded), ``"not_found"`` or ``"unreadable"``.
@@ -88,7 +115,8 @@ def library_includes(library: str, text: bytes) -> list[dict[str, Any]]:
     pending = [(library, text)]
     while pending:
         parent, data = pending.pop(0)
-        for target in include_targets(data):
+        # Targets are read from the text; each digest is of the stored bytes.
+        for target in include_targets(decompressed(data, parent)):
             path, record, body = _follow_include(parent, target)
             identity = (
                 os.path.realpath(path)

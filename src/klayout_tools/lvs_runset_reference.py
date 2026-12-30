@@ -256,6 +256,8 @@ def prepare_reference(
     layout_top = request["layout"].get("top")
     ref_top = ref_spec.get("top")
     subckt_call = ref_spec.get("form", "plain-element") == "subckt-call"
+    if gate_level.is_gate_level(ref_spec):
+        return gate_level.stage(reference, request, work_dir, request_dir)
     try:
         with open(reference, encoding="utf-8", errors="replace") as handle:
             raw_text = handle.read()
@@ -263,8 +265,6 @@ def prepare_reference(
         raise LvsError(
             f"could not read reference netlist '{reference}': {exc}"
         ) from exc
-    if gate_level.is_gate_level(ref_spec):
-        return gate_level.stage(raw_text, reference, request, work_dir, request_dir)
     source_cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
     # Bind or drop first so net ties see a binding's substrate node.
     ideal = bind_ideal_passives(source_cards.text, request, reference, deck_file)

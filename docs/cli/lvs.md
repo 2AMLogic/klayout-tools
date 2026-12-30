@@ -4483,6 +4483,27 @@ choose between), which is what lets a library shipping byte-identical
 Every source actually read is recorded in
 `provenance.pin_order_sources` — see the response table below.
 
+**The Verilog reference and the pin-order sources may be gzipped** (issue
+#12282), on all three engines, so a netlist archived as `.v.gz` needs no
+unpacking. This covers `reference.netlist`, a composite reference's
+`reference.gate_level_verilog` files, and every pin-order source.
+
+- Gzip is detected by content, not by the `.gz` suffix.
+- Every digest (`environment.reference_sha256`,
+  `provenance.pin_order_sources[].sha256` and its `includes[]`) is over the
+  bytes **as stored**, so `klt lvs --check` and `klt signoff` verify the
+  committed `.gz` itself. Recompressing a file can therefore change its
+  digest although its text did not (`gzip -n` leaves the name and timestamp
+  out of the header).
+- A truncated or corrupt stream is an application error (exit 1):
+  `could not decompress '<path>': truncated or corrupt gzip stream`.
+- Netgen cannot read gzip. Where it is handed the files by path
+  (`layout.form: "subckt-call"`), it gets temporary decompressed copies, with
+  relative `.include` targets made absolute. Two cases on that route are
+  errors: an `.include` target that is itself gzipped (whether or not the
+  including source is), and a gzipped source whose resolved include path
+  holds whitespace or a quote.
+
 **Each standard-cell instance becomes a black-box subcircuit call on both
 sides.** The conversion writes `X<inst> <nets...> <cell_type>` for every
 instance, with a pin-only `.SUBCKT <cell_type> ... .ENDS` stub for every
