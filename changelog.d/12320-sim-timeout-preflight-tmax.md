@@ -1,0 +1,1 @@
+- `klt sim` uses an explicit transient maximum step (`tmax`) when estimating timepoints for the per-corner timeout advisory (#12320).
