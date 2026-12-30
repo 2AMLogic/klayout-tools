@@ -170,3 +170,109 @@ def test_refinement_measures_path_points_outside_the_drawn_outline():
 
     assert layout.dbu == pytest.approx(0.001)
     assert child.bbox() == box
+
+
+# The widest source span a x4 refinement keeps within 2**31 - 1 dbu.
+_MAX_X4_SPAN = 536_870_911
+
+
+def _wide_shape(kind: str, axis: str, span: int):
+    """A shape ``span`` dbu long on ``axis``, centred so that each of its
+    coordinates is well inside the range a x4 refinement admits."""
+    low = -268_435_456
+    high = low + span
+
+    def point(along: int, across: int) -> kdb.Point:
+        return kdb.Point(along, across) if axis == "x" else kdb.Point(across, along)
+
+    if kind == "path":
+        return kdb.Path([point(low, 0), point(high, 0)], 100)
+    if kind == "box":
+        return kdb.Box(point(low, 0), point(high, 1000))
+    outline = [(low, 0), (0, 0), (high, 20_000), (high, 40_000), (0, 100_000)]
+    return kdb.Polygon([point(*xy) for xy in outline])
+
+
+def _layout_with_child(shape):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    child = layout.create_cell("child")
+    child.shapes(layout.layer(*_METAL1)).insert(shape)
+    top.insert(kdb.CellInstArray(child.cell_index(), kdb.Trans()))
+    return layout, top, child
+
+
+def _refined_readback(layout, top, path: Path) -> tuple[kdb.Box, int]:
+    """Refine x4, write, and return the bbox and area KLayout reads back."""
+    _refine_dbu(layout, top, 4, 0.001)
+    layout.write(str(path))
+    written = _read(str(path))
+    layer = written.layer(*_METAL1)
+    region = kdb.Region(written.cell("top").begin_shapes_rec(layer))
+    return written.cell("top").bbox_per_layer(layer), region.area()
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("kind", ["polygon", "box", "path"])
+def test_refinement_keeps_a_shape_at_the_widest_span_that_fits(tmp_path, kind, axis):
+    layout, top, child = _layout_with_child(_wide_shape(kind, axis, _MAX_X4_SPAN))
+    source = child.bbox()
+
+    box, area = _refined_readback(layout, top, tmp_path / "fits.gds")
+
+    assert box == source * 4
+    assert area > 0
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("kind", ["polygon", "box", "path"])
+def test_refinement_refuses_a_shape_too_wide_to_read_back(kind, axis):
+    """Every coordinate fits, but the scaled width does not: KLayout reads
+    such a polygon back as empty."""
+    layout, top, child = _layout_with_child(_wide_shape(kind, axis, _MAX_X4_SPAN + 1))
+    source = child.bbox()
+
+    with pytest.raises(
+        PlaceAndRouteError, match=r"a shape on layer 34/0 in cell 'child' spans "
+    ):
+        _refine_dbu(layout, top, 4, 0.001)
+
+    assert layout.dbu == pytest.approx(0.001)
+    assert child.bbox() == source
+
+
+def test_refinement_measures_a_centerline_longer_than_its_outline():
+    """Negative end extensions leave the drawn outline within the span limit
+    while the stored centerline is not."""
+    points = [kdb.Point(-268_435_456, 0), kdb.Point(268_435_456, 0)]
+    layout, top, child = _layout_with_child(kdb.Path(points, 10, -1200, -1200))
+    assert child.bbox().width() < _MAX_X4_SPAN
+
+    with pytest.raises(PlaceAndRouteError, match=r"a path centerline on layer 34/0"):
+        _refine_dbu(layout, top, 4, 0.001)
+
+
+def test_refinement_admits_the_most_negative_coordinate(tmp_path):
+    """-536_870_912 x 4 is exactly -2**31, which a stored value can hold."""
+    layout, top, child = _layout_with_child(
+        kdb.Box(-536_870_912, 0, -536_869_912, 1000)
+    )
+
+    box, area = _refined_readback(layout, top, tmp_path / "edge.gds")
+
+    assert box == kdb.Box(-(2**31), 0, -(2**31) + 4000, 4000)
+    assert area == 4000 * 4000
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [(-536_870_913, -536_869_913), (536_869_912, 536_870_912)],
+)
+def test_refinement_refuses_the_first_coordinate_past_either_bound(left, right):
+    layout, top, _child = _layout_with_child(kdb.Box(left, 0, right, 1000))
+
+    with pytest.raises(PlaceAndRouteError, match="signed 32-bit limit"):
+        _refine_dbu(layout, top, 4, 0.001)
+
+    assert layout.dbu == pytest.approx(0.001)

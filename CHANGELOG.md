@@ -45,8 +45,11 @@ not `klt --version`, if you need to detect this kind of drift. See
   writing at the finest input block's dbu. Both refinements are refused,
   with nothing written, when a stored value (including a path centerline
   point that lies outside the drawn outline) would not fit the signed
-  32-bit coordinate range once scaled. gf180mcu and undeclared families
-  are unchanged.
+  32-bit coordinate range once scaled, or when a single shape would become
+  wider or taller than `2147483647` dbu, which KLayout can read back as
+  empty. These checks apply to every family's `gen-compose` refinement and
+  to any finer explicit `output_dbu_um`; otherwise gf180mcu and undeclared
+  families are unchanged.
   See [`docs/cli/place-and-route.md`](docs/cli/place-and-route.md)
   (`output_dbu_um`) and [`docs/cli/pdk.md`](docs/cli/pdk.md)
   ("Stream vs. tech-LEF dbu resolution").

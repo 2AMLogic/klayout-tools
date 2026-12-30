@@ -271,28 +271,62 @@ def _stored_shape_values(layout: Any, cells: list[Any]) -> Iterator[tuple[str, A
                     yield f"a path width or extension {where}", kdb.Point(value, 0)
 
 
+def _shape_extents(
+    layout: Any, cells: list[Any], span_limit: int
+) -> Iterator[tuple[str, Any]]:
+    """The bounding box of each shape, and of each path's centerline, that
+    could be wider or taller than ``span_limit``, with a description of it. A
+    cell layer whose whole extent is within the limit needs only its paths
+    walked: a negative end extension puts a centerline outside that extent."""
+    import klayout.db as kdb
+
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            box = cell.bbox_per_layer(layer_index)
+            wide = not box.empty() and max(box.width(), box.height()) > span_limit
+            flags = kdb.Shapes.SAll if wide else kdb.Shapes.SPaths
+            for shape in cell.shapes(layer_index).each(flags):
+                info = layout.get_info(layer_index)
+                where = f"on layer {info.layer}/{info.datatype} in cell '{cell.name}'"
+                yield f"a shape {where}", shape.bbox()
+                if shape.is_path():
+                    centerline = kdb.Box()
+                    for point in shape.path.each_point():
+                        centerline += point
+                    yield f"a path centerline {where}", centerline
+
+
 def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
     """Raise :class:`DbuReconcileError` if multiplying the stored values under
     ``top_cell`` by ``factor`` would leave the signed 32-bit coordinate range,
-    where KLayout wraps them without an error.
+    where KLayout wraps them without an error, or make one shape wider or
+    taller than ``2**31 - 1``, where it reads a polygon back as empty.
 
     Each cell is measured in its own coordinates: a far-off child can sit
     under an opposite displacement, so the top cell's bounding box alone does
     not bound what is stored. ``Layout.transform`` also scales path points,
     widths, extensions and text sizes, which an outline does not bound, so
     those are measured too."""
-    limit = MAX_DBU_FACTOR // factor
+    lowest = -((MAX_DBU_FACTOR + 1) // factor)
+    highest = MAX_DBU_FACTOR // factor
     cells = _reachable_cells(layout, top_cell)
     for what, point in chain(
         _instance_vectors(layout, cells),
         _extent_corners(layout, cells),
         _stored_shape_values(layout, cells),
     ):
-        if max(abs(point.x), abs(point.y)) > limit:
+        if min(point.x, point.y) < lowest or max(point.x, point.y) > highest:
             raise DbuReconcileError(
                 f"cannot be refined by a factor of {factor}: {what} carries "
                 f"coordinate ({point.x}, {point.y}) dbu, which scales past the "
-                f"signed 32-bit limit of {MAX_DBU_FACTOR}"
+                f"signed 32-bit limit of [{-MAX_DBU_FACTOR - 1}, {MAX_DBU_FACTOR}]"
+            )
+    for what, box in _shape_extents(layout, cells, highest):
+        if max(box.width(), box.height()) > highest:
+            raise DbuReconcileError(
+                f"cannot be refined by a factor of {factor}: {what} spans "
+                f"{box.width()} x {box.height()} dbu, and scaled its width and "
+                f"height may not exceed {MAX_DBU_FACTOR}"
             )
 
 

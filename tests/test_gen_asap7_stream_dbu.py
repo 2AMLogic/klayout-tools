@@ -171,3 +171,63 @@ def test_compose_refuses_a_refinement_that_would_wrap_a_coordinate(tmp_path):
     assert "block 'macro'" in message and macro_gds in message, message
     assert "signed 32-bit limit" in message, message
     assert not composed.exists()
+
+
+def _compose_lone_block(tmp_path, child_shape, offset_x: int) -> str:
+    """Compose one asap7 block whose 0.001 grid child is placed ``offset_x``
+    dbu along x; return the composed stream's path."""
+    root = tmp_path / "install"
+    _asap7_install_with_lef_dbu(root)
+    block = kdb.Layout()
+    block.dbu = 0.001
+    top = block.create_cell("macro_top")
+    child = block.create_cell("far_child")
+    child.shapes(block.layer(67, 20)).insert(child_shape)
+    offset = kdb.Trans(kdb.Vector(offset_x, 0))
+    top.insert(kdb.CellInstArray(child.cell_index(), offset))
+    macro_gds = str(tmp_path / "macro.gds")
+    block.write(macro_gds)
+    composed = str(tmp_path / "composed.gds")
+    compose(
+        {
+            "pdk": {"variant": "asap7A", "root": str(root)},
+            "blocks": [
+                {
+                    "id": "macro",
+                    "cell": {"gds_path": macro_gds, "cell_name": "macro_top"},
+                }
+            ],
+            "placement": {"strategy": "row", "order": ["macro"]},
+            "options": {"cell_name": "composed_0", "output": composed},
+        }
+    )
+    return composed
+
+
+def test_compose_refines_a_child_at_the_most_negative_coordinate(tmp_path):
+    """The child's left edge scales to exactly -2**31, which fits."""
+    composed = _compose_lone_block(
+        tmp_path, kdb.Box(-536_870_912, 0, -536_869_912, 1000), 536_868_912
+    )
+
+    layout = kdb.Layout()
+    layout.read(composed)
+    top = layout.cell("composed_0")
+    assert top.bbox().width() * layout.dbu == pytest.approx(1.0)
+    assert kdb.Region(top.begin_shapes_rec(layout.layer(67, 20))).area() == 4000**2
+
+
+def test_compose_refuses_a_refinement_that_would_empty_a_polygon(tmp_path):
+    """Each vertex fits once scaled, but the polygon's width does not."""
+    shape = kdb.Polygon(
+        [
+            kdb.Point(-300_000_000, 0),
+            kdb.Point(300_000_000, 20_000),
+            kdb.Point(0, 100_000),
+        ]
+    )
+
+    with pytest.raises(GenComposeError, match=r"spans 600000000 x 100000 dbu"):
+        _compose_lone_block(tmp_path, shape, 0)
+
+    assert not (tmp_path / "composed.gds").exists()

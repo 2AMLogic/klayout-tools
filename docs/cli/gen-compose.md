@@ -2899,11 +2899,14 @@ response's `warnings[]` naming the block, its own original `dbu`, the
 - **Coarser onto finer** (the #1514 direction): multiplying integer
   coordinates by an exact integer factor is always exact (`0.001` onto
   `0.0005` is `2x`, `0.001` onto `0.0002` would be `5x`), provided the result
-  fits the signed 32-bit coordinate range. Each cell of the block's tree is
-  checked in its own coordinates, including path centerline points that lie
-  outside the drawn outline; a value that would not fit raises
-  `GenComposeError` naming the block and the offending coordinate, and **no
-  output stream is written**.
+  fits the signed 32-bit coordinate range (`-2147483648` to `2147483647`) and
+  no single shape, or path centerline, becomes wider or taller than
+  `2147483647` dbu (KLayout reads such a polygon back as empty, even when
+  every vertex fits). Each cell of the block's tree is checked in its own
+  coordinates, including path centerline points that lie outside the drawn
+  outline; a value or span that would not fit raises `GenComposeError` naming
+  the block and the offending coordinate or size, and **no output stream is
+  written**.
 - **Finer onto coarser** (the #5721 direction, opened for exactly the
   required-stream-dbu case): dividing coordinates is exact only when every
   coordinate is already a multiple of the ratio, so the block is **measured
