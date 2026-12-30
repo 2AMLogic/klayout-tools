@@ -277,14 +277,16 @@ def test_following_the_hint_after_an_interrupted_submit(
     stopped between launches, under the recorded job id. The refusal says so,
     and names the form that launches nothing."""
     job = _Submitted(tmp_path, monkeypatch, capsys, True, True, interrupt=True)
-    rows = json.loads(job.record.read_text())["shards"]
+    document = json.loads(job.record.read_text())
+    rows = document["shards"]
     assert [row["state"] for row in rows] == ["launched", "submitted"]
     job_id = rows[1]["job_id"]
 
     message = job.assert_refused(*job.attach())
 
     assert "pass --timeout-s 600" in message
-    assert "a plain --attach or --resume launches it" in message
+    assert "no live submitter holds it" in message
+    assert "a plain --attach or --resume can launch it" in message
     assert "(--attach --collect-partial launches nothing)" in message
 
     # The unstarted job publishes no status: the probe, then the launch's check.
@@ -299,6 +301,12 @@ def test_following_the_hint_after_an_interrupted_submit(
         assert [(s["job_id"], s["state"]) for s in unfinished] == [
             (job_id, "unlaunched")
         ]
+        updated = json.loads(job.record.read_text())
+        assert [row["state"] for row in updated["shards"]] == ["collected", "submitted"]
+        assert (
+            updated["submitted_timeout_s"] == document["submitted_timeout_s"] == 600.0
+        )
+        assert updated["owner_record"] == document["owner_record"]
     else:
         launches = job.runner.argvs_matching("launch", "--apply")
         assert [argv[3] for argv in launches] == [job_id]

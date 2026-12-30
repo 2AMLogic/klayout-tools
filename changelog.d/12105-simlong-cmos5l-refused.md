@@ -1,0 +1,1 @@
+- **`klt sim` on `backend: batch` refuses `image_profile: "simlong"` with SG13CMOS5L** (#12105). That profile runs on the `sim` image, which does not carry the PDK; the request is now refused with `batch_image_profile_invalid` before any S3 write or launch, instead of failing on the instance. Omit `batch.image_profile` (or use `"sim"`) with `models.pdk: "ihp-sg13cmos5l"`.

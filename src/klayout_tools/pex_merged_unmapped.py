@@ -33,8 +33,10 @@ def runset_rows(
     runset_terminals: Sequence[tuple[str, str]],
     mapped: set[tuple[str, str]],
     by_runset: Mapping[tuple[str, str], Sequence[Any]],
+    ambiguity: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Every runset terminal left on the hub, with why nothing paired."""
+    """Every runset terminal left on the hub, with why nothing paired.
+    ``ambiguity`` says, per runset device, what it could not be told from."""
     rows = []
     for runset_terminal in runset_terminals:
         if runset_terminal in mapped:
@@ -52,17 +54,18 @@ def runset_rows(
             reason = DEVICE_MISMATCH
         else:
             reason = AMBIGUOUS_DEVICE
-        rows.append(
-            {
-                "side": "runset",
-                "device": runset_terminal[0],
-                "terminal": runset_terminal[1],
-                "reason": reason,
-                "candidates": [
-                    f"{terminal['device']}.{terminal['terminal']}" for terminal in same
-                ],
-            }
-        )
+        row: dict[str, Any] = {
+            "side": "runset",
+            "device": runset_terminal[0],
+            "terminal": runset_terminal[1],
+            "reason": reason,
+            "candidates": [
+                f"{terminal['device']}.{terminal['terminal']}" for terminal in same
+            ],
+        }
+        if reason == AMBIGUOUS_DEVICE:
+            row["ambiguity"] = dict(ambiguity[runset_terminal[0]])
+        rows.append(row)
     return rows
 
 
@@ -71,9 +74,11 @@ def curated_rows(
     runset_terminals: Sequence[tuple[str, str]],
     mapped: set[int],
     by_curated: Mapping[int, Sequence[Any]],
+    ambiguity: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """Every curated star leg with no runset terminal to move, with why,
-    and the leg R that leaves the netlist without it."""
+    and the leg R that leaves the netlist without it. ``ambiguity`` says, per
+    curated device, what it could not be told from."""
     rows = []
     for index, terminal in curated_terms:
         if index in mapped or leg_resistance(terminal) <= 0.0:
@@ -87,14 +92,15 @@ def curated_rows(
             reason = DEVICE_MISMATCH
         else:
             reason = AMBIGUOUS_DEVICE
-        rows.append(
-            {
-                "side": "curated",
-                "device": terminal["device"],
-                "terminal": terminal["terminal"],
-                "resistance_ohm": leg_resistance(terminal),
-                "reason": reason,
-                "candidates": [f"{device}.{name}" for device, name in same],
-            }
-        )
+        row: dict[str, Any] = {
+            "side": "curated",
+            "device": terminal["device"],
+            "terminal": terminal["terminal"],
+            "resistance_ohm": leg_resistance(terminal),
+            "reason": reason,
+            "candidates": [f"{device}.{name}" for device, name in same],
+        }
+        if reason == AMBIGUOUS_DEVICE:
+            row["ambiguity"] = dict(ambiguity[terminal["device"]])
+        rows.append(row)
     return rows

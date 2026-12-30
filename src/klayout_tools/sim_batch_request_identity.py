@@ -200,7 +200,7 @@ def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
     digests apart from ``600``: a recorded integer, or a float at or below
     zero, can only be restored in the request file.
 
-    A shard-map ``--attach`` also launches a shard the submit left unlaunched,
+    A shard-map ``--attach`` can also launch a shard the submit left unlaunched,
     so a map listing one as ``submitted`` says that too."""
     recorded = record.get(SUBMITTED_TIMEOUT_KEY)
     current = (request.get("options") or {}).get("timeout_s")
@@ -220,9 +220,9 @@ def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
     rows = record.get("shards") or []  # a shard map's; a receipt has none
     if any(isinstance(row, dict) and row.get("state") == "submitted" for row in rows):
         hint += (
-            "; the map lists a shard as submitted: if it never started, a plain "
-            "--attach or --resume launches it (--attach --collect-partial "
-            "launches nothing)"
+            "; the map lists a shard as submitted: if it never started and no "
+            "live submitter holds it, a plain --attach or --resume can launch it "
+            "(--attach --collect-partial launches nothing)"
         )
     return hint
 

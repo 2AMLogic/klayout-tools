@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from itertools import permutations
 
 from .place_and_route_via_index import FixedContacts, TipMetal, merged_grid
@@ -11,6 +12,12 @@ from .place_and_route_via_tip import (
     _edge_classes,
     _nm_to_dbu_ceil,
     _placed_pads,
+)
+from .place_and_route_via_tip_edges import (
+    _cut_edge_strips,
+    _facing_span,
+    _on_pad_side,
+    _wire_end,
 )
 
 #: Granularity of the search for the smallest retraction of a facing wire tip.
@@ -102,34 +109,6 @@ def _m1_spacing_created(kdb, before, after, dbu, around):
     return created
 
 
-def _wire_end(edge, depth):
-    """The minimum-width strip inside a Manhattan polygon's facing edge.
-
-    KLayout orients polygon boundaries with metal to their right.
-    """
-    dx, dy = edge.p2.x - edge.p1.x, edge.p2.y - edge.p1.y
-    across_x = depth if dy > 0 else -depth if dy < 0 else 0
-    across_y = -depth if dx > 0 else depth if dx < 0 else 0
-    face = edge.bbox()
-    return face + face.moved(across_x, across_y)
-
-
-def _facing_span(kdb, edge, pad):
-    """Clip a Manhattan wire edge to the part opposite the pad."""
-    x, y = edge.p1.x, edge.p1.y
-    if x == edge.p2.x:
-        return edge.clipped(kdb.Box(x, pad.bottom, x, pad.top))
-    return edge.clipped(kdb.Box(pad.left, y, pad.right, y))
-
-
-def _on_pad_side(kdb, edge, pad_sides):
-    """Whether ``edge`` runs along a placed pad's side. ``pad_sides`` is an
-    indexed ``Shapes``, so only the sides near ``edge`` are compared and the
-    cost does not grow with the block (issue #11779)."""
-    near = kdb.Edges([shape.edge for shape in pad_sides.each_touching(edge.bbox())])
-    return not (kdb.Edges(edge) & near).is_empty()
-
-
 def _partial_landing_sides(kdb, landings):
     """Index the recessed sides of single-cut landings with a cut-flush side."""
     cut_flush_pads = {pad for pad, flush in landings.values() if flush}
@@ -219,7 +198,9 @@ def _repair_pair(
     kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode
 ):
     full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
-    if not full_side and mode != "s5":
+    # S.3 is the other way round: neither edge is a pad side, one is what a pad
+    # left of a longer edge.
+    if mode != "s5" and full_side == (mode == "s3"):
         return None
     if not pair.first.is_parallel(pair.second):
         return None
@@ -232,7 +213,9 @@ def _repair_pair(
     if pair.first not in boundary or pair.second not in boundary:
         return None
     vertical = pair.first.p1.x == pair.first.p2.x
-    if full_side:
+    if mode == "s3":
+        trials = _cut_edge_strips(kdb, pair, pad_sides, boundary, dbu)
+    elif full_side:
         trials = _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode)
     else:
         wire = _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu)
@@ -281,27 +264,39 @@ def _wire_pair(kdb, pair, landings, pad_sides):
 
 
 def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
+    """``(pad pairs, pad-wire pairs, cut edges)`` repaired."""
     # The merge supplies routing layers only. Require a physical ASAP7 V1
     # layer and respect an explicit cut mapping when the caller supplies one.
     if lef_to_gds.get("M1") != (19, 0) or lef_to_gds.get("V1", (21, 0)) != (21, 0):
-        return 0, 0
+        return 0, 0, 0
     metal_index, cut_index = layout.find_layer(19, 0), layout.find_layer(21, 0)
     if metal_index is None or cut_index is None:
-        return 0, 0
+        return 0, 0, 0
     metal = kdb.Region(top.begin_shapes_rec(metal_index)).merged()
     classes = _edge_classes(metal.edges(), layout.dbu)
     narrow, tip = classes["narrow"], classes["tip"]
+    cut_pairs = tip.space_check(
+        _nm_to_dbu_ceil(27, layout.dbu), True, kdb.Edges.Projection
+    )
     spacing = _nm_to_dbu_ceil(31, layout.dbu)
     narrow_pairs = narrow.space_check(spacing, True, kdb.Edges.Projection)
     tip_pairs = tip.separation_check(narrow, spacing, True, kdb.Edges.Projection)
     side_pairs = classes["short"].separation_check(
         classes["long"], _nm_to_dbu_ceil(25, layout.dbu), True, kdb.Edges.Projection
     )
-    if narrow_pairs.is_empty() and tip_pairs.is_empty() and side_pairs.is_empty():
-        return 0, 0
+    # S.4/S.5 first: a pad edge shared by an S.4/S.5 pair and an S.2 pair is
+    # repaired once, and the S.2 pair is then already resolved.
+    queue = (
+        (narrow_pairs, "s4"),
+        (tip_pairs, "s5"),
+        (side_pairs, "s2"),
+        (cut_pairs, "s3"),
+    )
+    if all(pairs.is_empty() for pairs, _ in queue):
+        return 0, 0, 0
     landings = _landing_edges(kdb, top, metal_index, cut_index)
     if not landings:
-        return 0, 0
+        return 0, 0, 0
     # Even an ineligible landing (e.g. nested, V0-only or multi-cut) is via
     # metal and cannot supply the routed-wire face of a mixed repair.
     pad_sides = kdb.Shapes()
@@ -310,10 +305,8 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
     partial_sides = _partial_landing_sides(kdb, landings)
     # Keep the full merged conductor polygons available for later boundary checks.
     indexed_metal = merged_grid(metal, layout.dbu)
-    pad_count = wire_count = 0
-    # S.4/S.5 first: a pad edge shared by an S.4/S.5 pair and an S.2 pair is
-    # repaired once, and the S.2 pair is then already resolved.
-    for pairs, mode in ((narrow_pairs, "s4"), (tip_pairs, "s5"), (side_pairs, "s2")):
+    repaired = Counter()
+    for pairs, mode in queue:
         for pair in sorted(pairs.each(), key=lambda item: item.bbox()):
             result = _repair_pair(
                 kdb,
@@ -330,26 +323,25 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
                 extra, mixed = result
                 top.shapes(metal_index).insert(extra)
                 _merge_repair(kdb, indexed_metal, extra)
-                if mixed:
-                    wire_count += 1
-                else:
-                    pad_count += 1
+                repaired["edge" if mode == "s3" else "wire" if mixed else "pad"] += 1
             elif refused is not None and _wire_pair(kdb, pair, landings, pad_sides):
                 refused.append(pair)
-    return pad_count, wire_count
+    return repaired["pad"], repaired["wire"], repaired["edge"]
 
 
 def repair_m1_landing_pairs(
     kdb, layout, top, lef_to_gds, *, report=None, refused=None
 ) -> int:
-    """Return the pad–pad count and expose the separate pad–wire count in the report.
+    """Return the pad–pad count; ``report`` takes the separate pad–wire and
+    pad-cut edge counts.
 
     ``refused`` collects the landing–wire tip pairs left unresolved, for
     :func:`repair_m1_landing_wire_tips`.
     """
-    pads, wires = _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused)
+    pads, wires, cut_edges = _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused)
     if report is not None:
         report["m1_landing_pad_wire_pairs_extended"] = wires
+        report["m1_landing_cut_edges_extended"] = cut_edges
     return pads
 
 

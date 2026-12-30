@@ -3,7 +3,9 @@ KLayout LVS runset in batch and take the verdict from its ``.lvsdb``.
 
 The standalone application reads the supplied layout and schematic with the
 PDK's device definitions. ``layout.abstract_cells`` and ``layout.label_scope``
-hand the same runset a temporary stream. See ``docs/cli/lvs.md``.
+hand the same runset a temporary stream; ``options.anchor_top_level_pins``
+runs it behind klt's comparison wrapper so top-level pins keep their names
+(issue #11984). See ``docs/cli/lvs.md``.
 
 A readable cross-reference database supplies the comparison even when the driver exits
 nonzero; without one, a nonzero exit raises ``LvsError``. ``provenance.runset`` records
@@ -48,7 +50,7 @@ from .lvs_runset_layout_ties import (
     COMPARISON_MODE_OVERLAY,
     hints_echo,
     layout_tie_section,
-    parse_layout_ties,
+    parse_tie_request,
     read_layout_ties,
 )
 from .lvs_runset_name_binding import (
@@ -61,6 +63,13 @@ from .lvs_runset_name_binding import (
     validate_name_binding_option,
 )
 from .lvs_runset_passthrough import passthrough_finding, reference_conversion_echo
+from .lvs_runset_pin_anchors import (
+    ANCHOR_OPTION,
+    crossed_pin_findings,
+    parse_anchor_top_level_pins,
+    pin_anchor_section,
+    read_pin_anchors,
+)
 from .lvs_runset_ports import augment_verdict, strict_top_port_mode
 from .lvs_runset_power import (
     POWER_CONNECTIVITY_DEFAULT,
@@ -75,9 +84,6 @@ from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
 )
-from .runset_deck_vars import (
-    normalize_deck_vars,
-)
 
 RUNSET_ENGINE = "klayout-runset"
 
@@ -89,8 +95,9 @@ RUNSET_DEFAULT_TIMEOUT_S = 600.0
 RUNSET_ONLY_OPTIONS = ("runset_timeout_s", "klayout_binary", NAME_BINDING_OPTION)
 
 #: The ``options`` keys the report echoes: each shapes the verdict, so
-#: ``--check --rerun`` replays them from the echo.
-_ECHOED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity")
+#: ``--check --rerun`` replays them from the echo. ``anchor_top_level_pins``
+#: (issue #11984) is the ``klayout`` engine's own option.
+_ECHOED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity", ANCHOR_OPTION)
 
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
@@ -107,26 +114,6 @@ CATEGORY_NO_DEVICES = "coverage.no_devices_recognized"
 CATEGORY_RUNSET_INCOMPLETE = "runset.incomplete"
 
 
-def _existing_file(raw: Any, request_dir: str, label: str) -> str:
-    if not isinstance(raw, str) or not raw:
-        raise LvsError(f"engine '{RUNSET_ENGINE}' requires {label}")
-    path = runset_launch.resolve_path(raw, request_dir)
-    if not os.path.isfile(path):
-        raise LvsError(f"{label} not found: {path}")
-    return path
-
-
-def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
-    return normalize_deck_vars(
-        raw_vars,
-        error_cls=LvsError,
-        not_object="request.deck_vars must be a JSON object of name -> value",
-        reserved=f"deck_vars may not set '{{name}}': the {RUNSET_ENGINE} engine "
-        f"sets {{reserved}} itself",
-        not_scalar="deck_vars['{name}'] must be a string, number or boolean",
-    )
-
-
 def _parse_options(raw: Any, layout: dict[str, Any]) -> dict[str, Any]:
     options = raw or {}
     if not isinstance(options, dict):
@@ -139,6 +126,7 @@ def _parse_options(raw: Any, layout: dict[str, Any]) -> dict[str, Any]:
         )
     validate_name_binding_option(options, layout)
     parse_power_connectivity(options)
+    parse_anchor_top_level_pins(options)
     return options
 
 
@@ -147,7 +135,11 @@ def _validate_request(
 ) -> tuple[str, str, str, dict[str, str], dict[str, Any]]:
     """Validate the request shape; return ``(layout, reference, deck_file,
     deck_vars, options)`` with paths resolved. Raises ``LvsError``."""
-    from .lvs_runset_reference import refuse_unsupported
+    from .lvs_runset_reference import (
+        _existing_file,
+        _parse_deck_vars,
+        refuse_unsupported,
+    )
 
     refuse_unsupported(request, request["layout"], request["reference"])
     deck_file = _existing_file(request.get("deck_file"), request_dir, "deck_file")
@@ -184,7 +176,8 @@ def read_lvsdb_verdict(
     ``power`` is ``options.power_connectivity`` resolved (issues #9021, #9022)
     and shapes the ``power_connectivity`` block. ``hierarchical`` (issue
     #11284) grades a gate-level Verilog reference, whose cells are pin-only
-    stubs: the cell instances the compare paired are its work."""
+    stubs: the cell instances the compare paired are its work. A crossed
+    top-level pin pair is disclosed as a warning (issue #11984)."""
     import klayout.db as kdb
 
     l2n = kdb.LayoutVsSchematic()
@@ -211,6 +204,7 @@ def read_lvsdb_verdict(
     mismatches, any_error, not_compared = _classify(
         xref, layout_top, pin_reference_path, signal_only=hierarchical
     )
+    mismatches += crossed_pin_findings(xref)
     layout_declared, layout_counts, layout_unnamed = _class_census(xref.netlist_a())
     ref_declared, ref_counts, ref_unnamed = _class_census(xref.netlist_b())
     compared_cells = paired_subcircuit_cells(xref) if hierarchical else []
@@ -269,6 +263,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         request, request_dir
     )
     power = parse_power_connectivity(options)
+    anchor_pins = parse_anchor_top_level_pins(options)  # issue #11984
     keep_extracted = lvs_runset_netlist.keep_extracted_requested(options)
     # Tokenised like the DRC deck when the runset sits inside a PDK (#8493).
     deck_file_echo = tokenise_pdk_path(echo, install_root_of(deck_file))
@@ -277,7 +272,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     binary = runset_launch.resolve_klayout_binary(
         options, request_dir, error_cls=LvsError
     )
-    ties = parse_layout_ties(request.get("hints"), RUNSET_ENGINE)  # issue #11557
+    ties, taps = parse_tie_request(request.get("hints"), RUNSET_ENGINE)  # #11557
 
     from .lvs import layout_str_list
     from .lvs_passive_pairing import runset_report_field
@@ -303,12 +298,14 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             work_dir,
             deck_vars.get("metal_level", "6LM"),
         )
+        # Ties first (they restore the rail's pin names), then the anchors (#11984).
         script = name_binding_script(
             work_dir,
             deck_file,
             abstract_echo,
             options,
-            pre_compare=layout_tie_section(work_dir, ties),
+            pre_compare=layout_tie_section(work_dir, ties, taps)
+            + pin_anchor_section(anchor_pins),
         )
         lvsdb_path, completed = runset_launch.run_runset(
             binary=binary,
@@ -323,7 +320,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         )
         # Issue #11557: grade the asserted ties before the database -- an
         # unresolved net or a pair no tap bridges is the run's answer.
-        layout_ties = read_layout_ties(work_dir, ties)
+        layout_ties = read_layout_ties(work_dir, ties, taps)
         try:
             diagnose_passives = (
                 request["reference"].get("deck") == "sg13g2"
@@ -353,6 +350,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         record = read_name_binding(
             script, deck_file, ran=name_binding_enabled(options, abstract_echo)
         )
+        pin_anchors = read_pin_anchors(work_dir, anchor_pins)
         unresolved = (
             _unresolved_reference_calls(
                 ref_sp,
@@ -380,11 +378,12 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    # Removed-card disclosures are warnings, never the status decision (#9316, #11087);
-    # so is each asserted layout tie the wrapper applied (#11557).
+    # Removed-card disclosures are warnings, never the status decision (#9316, #11087),
+    # as are the applied layout ties (#11557) and the anchored pins (#11984).
     mismatches = (
         verdict["mismatches"] + unresolved + filtered.disclosures + layout_ties.warnings
     )
+    mismatches += pin_anchors.findings()
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
     category_counts = Counter(m["category"] for m in mismatches)
@@ -412,8 +411,8 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "xref_log": verdict.pop("runset_xref_log", []),
     }
     record_name_binding(abstract_echo, runset_block, record)
-    if record is None and layout_ties.applied:
-        # Issue #11557: the deck ran behind the wrapper for the layout ties.
+    # The deck ran behind klt's wrapper for the ties (#11557) or anchors (#11984).
+    if record is None and (layout_ties.applied or pin_anchors.enabled):
         runset_block["comparison_mode"] = COMPARISON_MODE_OVERLAY
     provenance["runset"] = runset_block
 
@@ -430,7 +429,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             deck_file,
             net_ties,
         ),
-        **hints_echo(net_ties.echo, ties),
+        **hints_echo(net_ties.echo, ties, taps),
         **module_names_echo(gate),
         "layout": repo_relative_path(layout, repo_root=repo_root),
         "reference": request["reference"]["netlist"],
@@ -443,6 +442,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "status": verdict["status"],
         "power_connectivity": verdict["power_connectivity"],
         "body_verification": None,
+        "top_level_pin_anchoring": pin_anchors.block(),
         "device_parameter_coverage": None,
         "coverage": verdict["coverage"],
         "device_census": verdict["device_census"],

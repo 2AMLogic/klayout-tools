@@ -34,6 +34,7 @@ from .equiv_opaque_ports import (
     signed_ports,
 )
 from .equiv_opaque_sources import VERILOG_ATTRIBUTE
+from .equiv_rtlil_names import resolve_names
 
 #: The one-cell module the planning pass derives the macro under.
 PROBE_MODULE = "__klt_opaque_probe"
@@ -108,7 +109,7 @@ class DesignDump:
 
     @cached_property
     def _rtlil(self) -> dict[str, list[str]]:
-        text = _load_text(self._rtlil_path, self.label)
+        text = resolve_names(_load_text(self._rtlil_path, self.label))
         return {
             name: body.splitlines()
             for name, body in re.findall(

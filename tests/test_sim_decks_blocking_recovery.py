@@ -317,7 +317,7 @@ def test_retained_job_is_rechecked_after_queueing_at_the_gate(tmp_path, monkeypa
 
     class Gate:
         @contextmanager
-        def hold(self, abort):
+        def hold(self, abort, **_):
             if not fleet.statuses.get(job):  # only the retained job has to queue
                 fleet.statuses[job] = _DONE
                 abort()

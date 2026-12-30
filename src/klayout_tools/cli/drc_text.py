@@ -149,6 +149,18 @@ def _print_rule_list(listing: dict) -> None:
         print(f"{rule['id']}  {rule['check']}  {layers}{scope}  {rule['description']}")
 
 
+def _print_deck_execution(execution: dict | None) -> None:
+    """The ASAP7 deck's execution mode (issue #12088), only when a mode other
+    than flat was asked for, so a default run's text is unchanged."""
+    if not execution or execution["requested_mode"] == "flat":
+        return
+    detail = execution.get("fallback_reason")
+    if execution["mode"] == "hierarchical":
+        detail = f"{len(execution['flat_rules'])} rules evaluated flat"
+    suffix = f" ({detail})" if detail else ""
+    print(f"execution mode: {execution['mode']}{suffix}")
+
+
 def _print_text(report: dict) -> None:
     # `file` is the `{path, scope}` object (issue #2659) -- rendered via the
     # same courtesy helper `klt sim`/`klt pex` use, never the absolute path.
@@ -170,6 +182,7 @@ def _print_text(report: dict) -> None:
         )
         for line in deck_errors["error_lines"]:
             print(f"  {line}")
+    _print_deck_execution(report.get("deck_execution"))
     print(f"violations: {report['violation_count']}")
     if "waived_count" in report:
         print(f"waived: {report['waived_count']}")

@@ -18,6 +18,7 @@ the ``VPI error:`` record beside it changes no attribution.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from .functional_verification_base import (
     SDF_BENIGN_DIAGNOSTIC_CLASSES,
@@ -39,9 +40,10 @@ from .functional_verification_base import (
 #: issue's transcript carried this one alone: one rejected entry in a
 #: ~310k-entry ``INTERCONNECT`` annotation, reported ``annotated: true`` with
 #: no ``dropped`` class. The scan treats this line as an actionable
-#: diagnostic by itself. It is matched as a whole stripped line: a test's own
-#: output that quotes the string inside a longer line is not the simulator's
-#: line and stays ordinary output.
+#: diagnostic by itself. It is matched as a whole stripped line, or at the end
+#: of one when Icarus's ``port1`` detail line comes later
+#: (:func:`_is_vpi_intermodpath_head`): a test's own output that quotes the
+#: string is not the simulator's line and stays ordinary output.
 SDF_VPI_INTERMODPATH_REJECTED_LINE = "VPI error: Could not insert intermodpath!"
 
 #: The lines Icarus writes directly after
@@ -55,6 +57,74 @@ SDF_VPI_INTERMODPATH_REJECTED_LINE = "VPI error: Could not insert intermodpath!"
 SDF_VPI_INTERMODPATH_PORT_DETAIL_RE = re.compile(
     r"^port([12]) = \S+, port\1_has_index = \d+, port\1_bit_index = \d+$"
 )
+
+
+#: The first of those detail lines at the end of whatever line it is on. Icarus
+#: writes it, tab included, in one call, so another writer can only get in front.
+SDF_VPI_INTERMODPATH_PORT1_TAIL_RE = re.compile(
+    r"\tport1 = \S+, port1_has_index = \d+, port1_bit_index = \d+$"
+)
+
+
+def _is_vpi_intermodpath_head(lines: list[str], index: int) -> bool:
+    """Whether ``lines[index]`` heads one of Icarus's rejection records.
+
+    Icarus writes the head and its newline in one call, so a real head always
+    ends its line. It normally has the line to itself. Another writer (``$write``,
+    ``print(end="")``, a helper process) can put text in front of it, and then
+    the ``port1`` line Icarus writes next is what says the head is not a
+    quotation. A concurrent writer can put any amount of output between the two,
+    its own newline included (issue #11810), so that line is looked for at the
+    end of every later line, up to the next head.
+    """
+    stripped = lines[index].strip()
+    if not stripped.endswith(SDF_VPI_INTERMODPATH_REJECTED_LINE):
+        return False
+    if stripped == SDF_VPI_INTERMODPATH_REJECTED_LINE:
+        return True
+    for later in range(index + 1, len(lines)):
+        following = lines[later].rstrip()
+        if following.endswith(SDF_VPI_INTERMODPATH_REJECTED_LINE):
+            break
+        if SDF_VPI_INTERMODPATH_PORT1_TAIL_RE.search(following):
+            return True
+    return False
+
+
+def _own_diagnostic_head_re(own_paths: Sequence[str]) -> re.Pattern[str]:
+    """The head (``SDF WARNING|ERROR: <file>:<line>:``) of a diagnostic that
+    names one of this run's own files, ``own_paths``: what ``$sdf_annotate`` was
+    given, and the generated module that calls it (its argument warnings).
+
+    Such a head is read wherever it sits in a line (issue #11810). Every writer
+    of the transcript can leave a line open in front of it: ``$write``,
+    ``print(end="")``, a helper process the bench started, whose ``print``
+    writes its text and newline separately. Icarus writes the head in one call,
+    so nothing lands inside it. Only the exact paths count: SDF-like text a bench
+    quotes mid-line names another file, if perhaps one of the same name, and
+    stays ordinary output. With no ``own_paths`` nothing matches.
+    """
+    files = "|".join(re.escape(path) for path in own_paths) or "(?!)"
+    return re.compile(rf"SDF (?:WARNING|ERROR): (?:{files}):\d+:")
+
+
+def _diagnostic_on(line: str, own_head: re.Pattern[str]) -> str | None:
+    """The diagnostic the marker-bearing stripped ``line`` carries, or ``None``
+    when it carries no trustworthy one.
+    """
+    own = list(own_head.finditer(line))
+    if own:
+        return line[own[-1].start() :]
+    if not SDF_DIAGNOSTIC_LINE_RE.match(line):
+        # Marker present, Icarus's own shape absent: a stdout splice, not a
+        # diagnostic (issue #1136). Untrustworthy in both directions, so it
+        # is counted in neither.
+        return None
+    if SDF_SPLICED_LOG_HEADER_RE.search(line):
+        # Well-formed head, but a cocotb log header is embedded in it: the
+        # same splice landing after the locator (issue #2996).
+        return None
+    return line
 
 
 def _vpi_intermodpath_record(lines: list[str], head: int) -> str:
@@ -87,12 +157,12 @@ def _sdf_located_first(diagnostics: list[str]) -> list[str]:
     order.
 
     A refusal message quotes only the first few diagnostics. In a merged
-    transcript the ``VPI error:`` records come first -- ``vvp``'s stderr is
-    unbuffered where its stdout is not -- and name bare port names, which in
-    a large netlist thousands of pins share; the ``<file>:<line>:`` locator
-    on the conventional line is what finds the entry in the SDF, so the
-    sample stays made of those (issue #10067). The count a message reports
-    is of ``diagnostics`` itself, which this does not change.
+    transcript each ``VPI error:`` record precedes its companion ``SDF
+    ERROR`` line, and names bare port names, which in a large netlist
+    thousands of pins share; the ``<file>:<line>:`` locator on the
+    conventional line is what finds the entry in the SDF, so the sample stays
+    made of those (issue #10067). The count a message reports is of
+    ``diagnostics`` itself, which this does not change.
     """
     return sorted(
         diagnostics,
@@ -102,7 +172,9 @@ def _sdf_located_first(diagnostics: list[str]) -> list[str]:
     )
 
 
-def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
+def _scan_sdf_diagnostics(
+    *log_paths: str, own_paths: Sequence[str] = ()
+) -> tuple[list[str], dict[str, int]]:
     """Every *actionable* SDF diagnostic Icarus emitted across ``log_paths``,
     plus a per-class count of the *benign* diagnostics filtered out alongside
     them.
@@ -130,48 +202,46 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     ``SDF ERROR: <file>:<line>: Could not find intermodpath!``, is caught by
     that marker scan, but the two lines travel on different streams, so a
     transcript can carry the ``VPI error:`` record without it. The head line
-    is therefore actionable by itself -- matched as a whole stripped line, so
-    a test's own output that quotes the string stays ordinary output -- and
-    is reported once with the ``port1``/``port2`` detail lines Icarus writes
-    after it (:func:`_vpi_intermodpath_record`).
+    is therefore actionable by itself -- recognised by
+    :func:`_is_vpi_intermodpath_head`, so a test's own output that quotes the
+    string stays ordinary output -- and is reported once with the
+    ``port1``/``port2`` detail lines Icarus writes after it
+    (:func:`_vpi_intermodpath_record`).
 
-    A marker-bearing line is classified at all only once it matches
+    A diagnostic naming a file in ``own_paths`` (what ``$sdf_annotate`` was
+    given, and the generated annotation module) is read from its head, the last
+    one on the line, whatever precedes it (:func:`_own_diagnostic_head_re`), and
+    then classified as below.
+
+    Any other marker-bearing line is classified at all only once it matches
     :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
     ``<file>:<line>:`` shape Icarus gives every diagnostic it writes. One
     that carries the marker but not the shape is a *corrupted* line, not a
-    diagnostic (issue #1136): Icarus's own C-level ``printf`` output and
-    cocotb's Python logging share one stdout fd, and under a non-tty capture
-    both are commonly fully- rather than line-buffered, so a flush from one
-    can land mid-line inside a not-yet-flushed line from the other. The
-    observed splice ate the tail of a benign ``TIMINGCHECK`` warning -- and
-    with it the very substring the benign exemption keys on -- turning a
-    fully-applied annotation into a reported failure.
+    diagnostic (issue #1136), and is dropped from *both* buckets rather than
+    counted in either: nothing after the marker survived, so it is no more
+    evidence of a real problem than of a benign one. The same applies to a
+    line that matches the shape but also contains an embedded cocotb log-line
+    header (:data:`SDF_SPLICED_LOG_HEADER_RE`, issue #2996): the cut landed
+    after the locator -- inside the message, or inside the path with the
+    other line's own locator -- so the message is cut (``TIM`` rather than
+    ``TIMINGCHECK``) and equally untrustworthy. Its orphaned tail
+    (``INGCHECK not supported.``) carries no marker and is already ignored.
 
-    Such a line is dropped from *both* buckets rather than counted in
-    either: nothing after the marker survived the splice, so it is no more
-    evidence of a real problem than of a benign one. That cannot mask a real
-    failure in practice, because Icarus emits one diagnostic **per failing
-    SDF entry** -- the failure modes this gate exists to catch arrive in the
-    dozens-to-hundreds (spike §3.3's 50-flop netlist annotated 0 flops and
-    logged 50 ``SDF ERROR`` lines), while a splice corrupts only the single
-    line an interleaved flush lands in, leaving every sibling intact and the
-    gate firing on those.
+    Those two rules are a guard; they are not what keeps the gate sound.
+    Ignoring a split line is harmless only where a failure arrives in volume
+    (spike §3.3's 50-flop netlist annotated 0 flops and logged 50 ``SDF
+    ERROR`` lines). A single rejected entry has no sibling. So Icarus runs
+    write the transcript unbuffered (issue #11810,
+    :func:`functional_verification_base._unbuffered_test_kwargs`), which
+    keeps each diagnostic in one piece -- before that, block-buffered stdout
+    was flushed mid-line -- and the own-file rule reads it behind whatever
+    another writer left open. ``klt`` adds no output of its own to separate
+    them: that would split a bench's ``pass_marker``/``fail_marker`` text.
 
-    Dropping the line from ``dropped`` too did cost the reported
-    ``timingcheck`` count one per splice, so a run could report 299 of 300
-    sections depending on the length of its directory (issue #10257). That
-    count is now read from the SDF text the simulator was given
-    (``functional_verification_sdf_timingcheck._reconcile_sdf_dropped``) and
-    this scan's is only a floor on it; the classification here is unchanged,
-    and a spliced line still counts in neither bucket.
-
-    The same applies to a line that matches the shape but also contains an
-    embedded cocotb log-line header (:data:`SDF_SPLICED_LOG_HEADER_RE`,
-    issue #2996): the splice landed after the locator -- inside the message,
-    or inside the path with the spliced-in line's own locator -- so the
-    message is cut (``TIM`` rather than ``TIMINGCHECK``) and equally
-    untrustworthy. Its orphaned tail (``INGCHECK not supported.``) carries no
-    marker and is already ignored.
+    The reported ``timingcheck`` count does not rest on this scan (issue
+    #10257): it is read from the SDF text the simulator was given
+    (``functional_verification_sdf_timingcheck._reconcile_sdf_dropped``), and
+    this scan's count is only a floor on it.
 
     Every supplied transcript must be successfully read. Missing, unreadable,
     or incompletely read logs raise ``FunctionalVerificationError``: this scan
@@ -180,6 +250,7 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     read log contains no observed diagnostic; it is not proof of complete
     annotation coverage.
     """
+    own_head = _own_diagnostic_head_re(own_paths)
     actionable: list[str] = []
     dropped: dict[str, int] = {}
     for log_path in log_paths:
@@ -194,7 +265,7 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
             ) from exc
         for index, line in enumerate(lines):
             stripped = line.strip()
-            if stripped == SDF_VPI_INTERMODPATH_REJECTED_LINE:
+            if _is_vpi_intermodpath_head(lines, index):
                 actionable.append(_vpi_intermodpath_record(lines, index))
                 continue
             if SDF_OMITTED_ANNOTATION_MARKER in stripped:
@@ -202,26 +273,19 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
                 continue
             if not any(marker in stripped for marker in SDF_DIAGNOSTIC_MARKERS):
                 continue
-            if not SDF_DIAGNOSTIC_LINE_RE.match(stripped):
-                # Marker present, Icarus's own shape absent: a stdout splice,
-                # not a diagnostic (issue #1136). Untrustworthy in both
-                # directions, so it is counted in neither.
-                continue
-            if SDF_SPLICED_LOG_HEADER_RE.search(stripped):
-                # Well-formed head, but a cocotb log header is embedded in
-                # it: the same splice landing after the locator (issue
-                # #2996). Dropped from both buckets, as above.
+            diagnostic = _diagnostic_on(stripped, own_head)
+            if diagnostic is None:
                 continue
             benign_class = next(
                 (
                     klass
                     for marker, klass in SDF_BENIGN_DIAGNOSTIC_CLASSES.items()
-                    if marker in stripped
+                    if marker in diagnostic
                 ),
                 None,
             )
             if benign_class is not None:
                 dropped[benign_class] = dropped.get(benign_class, 0) + 1
                 continue
-            actionable.append(stripped)
+            actionable.append(diagnostic)
     return actionable, dropped

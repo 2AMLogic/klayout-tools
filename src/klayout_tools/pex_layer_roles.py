@@ -1,5 +1,6 @@
-"""Assign curated metal roles to a runset database's layers (issues #6606,
-#11907), for the net correspondence of the merged ``klt pex`` route.
+"""Assign curated metal and poly roles to a runset database's layers (issues
+#6606, #11841, #11907), for the net correspondence of the merged ``klt pex``
+route.
 
 A layer the database saved with its stream layer/datatype is identified by
 it. An anonymous one is compared with the source stream's masks, and stays
@@ -7,6 +8,11 @@ unidentified when a mask that is not a declared metal fits it exactly. A
 second copy of a conductor does that. The comparison cannot tell which of the
 two the runset read, so only the parasitics file's
 ``correspondence_ignore_layers`` sets a copy aside.
+
+Poly is identified outright or not at all: by its layer/datatype, or as an
+anonymous layer that fits no metal and reproduces the complete islands of the
+source poly mask and of no other. A layer that merely lies inside that mask,
+such as a derived gate strip, is never taken for poly.
 """
 
 from __future__ import annotations
@@ -46,6 +52,11 @@ def _connects_layer(lvs: Any, nets: Sequence[Any], layer_index: int) -> bool:
     )
 
 
+def _same_islands(mask: Any, region: Any) -> bool:
+    """Whether ``region`` is exactly the islands of ``mask`` that it touches."""
+    return (mask.overlapping(region) ^ region).is_empty()
+
+
 def _anonymous_role(
     region: Any,
     metal_masks: Mapping[str, Any],
@@ -68,12 +79,8 @@ def _anonymous_role(
             candidates.append(role)
     if not candidates:
         return None, [], []
-
-    def same_islands(mask: Any) -> bool:
-        return (mask.overlapping(region) ^ region).is_empty()
-
-    exact = [role for role in candidates if same_islands(metal_masks[role])]
-    others = [pair for pair, mask in other_masks if same_islands(mask)]
+    exact = [role for role in candidates if _same_islands(metal_masks[role], region)]
+    others = [pair for pair, mask in other_masks if _same_islands(mask, region)]
     if len(candidates) == 1 and exact and not others:
         return exact[0], [], []
     if others and not exact:
@@ -81,6 +88,22 @@ def _anonymous_role(
     fits = sorted([*(metals[int(role[5:])] for role in exact), *others])
     coincident = [format_layer(pair) for pair in fits] if len(fits) > 1 else []
     return None, candidates, coincident
+
+
+def _anonymous_role_or_poly(
+    region: Any,
+    metal_masks: Mapping[str, Any],
+    other_masks: Sequence[tuple[tuple[int, int], Any]],
+    metals: Sequence[tuple[int, int]],
+    poly: tuple[int, int] | None,
+) -> tuple[str | None, list[str], list[str]]:
+    """:func:`_anonymous_role`, then the poly test for a layer that has
+    neither a metal role nor a metal candidate."""
+    role, candidates, fits = _anonymous_role(region, metal_masks, other_masks, metals)
+    if role or candidates or region.is_empty():
+        return role, candidates, fits
+    same = [pair for pair, mask in other_masks if _same_islands(mask, region)]
+    return ("poly" if same == [poly] else None), [], []
 
 
 def _stream_masks(
@@ -116,13 +139,17 @@ def layer_roles(
     top_cell: Any,
     metals: Sequence[tuple[int, int]],
     ignored: Collection[tuple[int, int]] = (),
+    poly: tuple[int, int] | None = None,
 ) -> tuple[dict[int, str], dict[int, list[str]], dict[int, list[str]]]:
     """``(roles, uncertain, coincident)`` by database layer index. Use the
-    stream layer/datatype first, then compare anonymous layers.
+    stream layer/datatype first, then compare anonymous layers. A role is
+    ``metal<i>`` or, for the deck's ``poly`` layer, ``poly``.
 
     A database that itself connects a declared-ignored layer/datatype, as
     shapes or as labels, contradicts the declaration, which is then an error."""
     role_by_gds = {pair: f"metal{i}" for i, pair in enumerate(metals)}
+    # Poly is named by its own pair, and never weighed as a metal mask.
+    role_by_pair = role_by_gds | ({poly: "poly"} if poly else {})
     nets = list(circuit.each_net())
     roles = {}
     anonymous = []
@@ -138,16 +165,16 @@ def layer_roles(
                 "runset database connects that layer to nets of "
                 f"'{circuit.name}'; remove it from the list"
             )
-        elif pair in role_by_gds:
-            roles[layer] = role_by_gds[pair]
+        elif pair in role_by_pair:
+            roles[layer] = role_by_pair[pair]
     uncertain = {}
     coincident = {}
     if anonymous:
         metal_masks, other_masks = _stream_masks(layout, top_cell, role_by_gds, ignored)
         for layer in anonymous:
             region = union_of_net_regions(lvs, nets, layer)
-            role, candidates, fits = _anonymous_role(
-                region, metal_masks, other_masks, metals
+            role, candidates, fits = _anonymous_role_or_poly(
+                region, metal_masks, other_masks, metals, poly
             )
             if role is not None:
                 roles[layer] = role
@@ -158,20 +185,47 @@ def layer_roles(
     return roles, uncertain, coincident
 
 
-def coincidence_warnings(incomplete: Sequence[Mapping[str, Any]]) -> list[str]:
-    """One warning per set of coincident source layers that left nets without
-    parasitics, saying what to do about it. ``incomplete`` is the report's
-    ``net_correspondence.incomplete_geometry``."""
+_COINCIDENCE_REMEDY = (
+    "If neither the runset nor the extraction deck reads one of them, list it "
+    "in correspondence_ignore_layers in the --parasitics-file. Otherwise have "
+    "the runset connect the conductor's input layer itself, so its database "
+    "keeps the layer/datatype"
+)
+
+
+def _coincidences(
+    incomplete: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, str]]:
+    """``(source layers, runset nets)`` for each set of coincident source
+    layers named by the ``incomplete`` geometry gaps."""
     nets: dict[tuple[str, ...], set[str]] = {}
     for gap in incomplete:
         if fits := gap.get("coincident_layers"):
             nets.setdefault(tuple(fits), set()).add(gap["runset_net"])
     return [
-        "net correspondence: an unnamed runset layer fits source layers "
-        f"{', '.join(fits)} equally, so no parasitics are attached to net(s) "
-        f"{', '.join(sorted(names))}. If neither the runset nor the extraction "
-        "deck reads one of them, list it in correspondence_ignore_layers in the "
-        "--parasitics-file. Otherwise have the runset connect the conductor's "
-        "input layer itself, so its database keeps the layer/datatype"
+        (", ".join(fits), ", ".join(sorted(names)))
         for fits, names in sorted(nets.items())
     ]
+
+
+def coincidence_warnings(incomplete: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One warning per set of coincident source layers that left nets without
+    parasitics, saying what to do about it. ``incomplete`` is the report's
+    ``net_correspondence.incomplete_geometry``."""
+    return [
+        "net correspondence: an unnamed runset layer fits source layers "
+        f"{fits} equally, so no parasitics are attached to net(s) {names}. "
+        f"{_COINCIDENCE_REMEDY}"
+        for fits, names in _coincidences(incomplete)
+    ]
+
+
+def coincidence_cause(incomplete: Sequence[Mapping[str, Any]]) -> str:
+    """The same cause and remedy as one clause, for a refusal that discards the
+    report and its warnings (issue #12176). Empty when no gap in
+    ``incomplete`` names coincident layers."""
+    causes = [
+        f"an unnamed runset layer on net(s) {names} fits source layers {fits} equally"
+        for fits, names in _coincidences(incomplete)
+    ]
+    return f"{'; '.join(causes)}. {_COINCIDENCE_REMEDY}" if causes else ""

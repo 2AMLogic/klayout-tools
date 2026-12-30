@@ -81,6 +81,14 @@ DEFECTS = {
         {"route_disable_via_gen": "yes"},
         "request.route_disable_via_gen must be a boolean",
     ),
+    "timing_driven_placement": (
+        {"timing_driven_placement": "off"},
+        "request.timing_driven_placement must be a boolean",
+    ),
+    "resizer_repair": (
+        {"resizer_repair": 0},
+        "request.resizer_repair must be a boolean",
+    ),
 }
 
 
@@ -203,6 +211,19 @@ def test_detailed_iteration_settings_survive_each_batch_upload(fake):
     (issue #11677); the worker's own `klt place-and-route` reads them the
     way the local backend does."""
     fields = {"route_detailed_iterations": 4, "route_disable_via_gen": True}
+    path = _rewrite(fake, **fields)
+    run_place_and_route(path, backend="batch")
+
+    assert len(fake.launched) == len(CORNERS)
+    for job_id in fake.launched:
+        unit = json.loads(fake.upload(job_id, "request.json").read_text())
+        assert {key: unit[key] for key in fields} == fields
+
+
+def test_pass_switches_survive_each_batch_upload(fake):
+    """``timing_driven_placement``/``resizer_repair`` reach each worker's
+    request document verbatim (issue #11833)."""
+    fields = {"timing_driven_placement": False, "resizer_repair": False}
     path = _rewrite(fake, **fields)
     run_place_and_route(path, backend="batch")
 

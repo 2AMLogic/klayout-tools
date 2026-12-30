@@ -232,10 +232,15 @@ def _no_host_sim_backend_default(monkeypatch):
     # and a test that counts a refused launch's attempts must not inherit a
     # retry budget. The tests about the variable set it themselves.
     monkeypatch.delenv("KLT_BATCH_CAPACITY_WAIT_S", raising=False)
-    # The launch gate is process-wide (issue #11274): a shared vCPU budget
-    # refusal in one test must not serialize the concurrent launches of the
-    # next, so every test starts with the gate open.
-    monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
+    # The launch gate is process-wide (issue #11274): a capacity refusal in
+    # one test must not serialize the concurrent launches of the next, so every
+    # test starts with the gate open. Its launch limit is set above what any
+    # test runs at once, so that no test's concurrency depends on the host's
+    # CPU count (issue #11975); the limit's own tests set it.
+    monkeypatch.setattr(
+        sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate(limit=64)
+    )
+    monkeypatch.delenv(sim_batch_launch.MAX_LAUNCHES_ENV, raising=False)
     # The headroom readings are process-wide too (issue #11399): a reading one
     # test took must not serve the next, so every test starts with none.
     monkeypatch.setattr(
