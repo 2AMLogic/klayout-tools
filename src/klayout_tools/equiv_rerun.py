@@ -100,9 +100,9 @@ def _carries(report: Mapping[str, Any], path: tuple[str, ...]) -> bool:
 
 def tolerated_absent_paths(committed: Mapping[str, Any]) -> frozenset[tuple[str, ...]]:
     """The :data:`RERUN_TOLERATED_ABSENT_PATHS` entries ``committed`` does
-    not carry -- ``rerun_equiv_report_with``'s ``extra_exclude``. A
-    ``transition_check`` block written before issue #12078 also lacks
-    ``proven`` and ``unproven``; a report with no block lacks nothing."""
+    not carry -- ``rerun_equiv_report_with``'s ``extra_exclude``. Also
+    tolerate additive fields from issues #12065 and #12078 when an older
+    report has a ``transition_check`` block that lacks them."""
     absent = {
         path for path in RERUN_TOLERATED_ABSENT_PATHS if not _carries(committed, path)
     }
@@ -110,7 +110,7 @@ def tolerated_absent_paths(committed: Mapping[str, Any]) -> frozenset[tuple[str,
     if isinstance(block, Mapping):
         absent |= {
             ("transition_check", key)
-            for key in ("proven", "unproven")
+            for key in ("proven", "unproven", "complemented_registers")
             if key not in block
         }
     return frozenset(absent)
