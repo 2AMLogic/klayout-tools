@@ -3110,8 +3110,9 @@ its original bytes gives `match` (exit 0).
 Each include is recorded on its own, so one that cannot be pinned is never
 silent and never hides a readable sibling: it is recorded
 `{"target", "sha256": null, "unhashed_reason"}` with reason `env_var` (a `$VAR`
-target), `not_found` or `unreadable`, and `--check` lists it under `skipped`,
-leaving `status` to the checks that did run. `.inc` is pinned although Netgen
+target with no file at its literal path), `not_found` or `unreadable`.
+`--check` lists it under `skipped`, leaving `status` to the checks that did
+run. `.inc` is pinned although Netgen
 1.5.133 ignores it, so a build that follows it never reads an unpinned file;
 `.lib <file> <section>` is not followed by Netgen and not recorded. A library
 that includes nothing keeps its entry shape.

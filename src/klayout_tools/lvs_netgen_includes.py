@@ -16,8 +16,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Any
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, NamedTuple
 
+from ._jsongz import GZIP_MAGIC
 from .lvs_base import LvsError
 from .lvs_gzip_input import decompressed
 
@@ -52,7 +55,7 @@ def anchor_includes(library: str, text: bytes) -> bytes:
     absolute against ``library``'s directory, for a copy of it written
     elsewhere. Netgen takes the target as one token, so a resolved path it
     would cut short is an error."""
-    base = os.path.dirname(os.path.abspath(library))
+    base = Path(library).absolute().parent
 
     def anchored(match: re.Match[bytes]) -> bytes:
         targets = include_targets(match.group(0))
@@ -73,29 +76,59 @@ def anchor_includes(library: str, text: bytes) -> bytes:
     return _INCLUDE_DIRECTIVE.sub(anchored, text)
 
 
-def _follow_include(
-    parent: str, target: str
-) -> tuple[str, dict[str, Any], bytes | None]:
-    """``(resolved path, record, bytes read)`` for one include of ``parent``.
-    A relative target resolves from the including file's directory, as Netgen
-    resolves it (not from its working directory, and without expanding
-    ``$VAR`` or ``~``); an include it cannot read is recorded unhashed."""
-    path = os.path.abspath(
-        os.path.join(os.path.dirname(os.path.abspath(parent)), target)
-    )
-    reason = "env_var" if "$" in target else None
-    data: bytes | None = None
-    if reason is None and not os.path.isfile(path):
-        reason = "not_found"
-    if reason is None:
-        try:
-            with open(path, "rb") as handle:
-                data = handle.read()
-        except OSError:
-            reason = "unreadable"
-    if data is None:
-        return path, {"target": target, "sha256": None, "unhashed_reason": reason}, None
-    return path, {"path": path, "sha256": hashlib.sha256(data).hexdigest()}, data
+def _file_location(path: str) -> str:
+    # Resolve directory symlinks before "..", but keep a symlink at the leaf:
+    # Netgen opens nested includes relative to the name it read.
+    directory, name = os.path.split(path)
+    return os.path.join(os.path.realpath(directory), name)
+
+
+class _Include(NamedTuple):
+    path: str
+    target: str
+    data: bytes | None
+    unhashed_reason: str | None = None
+
+    def record(self) -> dict[str, Any]:
+        if self.data is None:
+            return {
+                "target": self.target,
+                "sha256": None,
+                "unhashed_reason": self.unhashed_reason,
+            }
+        return {"path": self.path, "sha256": hashlib.sha256(self.data).hexdigest()}
+
+
+def _follow_include(parent: str, target: str) -> _Include:
+    """Open the literal target beside the including file, as Netgen does."""
+    path = os.path.join(os.path.dirname(parent), target)
+    if not os.path.isfile(path):
+        reason = "env_var" if "$" in target else "not_found"
+        return _Include(path, target, None, reason)
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return _Include(path, target, None, "unreadable")
+    return _Include(_file_location(path), target, data)
+
+
+def _walk_includes(library: str, text: bytes) -> Iterator[_Include]:
+    """Scan plain library text and yield each included file's stored bytes."""
+    location = _file_location(library)
+    seen = {location}
+    pending = [(location, text)]
+    while pending:
+        parent, data = pending.pop(0)
+        for target in include_targets(data):
+            included = _follow_include(parent, target)
+            if included.path in seen:
+                continue
+            seen.add(included.path)
+            yield included
+            if included.data is not None:
+                pending.append(
+                    (included.path, decompressed(included.data, included.path))
+                )
 
 
 def library_includes(library: str, text: bytes) -> list[dict[str, Any]]:
@@ -103,33 +136,27 @@ def library_includes(library: str, text: bytes) -> list[dict[str, Any]]:
     stored bytes ``text``), nested ones too, in discovery order, as ``{"path",
     "sha256"}`` -- or ``{"target", "sha256": null, "unhashed_reason"}`` for a
     target whose content cannot be pinned: ``"env_var"`` (a ``$`` target,
-    left unexpanded), ``"not_found"`` or ``"unreadable"``.
+    absent under its literal name), ``"not_found"`` or ``"unreadable"``.
 
     Each include is recorded on its own, so one that cannot be pinned never
     hides a readable sibling. ``klt sim``'s stager is deliberately not used:
     it follows the off-host rules of a job upload (a ``$`` comment makes the
     whole line a ``$VAR`` target, the host's ``$PDK_ROOT`` is left unhashed, a
     missing include abandons the closure), none of which are Netgen's."""
-    records: list[dict[str, Any]] = []
-    seen: set[Any] = {os.path.realpath(library)}
-    pending = [(library, text)]
-    while pending:
-        parent, data = pending.pop(0)
-        # Targets are read from the text; each digest is of the stored bytes.
-        for target in include_targets(decompressed(data, parent)):
-            path, record, body = _follow_include(parent, target)
-            identity = (
-                os.path.realpath(path)
-                if body is not None
-                else (path, record["unhashed_reason"])
+    plain = decompressed(text, library)
+    return [included.record() for included in _walk_includes(library, plain)]
+
+
+def require_plain_includes(library: str, text: bytes) -> None:
+    """Check the current files before Netgen opens a pin-order library itself."""
+    for included in _walk_includes(library, text):
+        if included.data is not None and included.data.startswith(GZIP_MAGIC):
+            raise LvsError(
+                f"the netgen engine cannot read the gzipped file '{included.path}', "
+                f"which pin-order source '{library}' includes: Netgen follows the "
+                "include itself and cannot decompress it. Decompress that file, "
+                "or use engine 'klayout'"
             )
-            if identity in seen:
-                continue
-            seen.add(identity)
-            records.append(record)
-            if body is not None:
-                pending.append((path, body))
-    return records
 
 
 def pin_order_record(library: str | None, path: str, cells: int) -> dict[str, Any]:

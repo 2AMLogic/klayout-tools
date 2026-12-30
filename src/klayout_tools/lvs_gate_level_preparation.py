@@ -149,11 +149,15 @@ def _read_reference_bytes(path: str) -> bytes:
         ) from exc
 
 
-def _read_reference_text(path: str, *, prepared: str | None = None) -> str:
+def _read_reference_text(path: str, form: str, *, prepared: str | None = None) -> str:
     """Reuse the prepared input when the source may have changed."""
     if prepared is not None:
         return prepared
-    return decode_netlist(_read_reference_bytes(path), path)
+    # KLayout opens gzipped SPICE in place. Exposing its includes to the
+    # SPICE text pre-pass would re-anchor them relative to a symlink's name.
+    return decode_netlist(
+        _read_reference_bytes(path), path, allow_gzip=form == "gate-level-verilog"
+    )
 
 
 def _apply_gate_level_steps(

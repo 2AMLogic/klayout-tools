@@ -18,7 +18,13 @@ import pytest
 
 import lvs_tmp_repo
 from klayout_tools.cli import main
-from klayout_tools.lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
+from klayout_tools.lvs import (
+    LvsError,
+    check_lvs_report,
+    read_reference_netlist,
+    rerun_lvs_report,
+    run_lvs,
+)
 from klayout_tools.lvs_gate_level_convert import _library_cell_body_lookup
 from klayout_tools.lvs_netgen_includes import library_includes
 from klayout_tools.signoff import build_tier_report
@@ -143,6 +149,22 @@ def test_gzipped_inputs_compare_as_the_plain_files_do(
         (source,) = report["provenance"]["pin_order_sources"]
         assert source["sha256"] == digest(req["reference"]["pin_order_files"][0])
         assert source["cells"] == 2
+
+
+def test_direct_gate_level_reader_decompresses_its_own_inputs(tmp_path):
+    reference = request(tmp_path, gz_reference=True, gz_library=True)["reference"]
+
+    netlist = read_reference_netlist(
+        reference["netlist"],
+        form=reference["form"],
+        pin_order_files=reference["pin_order_files"],
+    )
+
+    top = netlist.circuit_by_name("TOP")
+    assert sorted(inst.circuit_ref().name for inst in top.each_subcircuit()) == [
+        "BUF",
+        "INV",
+    ]
 
 
 def test_uncompressed_digests_are_those_of_the_file(tmp_path):

@@ -2715,7 +2715,7 @@ def read_reference_netlist(
     from .netlist_normalize import NormalizeError, detect_subckt_call_devices
     from .netlist_normalize_includes import convert_subckt_call_closure, discard_scratch
 
-    text = _read_reference_text(path, prepared=gate_level_converted)
+    text = _read_reference_text(path, form, prepared=gate_level_converted)
     text, read_path, tmp_path = prepare_reference_text(
         text, path, form, source_cards, source_card_records
     )

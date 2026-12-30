@@ -16,7 +16,7 @@ import test_lvs_klayout_runset as base
 from helpers import lvs_runset_fixtures as fx
 from klayout_tools.lvs import LvsError, check_lvs_report, run_lvs
 from lvs_composite_support import write_inputs
-from test_lvs_gzip_inputs import MISWIRED, VERILOG, comparable, digest, request, stored
+from test_lvs_gzip_inputs import MISWIRED, VERILOG, comparable, digest, request
 from test_lvs_layout_form_netgen import (
     BUF_LIBRARY,
     MINI_NETGEN_SETUP,
@@ -81,34 +81,68 @@ def test_netgen_source_route_reads_plain_copies_of_gzipped_files(tmp_path):
 
 
 @needs_netgen
-def test_netgen_source_route_keeps_a_gzipped_librarys_relative_include(tmp_path):
+def test_netgen_follows_nested_includes_beside_each_symlink(tmp_path):
     header, body = BUF_LIBRARY.split("\n", 1)
     body = body.rsplit(".ends", 1)[0]
-    lib_text = f"{header}\n.include models/buf.spice\n.ends\n"
-    req = _source_route(tmp_path / "run", lib_text=lib_text)
-    included = tmp_path / "run" / "models" / "buf.spice"
-    included.parent.mkdir()
-    included.write_text(body)
+    root = tmp_path / "run"
+    lib_text = f".include a/cell.inc\n{header}\n.include b/cell.inc\n.ends\n"
+    req = _source_route(root, lib_text=lib_text)
+    wrapper = root / "cell.inc"
+    wrapper.write_text(".include devices.spice\n")
+    for name, devices in (("a", "* no devices\n"), ("b", body)):
+        directory = root / name
+        directory.mkdir()
+        (directory / "cell.inc").symlink_to(wrapper)
+        (directory / "devices.spice").write_text(devices)
     _gzip_netgen_inputs(req)
 
     report = run_lvs(json.dumps(req))
-
     assert report["status"] == "match", report["mismatches"]
+
+    included = root / "b" / "devices.spice"
+    _gzip_in_place(str(included))
+    with pytest.raises(LvsError) as raised:
+        run_lvs(json.dumps(req))
+    assert f"netgen engine cannot read the gzipped file '{included}'" in str(
+        raised.value
+    )
 
 
 @needs_netgen
 @pytest.mark.parametrize("gzip_library", [False, True], ids=["plain", "gzipped"])
-def test_netgen_source_route_refuses_a_gzipped_include(tmp_path, gzip_library):
+@pytest.mark.parametrize(
+    "target", ["buf.inc.gz", "device$rev.spice", "lib/../device.spice"]
+)
+def test_netgen_source_route_refuses_a_gzipped_include(tmp_path, gzip_library, target):
     header, body = BUF_LIBRARY.split("\n", 1)
     body = body.rsplit(".ends", 1)[0]
-    req = _source_route(
-        tmp_path / "run", lib_text=f"{header}\n.include buf.inc.gz\n.ends\n"
-    )
-    included = stored(tmp_path / "run" / "buf.inc.gz", body, compress=True)
+    root = tmp_path / "run"
+    req = _source_route(root, lib_text=f"{header}\n.include {target}\n.ends\n")
+    if target.startswith("lib/"):
+        revision = root / "models" / "rev2"
+        revision.mkdir(parents=True)
+        (root / "lib").symlink_to(revision, target_is_directory=True)
+        (root / "device.spice").write_text("* lexical decoy\n")
+    included = (root / target).resolve()
+    included.write_text(body)
     library = req["reference"]["pin_order_files"][0]
     if gzip_library:
         _gzip_in_place(library)
 
+    report = run_lvs(json.dumps(req))
+    assert report["status"] == "match", report["mismatches"]
+    (source,) = report["provenance"]["pin_order_sources"]
+    assert source["includes"] == [
+        {
+            "path": {
+                "scope": "repo",
+                "path": included.relative_to(tmp_path.resolve()).as_posix(),
+            },
+            "sha256": digest(str(included)),
+        }
+    ]
+
+    _gzip_in_place(str(included))
     with pytest.raises(LvsError) as raised:
         run_lvs(json.dumps(req))
 

@@ -17,15 +17,6 @@ from ._jsongz import GZIP_MAGIC
 from .lvs_base import LvsError
 
 
-def is_gzip_file(path: str) -> bool:
-    """Whether ``path`` holds a gzip stream; ``False`` if it cannot be read."""
-    try:
-        with open(path, "rb") as handle:
-            return handle.read(len(GZIP_MAGIC)) == GZIP_MAGIC
-    except OSError:
-        return False
-
-
 def decompressed(data: bytes, path: str) -> bytes:
     """``data``, the stored bytes of ``path``, decompressed if they are gzip."""
     if not data.startswith(GZIP_MAGIC):
@@ -39,14 +30,13 @@ def decompressed(data: bytes, path: str) -> bytes:
         ) from exc
 
 
-def decode_netlist(data: bytes, path: str) -> str:
-    """``data`` as netlist text: decompressed if gzip, then UTF-8 with
+def decode_netlist(data: bytes, path: str, *, allow_gzip: bool = True) -> str:
+    """``data`` as netlist text: optionally decompress gzip, then use UTF-8 with
     undecodable bytes replaced and universal newlines."""
+    if allow_gzip:
+        data = decompressed(data, path)
     return (
-        decompressed(data, path)
-        .decode("utf-8", errors="replace")
-        .replace("\r\n", "\n")
-        .replace("\r", "\n")
+        data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     )
 
 
