@@ -17,6 +17,7 @@ _SHARED = {
     "extraction_sub_metal",
     "finfet",
     "parasitics",
+    "parasitics_poly",
     "user_deck",
 }
 
