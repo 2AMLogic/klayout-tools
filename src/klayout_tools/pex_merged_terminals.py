@@ -32,10 +32,11 @@ its counterpart is simply not written (``unwritten_resistance_ohm``).
 A net with no mappable terminal at all gets one of two forms (issue
 #12071). The default ``shielding`` writes the net's whole R between its node
 and a fresh hub holding the capacitors: no signal crosses it at DC, but in
-AC and transient analysis the capacitors' current does, so above
-1 / (2 pi R C) the R screens the net's own capacitance and the net loads its
-driver as R rather than as C. ``unwritten`` leaves the R out and hangs the
-capacitors on the net's own node instead.
+AC and transient analysis the capacitors' current does. For a capacitance to
+AC ground, above 1 / (2 pi R C) the R screens it and the net loads its driver
+as R rather than as C; coupled loading also depends on the other end.
+``unwritten`` leaves the R out and hangs the capacitors on the net's own node
+instead.
 
 Like the rest of the merged leg this is a **private implementation module,
 not part of the public API**.

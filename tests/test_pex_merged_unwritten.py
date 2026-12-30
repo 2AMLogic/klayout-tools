@@ -288,6 +288,7 @@ def test_only_a_hub_with_a_capacitor_is_named_and_coupling_alone_counts(tmp_path
             parasitics={"nets": nets},
         )
         assert leg.read_text().count("_plr ") == 3  # every net keeps its R
+        assert leg.read_text().count("_plcc ") == (1 if coupling_ff else 0)
         return corr["shielding_resistance_nets"]
 
     assert _named(5.0) == ["a", "b"]
@@ -326,7 +327,9 @@ def test_the_warning_names_the_screened_nets_and_says_what_the_form_does():
     assert warning == shielding_resistance_warnings(report)[0]
     assert "IN, OUT" in warning and "shielding form" in warning
     assert "AC and transient" in warning
+    assert "For a capacitance to AC ground" in warning
     assert "screens the net's own capacitance" in warning
+    assert "depends on the net at its other end" in warning
     assert "--unmapped-net-resistance unwritten" in warning
     assert report[SHIELDING_RESISTANCE_WARNINGS] == [warning]
     # `klt pex` carries it into its own warnings, and nothing when absent.

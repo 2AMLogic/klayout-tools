@@ -244,7 +244,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   the submitted form (`shielding` when the submit gave none, or predates the
   option), else `resume_fingerprint_mismatch`: collecting another form takes a
   new submit. It is refused by name if the submitted run was not the merged
-  runset route
+  runset route. A manifest recording any value other than the two forms (or
+  none: a missing key or `null`) is refused with `pex_manifest_invalid`,
+  typed flag or not
   ([#12071](https://github.com/2AMLogic/klayout-tools/issues/12071)).
   A manifest written before
   schema 2 has no `request`: a bare `--attach` of it fails with
@@ -2920,22 +2922,29 @@ forms for it ([#12071](https://github.com/2AMLogic/klayout-tools/issues/12071)):
   `<net>__kltph` hub that holds the ground capacitor and any coupling
   capacitor. No signal crosses the R at DC, so it puts no extracted R in a
   signal path. But in AC and transient analysis the capacitors' current does
-  cross it: above 1 / (2 π R C) the R screens the net's own capacitance, and
-  the net loads its driver as R rather than as C. With R = 30 kΩ and
-  C = 100 fF that corner is about 53 MHz. A large or overstated lumped R
-  therefore makes a loop or an edge look *less* loaded than no R at all,
-  which is optimistic for stability and delay.
+  cross it. For a capacitance C to AC ground, above 1 / (2 π R C) the R
+  screens it, and the net loads its driver as R rather than as C. With
+  R = 30 kΩ and C = 100 fF that corner is about 53 MHz. What a coupling
+  capacitance presents also depends on its other end, whose own R, if it has
+  one, is in series: 100 fF between two such 30 kΩ nets, with the other net
+  held at AC ground, loads the driver as about 60 kΩ well above a corner near
+  27 MHz, and with both ends driven in phase it draws no current in either
+  form. A large or overstated lumped R can therefore make a loop or an edge
+  look *less* loaded than no R at all, which is optimistic for stability and
+  delay.
 - `unwritten` — under `--unmapped-net-resistance unwritten`. No `R` and no
   hub: the ground capacitor hangs on the net's own node, every coupling
   capacitor that involves the net attaches to that node (each exactly once,
   including one between two such nets), and the net's `series_resistance[]`
   row reports the R as not written: `topology` `"unwritten"`,
   `written_resistance_ohm` `0`, `unwritten_resistance_ohm` equal to
-  `resistance_ohm`, `hub` the net itself. The net then loads its driver
-  with its full capacitance at every frequency, where the `shielding` form
-  loads it as R above the corner; like `shielding`, the form claims no wire
-  delay for the net. Nets with mapped terminals are written as a star
-  either way; port names and order do not change.
+  `resistance_ohm`, `hub` the net itself. No extracted R then screens the
+  net's capacitance: a capacitance to AC ground loads the driver in full at
+  every frequency, where the `shielding` form loads it as R above the corner.
+  What a coupling capacitance presents still depends on how the net at its
+  other end moves and on any R between it and its driver. Like `shielding`,
+  the form claims no wire delay for the net. Nets with mapped terminals are
+  written as a star either way; port names and order do not change.
 
 ```
 klt pex block.gds --engine klayout-runset --deck-file pdk.lvs --deck sky130 \
@@ -2963,8 +2972,8 @@ The choice between the two is the caller's. `shielding` remains the default
 because switching it would change the simulated result of every run that has
 such a net, and a baseline measured against it should move deliberately: a
 loop or an edge whose stability or delay was measured in the `shielding` form
-is worth re-measuring under `unwritten`, which never under-reports the net's
-loading.
+is worth re-measuring under `unwritten`, where no extracted R screens the
+net's capacitance.
 
 ## ASAP7: the extracted legs are adapted to BSIM-CMG automatically (issue #5128)
 
@@ -4089,8 +4098,9 @@ report names no file, records no digest or has no readable `testbenches`.
 a run's `pass`/`fail` use, read under the `--check` vocabulary. `1` is a
 report that cannot be read (missing, a directory, or not a JSON object) and
 rides the normal error envelope; `4` never occurs. Giving `<layout>`,
-`<testbench>`, `-o`, `--envelope-out`, `--attach`, `--submit-only`, `--resume`
-or `--dry-run` alongside `--check` is a usage error (`2`) naming the flag.
+`<testbench>`, `-o`, `--envelope-out`, `--attach`, `--submit-only`, `--resume`,
+`--dry-run` or `--unmapped-net-resistance` alongside `--check` is a usage error
+(`2`) naming the flag.
 
 ### As an item-8 `envelope_checks` command
 

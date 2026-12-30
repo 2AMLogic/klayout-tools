@@ -78,11 +78,13 @@ def _coupling_cards(
         elif i not in hubs or j not in hubs:
             reason = "unmatched_endpoint"
         else:
-            # Joined node names can repeat: (A, B_C) and (A_B, C).
-            instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
-            cards.append(
-                f"{instance} {hubs[i]} {hubs[j]} {_format_number(capacitance * 1e-15)}"
-            )
+            # The curated report rounds, so a row can reach here as zero. That
+            # is no capacitor, and a card for it would count as attached.
+            if capacitance > 0.0:
+                # Joined node names can repeat: (A, B_C) and (A_B, C).
+                instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
+                value = _format_number(capacitance * 1e-15)
+                cards.append(f"{instance} {hubs[i]} {hubs[j]} {value}")
             continue
         omitted.append({"curated_nets": [a, b], "reason": reason})
     return cards, omitted

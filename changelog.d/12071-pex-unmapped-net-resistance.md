@@ -5,9 +5,10 @@
   terminal join could map has kept one lumped `R<net>_plr <net> <net>__kltph`
   between the net's node and the hub holding its ground and coupling
   capacitors (`topology` `shielding`). No signal crosses that R at DC, but in
-  AC and transient analysis the capacitors' current does: above
-  1 / (2 π R C) it screens the net's own capacitance and the net loads its
-  driver as R rather than C — optimistic for stability and delay. The new
+  AC and transient analysis the capacitors' current does: for a capacitance
+  to AC ground, above 1 / (2 π R C) it screens it and the net loads its
+  driver as R rather than C (coupled loading also depends on the other end),
+  which can be optimistic for stability and delay. The new
   `--unmapped-net-resistance {shielding,unwritten}` picks the form. The
   default is `shielding`, so every existing card form and simulated result is
   unchanged. `unwritten` writes no R and no hub for such a net: the ground
@@ -20,5 +21,10 @@
   `extraction.net_correspondence.shielding_resistance_nets` names those nets
   and a `warnings[]` entry states the AC effect; both are empty or absent
   when there is no such net. A bare `--attach` refuses a form other than the
-  submitted one (`resume_fingerprint_mismatch`). The flag is refused by name on every other
-  route (the curated engine, a plain runset leg, `--dry-run`).
+  submitted one (`resume_fingerprint_mismatch`), and a manifest recording an
+  unsupported form is refused (`pex_manifest_invalid`). The flag is refused
+  by name on every other route (the curated engine, a plain runset leg,
+  `--dry-run`, `--check`). The merged leg also no longer writes, or counts in
+  `attached_card_count`, a coupling capacitor whose curated value rounds to
+  zero, so a leg holding only such cards reports
+  `parasitics_carried: false`.

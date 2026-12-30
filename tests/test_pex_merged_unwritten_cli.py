@@ -256,6 +256,50 @@ def test_a_bare_attach_refuses_the_flag_off_the_merged_route(request_):
         check_attached_form("shielding", request_, "pex-submit.json")
 
 
+@pytest.mark.parametrize("recorded", ["", False, 0, "distributed", ["unwritten"]])
+def test_a_bare_attach_refuses_an_unsupported_recorded_form(
+    tmp_path, capsys, monkeypatch, fake_klayout, recorded
+):
+    """Only a missing key or ``null`` means the legacy default; any other
+    value is an invalid manifest, typed flag or not, and nothing is
+    collected."""
+    manifest, attached = _submit_passives(tmp_path, capsys, monkeypatch)
+    stored = json.loads(manifest.read_text())
+    stored["request"]["unmapped_net_resistance"] = recorded
+    manifest.write_text(json.dumps(stored))
+    for typed in ((), ("--unmapped-net-resistance", "shielding")):
+        code, report = _bare_attach(capsys, manifest, *typed)
+        assert code == 1
+        assert report["error"]["code"] == "pex_manifest_invalid"
+        assert json.dumps(recorded) in report["error"]["message"]
+        assert attached == []
+
+
+def test_a_bare_attach_reads_a_null_recorded_form_as_shielding():
+    request_ = {
+        "engine": "klayout-runset",
+        "deck": "sky130",
+        "unmapped_net_resistance": None,
+    }
+    check_attached_form("shielding", request_, "pex-submit.json")
+
+
+def test_the_flag_is_refused_by_check(tmp_path, capsys):
+    """``--check`` re-hashes inputs and reads no form, so it cannot verify
+    one: a usage error before the report is read."""
+    from klayout_tools.cli import main
+
+    report = str(tmp_path / "none.json")
+    code = main(
+        ["pex", "--check", report, "--unmapped-net-resistance", "unwritten"]
+        + ["--format", "json"]
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    message = json.loads(captured.out or captured.err)["error"]["message"]
+    assert "cannot be combined with --unmapped-net-resistance (unwritten)" in message
+
+
 def test_the_flag_is_refused_on_a_plain_runset_leg(tmp_path, capsys, monkeypatch):
     """A plain runset leg (no ``--deck`` or ``--parasitics-file``) never
     reaches the merged route: the flag is refused by name, before anything

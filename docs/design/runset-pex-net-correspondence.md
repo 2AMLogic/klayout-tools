@@ -125,8 +125,9 @@ lumped `R` from the net's node to a hub holding only capacitors, with every
 device terminal left on the node: no extracted resistance sat in a signal
 path, so shorting every such `R` left a delay essentially unchanged — and
 in AC and transient analysis the capacitors' current does cross it, so above
-1 / (2 π R C) it screens the net's own capacitance and the net loads its
-driver as R rather than C (issue #12071). The
+1 / (2 π R C) it screens a capacitance to AC ground and the net loads its
+driver as R rather than C; coupled loading also depends on the other end
+(issue #12071). The
 writer now carries the curated engine's own per-terminal star onto the
 runset devices. The correspondence joins nets; a second, *terminal* join
 (`pex_merged_terminals.py`) joins the device terminals on a matched net:
@@ -155,7 +156,8 @@ runset devices. The correspondence joins nets; a second, *terminal* join
   default, `shielding`, is the earlier lumped form: one `R` from the net's
   node to a `<net>__kltph` hub holding its ground and coupling capacitors,
   which no signal crosses at DC but which screens the net's capacitance in AC
-  and transient analysis — optimistic for stability and delay. Under
+  and transient analysis (for a coupling capacitance, by an amount that also
+  depends on its other end) — optimistic for stability and delay. Under
   `--unmapped-net-resistance unwritten` the `R` is left out instead and the
   capacitors hang on the net's own node, each coupling capacitor once.
   `extraction.net_correspondence.series_resistance[]`

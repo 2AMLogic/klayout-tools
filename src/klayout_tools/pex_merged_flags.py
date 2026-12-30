@@ -14,13 +14,14 @@ API**.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .extract_runset_flags import RUNSET_ENGINE
-from .pex_async import FINGERPRINT_MISMATCH_CODE
+from .pex_async import FINGERPRINT_MISMATCH_CODE, MANIFEST_INVALID_CODE
 from .pex_errors import PexError
-from .pex_merged_terminals import SHIELDING
+from .pex_merged_terminals import SHIELDING, UNWRITTEN
 
 #: The key a merged leg's report carries its warning about the nets whose
 #: series R screens their capacitance under (issue #12071): the one string
@@ -40,13 +41,14 @@ def screening_nets(
 ) -> list[str]:
     """The written nodes of the nets whose series R screens a capacitor
     (issue #12071): those with a hub apart from the net's own node -- the
-    ``shielding`` form -- that a positive ground or coupling capacitor among
-    ``cards`` (each ``name node node value``) was written to. No current
-    crosses the R to a hub with no capacitor, so it screens nothing."""
+    ``shielding`` form -- that a ground or coupling capacitor among ``cards``
+    (each ``name node node value``; the writer writes none of zero value) was
+    written to. No current crosses the R to a hub with no capacitor, so it
+    screens nothing."""
     loaded: set[str] = set()
     for card in cards:
-        name, *ends, value = card.split()
-        if name.startswith("C") and float(value) > 0.0:
+        name, *ends, _ = card.split()
+        if name.startswith("C"):
             loaded.update(ends)
     return [nodes[c] for c, hub in hubs.items() if hub != nodes[c] and hub in loaded]
 
@@ -60,8 +62,10 @@ def carry_shielding_resistance_warning(report: dict[str, Any]) -> None:
     nets; the warning repeats them in prose and says what the form does to
     an AC or transient result. The R sits between the net's node and the hub
     holding its ground and coupling capacitors: no signal crosses it at DC,
-    but the capacitors' current does, so above 1 / (2 pi R C) the net loads
-    its driver as R rather than as C -- optimistic for stability and delay.
+    but the capacitors' current does. For a capacitance to AC ground, above
+    1 / (2 pi R C) the net loads its driver as R rather than as C; what a
+    coupling capacitance presents depends on its other end too. Either can be
+    optimistic for stability and delay.
     Like the selector warnings it is appended to the report's own
     ``warnings`` and stashed under :data:`SHIELDING_RESISTANCE_WARNINGS` for
     ``klt pex``, whose ``warnings`` carry no other extraction warning."""
@@ -74,11 +78,14 @@ def carry_shielding_resistance_warning(report: dict[str, Any]) -> None:
         f"merged leg: series R written in the shielding form on {', '.join(nodes)} "
         "-- one lumped R between each net's node and the hub holding its ground "
         "and coupling capacitors. No signal crosses it at DC, but in AC and "
-        "transient analysis the capacitors' current does, so above 1/(2 pi R C) "
-        "the R screens the net's own capacitance and the net loads its driver "
-        "as R rather than C: optimistic for stability and delay. "
-        "--unmapped-net-resistance unwritten leaves the capacitors on the "
-        "net's node and reports the R as not written (issue #12071)"
+        "transient analysis the capacitors' current does. For a capacitance "
+        "to AC ground, above 1/(2 pi R C) the R screens the net's own "
+        "capacitance and the net loads its driver as R rather than C; what a "
+        "coupling capacitance presents also depends on the net at its other "
+        "end, whose own R, if it has one, is in series. This can be optimistic "
+        "for stability and delay. --unmapped-net-resistance unwritten leaves "
+        "the capacitors on the net's node and reports the R as not written "
+        "(issue #12071)"
     )
     report["warnings"].append(warning)
     report[SHIELDING_RESISTANCE_WARNINGS] = [warning]
@@ -102,18 +109,29 @@ def refuse_unmapped_net_resistance(value: str | None, *, merged: bool) -> None:
 def check_attached_form(
     value: str | None, request: Mapping[str, Any], manifest: str
 ) -> None:
-    """Refuse a typed ``--unmapped-net-resistance`` that a bare ``--attach``
-    of ``manifest`` could not honour (issue #12071). The attach restores the
-    recorded ``request`` over the typed flags, so another form would be
-    silently replaced by the submitted one. A request recording none (not
-    given, or written before the option existed) was submitted as
-    ``shielding``; one off the merged route takes no form at all."""
+    """Refuse a recorded or typed ``--unmapped-net-resistance`` that a bare
+    ``--attach`` of ``manifest`` could not honour (issue #12071). The attach
+    restores the recorded ``request`` over the typed flags, so another form
+    would be silently replaced by the submitted one. A request recording none
+    (not given, or written before the option existed) was submitted as
+    ``shielding``; any other recorded value than the two forms is an invalid
+    manifest; a request off the merged route takes no typed form at all."""
+    recorded = request.get("unmapped_net_resistance")
+    if recorded not in (None, SHIELDING, UNWRITTEN):
+        raise PexError(
+            f"--attach: manifest '{manifest}' records unmapped_net_resistance "
+            f"{json.dumps(recorded)}, which is neither '{SHIELDING}' nor "
+            f"'{UNWRITTEN}', so the submitted run cannot be rebuilt; submit "
+            "the run again",
+            code=MANIFEST_INVALID_CODE,
+            carried=(manifest,),
+        )
     if value is None:
         return
     sources = request.get("deck") or request.get("parasitics_file")
     merged = request.get("engine") == RUNSET_ENGINE and bool(sources)
     refuse_unmapped_net_resistance(value, merged=merged)
-    submitted = request.get("unmapped_net_resistance") or SHIELDING
+    submitted = recorded or SHIELDING
     if value != submitted:
         raise PexError(
             f"--attach: '--unmapped-net-resistance {value}' is not the submitted "

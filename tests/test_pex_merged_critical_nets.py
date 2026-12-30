@@ -18,6 +18,7 @@ import subprocess
 import klayout.db as kdb
 import pytest
 
+from helpers.parasitics_file_fixtures import curated_document, write_file
 from klayout_tools.cli import main
 from klayout_tools.pex import run_pex
 from klayout_tools.pex_errors import PexError
@@ -359,3 +360,31 @@ def test_only_the_selections_own_warnings_reach_the_envelope(
     selected = [w for w in warnings if "--critical-net" in w]
     assert len(selected) == len(expected)
     assert all(fragment in w for fragment, w in zip(expected, selected, strict=True))
+
+
+@pytest.mark.parametrize(
+    "sidewall_ff_um, cards, carried", [(1e-8, [], False), (0.04, ["4e-17"], True)]
+)
+def test_a_coupling_value_that_rounds_to_zero_is_no_card_and_carries_nothing(
+    tmp_path, wire_runset, sidewall_ff_um, cards, carried
+):
+    """Issue #12071: with no ground C and the R unwritten, a sidewall term
+    the curated report rounds to zero leaves an electrically empty leg, which
+    must not count towards signoff's parasitics."""
+    doc = curated_document("sg13g2")
+    for metal in doc["metals"]:
+        metal.update(cap_area_ff_um2=0.0, cap_perim_ff_um=0.0)
+    doc["metal_overlaps"] = [None] * len(doc["metal_overlaps"])
+    doc["metal_sidewalls"][1] = sidewall_ff_um
+    report, text = _merged_wires(
+        tmp_path,
+        critical_nets=["VIC"],
+        unmapped_net_resistance="unwritten",
+        parasitics_file=str(write_file(tmp_path, doc)),
+    )
+
+    corr = report["net_correspondence"]
+    assert {row["topology"] for row in corr["series_resistance"]} == {"unwritten"}
+    assert [line.split()[-1] for line in _plcc(text)] == cards
+    assert corr["attached_card_count"] == len(cards)
+    assert extraction_fields(report)["parasitics_carried"] is carried
