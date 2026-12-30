@@ -57,29 +57,33 @@ def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
     }
 
 
-def prepare_report_checkout(
+def _input_checkout(layout: str, reference: str) -> str | None:
+    return common_repo_root(
+        [layout, reference], find_repo_root=env_provenance.find_checkout_root
+    )
+
+
+def warn_if_reference_ignored(
     layout: dict[str, Any], reference: dict[str, Any], request_dir: str
-) -> str | None:
-    """Reuse the report checkout for the early warning, deferring path errors."""
+) -> None:
+    """Check the request before extraction, leaving path errors to LVS validation."""
     layout_name = layout.get("file", layout.get("netlist"))
     reference_name = reference.get("netlist")
     if not isinstance(layout_name, str) or not isinstance(reference_name, str):
-        return None
-    layout_path = resolve_relative(layout_name, request_dir)
-    reference_path = resolve_relative(reference_name, request_dir)
-    paths = [layout_path, reference_path]
+        return
     try:
-        root = common_repo_root(paths, find_repo_root=env_provenance.find_checkout_root)
+        layout_path = resolve_relative(layout_name, request_dir)
+        reference_path = resolve_relative(reference_name, request_dir)
+        root = _input_checkout(layout_path, reference_path)
         ignored_reference = excluded_relative_path(reference_path, root)
     except (OSError, ValueError):
-        return None
+        return
     if ignored_reference is not None:
         _warn.warn(
             "klt: warning: request.reference.netlist names a Git-ignored file, so the "
             "saved report omits its location. Keep the reference and verify it with "
             "'klt lvs --check REPORT --reference PATH'."
         )
-    return root
 
 
 def assemble_lvs_report(
@@ -95,7 +99,6 @@ def assemble_lvs_report(
     layout_deck_name: Any,
     extraction_deck: Any = None,
     layout_hash_source: Any,
-    repo_root: str | None,
     layout_coverage: dict[str, Any],
     layout_input_role: Any,
     layout_circuit: Any,
@@ -229,6 +232,8 @@ def assemble_lvs_report(
         **deck_provenance_overrides(layout_deck_name),
     )
     provenance = deck_provenance_fixup(provenance, layout_deck_name)
+    # Git's ignore rules or index may have changed since the early warning.
+    repo_root = _input_checkout(layout_hash_source, reference_netlist_path)
     provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
     pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:
@@ -247,13 +252,8 @@ def assemble_lvs_report(
     report = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
-        # Issue #2659: the committable `{path, scope}` shape, built from the
-        # *resolved* layout path (`layout_hash_source` -- the file
-        # `provenance.input.content_hash` below actually hashes), never the
-        # request's own cwd-dependent echo. See `env_provenance.repo_relative_path`.
-        # Issue #4984: `reference` takes the same shape, built from the
-        # resolved path `environment.reference_sha256` hashes.
-        # Issue #5631: one repo root per report, shared by both fields.
+        # Both envelopes name the resolved files pinned by the report's hashes
+        # and share one checkout (#2659, #4984, #5631).
         "layout": env_provenance.repo_relative_path(
             layout_hash_source, repo_root=repo_root
         ),

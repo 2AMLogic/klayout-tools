@@ -7,6 +7,7 @@ import os
 import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
+from klayout_tools import lvs
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError
 from test_lvs_output import _SPICE
@@ -98,6 +99,30 @@ def test_lvs_reference_report_and_check(repo, kind, capfd):
         _check(check, capfd, 3, "drifted")
     else:
         assert "request.reference.netlist" not in captured.err
+
+
+def test_lvs_saved_inputs_follow_ignore_rule_added_during_run(repo, monkeypatch):
+    layout = repo / "layout.spice"
+    reference = repo / "ref.spice"
+    layout.write_text(_SPICE)
+    reference.write_text(_SPICE)
+    request = json.dumps(
+        {"layout": {"netlist": str(layout)}, "reference": {"netlist": str(reference)}}
+    )
+
+    read_reference = lvs.read_reference_netlist
+
+    def read_after_rule_change(*args, **kwargs):
+        (repo / ".gitignore").write_text("*.spice\n")
+        return read_reference(*args, **kwargs)
+
+    monkeypatch.setattr(lvs, "read_reference_netlist", read_after_rule_change)
+    report_path = repo / "report.json"
+    assert main(["lvs", request, "--format", "text", "-o", str(report_path)]) == 0
+    report = json.loads(report_path.read_text())
+    assert report["status"] == "match"
+    assert report["layout"] == _EXTERNAL
+    assert report["reference"] == _EXTERNAL
 
 
 def test_lvs_warns_before_inline_extraction(repo, capfd):

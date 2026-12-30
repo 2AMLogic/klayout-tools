@@ -382,7 +382,7 @@ from .lvs_replay import (
     _validate_omit_net_correspondence,
     rerun_with_conversion_paths,
 )
-from .lvs_report import assemble_lvs_report, prepare_report_checkout
+from .lvs_report import assemble_lvs_report, warn_if_reference_ignored
 from .lvs_resistor_offset import (
     apply_layout_resistor_offset,
     apply_resistor_fixed_offset_option,
@@ -1326,7 +1326,7 @@ def _run_loaded_lvs(
     from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
     from .lvs_port_short import port_short_findings
 
-    repo_root = prepare_report_checkout(layout_spec, reference_spec, request_dir)
+    warn_if_reference_ignored(layout_spec, reference_spec, request_dir)
     # Validate the gate-level reference before starting layout extraction.
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
 
@@ -1545,7 +1545,6 @@ def _run_loaded_lvs(
     )
 
     return assemble_lvs_report(
-        repo_root=repo_root,
         layout_coverage=layout_coverage,
         passive_pairing=comparison.passive_pairing,
         mismatches=mismatches,
