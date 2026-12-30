@@ -39,6 +39,23 @@ class _Masks(NamedTuple):
     terminals: Any
 
 
+class _Roles(NamedTuple):
+    """:func:`layer_roles`'s results, each keyed by database layer index."""
+
+    #: ``metal<i>`` or, for the deck's ``poly`` layer, ``poly``.
+    roles: dict[int, str]
+    #: Candidate metal roles of a layer that stays unidentified.
+    uncertain: dict[int, list[str]]
+    #: The source layers that fit such a layer equally, when several do.
+    coincident: dict[int, list[str]]
+    #: The source mask of a layer that has its role only with the marker of one
+    #: of the deck's ``inductors`` cut out.
+    clipped: dict[int, Any]
+    #: Uncertain layers whose islands are exactly one metal's and no other
+    #: source's, under other metals that cover them too (issue #12276).
+    lone: set[int]
+
+
 def format_layer(pair: tuple[int, int]) -> str:
     """``layer/datatype``, the spelling the parasitics file uses."""
     return f"{pair[0]}/{pair[1]}"
@@ -76,12 +93,12 @@ def _same_islands(mask: Any, region: Any) -> bool:
 def _anonymous_role(
     region: Any, masks: _Masks, metals: Sequence[tuple[int, int]]
 ) -> tuple[str | None, list[str], list[str]]:
-    """``(role, candidate roles, coincident layers)`` of an anonymous layer.
+    """``(role, candidate roles, fitting layers)`` of an anonymous layer.
 
     It can omit islands absent from the selected circuit. Compare complete
     overlapping islands, so a via cut inside a pad cannot identify the pad's
-    metal. Coincident masks leave the source ambiguous, and the third item
-    names every stream layer/datatype that fits."""
+    metal. Several candidate roles leave the layer unidentified, and the third
+    item then names every stream layer/datatype whose islands it reproduces."""
     if region.is_empty():
         return None, [], []
     area = region.area()
@@ -104,8 +121,7 @@ def _anonymous_role(
     if not exact and (others or _same_islands(masks.terminals, region)):
         return None, [], []  # identified contact, via, device terminal, etc.
     fits = sorted([*(metals[int(role[5:])] for role in exact), *others])
-    coincident = [format_layer(pair) for pair in fits] if len(fits) > 1 else []
-    return None, candidates, coincident
+    return None, candidates, [format_layer(pair) for pair in fits]
 
 
 def _anonymous_role_or_poly(
@@ -189,12 +205,13 @@ def _compare(
     masks: _Masks,
     metals: Sequence[tuple[int, int]],
     poly: tuple[int, int] | None,
-) -> tuple[dict[int, str], dict[int, list[str]], dict[int, list[str]], dict[int, Any]]:
-    """:func:`layer_roles`'s four results for the anonymous layers' ``regions``."""
+) -> _Roles:
+    """:func:`layer_roles`'s results for the anonymous layers' ``regions``."""
     roles = {}
     uncertain = {}
     coincident = {}
     clipped = {}
+    lone = set()
     for layer, region in regions.items():
         role, candidates, fits = _anonymous_role_or_poly(region, masks, metals, poly)
         if role is not None:
@@ -203,9 +220,11 @@ def _compare(
                 clipped[layer] = masks.clipped[role]
         elif candidates:
             uncertain[layer] = candidates
-            if fits:
+            if len(fits) > 1:
                 coincident[layer] = fits
-    return roles, uncertain, coincident, clipped
+            elif fits and len(candidates) > 1:
+                lone.add(layer)  # one metal's exact outline, others cover it too
+    return _Roles(roles, uncertain, coincident, clipped, lone)
 
 
 def layer_roles(
@@ -217,12 +236,9 @@ def layer_roles(
     ignored: Collection[tuple[int, int]] = (),
     poly: tuple[int, int] | None = None,
     inductors: Sequence[Any] = (),
-) -> tuple[dict[int, str], dict[int, list[str]], dict[int, list[str]], dict[int, Any]]:
-    """``(roles, uncertain, coincident, clipped)`` by database layer index. Use
-    the stream layer/datatype first, then compare anonymous layers. A role is
-    ``metal<i>`` or, for the deck's ``poly`` layer, ``poly``. ``clipped`` holds
-    the source mask of a layer that has its role only with the marker of one of
-    the deck's ``inductors`` cut out.
+) -> _Roles:
+    """What each database layer is, by layer index. Use the stream
+    layer/datatype first, then compare anonymous layers.
 
     A database that itself connects a declared-ignored layer/datatype, as
     shapes or as labels, contradicts the declaration, which is then an error."""
@@ -247,12 +263,12 @@ def layer_roles(
         elif pair in role_by_pair:
             roles[layer] = role_by_pair[pair]
     if not anonymous:
-        return roles, {}, {}, {}
+        return _Roles(roles, {}, {}, {}, set())
     found = _stream_masks(layout, top_cell, role_by_gds, ignored)
     masks = _with_inductors(layout, top_cell, *found, metals, inductors)
     regions = {layer: union_of_net_regions(lvs, nets, layer) for layer in anonymous}
-    compared, uncertain, coincident, clipped = _compare(regions, masks, metals, poly)
-    return roles | compared, uncertain, coincident, clipped
+    found = _compare(regions, masks, metals, poly)
+    return found._replace(roles=roles | found.roles)
 
 
 _COINCIDENCE_REMEDY = (
