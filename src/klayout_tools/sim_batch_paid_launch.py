@@ -10,8 +10,13 @@ from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
 from . import sim_batch_launch_bounds, sim_batch_observer
-from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
+from .sim_batch_contract import (
+    BATCH_WAITING_STATES,
+    SIM_IMAGE_PROFILES,
+    BatchError,
+)
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
+from .sim_batch_launch_seen import observed_state
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
@@ -22,13 +27,20 @@ if TYPE_CHECKING:
     from .sim_batch_launch_bounds import LaunchBounds
 
 
+_LAUNCHED_STATES = (*BATCH_WAITING_STATES, "done", "failed", "timeout")
+
+
 def _launch_evidence(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
     within_s: float | None = None,
 ) -> bool:
-    """Check each independent source once, including when the other is unreadable.
+    """Whether either source shows the job launched: an instance listed for it, or
+    a state only a launched job reports. ``pending``, ``cancelled`` (a queued job
+    can be withdrawn), no state or an unknown one settle nothing.
+
+    Check each independent source once, including when the other is unreadable.
 
     The inventory is transient and the status object persists, so it is read
     first: a job that finishes in between is then seen by its status. Under a
@@ -47,7 +59,7 @@ def _launch_evidence(
         status = _read_status(config, job_id, run)
     except (BatchError, UnicodeError):
         status = None
-    return listed or status is not None
+    return listed or observed_state(status) in _LAUNCHED_STATES
 
 
 def _timeout_of(exc: BaseException) -> subprocess.TimeoutExpired | None:

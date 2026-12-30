@@ -17,8 +17,9 @@ from .sim_batch_contract import (
     BATCH_WAITING_STATES,
     BatchError,
 )
+from .sim_batch_launch import is_refusal
 from .sim_batch_oneshot import OPTIONAL_READ_TIMEOUT_S
-from .sim_batch_refusal import LAUNCH_UNKNOWN, UNLAUNCHED_LAUNCH_CODES
+from .sim_batch_refusal import UNLAUNCHED_LAUNCH_CODES
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -174,12 +175,11 @@ def lost_shard_error(
     """Probe once for the diagnostic and the retry decision, including after
     a fresh launch whose command failed before reporting success.
 
-    A confirmed refusal (nothing was launched) settles both without a read. An
-    unknown launch under a capacity wait gets only a short one: the wait and
-    the recovery behind it are bounded."""
-    unlaunched = exc.code in UNLAUNCHED_LAUNCH_CODES
-    bounded = exc.code == LAUNCH_UNKNOWN and config.capacity_wait_s > 0
-    limit_s = OPTIONAL_READ_TIMEOUT_S if bounded else None
+    A confirmed refusal (nothing was launched), an unconfirmed reservation
+    included, settles both without a read. Under a capacity wait any other
+    failure gets only a short one: the wait and the recovery are bounded."""
+    unlaunched = exc.code in UNLAUNCHED_LAUNCH_CODES or is_refusal(exc)
+    limit_s = OPTIONAL_READ_TIMEOUT_S if config.capacity_wait_s > 0 else None
     state = "" if unlaunched else _probe_state(config, job_id, limit_s)
     keep = isinstance(exc, JobStillAtWork) or (
         manifest is not None

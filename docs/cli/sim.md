@@ -2822,7 +2822,9 @@ campaign-wide attempts, runtime and cost separately.
 
 If the client times out waiting for a paid launch, it reads the fleet
 inventory and then the job's `status.json`, once each. An instance listed for
-that job or a readable status confirms the launch. A blocking run then polls
+that job, or a status of `running`, `interrupted`, `done`, `failed` or
+`timeout`, confirms the launch. `pending`, `cancelled`, a record with no `state`
+and an unknown state do not. A blocking run then polls
 and collects the same job, and `--submit-only` returns its usual receipt.
 Under a [launch deadline](#launch-deadline), those two reads and the end of the
 launcher's process group share a further bound of 55 s.
@@ -3688,7 +3690,7 @@ backend" for the resolution order and the no-bucket error):
 | `request_sha256`, `unit_count`, `shard_index`, `shard_count` | The job's request identity as stored with its `job.json` ([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)), the same fields `--list-jobs` reports per job: the digest of the request file, the units the job runs, and which shard of the shard map it is (`0` of `1` for a whole-request job). Read from the same `job.json` head as `submit_token`; additive and absent for a job staged before klt recorded one, by another verb, or when that read failed (the same stderr warning). See "List jobs on the fleet". |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
-| `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
+| `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable; `--job-status` also skips a report of an unexpected shape, with a stderr warning): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
 
 **A `never_started` job may be booting, or may still be launched.** `klt` knows
 only that no runner has published `status.json` and how old `job.json` is. An
@@ -4853,6 +4855,8 @@ by `batch.launch_timeout_s` only.
   refusal, and `--resume` launches it.
 - The deadline also covers writing the launch record and waiting for a subprocess
   slot. If it expires before dispatch, even the first paid command is skipped.
+  The launcher's supervisor process checks the deadline again as it starts the
+  command, so a client delayed after spawning it cannot send a late one.
   A launcher stopped by the deadline that is confirmed never to have started is
   `batch_launch_budget_expired` too, not an unknown launch.
 - It also bounds a resumed job's whole admission check, before the first paid
@@ -4860,9 +4864,10 @@ by `batch.launch_timeout_s` only.
   image pointer reads, the wait for another shard's check and the credential
   retry backoffs. A check it cuts short sends nothing and keeps the job for
   `--resume`.
-- A shard whose launch was refused, or never sent, is reported without another
-  `status.json` read (`[remote job …: not launched]`). After an unknown launch
-  that read gets at most 10 s.
+- A shard whose launch was refused (an unconfirmed reservation included), or
+  never sent, is reported without another `status.json` read
+  (`[remote job …: not launched]`). After any other launch failure that read gets
+  at most 10 s.
 - **A paid command cut off part way is not a refusal.** It is reconciled as
   described above and, unconfirmed, fails with `batch_launch_unknown`; it is
   never sent again or cancelled for you. Recovery (ending the launcher's process

@@ -382,12 +382,20 @@ def _withdrawn(
     return os.read(status.fileno(), 64) == b"not-started"
 
 
+def _refuse_lapsed(kind: str, timeout_s: float, admit_by: float) -> None:
+    """Raise for a launcher the supervisor refused because ``admit_by`` passed."""
+    if kind == "not-started" and time.monotonic() >= admit_by:
+        if expired := launch_bounds.never_sent(timeout_s, lapsed=True):
+            raise expired
+
+
 def _run_launcher(
     argv: list[str], timeout_s: float, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[str]:
     job_id = _transfer_job.get() or argv[3]
     lifeline_read, lifeline_write = os.pipe()
     status_read, status_write = os.pipe()
+    admit_by = launch_bounds.admit_by()
     with (
         os.fdopen(lifeline_write, "wb", buffering=0) as lifeline,
         os.fdopen(status_read, "rb") as status,
@@ -406,6 +414,7 @@ def _run_launcher(
                         str(lifeline_read),
                         str(status_write),
                         str(TERM_GRACE_S),
+                        str(admit_by),
                         *argv,
                     ],
                     stdout=subprocess.PIPE,
@@ -426,7 +435,8 @@ def _run_launcher(
                 # ``_communicate`` already waited for the supervisor, so its
                 # receipt is in the pipe by now if it could write one.
                 if supervisor.poll() is not None and _withdrawn(status, 0):
-                    if expired := launch_bounds.never_sent(timeout_s):
+                    lapsed = time.monotonic() >= admit_by
+                    if expired := launch_bounds.never_sent(timeout_s, lapsed):
                         raise expired from None
                 raise
             outcome = status.read().decode("ascii").split()
@@ -453,6 +463,7 @@ def _run_launcher(
             started=kind != "not-started",
             paid="--apply" in argv,
         )
+    _refuse_lapsed(kind, timeout_s, admit_by)
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 

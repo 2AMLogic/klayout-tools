@@ -9,12 +9,10 @@ gate, the launch report, every paid attempt and the backoff between them. It
 also prints what an in-flight launcher has said so far, and bounds the recovery
 that follows a paid command cut off by its timeout.
 
-Only recognized diagnostics are repeated (:func:`safe_diagnostics`): fixed text
-plus AWS error codes and counts. Raw provisioner output is never printed here.
-
-The launcher's process code asks :func:`communicate` and :func:`capped_timeout`
-for the launch this thread is making (:meth:`LaunchBounds.watching`), so this
-module imports neither it nor :mod:`klayout_tools.sim_batch` at module scope.
+Only recognized diagnostics are repeated (:func:`safe_diagnostics`), never raw
+provisioner output. The launcher's process code asks this module about the launch
+this thread is making (:meth:`LaunchBounds.watching`), so it imports neither that
+code nor :mod:`klayout_tools.sim_batch` at module scope.
 """
 
 from __future__ import annotations
@@ -55,12 +53,9 @@ PROMPT_S = 1.0
 #: the reads that look for the job. The documented bound is 60 s; the margin
 #: covers the reads' own process start and end.
 RECOVERY_BOUND_S = 55.0
-#: Seconds between two progress lines about a launch that has nothing new to
-#: say. Below 30 s so that a silent launcher is reported within 30 s.
+#: Between progress lines with nothing new: below 30 s, so silence is reported.
 PROGRESS_INTERVAL_S = 25.0
-#: How often an in-flight launcher's output is looked at.
 PROGRESS_POLL_S = 1.0
-#: Most distinct diagnostics kept for one launcher command.
 _MAX_DIAGNOSTICS = 6
 
 _SHORT_FLEET = re.compile(r"\bshort by (\d+) \S+ re-requesting\b")
@@ -91,8 +86,7 @@ _OTHER_ERROR = "an unrecognized error"
 
 
 class BatchLaunchBudgetExpired(BatchError):
-    """The capacity wait budget ran out before a paid command could be sent, so
-    the job is submitted and was not launched."""
+    """The budget ran out before a paid command could be sent: submitted only."""
 
     #: Read by ``sim_batch_observer.launch_phase``: the job is still unlaunched.
     not_launched = True
@@ -114,10 +108,8 @@ class BatchLaunchBudgetExpired(BatchError):
 
 
 def safe_diagnostics(stdout: str, stderr: str) -> list[str]:
-    """What a launcher's output says that is safe to repeat: the fleet limit it
-    names, per-pool and AWS API error codes, a credential failure, and a short
-    fleet or an unconfirmed reservation. Fixed text, recognized codes and
-    operations, and counts only."""
+    """What a launcher's output says that is safe to repeat: fixed text,
+    recognized codes and operations, and counts only."""
     text = f"{stderr}\n{stdout}"
     found: list[str] = []
     if limit := reported_limit(text):
@@ -429,13 +421,23 @@ def stopping() -> None:
         command.bounds.say(f"{command.phase} ran out of time; stopping the launcher")
 
 
-def never_sent(timeout_s: float) -> BatchLaunchBudgetExpired | None:
-    """For a launcher confirmed never to have started: the budget expiry that
-    stopped it, or ``None`` when the watched launch's deadline did not."""
+def admit_by() -> float:
+    """The ``time.monotonic()`` instant (a system-wide clock) from which the
+    watched launcher must not start; ``inf`` without a deadline."""
+    command, now = _COMMAND.get(), time.monotonic()
+    left = None if command is None else command.bounds.remaining()
+    return float("inf") if left is None else now + left
+
+
+def never_sent(
+    timeout_s: float, lapsed: bool = False
+) -> BatchLaunchBudgetExpired | None:
+    """For a launcher confirmed never started: the budget expiry that stopped it
+    (``lapsed``: :func:`admit_by` passed), or ``None`` if the deadline did not."""
     command = _COMMAND.get()
     if command is None or command.bounds.deadline is None:
         return None
-    if timeout_s >= command.timeout_s:  # its own limit, not the deadline
+    if timeout_s >= command.timeout_s and not lapsed:  # its own limit
         return None
     return command.bounds.expired(f"{command.phase} never started")
 

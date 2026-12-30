@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from . import _warn
 from .sim_terminal_voltage import CHECK_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -122,6 +123,24 @@ def exit_reason_env(status: dict[str, Any], report: dict[str, Any]) -> dict[str,
     return reason
 
 
+def _usable(report: dict[str, Any]) -> bool:
+    """Whether a report read back from the bucket has the nested shapes
+    :func:`exit_reason_env` reads into."""
+    corners = report.get("corners")
+    coverage = report.get("coverage")
+    reasons = (
+        coverage.get("nothing_checked_reasons") if isinstance(coverage, dict) else None
+    )
+    return (
+        isinstance(reasons, list | None)
+        and isinstance(corners, list | None)
+        and all(
+            isinstance(corner, dict) and isinstance(corner.get(CHECK_KEY, {}), dict)
+            for corner in corners or []
+        )
+    )
+
+
 def failed_job_exit_reason(
     config: BatchConfig,
     job_id: str,
@@ -130,11 +149,19 @@ def failed_job_exit_reason(
 ) -> dict[str, Any]:
     """``{"exit_reason": ...}`` for a terminal ``failed`` job with a verdict
     exit (3/4), from one bounded read of ``outputs/report.json``. Any read or
-    parse failure yields ``{}`` -- never turns a good status read into an
-    error (issue #5019)."""
+    parse failure, or a report of the wrong shape, yields ``{}`` with a stderr
+    warning -- never turns a good status read into an error (issue #5019)."""
     from .sim_batch_oneshot import read_optional_object
 
     if status_exit_code(status) not in (3, 4):
         return {}
     report = read_optional_object(config, job_id, "outputs/report.json", run)
-    return exit_reason_env(status, report) if report is not None else {}
+    if report is None:
+        return {}
+    if not _usable(report):
+        _warn.warn(
+            f"klt sim: warning: outputs/report.json for batch job {job_id} has an "
+            "unexpected shape; exit_reason is omitted"
+        )
+        return {}
+    return exit_reason_env(status, report)
