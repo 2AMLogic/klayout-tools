@@ -241,8 +241,9 @@ def test_a_head_404_beside_another_error_is_not_a_missing_job(tmp_path, monkeypa
         fake_completed('{"state": null}'),
         fake_completed('{"state": ""}'),
         fake_completed("{}"),
+        fake_completed(returncode=255, stderr="Unable to locate credentials"),
     ],
-    ids=["conflicting", "null-state", "empty-state", "no-state"],
+    ids=["conflicting", "null-state", "empty-state", "no-state", "credentials"],
 )
 def test_an_inconclusive_confirmation_withholds_never_started(
     tmp_path, monkeypatch, confirmation
