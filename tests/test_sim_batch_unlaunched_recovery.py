@@ -228,15 +228,18 @@ def test_a_still_incomplete_attach_keeps_advising_attach(
 def test_the_advised_attach_waits_out_a_refusal_the_request_asks_for(
     tmp_path, monkeypatch
 ):
-    """``--attach`` rejects ``--wait-for-capacity``; the advice says the
-    request's ``batch.capacity_wait_s`` still applies."""
+    """``--attach`` ignores ``--wait-for-capacity`` (issue #12097); the advice
+    says the request's ``batch.capacity_wait_s`` still applies."""
     fleet, path, out, _, manifest = _incomplete_run(
         tmp_path, monkeypatch, WORKER_INCLUDE
     )
-    with pytest.raises(SimError, match="--wait-for-capacity cannot be combined"):
-        sim.run_sim(
-            str(path), attach_job_id=manifest, artifacts_dir=out, capacity_wait_s=600
-        )
+    fleet.forget_calls()
+    fleet.refusing = 1
+    ignored = sim.run_sim(
+        str(path), attach_job_id=manifest, artifacts_dir=out, capacity_wait_s=600
+    )
+    assert "capacity_wait_ignored" in {d["code"] for d in ignored["diagnostics"]}
+    assert fleet.attempts == [fleet.held]  # the flag bought no retry
     request = json.loads(path.read_text())
     request["batch"]["capacity_wait_s"] = 600
     path.write_text(json.dumps(request))

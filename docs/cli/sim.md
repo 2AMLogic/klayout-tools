@@ -2349,7 +2349,7 @@ with the map's absolute path.
 - It never replaces a job. Units still `lost_shard` after an attach, with no
   `unlaunched_shards` and no job still running, stay lost however often it is
   repeated: run them from a request narrowed to them.
-- `--wait-for-capacity` cannot be combined with `--attach`. A
+- `--attach` ignores `--wait-for-capacity`, with a note in `diagnostics[]`. A
   `batch.capacity_wait_s` in the request still applies to the launches.
 - `--attach <shard_map> --collect-partial` is collection only: it launches
   nothing and waits for nothing.

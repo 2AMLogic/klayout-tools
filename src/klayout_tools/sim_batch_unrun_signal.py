@@ -66,8 +66,8 @@ def attach_advice(map_path: str, inputs: Sequence[str], effect: str) -> str:
         "--resume cannot verify what the worker reads for itself "
         f"({', '.join(inputs)}), so it refuses this shard map. To finish the run, "
         "rerun the same request and -o directory with "
-        f"`--attach {map_path}` in place of --resume: {effect} Drop "
-        "--wait-for-capacity, which --attach rejects (batch.capacity_wait_s in "
+        f"`--attach {map_path}` in place of --resume: {effect} --attach ignores "
+        "--wait-for-capacity (batch.capacity_wait_s in "
         f"the request still applies). `--attach {map_path} --collect-partial` "
         "only collects finished jobs; it launches nothing."
     )
