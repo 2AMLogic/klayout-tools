@@ -364,22 +364,16 @@ def test_no_names_are_read_unless_the_layout_will_be_flattened(tmp_path):
     assert layout_stage.subcircuit_wired_pins is None
 
 
-def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path):
-    """With ``options.normalize_stacks`` the layout flatten waits for
-    ``_stack_normalise``, which runs once the stage has returned. The names
-    are read before the stage returns -- as its other pre-flatten snapshots
-    are -- and the deferred flatten leaves `BUS` bare just the same. That
-    option needs a FinFET deck, whose layout is always flat, so the stages
-    are driven here in the order ``run_lvs`` drives them. Only the layout is
-    flattened: with the reference flattened too, `LEAF` is kept (#12238)."""
-    request = _array_request(tmp_path, {"flatten_layout": True})
+def _drive_the_deferred_flatten(tmp_path, options: dict):
+    """The stages and then ``_stack_normalise``, as ``run_lvs`` drives them
+    under ``options.normalize_stacks``. That option needs a FinFET deck, so it
+    is switched on over the parsed options of the planar array."""
+    request = _array_request(tmp_path, options)
     opts = _opts(tmp_path, request, normalize_stacks=True)
     flatten_warnings: list = []
     layout_stage = _resolve_layout_stage(
         request["layout"], request["reference"], str(tmp_path), opts, False
     )
-
-    assert layout_stage.subcircuit_wired_pins == {"BUS"}
     ref_stage = _read_reference_stage(
         request["reference"],
         request["layout"],
@@ -395,8 +389,49 @@ def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path):
     )
     netlists = (layout_stage.layout_netlist, ref_stage.reference_netlist)
 
-    assert layout_stage.layout_netlist.circuit_by_name("LEAF") is not None
+    assert all(netlist.circuit_by_name("LEAF") is not None for netlist in netlists)
     _stack_normalise(netlists, request, opts, flatten_warnings)
+    return layout_stage, netlists
+
+
+@pytest.mark.parametrize(
+    "options",
+    [_FLATTENED_LAYOUT, {"flatten_layout": True, "flatten_reference": True}],
+    ids=["keep-list", "true"],
+)
+def test_the_deferred_flatten_keeps_the_black_boxes_under_both_flags(tmp_path, options):
+    """Issue #12238 on the ``normalize_stacks`` path: with both flags the
+    deferred flattens keep `LEAF` on both sides, so `BUS` stays wired through
+    its instances and needs no #9246 snapshot."""
+    layout_stage, netlists = _drive_the_deferred_flatten(tmp_path, options)
+
+    assert layout_stage.subcircuit_wired_pins is None
+    for netlist in netlists:
+        assert netlist.circuit_by_name("LEAF") is not None
+        top = netlist.circuit_by_name("PROBE")
+        assert sum(1 for _ in top.each_subcircuit()) == 4
+    assert (
+        _open_top_level_pin_findings(
+            netlists[0].circuit_by_name("PROBE"),
+            netlists[1].circuit_by_name("PROBE"),
+            "mismatch",
+        )
+        == []
+    )
+
+
+def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path):
+    """With ``options.normalize_stacks`` the layout flatten waits for
+    ``_stack_normalise``, which runs once the stage has returned. The names
+    are read before the stage returns -- as its other pre-flatten snapshots
+    are -- and the deferred flatten leaves `BUS` bare just the same. Only the
+    layout is flattened: with the reference flattened too, `LEAF` is kept
+    (#12238)."""
+    layout_stage, netlists = _drive_the_deferred_flatten(
+        tmp_path, {"flatten_layout": True}
+    )
+
+    assert layout_stage.subcircuit_wired_pins == {"BUS"}
     assert layout_stage.layout_netlist.circuit_by_name("LEAF") is None
 
     layout_top, reference_top = (

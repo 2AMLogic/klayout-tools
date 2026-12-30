@@ -32,7 +32,7 @@ from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import flatten_reference, root_selected_circuit
-from .lvs_flatten_black_boxes import layout_black_boxes
+from .lvs_flatten_black_boxes import layout_black_boxes, reference_flatten
 from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
@@ -334,14 +334,10 @@ def _resolve_layout_stage(
         layout_netlist, layout_spec.get("top"), reference_spec, opts
     )
     # Issue #9246: the selected top's pins whose net touches a subcircuit
-    # pin, read before `flatten_layout` inlines those subcircuits and takes
-    # their pins off the top's nets -- else `pin.open` (#9194) reads a pin
-    # wired only through an abstracted cell as a cut wire. Read only when the
-    # layout will be flattened and keeps no black box (a pin bare after that
-    # is cut). With `options.normalize_stacks` the flatten is deferred to
-    # `_stack_normalise`, which runs once this stage has returned, so the
-    # names are read here as `layout_circuit_names` below is: nothing between
-    # here and that flatten wires a top pin to a subcircuit pin.
+    # pin, read before `flatten_layout` inlines those subcircuits -- else
+    # `pin.open` (#9194) reads a pin wired only through an abstracted cell as
+    # a cut wire. Not read when black boxes are kept (a pin bare then is cut).
+    # Under `normalize_stacks` nothing before the deferred flatten rewires them.
     subcircuit_wired_pins = (
         _subcircuit_wired_pin_names(
             select_circuit(layout_netlist, layout_spec.get("top"), "layout")
@@ -468,17 +464,22 @@ def _stack_normalise(
             spice_name_key(circuit.name)
             for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
         }
+    # Issue #12238: both flattens apply the keep-lists the stages apply.
+    layout_names = {circuit.name.upper() for circuit in layout_netlist.each_circuit()}
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
+        keep = layout_black_boxes(layout_netlist, layout_top, reference_spec, opts)
         flatten_layout_netlist(
-            layout_netlist, opts.finfet_layout, flatten_warnings, layout_top
+            layout_netlist, opts.finfet_layout, flatten_warnings, layout_top, keep
         )
     if opts.flatten_reference:
         warning = flatten_reference(
             reference_netlist,
             reference_top,
-            opts.flatten_reference,
+            reference_flatten(
+                reference_spec, reference_netlist, layout_netlist, layout_names, opts
+            ),
             layout_netlist,
             gate_level=gate_level,
             supply_nets=opts.supply_nets,
