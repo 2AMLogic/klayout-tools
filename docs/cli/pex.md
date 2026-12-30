@@ -2069,6 +2069,10 @@ when the reference includes the PDK definition containing an internal
 reference tally is empty, `detail` says so instead of asserting a model-set
 divergence.
 
+A sky130 fixed-width poly resistor wrapper is resolved before this comparison;
+see ["Fixed-width precision poly
+resistors"](#fixed-width-precision-poly-resistors-model_selections).
+
 `model_mismatch` compares the **multiset** of device model/`.subckt` names
 the reference and extracted netlists' `M`/`X`/`Q`/`D` cards instantiate —
 the same instance count per model matters too, not just which names appear,
@@ -2227,6 +2231,79 @@ report that says `status: "pass"` beside one, with reason
 graded the run does not become citable because it was committed early: the
 rows compared two different circuits. Re-run `klt pex` rather than cite it.
 A `count_only` finding changes nothing there, exactly as here.
+
+## Fixed-width precision poly resistors: `model_selections`
+
+A sky130 schematic names a precision poly resistor by its width-specific
+wrapper, for example `sky130_fd_pr__res_xhigh_po_1p41`. `klt extract --pdk`
+writes every width as the generic parent, `sky130_fd_pr__res_xhigh_po`, with
+`l=` and `w=`. `klt pex` closes that gap itself (issue #12224): no flag is
+needed.
+
+**The rule.** An extracted generic card is rewritten to call a wrapper, and its
+`w=` is dropped, when all of these hold:
+
+- the deck is `sky130` (extraction with `--pdk`, so the card is an `X` call);
+- the schematic DUT (or `--reference-netlist`), read through its `.include`s
+  and design cells, instantiates that wrapper;
+- the extracted device is the same flavor (`high` or `xhigh`) and its width is
+  exactly the wrapper's: 0.35, 0.69, 1.41, 2.85 or 5.73 um;
+- the schematic does not also call that generic parent at the same width.
+
+Nodes, their order (including the bulk terminal) and `l=` are unchanged. The
+rewrite applies to every netlist the run writes (the simulated one, the
+device-only leg's, a multi-top run's per-top and `-o` files), so every
+diagnostic and both legs see the same names. The report discloses it:
+
+```json
+"model_selections": [
+  {
+    "extracted_model": "sky130_fd_pr__res_xhigh_po",
+    "selected_model": "sky130_fd_pr__res_xhigh_po_1p41",
+    "width_um": 1.41,
+    "cards": 1
+  }
+]
+```
+
+The field is absent when no card was rewritten.
+
+**What stays a `model_set` finding** (so `not_checked`, exit `4`, on passing
+rows): a drawn width that is not the named wrapper's, the other precision poly
+flavor, an unrelated model, and a schematic that spells one width both ways. A
+schematic generic card whose `w` is not a literal number (`w={wres}`) could be
+any width, so no wrapper of its flavor is selected; write the width literally.
+
+**Schematics that call the generic parent** need nothing: without a wrapper in
+the reference, extraction is left exactly as `klt extract` wrote it.
+
+**Limits.**
+
+- `klt extract` alone is unchanged, and so is `--extract-only` without
+  `--reference-netlist`. A hand-run comparison of two netlists is not rewritten.
+- `mult`/`m` are not restored from the schematic;
+  [`instance_params_not_carried`](#reference-call-site-parameters-the-extracted-cards-leave-out-instance_params_not_carried)
+  lists them. In the `libs.tech/combined` model, `mult` only scales mismatch
+  terms; it is not a parallel multiplier.
+- Instance counts are compared as for any model. Two wrappers whose counts are
+  swapped between schematic and layout are a `count_only` finding, which is
+  disclosed but does not change `status`.
+
+**Why a rewrite and not an equivalence between the two names.** Whether a
+wrapper equals the generic parent at that width depends on which sky130A
+library the testbench loads (open_pdks `f6eeac7dad08`):
+
+| Library | Wrapper definition | `l=6`, `w=1.41`, `tt`, 0.1 V: wrapper vs generic |
+| --- | --- | --- |
+| `libs.tech/combined` (`rescap/sky130_fd_pr__model__res.model.spice`) | `.subckt …_1p41 r0 r1 sub mult=1 l=1` containing only `x0 r0 r1 sub sky130_fd_pr__res_xhigh_po l=l w=1.41 mult=mult` | identical (xhigh 8911 ohm, high 1660 ohm) |
+| `libs.tech/ngspice` (`libs.ref/sky130_fd_pr/spice/…_1p41.model.spice`) | a separately fitted per-width model, `.subckt …_1p41 r0 r1 b` | differs (xhigh 8742 vs 8911 ohm, high 1642 vs 1626 ohm) |
+
+Calling the wrapper on both legs is correct under either. Both define the
+terminals as two resistor ends then the substrate, and take `l` in bare
+micrometres. All ten wrappers accept the rewritten card in both libraries.
+
+Regression tests: `uv run pytest tests/test_pex_model_selection.py` (the
+simulated cases need `ngspice`; their models are synthetic).
 
 ## Reference call-site parameters the extracted cards leave out: `instance_params_not_carried`
 
@@ -4343,6 +4420,7 @@ checkout.
 | `flat_dut_mismatch`  | object \| null    | `null` unless the schematic DUT is netlisted flat (no `.SUBCKT` wrapper) against a `.SUBCKT`-wrapped extraction (issue #1255, Gap 2 — additive field). Same shape as `pin_count_mismatch` (`subcircuit`, `schematic`/`extracted` objects, `ngspice_message` — always `null` here, no engine is ever invoked — and `detail`); mutually exclusive with `pin_count_mismatch` (the extracted side is never attempted when this fires). See "Flat schematic DUT vs `.SUBCKT`-wrapped extraction" above. |
 | `pin_order_mismatch` | object \| null    | `null` unless both sides declare the top subcircuit with the same pin set in a different order (issue #2890 — additive field). Same shape as `flat_dut_mismatch` (`ngspice_message` always `null`); mutually exclusive with `pin_count_mismatch`/`flat_dut_mismatch`; `null` in `--measure-command` mode. The extracted leg is skipped and the run exits `4`. See "Pin order must match" above. |
 | `model_mismatch`     | object \| null    | `null` when the reference (schematic) and extracted netlists' `M`/`X`/`Q`/`D` device cards instantiate the same models/`.subckt`s the same number of times (issue #2402 — additive field). Non-`null` names the divergence: `kind` (`model_set` or `count_only`, issue #3054), `reference_only`/`extracted_only` (model names unique to one side, by instance count), `counts` (each side's full per-model instance count), and a human-readable `detail`. Unlike `pin_count_mismatch`/`flat_dut_mismatch`, computed unconditionally (independent of whether the top-level pin lists match) and never skips the extracted-side simulation. Issue #9443: `kind: "model_set"` on a report with `delta[]` rows turns an otherwise passing `status` into `"not_checked"` (exit 4) and adds a `warnings` entry, leaving the rows, `delta[]` and `coverage` as measured; `"fail"`/`"error"` keep precedence and `count_only` changes nothing. Issue #5477: also computed in `--extract-only` mode whenever `--reference-netlist` is given (it compares the two netlists' text, so it needs no measurement leg), which is how an extraction missing a whole device family is named at all; `null` in `--extract-only` without a reference. See "A device-model divergence invalidates the comparison too" above. |
+| `model_selections`   | array             | Issue #12224 (additive; absent unless at least one card was rewritten). One `{extracted_model, selected_model, width_um, cards}` entry per fixed-width resistor wrapper the extracted cards were rewritten to call, because the schematic calls it. See "Fixed-width precision poly resistors" above. |
 | `instance_params_not_carried` | object \| null    | `null` when no reference netlist was supplied (issue #8196 — additive top-level field, in every mode and under both engines). Otherwise `{model: [param, ...]}`: for each leaf device model (`M`/`X`/`Q`/`D`/`N` cards) the reference and extracted netlists *both* instantiate — matched case-insensitively, keyed by the reference's spelling, sorted — the sorted lowercased call-site parameter names the reference cards set that the extracted cards of that model do not; a model with nothing left out is omitted, so `{}` means every reference parameter on a shared model is carried. Values are never compared. It is the disclosure `model_mismatch` cannot make when both legs instantiate the same models: a schematic symbol's `nrd`/`nrs` sits at the PDK subcircuit's own default on the extracted leg, so part of `delta[]` is a parameter default, not parasitics. Models only one side instantiates stay in `model_mismatch`. Reported, never enforced: it never changes `status`, `delta[]`, `coverage`, `extraction` or the exit code, and `klt signoff` does not read it. See "Reference call-site parameters the extracted cards leave out" above. |
 | `device_delta` | array \| null    | `null` when no reference netlist was supplied (issue #9409 — additive top-level field, in every mode and under both engines). Otherwise one entry per shared leaf model parameter whose values do not agree: `{model, parameter, reference, extracted, status}`. `model` (the reference's spelling) and `parameter` (lowercased) name the comparison; `reference`/`extracted` list each side's values **as written** on that model's cards, compared as a multiset and never per instance name; `status` is `"differs"` (the multisets differ — including whenever the model's card counts differ) or `"unevaluated"` (a value on either side is not a plain SPICE number once its outer `{}`/`()`/quotes come off; nothing is guessed). Parameters only one side carries stay in `instance_params_not_carried`, models only one side instantiates stay in `model_mismatch`, and `equal` parameters are omitted, so `[]` means every shared value agrees. With `--device-equivalence <model>:<expr>` that model gets exactly one entry instead: `parameter` is the expression, `reference`/`extracted` its numeric value per card (`null` where a card could not evaluate it), `status` `"equal"`, `"differs"` or `"unevaluated"`. Reported, never enforced: it never changes `status`, `delta[]`, `coverage`, `extraction` or the exit code, and `klt signoff` does not read it. See "Device parameter values that differ" above. |
 | `flatten_schematic`  | boolean           | Issue #2889 (additive, always present). Echo of `--flatten-schematic` — `false` when not given. |
