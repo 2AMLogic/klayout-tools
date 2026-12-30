@@ -40,10 +40,10 @@ MODULE = "equiv_transition"
 DUPLICATE_MODULE = "equiv_transition_duplicates"
 _CMP_PREFIX = "klt_cmp."
 
-#: One-bit edge-triggered flip-flops ``simplemap`` emits (``$dff``/``$dffe``/
-#: ``$dffsr``/``$dffsre``/``$adff``/``$adffe``/``$aldff``/``$aldffe``/``$sdff``/
-#: ``$sdffe``/``$sdffce``): the only state this proof models.
-FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF)")
+#: State this proof models: ``simplemap``'s one-bit flip-flops and a latch's
+#: stored value (issue #12095, ``equiv_transition_latch``), both "flip-flop" here.
+LATCH_TYPE = "$_DLATCH_"
+FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF|DLATCH_$)")
 
 _EQX_PARAMETERS = {
     "A_SIGNED": "0" * 32,

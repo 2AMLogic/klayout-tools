@@ -37,12 +37,13 @@ a pair that is equivalent. This stage proves such a pair from the
    (:mod:`klayout_tools.equiv_transition_inversion`), also only as a hint.
    What is not established, and anything else the map cannot handle, is
    unsupported and the existing fallback (stage 2) runs unchanged.
-3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
-   and assert case-equality of every primary output bit and every flip-flop
-   input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
-   them equal for *every* state and input. With matching types, equal inputs
-   preserve the correspondence at the next clock edge, so by induction the
-   designs are equivalent from every corresponding initial state -- the claim
+3. **Prove.** Remove every flip-flop or latch (:mod:`.equiv_transition_latch`),
+   make each pair's Q one shared input and assert case-equality of every output
+   bit and input bit (D, C, R, E) of each. ``sat -set-def-inputs
+   -prove-asserts`` then proves them equal for *every* state and input. With
+   matching types, equal inputs preserve the correspondence at the next clock
+   edge, so by induction the designs are equivalent from every corresponding
+   initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
    For a pair differing in reset value alone, gate's Q and D are complemented
    instead, so the same induction preserves ``gate == ~gold``.
@@ -58,8 +59,8 @@ hint: it rests on its own duplicate proof, which quantifies over the
 members' states independently. A found model (a state and input where some
 compared bit differs) is **not** a mismatch verdict -- it is
 reported as ``not_proven`` and the bounded stage-2 search decides as before.
-Unsupported state (latches, memories, formal cells), a timeout or a Yosys
-error all fall back the same way. The proof is two-valued like the rest of
+Unsupported state (set/reset latches, memories, formal cells), a timeout or a
+Yosys error all fall back the same way. The proof is two-valued like the rest of
 ``klt equiv``, except that ``x`` constants are modelled (``-set-def-inputs``
 implies undef modelling), so two sides that resolve an ``x`` differently do
 not prove.
@@ -82,6 +83,7 @@ from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
 from .equiv_transition_groups import progress, proof_summary, prove
 from .equiv_transition_inversion import SimulatedPairing
+from .equiv_transition_latch import input_kind, model_latches
 from .equiv_transition_map import duplicate_groups, plan
 from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
 from .equiv_transition_outcome import (
@@ -258,8 +260,8 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    if reset:
-        return "unsupported", reset, budget.elapsed
+    if refusal := reset or model_latches(document):
+        return "unsupported", refusal, budget.elapsed
     return "planned", document, budget.elapsed
 
 
@@ -418,7 +420,7 @@ def _prove(
         )
     reason = undefined_reason(violations) or reason
     if status == "inconclusive" and verdict.log_path:
-        reason = f"{reason}; {proof_summary(details)}"
+        reason = f"{reason}; {proof_summary(details, input_kind(pairs))}"
     return _fallback(status, reason or "", elapsed, paths, details, violations)
 
 
