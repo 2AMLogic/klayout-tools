@@ -19,7 +19,8 @@
 Both forms stay correct on a Yosys that handles the attributes itself. Only the
 values ``L`` and ``H`` are modelled: a cell declaring any other becomes a stub
 which fails elaboration, naming the cell and the Liberty file, where a design
-uses it.
+uses it. (Yosys itself refuses an ``N`` or ``T`` flip-flop when it reads the
+file, used or not.)
 
 Shared by ``klt equiv`` (:mod:`.equiv_liberty_ff`) and ``klt formal``
 (:mod:`.formal_liberty`). The Liberty file is never edited:

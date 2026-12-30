@@ -870,10 +870,11 @@ a cell (several sky130, gf180mcu and sg13g2 set/reset flops do): both sides and
 the replay shared the wrong model. Run `klt equiv <request>` again without
 `--resume`; `--check` compares input hashes and does not re-prove.
 
-Only the values `L` and `H` are modelled. Yosys reads `X` as "`clear` wins",
-so a design that uses a cell declaring `X` (or any other value) is refused with
-an error naming the cell and the Liberty file
-(`klt_unsupported_liberty_ff:cell=...`). Such a cell blocks nothing while unused.
+Only the values `L` and `H` are modelled. Yosys itself refuses `N` and `T`
+when it reads the file. It reads `X` as "`clear` wins", so a design that uses a
+cell declaring `X` is refused with an error naming the cell and the Liberty
+file (`klt_unsupported_liberty_ff:cell=...`). Such a cell blocks nothing while
+unused.
 
 A sequential counterexample replay applies both controls as levels, as the proof
 does. Where the flattened netlist has a flip-flop with two asynchronous
