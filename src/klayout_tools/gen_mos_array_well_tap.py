@@ -11,6 +11,7 @@ from .gen_base import (
     CONTACT_SIZE_UM,
     ENCLOSURE_MARGIN_UM,
     MIN_SAME_LAYER_SPACING_UM,
+    WELL_ENCLOSURE_MARGIN_UM,
 )
 
 #: Margin (um) the well keeps around a ``mos_array`` well-tie tap pad
@@ -23,9 +24,16 @@ WELL_TAP_ENCLOSURE_MARGIN_UM = 0.25
 #: ``mos_array`` well-tie pad's ``nSD``: sg13cmos5l's ``pSD.d1`` (0.03um).
 WELL_TAP_IMPLANT_CLEARANCE_UM = 0.03
 
+#: Minimum gap (um) between a widened ``voltage_flavor`` marker and a tie pad
+#: it does not enclose: sg13cmos5l's ``TGO.b`` (ThickGateOx to outside Activ).
+WELL_TAP_MARK_CLEARANCE_UM = 0.27
+
 
 def _mos_array_well_tap_layout(
-    min_y0_um: float, max_x1_um: float, sd_implant_margin_um: float = 0.0
+    min_y0_um: float,
+    max_x1_um: float,
+    sd_implant_margin_um: float = 0.0,
+    mark_margin_um: float = 0.0,
 ) -> dict[str, Any]:
     """Well-tie tap pad for ``mos_array``'s ``flavor='pfet'`` well, on a PDK
     family whose curated deck derives a well tie from an implant-covered
@@ -54,12 +62,18 @@ def _mos_array_well_tap_layout(
 
     ``sd_implant_margin_um`` (issue #12103) widens that gap when the devices'
     own implant would otherwise come within
-    :data:`WELL_TAP_IMPLANT_CLEARANCE_UM` of the pad."""
+    :data:`WELL_TAP_IMPLANT_CLEARANCE_UM` of the pad. ``mark_margin_um``
+    widens it too when a ``voltage_flavor`` marker grown past the default
+    margin would end within :data:`WELL_TAP_MARK_CLEARANCE_UM` of the pad
+    without enclosing it."""
     contact_region_um = CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
-    x0 = max_x1_um + max(
+    gap_um = max(
         MIN_SAME_LAYER_SPACING_UM,
         sd_implant_margin_um + WELL_TAP_IMPLANT_CLEARANCE_UM,
     )
+    if WELL_ENCLOSURE_MARGIN_UM < mark_margin_um < gap_um + contact_region_um:
+        gap_um = max(gap_um, mark_margin_um + WELL_TAP_MARK_CLEARANCE_UM)
+    x0 = max_x1_um + gap_um
     y0 = min_y0_um
     x1 = x0 + contact_region_um
     y1 = y0 + contact_region_um

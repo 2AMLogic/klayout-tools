@@ -183,6 +183,7 @@ from . import sim_peak_rss as sim_peak_rss
 from . import sim_post_commands as sim_post_commands
 from . import sim_provenance as sim_provenance
 from . import sim_save_diagnostic as sim_save_diagnostic
+from . import sim_search_tline as sim_tline
 from . import sim_staging as sim_staging
 from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_supply_targets as sim_supply_targets
@@ -223,6 +224,7 @@ from .sim_batch import (
 )
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
+from .sim_batch_content_identity import narrow_to_job_units, note_submission
 from .sim_batch_errored_retry import refuse_misuse as _refuse_retry_misuse
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -233,7 +235,6 @@ from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_job_identity import submission_scope, submitting
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
-from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
 from .sim_batch_submit_record import check_submit_token
@@ -397,6 +398,7 @@ from .sim_report_rollup import rollup_measurements as _rollup_measurements
 from .sim_resume_engine import close_resume_checkpoint
 from .sim_resume_engine import local_engine_identity as local_engine_identity
 from .sim_resume_engine import open_resume_checkpoint as _open_resume_checkpoint
+from .sim_run_fingerprint import run_fingerprint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -1704,7 +1706,8 @@ def _dispatch_deck_request(
         capacity_wait_s, resolved_backend, attach_job_id, host_backend
     )
     # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
-    request = _with_capacity_wait_override(request, capacity_wait_s)
+    launch_wait_s = capacity_wait_s if attach_job_id is None else None
+    request = _with_capacity_wait_override(request, launch_wait_s)
     refuse_deck_flag_conflicts(dry_run, submit_only, attach_job_id, hosts)
     if resume is None:
         resume = attach_job_id is None and bool(
@@ -1753,7 +1756,7 @@ def _dispatch_deck_request(
         attach_job_id=attach_job_id,
         dry_run=dry_run,
         collect_partial=collect_partial,
-        capacity_wait_flag=capacity_wait_s,
+        capacity_wait_flag=launch_wait_s,
         capacity_retries=capacity_retries,
         report_out=report_out,
         submit_token=submit_token,
@@ -1769,7 +1772,9 @@ def _dispatch_deck_request(
 
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
-    """Inputs resolved by :func:`_prepare_sim_request` for :func:`_run_sim_corners`."""
+    """Validated inputs from :func:`_prepare_sim_request` before dispatch.
+    Field names match the locals unpacked by :func:`_run_sim_corners`.
+    """
 
     analysis: Any
     artifacts_dir: Any
@@ -2403,8 +2408,7 @@ def _prepare_sim_request(
         attaching=attach_job_id is not None,
     )
     _validate_search_targets(measurements_spec, netlist_path, corner_points)
-    # Issue #2977: the declarative timed stimulus, expanded before dispatch (an
-    # off-host worker re-expands it from the forwarded request).
+    # Issue #2977: off-host workers re-expand the stimulus from the request.
     stimulus_signals, stimulus_by_corner = _resolve_stimulus(
         request, analysis, engine, *checked
     )
@@ -2609,7 +2613,11 @@ def _run_sim_corners(
     retry_errored: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """Run the corner sweep on the request :func:`run_sim` loaded and expanded."""
+    """Sweep corners using the request :func:`run_sim` loaded and expanded once.
+    Keeping deck dispatch separate preserves the sweep's complexity budget.
+    """
+    # An attach submits nothing, so the flag reaches no job (issue #12097).
+    launch_wait_s = capacity_wait_s if attach_job_id is None else None
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -2624,7 +2632,7 @@ def _run_sim_corners(
         fail_on_diagnostic=fail_on_diagnostic,
         max_units_per_job=max_units_per_job,
         max_concurrent_jobs=max_concurrent_jobs,
-        capacity_wait_s=capacity_wait_s,
+        capacity_wait_s=launch_wait_s,
         capacity_retries=capacity_retries,
         pdk_root=pdk_root,
         timeout_s=timeout_s,
@@ -2717,40 +2725,11 @@ def _run_sim_corners(
     sim_report_destination.protect_corner_recovery(
         artifacts_dir, checkpoint_path, backend, resume, dry_run, attach_job_id
     )
-    corner_points, attach_evidence = shard_attach_scope(resolved, attach_job_id)
-    fingerprint_inputs: dict[str, Any] = {
-        "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
-        "netlist_path": dispatch_netlist_path,
-        "models_lib": models_lib,
-        "analysis": analysis,
-        "measurements_spec": per_corner_specs,
-        "corner_points": corner_points,
-        "timeout_s": timeout_s,
-        "engine": engine,
-        "osdi_preload": osdi_preload,
-        "corner_section_libs": corner_section_libs,
-        "save_mode": save_mode,
-        "save_vectors": save_vectors,
-        "complex_vectors": complex_vectors,
-        "ngspice_options": ngspice_options,
-        "ngspice_init": ngspice_init_lines,
-        "transient_noise_seed": transient_noise_seed,
-        "stimulus_lines": stimulus_lines,
-    }
-    # Ship the gated closure and cite the original request (#10175).
-    netlist_digests, report_netlist_digests = _capture_netlist_digests(
-        request,
-        netlist_path,
-        dispatch_netlist_path,
-        backend=backend,
-        repo_root=repo_root,
+    corner_points, attach_evidence, hosts = narrow_to_job_units(
+        resolved, attach_job_id, hosts, *shard_attach_scope(resolved, attach_job_id)
     )
-    shard_fingerprint = resume_fingerprint(
-        request,
-        fingerprint_inputs,
-        local=backend not in OFFHOST_BACKENDS,
-        snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
-        pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
+    shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
+        run_fingerprint(resolved, corner_points)
     )
     harvesting = resume and backend == "batch" and attach_job_id is None
     sim_batch_legacy_resume.adopt_for_resume(
@@ -2998,6 +2977,15 @@ def _run_sim_corners(
         dry_run=dry_run,
     )
 
+    # Issue #12097: the jobs staged below are found again by their content.
+    note_submission(
+        resolved,
+        backend,
+        dry_run or attach_job_id is not None,
+        shard_fingerprint,
+        netlist_digests,
+    )
+
     bin_diagnostic = sim_bin_range.preflight_with_bins(
         netlist_path, models_lib, _find_width_ceiling_culprit, param_file, corner_points
     )
@@ -3102,7 +3090,7 @@ def _run_sim_corners(
                 {
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
-                    "capacity_wait_flag": capacity_wait_s,
+                    "capacity_wait_flag": launch_wait_s,
                     "attach_evidence": attach_evidence,
                     "recovery_check": resolved.recovery_check,
                     "explicit_points": dispatch_points if resume_subset else None,
@@ -5754,15 +5742,11 @@ def _write_corner_deck(
     lines = ["* klt sim -- generated corner deck, do not edit"]
     if point.mc_seed is not None:
         # `.options seed=` is ngspice's documented mechanism for seeding the
-        # AGAUSS/GAUSS/random() functions a mismatch-aware model library's
-        # behavioral parameters call -- it must appear before any such
-        # function is evaluated, i.e. before `.lib`/`.include` below (see
-        # `_expand_monte_carlo`'s seed contract and docs/cli/sim.md's
-        # "Monte Carlo" section). `mc_process_seed`/`mc_mismatch_seed` are
-        # also exposed as plain `.param`s -- available to a netlist body
-        # that wants to reference the per-axis seed directly (e.g. deriving
-        # its own AGAUSS `N` grouping argument) rather than relying solely
-        # on ngspice's single global seed.
+        # AGAUSS/GAUSS/random() calls of a mismatch-aware model library -- it
+        # must appear before any is evaluated, i.e. before `.lib`/`.include`
+        # below (see `_expand_monte_carlo`'s seed contract and docs/cli/sim.md,
+        # "Monte Carlo"). `mc_process_seed`/`mc_mismatch_seed` are also plain
+        # `.param`s, for a netlist body that wants the per-axis seed directly.
         lines.append(f".options seed={point.mc_seed['rndseed']}")
         lines.append(f".param mc_sample_index={point.sample_index}")
         lines.append(f".param mc_process_seed={point.mc_seed['process_seed']}")
@@ -5775,10 +5759,9 @@ def _write_corner_deck(
         # the FIRST `.options seed=` card seeds the random stream, so it must
         # precede any body-level one for the corner's seed to win.
         lines.append(swept_seed_card)
-    # The corner's `.lib` cards: one per section for a multi-section bundle
-    # (e.g. gf180mcu's per-device-family cards, each optionally against its
-    # own library file -- issue #2522), a single card for a bare-string
-    # process corner, none without a process axis. See `corner_lib_lines`.
+    # The corner's `.lib` cards: one per section of a multi-section bundle
+    # (issue #2522), one for a bare-string process corner, none without a
+    # process axis. See `corner_lib_lines`.
     lines.extend(corner_lib_lines(point, models_lib))
     lines.append(f".include {netlist_path}")
     # Issues #3942/#5486: the sigma scale -- one `.param` card for a switch
@@ -5820,6 +5803,7 @@ def _write_corner_deck(
     for spec in measurements_spec:
         if spec.get("spice") is not None:
             lines.append(spec["spice"])
+    tline = sim_tline.plan(lines, netlist_path, measurements_spec, transient_noise_seed)
 
     lines.extend(
         _corner_deck_control_lines(
@@ -5834,6 +5818,7 @@ def _write_corner_deck(
             waveform_vectors=waveform_vectors,
             transient_noise_seed=transient_noise_seed,
             corner_dir=os.path.dirname(os.path.abspath(deck_path)),
+            tline=tline,
         )
     )
     lines.append(".end")
@@ -5906,6 +5891,7 @@ def _corner_deck_control_lines(
     complex_vectors: tuple[str, ...] = (),
     waveform_vectors: tuple[str, ...] = (),
     corner_dir: str = ".",
+    tline: list[str] | None = None,
 ) -> list[str]:
     """The ``.control``/``.endc`` block of :func:`_write_corner_deck`'s
     generated deck, in emission order -- this function owns the ordering
@@ -6059,7 +6045,7 @@ def _corner_deck_control_lines(
         *sim_complex_vectors.control_lines(complex_vectors, corner_dir),
         *sim_noise_mechanism.control_lines(measurements_spec, corner_dir),
     ]
-    search_lines = sim_search.control_lines(measurements_spec, prefix)
+    search_lines = sim_search.control_lines(measurements_spec, prefix, tline)
     if raw_path is not None or sidecar_lines:
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")

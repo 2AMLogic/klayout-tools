@@ -40,15 +40,13 @@ _MAX_LISTED = 10
 #: What ngspice splits a card's parameters on, ``z0 50`` and ``z0=50`` alike.
 _TOKEN_SPLIT_RE = re.compile(r"[\s,=()]+")
 
-#: ngspice's two spellings of the impedance every ``T`` card must give. A card
-#: without one is not a line (a stray prose title, say) and ngspice rejects it.
+#: ngspice's two spellings of the impedance every ``T`` card must give.
 _IMPEDANCE_PARAMS = frozenset({"z0", "zo"})
 
 
 def repeated_tran_steps(steps: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
-    """``(earlier, later)`` step names for each ``tran`` step that would run on
-    a parsed circuit an ``earlier`` ``tran`` step already ran on. A ``reset``
-    on any step, of any kind, starts a fresh circuit."""
+    """Pair each repeated ``tran`` with the previous ``tran`` on the same circuit.
+    A ``reset`` on any step starts a fresh circuit."""
     repeats: list[tuple[str, str]] = []
     earlier: str | None = None
     for step in steps:
@@ -56,16 +54,17 @@ def repeated_tran_steps(steps: Iterable[dict[str, Any]]) -> list[tuple[str, str]
             earlier = None
         if step["kind"] != "tran":
             continue
-        if earlier is None:
-            earlier = step["name"]
-        else:
+        if earlier is not None:
             repeats.append((earlier, step["name"]))
+        earlier = step["name"]
     return repeats
 
 
 def lossless_lines(texts: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     """``(label, instance name)`` of every ``T`` card across ``(label, text)``
-    sources, ``.subckt`` bodies included whether or not they are instantiated."""
+    sources, ``.subckt`` bodies included whether or not they are instantiated.
+    The generated deck includes the netlist, so its first line can be a card.
+    Look for impedance only after the instance name and four terminals."""
     return [
         (label, card.split()[0])
         for label, text in texts
@@ -73,7 +72,7 @@ def lossless_lines(texts: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
             code for _, code in element_lines(text.removeprefix("\ufeff"))
         )
         if card[0] in "tT"
-        and _IMPEDANCE_PARAMS.intersection(_TOKEN_SPLIT_RE.split(card.lower()))
+        and _IMPEDANCE_PARAMS.intersection(_TOKEN_SPLIT_RE.split(card.lower())[5:])
     ]
 
 

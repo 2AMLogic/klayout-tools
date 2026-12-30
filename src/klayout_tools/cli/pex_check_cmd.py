@@ -41,6 +41,7 @@ _NOT_WITH_CHECK = (
     ("--submit-only", "submit_only"),
     ("--resume", "resume"),
     ("--dry-run", "dry_run"),
+    ("--unmapped-net-resistance", "unmapped_net_resistance"),
 )
 
 

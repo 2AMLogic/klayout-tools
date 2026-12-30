@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import sim_batch, sim_batch_resume_receipt, sim_batch_shards
+from . import sim_batch, sim_batch_resume_receipt, sim_batch_run_jobs, sim_batch_shards
 from .sim_batch_resume import NEVER_RAN_CODES
+from .sim_errors import SimError
 
 _FILENAME = "batch-run-history.json"
 #: Marks a completion record's stored history whose invocation still dispatches:
@@ -77,6 +79,23 @@ def _carried(record: Any) -> dict[str, Any]:
     return record if isinstance(record, dict) and _usable(record) else {}
 
 
+def discard(artifacts_dir: str, record_path: str) -> None:
+    """Remove the completion record a fresh run supersedes, then the history
+    that went with it, so that a later ``--resume`` cannot list an earlier
+    run's jobs (issue #12137)."""
+    history_path = os.path.join(artifacts_dir, _FILENAME)
+    for kind, path in (
+        ("completion record", record_path),
+        ("run history", history_path),
+    ):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise SimError(f"cannot remove batch {kind} {path}: {exc}") from exc
+
+
 def _map(root: Path, fingerprint: str, request: dict[str, Any]) -> list[dict[str, Any]]:
     data = _read(root / sim_batch.BATCH_SHARDS_FILENAME)
     if data.get("fingerprint") != fingerprint or sim_batch_shards.shard_map_mismatch(
@@ -97,6 +116,10 @@ class RunHistory:
     rounds: int
     jobs: dict[str, dict[str, Any]]
     stale_ids: set[str]
+    resume: bool
+    #: A ``--resume`` of one ordinary job with no earlier observations: nothing
+    #: is written or reported unless it has something to say (issue #12137).
+    quiet: bool = False
 
     def observe(self, job_id: str, launch: Any, *, launched: bool = False) -> None:
         job = self.jobs.setdefault(job_id, {"job_id": job_id})
@@ -138,7 +161,24 @@ class RunHistory:
         self.observe(job_id, receipt.get("launched_at"))
         self.observe_terminal(job_id, receipt.get("state"), receipt.get("completed_at"))
 
+    def observe_prior(self, rows: list[dict[str, Any]]) -> None:
+        """Carry an earlier round's job rows into this one."""
+        for row in rows:
+            job_id = row["job_id"]
+            self.observe(
+                job_id, row.get("launched_at"), launched=row.get("launched") is True
+            )
+            states = row.get("terminal_states")
+            if isinstance(states, dict):
+                for state, stamp in states.items():
+                    self.observe_terminal(job_id, state, stamp)
+            if isinstance(row.get(sim_batch_run_jobs.RECORD), dict):
+                self.jobs[job_id][sim_batch_run_jobs.RECORD] = row[
+                    sim_batch_run_jobs.RECORD
+                ]
+
     def observe_environment(self, remote: dict[str, Any]) -> None:
+        """Observe, and retain the record of, each job ``remote`` describes."""
         if "fleet" in remote:
             rows = _entries(remote, "fleet")
         elif isinstance(remote.get("job_id"), str):
@@ -156,6 +196,7 @@ class RunHistory:
             self.observe_terminal(
                 row["job_id"], row.get("state"), row.get("client_status_terminal_at")
             )
+            sim_batch_run_jobs.retain(self.jobs[row["job_id"]], row)
 
     def write(self, *, closed: bool) -> None:
         sim_batch._write_batch_receipt(
@@ -172,10 +213,12 @@ class RunHistory:
             },
         )
 
-    def carried(self) -> dict[str, Any]:
+    def carried(self) -> dict[str, Any] | None:
         """This run's observations as its completion record stores them
         (issue #9356): what :meth:`write` says about the run rather than the
         file, for a ``--resume`` that re-reports the record to carry forward."""
+        if self.quiet:
+            return None
         return {
             "declared_hosts": self.declared_hosts,
             "observed_rounds": self.rounds,
@@ -214,7 +257,8 @@ def begin(
     if not prior and record is not None:
         prior = _carried(record)
     entries = _map(root, fingerprint, request)
-    if hosts == 1 and not (split or prior or (resume and entries)):
+    quiet = hosts == 1 and not (split or prior or (resume and entries))
+    if quiet and not resume:
         return None
     # A record is an earlier round even when it left no observations to carry.
     legacy = resume and bool(entries or reused or record is not None)
@@ -231,20 +275,14 @@ def begin(
         else prior.get("observed_rounds", 0) + 1,
         {},
         set() if resume else {row["job_id"] for row in entries},
+        resume,
+        quiet,
     )
-    for row in _entries(prior, "jobs"):
-        history.observe(
-            row["job_id"],
-            row.get("launched_at"),
-            launched=row.get("launched") is True,
-        )
-        states = row.get("terminal_states")
-        if isinstance(states, dict):
-            for state, stamp in states.items():
-                history.observe_terminal(row["job_id"], state, stamp)
+    history.observe_prior(_entries(prior, "jobs"))
     if resume:
         history.observe_map(entries)
-    history.write(closed=False)
+    if not quiet:
+        history.write(closed=False)
     return history
 
 
@@ -261,7 +299,8 @@ def finish(
     if replaced_launch is not None:
         history.observe(*replaced_launch)
     history.observe_map(_map(history.root, history.fingerprint, history.request))
-    if history.declared_hosts == 1 and not history.jobs and "fleet" not in remote:
+    ordinary = history.declared_hosts == 1 and not (history.quiet or history.jobs)
+    if ordinary and "fleet" not in remote:
         # An opt-in split policy can still submit one ordinary, unsharded job.
         history.write(closed=True)
         return environment
@@ -271,7 +310,20 @@ def finish(
         for corner in corners
     )
     complete = completed == total
+    if history.quiet:
+        # Restored units that name another job are listed like any others.
+        if not sim_batch_run_jobs.names_unobserved_job(corners, remote):
+            # Keep the record for the `--resume` an unfinished run invites.
+            if not complete:
+                history.write(closed=False)
+            return environment
+        history.quiet = False
     history.write(closed=complete)
+    listed: dict[str, Any] = {}
+    if history.resume:
+        listed["jobs"], listed["unattributed_units"] = sim_batch_run_jobs.listing(
+            history.jobs, corners
+        )
     jobs = history.jobs.values()
     launches = sum(job.get("launched") is True for job in jobs)
     return {
@@ -299,5 +351,6 @@ def finish(
             "completed_units": completed,
             "total_units": total,
             "complete": complete,
+            **listed,
         },
     }

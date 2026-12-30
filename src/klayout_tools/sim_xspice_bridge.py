@@ -160,9 +160,10 @@ def netlist_closure(
     """``(path, text)`` of a corner request's netlist and every file its
     ``.include``/``.inc``/``.lib <file> <section>`` directives reach,
     recursively, each file once (by real path), in the order ngspice reads
-    them (issue #10657). Pass `None` for an unbounded read. A
-    target that does not resolve to a readable file here -- ``$VAR``, a PDK
-    root, a missing file -- is skipped without being read.
+    them (issue #10657). The bridge scan limits each walk to
+    :data:`_MAX_CLOSURE_FILES` files. Pass ``max_files=None`` to remove that
+    limit when a later include could change a dispatch decision. Unreadable
+    targets (e.g. an unresolved variable or missing file) are skipped.
 
     ``param_file`` and each corner deck's library sections (``decks``) are
     read ahead of the netlist, as the deck reads them."""

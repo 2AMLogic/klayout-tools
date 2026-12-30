@@ -19,6 +19,13 @@ regex's ``finditer`` would have found them: same chunks, same order, same
 non-overlap. The head regex itself, anchored at an indexed header, still
 confirms every hit. A name the index cannot key on (anything but ``\\w+``,
 an escaped Verilog name for instance) tries every header instead.
+
+The single-module lookups at the end (:func:`_find_toplevel_header`,
+:func:`_module_body`) do not read a ``module`` or ``endmodule`` inside a
+comment or a string literal as code (issue #12086). Lexing a large library
+costs far more than searching it, so only a text that may declare the module
+(:func:`_may_declare`) is lexed, and the last few lexed texts are kept: a run
+looks up one module per cell type in the same library.
 """
 
 from __future__ import annotations
@@ -26,6 +33,10 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Iterable, Iterator
+from functools import lru_cache
+
+from ._verilog_text import VERILOG_OPAQUE_PATTERN, strip_verilog_comments
+from .functional_verification_hdl_units import _HDL_LITERAL
 
 #: The head of a ``module <name> ... endmodule`` chunk: the keyword and the
 #: name, closed by the ``\\b`` the per-cell scan applied after it.
@@ -51,6 +62,31 @@ _VERILOG_ENDMODULE_RE = re.compile(r"\bendmodule\b")
 _VERILOG_WORD_RE = re.compile(r"\w+")
 
 _ENDMODULE_LENGTH = len("endmodule")
+
+#: What may separate ``module`` from a name: whitespace and comments.
+_VERILOG_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)+"
+
+
+def _may_declare(text: str, module: str) -> bool:
+    """False only for a ``text`` that cannot declare ``module``, so that no
+    such text is lexed. Every declaration passes, one with comments before its
+    name included: unrelated text must not decide whether it is found."""
+    if module not in text:
+        return False
+    return re.search(rf"\bmodule{_VERILOG_GAP}{re.escape(module)}", text) is not None
+
+
+def _empty_strings(text: str) -> str:
+    """``text`` without comments, each string literal emptied to ``""``: no
+    text inside one is read as code, and it stays the operand it was, so that
+    ``["A"-1:3]`` is not read as ``[-1:3]``."""
+    return _HDL_LITERAL.sub(
+        lambda m: m["keep"] or ('""' if m[0].startswith('"') else " "), text
+    )
+
+
+_without_comments = lru_cache(maxsize=4)(strip_verilog_comments)
+_code_only = lru_cache(maxsize=4)(_empty_strings)
 
 
 class _VerilogModuleIndex:
@@ -97,3 +133,82 @@ class _VerilogModuleIndex:
                 break
             cursor = self._ends[end] + _ENDMODULE_LENGTH
             yield text[start:cursor]
+
+
+def _balanced_group(text: str, start: int) -> tuple[str, int] | None:
+    """``(inner, end)`` of the parenthesised group opening at ``text[start]``
+    (``end`` is the index after the closing paren), or ``None`` when
+    ``text[start]`` is not ``(`` or the group never closes."""
+    if start >= len(text) or text[start] != "(":
+        return None
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == "(":
+            depth += 1
+        elif text[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : index], index + 1
+    return None
+
+
+def _header_at(text: str, position: int) -> tuple[str, str] | None:
+    """``(parameter_list, port_list)`` of the module header that continues at
+    ``text[position]``, or ``None`` when no complete header does."""
+    parameters = ""
+    if text.startswith("#", position):
+        group = _balanced_group(text, text.find("(", position))
+        if group is None or text[position + 1 : text.find("(", position)].strip():
+            return None
+        parameters, position = group
+        while position < len(text) and text[position].isspace():
+            position += 1
+    ports = _balanced_group(text, position)
+    if ports is None or not text[ports[1] :].lstrip().startswith(";"):
+        return None
+    return parameters, ports[0]
+
+
+def _find_toplevel_header(
+    source_paths: list[str], hdl_toplevel: str
+) -> tuple[str | None, tuple[str, str] | None]:
+    """``(source_text, (parameter_list, port_list))`` for the first source
+    declaring ``module <hdl_toplevel>``, with an optional ``#( ... )``
+    parameter list (empty string when absent) -- issue #4521. Balanced
+    parentheses, since a default such as ``(2+3)`` nests. All three are read
+    with comments removed; string literals are kept, for parameter defaults.
+    ``(None, None)`` when no source has the declaration."""
+    start = r"\bmodule\s+" + re.escape(hdl_toplevel) + r"(?![A-Za-z0-9_$])\s*"
+    # Strings and escaped names are consumed whole, so none holds a declaration.
+    token_re = re.compile(rf"{VERILOG_OPAQUE_PATTERN}|(?P<start>{start})", re.S)
+    for path in source_paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        if not _may_declare(text, hdl_toplevel):
+            continue
+        text = _without_comments(text)
+        for match in token_re.finditer(text):
+            if match["start"] is not None:
+                header = _header_at(text, match.end())
+                if header is not None:
+                    return text, header
+    return None, None
+
+
+def _module_body(source_texts: list[str], module: str) -> str | None:
+    """Text of ``module``'s declaration after its header's terminating ``;``,
+    without comments and with every string literal emptied to ``""``, from
+    the first source defining it."""
+    chunk_re = re.compile(
+        _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(module)), re.DOTALL
+    )
+    for text in source_texts:
+        if not _may_declare(text, module):
+            continue
+        chunk = chunk_re.search(_code_only(text))
+        if chunk is not None:
+            return chunk[0][chunk[0].find(";") + 1 :]
+    return None

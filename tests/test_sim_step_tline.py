@@ -88,6 +88,11 @@ def no_dispatch(monkeypatch):
     "netlist,card",
     [
         pytest.param(_LINE, "body.spice: lossless T line 'T1'", id="direct"),
+        pytest.param(
+            "T1 a 0 b 0 Z0=50 TD=15n\n",
+            "body.spice: lossless T line 'T1'",
+            id="first-card",
+        ),
         pytest.param(_CONTINUED, "body.spice: lossless T line 'T1'", id="backslashes"),
         pytest.param(_INCLUDED, "line.inc: lossless T line 't1'", id="included"),
     ],
@@ -209,7 +214,7 @@ def test_unaffected_sequences_validate(tmp_path, no_dispatch, netlist, steps):
 @pytest.mark.parametrize(
     "kinds,resets,expected",
     [
-        (["tran", "tran", "tran"], [], [("s0", "s1"), ("s0", "s2")]),
+        (["tran", "tran", "tran"], [], [("s0", "s1"), ("s1", "s2")]),
         (["tran", "op", "tran"], [], [("s0", "s2")]),
         (["tran", "tran", "tran"], [1], [("s1", "s2")]),
         (["tran", "tran"], [0], [("s0", "s1")]),
@@ -245,6 +250,9 @@ def test_line_card_spellings_are_found(card):
         "* T1 a 0 b 0 Z0=50 TD=15n",
         ".control\ntran 1p 2n z0=1\n.endc",
         "test bench for the output stage",
+        "Transmission line demo, Zo = 50 ohm",
+        "Tricky title line with z0=50\nR1 1 0 1k",
+        "T1 z0 0 b 0 TD=15n",
         "R1 a b 50 ; T1 z0=50",
         "O1 a 0 b 0 lossy_line",
         ".model z0 ltra r=1",

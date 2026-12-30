@@ -1636,8 +1636,8 @@ class TestBatchAsync:
                 None,
             ),
             (
-                {"attach_job_id": "klt-sim-1", "capacity_wait_s": 60.0},
-                "--wait-for-capacity",
+                {"attach_job_id": "klt-sim-1", "capacity_wait_s": -1.0},
+                "capacity_wait_s",
                 None,
             ),
         ],
