@@ -49,7 +49,7 @@ def _fleet(monkeypatch) -> _FakeRunner:
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {
-        "report.json": _sim_report(),
+        "report.json": _sim_report(["default/novdd/27C"]),
         "worker_environment.json": _capture(),
     }
     return _install_fake_batch_transport(monkeypatch, runner=runner)

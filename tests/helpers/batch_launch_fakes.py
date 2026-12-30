@@ -9,17 +9,17 @@ from __future__ import annotations
 import json
 
 from helpers.subprocess_fakes import fake_completed, job_id_of, job_upload_of
-from test_sim_batch import _FakeRunner, _sim_report, _status
+from test_sim_batch import _FakeRunner, _status
 from test_sim_batch_fleet_status import EARLY, instance, inventory
 
 
 class PaidFleet(_FakeRunner):
     """A fleet that remembers which jobs an instance was paid for."""
 
-    def __init__(self, corner_id: str) -> None:
+    def __init__(self, report: str) -> None:
         super().__init__()
         self.default = fake_completed(_status("done"))
-        self.outputs = {"report.json": _sim_report(corner_ids=(corner_id,))}
+        self.outputs = {"report.json": report}
         #: Job ids in launch order: one entry per paid launch.
         self.paid: list[str] = []
         #: What the next launches do instead: a completed process, an

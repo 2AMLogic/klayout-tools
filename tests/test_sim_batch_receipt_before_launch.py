@@ -26,6 +26,7 @@ from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
     _install_fake_batch_transport,
+    _sim_report,
     _status,
     _write_body,
     _write_request,
@@ -34,6 +35,7 @@ from test_sim_batch import (
 #: The one unit `_batch_request` expands to; a resumed run reassembles the
 #: collected report by this id.
 CORNER_ID = "default/novdd/27C"
+PAID_REPORT = _sim_report([CORNER_ID])
 UNWRITABLE = "batch_receipt_unwritable"
 #: How long after a failed launch --resume allows for an unlisted instance.
 LISTING_LAG_S = 30.0
@@ -55,7 +57,7 @@ class _FullDiskStderr(io.StringIO):
 
 @pytest.fixture
 def fleet(monkeypatch):
-    return _install_fake_batch_transport(monkeypatch, runner=PaidFleet(CORNER_ID))
+    return _install_fake_batch_transport(monkeypatch, runner=PaidFleet(PAID_REPORT))
 
 
 @pytest.fixture

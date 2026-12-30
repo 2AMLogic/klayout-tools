@@ -363,7 +363,7 @@ def test_job_id_attach_and_read_only_verbs_ignore_the_ceiling(tmp_path, monkeypa
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(["default/novdd/27C"])}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     request = _batch_request(tmp_path)

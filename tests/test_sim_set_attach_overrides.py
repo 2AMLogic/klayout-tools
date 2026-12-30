@@ -43,7 +43,7 @@ def _interrupted_member(tmp_path, monkeypatch, capsys, flags):
     recorded its receipt and job id (the client's poll times out)."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("running"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(["default/novdd/27C"])}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     paths = [tmp_path / f"req{i}.json" for i in range(2)]

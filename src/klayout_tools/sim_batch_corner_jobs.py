@@ -34,6 +34,7 @@ from ._batch_common import (
     is_job_id,
 )
 from .sim_batch_contract import BATCH_RECEIPT_FILENAME, BatchError
+from .sim_corner_report import carry_row_unit
 from .sim_errors import SimError
 
 #: One job's collected result: its corner reports, engine version and
@@ -91,7 +92,7 @@ def attribute_to_job(
     vouched = evidence.units and launched
     return (
         [
-            {**corner, JOB_ID_FIELD: job_id}
+            carry_row_unit(corner, {**corner, JOB_ID_FIELD: job_id})
             if vouched or not _written_by_client(corner)
             else corner
             for corner in corners

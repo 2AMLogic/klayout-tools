@@ -3309,23 +3309,31 @@ as `batch.poll_timeout_s` can reuse the map and records the updated request
 digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
-`-o` dir collects only that shard (found via the `batch-shards.json` there)
-and reports just its corners, even when `--resume` regrouped the grid. If
-the map names the job but its units cannot be verified against the request,
-the attach reports a shard mapping error. A poll timeout includes each
-corner's `job_id` when the map or the job's submit receipt records a launch,
-or the poll reads a remote status. The attach leaves the map in place and writes no
-completion record, so the other shards stay collectible
+`-o` dir collects only that shard, found via a `batch-shards.json` there whose
+request fingerprint matches (`request_sha256`, or a blocking run's
+`dispatch_request_sha256`), and reports just its corners, even when `--resume`
+regrouped the grid. If such a map names the job but its units cannot be
+verified against the request, the attach reports a shard mapping error. A poll
+timeout includes each corner's `job_id` when the map or the job's submit receipt
+records a launch, or the poll reads a remote status. The attach leaves the map
+in place and writes no completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
-shard-map attach for the merged report. With no map listing the job (a
+shard-map attach for the merged report. With no matching map listing the job (a
 completed run drops it), the job's submit receipt in the `-o` dir narrows the
-request the same way; a receipt recording units the request cannot reproduce
-is a shard mapping error. With neither there is nothing to narrow the request
-with, so the whole grid is asked for. Rows for a failed or timed-out job then
-carry no `job_id`. A passing shard's report cannot cover the grid: the command
-fails with
-`error.code: "batch_report_invalid"` naming the supported form -- the `-o`
-dir of the submitting run, or `--attach <that dir>/batch-shards.json` for
+request the same way; a receipt recording units the request cannot reproduce is
+a shard mapping error. When the map or the receipt narrows the request,
+`environment.remote.shard` reports `unit_start` (the offset in request order, or
+`null` for a noncontiguous shard), `unit_count` and `request_unit_count`,
+`environment.remote.corner_ids` lists the shard's units and stderr names the
+record used
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)).
+
+With neither there is nothing to narrow the request with, so the whole grid is
+asked for. Rows for a failed or timed-out job then carry no `job_id`. A passing
+shard's report cannot cover the grid: the command fails with
+`error.code: "batch_report_invalid"`. When the output directory has no map
+listing the job, the error points to the submitting run's `-o` directory for
+single-shard collection, or `--attach <that dir>/batch-shards.json` to collect
 every shard together
 ([#11581](https://github.com/2AMLogic/klayout-tools/issues/11581)).
 
@@ -3967,7 +3975,88 @@ runner gates (see "Runner/client `klt` version skew"), polls until the job is
 terminal (or `batch.poll_timeout_s` elapses), and collects and grades it
 exactly as the original invocation would have. Pass the **same request** the
 job was submitted from — the request supplies the unit list and the
-measurement limits; it is not re-uploaded. A job id with no `job.json` in the
+measurement limits; it is not re-uploaded.
+
+The collected report must contain one row per requested unit, with a distinct
+nonempty `corner_id` on every row
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A row with
+an exact ID must also match the unit's process, named supply rails and
+voltages, temperature, parameters, solver options, variant and Monte Carlo
+sample, including its applied injections. It must match the unit's `nodeset`,
+`initial_conditions`, `analysis_overrides` window (`analysis_args`) and
+`supply_waveforms` rails too, none of which shows in the ID; an errored row may
+omit the waveform levels, which are computed as the corner runs. A row under a
+worker-specific ID must match a requested unit by the same coordinates. A
+report may mix exact and worker-specific IDs and retains the worker's row
+order. A submit receipt in `-o` with the job ID and matching `request_sha256`,
+or a shard map with a matching `request_sha256` and an entry for the job's
+units, is the matching local record: it says which units the job was
+sent, and the returned rows are still checked against them, so a report for a
+sibling shard's units is refused. If a named process lacks a matching local
+record (a reduced request has a different fingerprint), the client reads
+the job's `inputs/request.json` to verify the ordered model sections and
+their libraries. A library named relative to a PDK must have been resolved
+under the same declared `models.pdk` and `models.pdk_root`.
+
+With `options.stage_model_inputs`, every direct attach, with or without a
+matching local record, also reads the job's `inputs/request.json` and the
+worker's file digests: a record fingerprints the request, not what its library
+paths held at submit. The files the requested units use (their section
+libraries and dependencies, `models.lib`, `models.param_file` and
+`options.osdi_preload`) must be byte-identical to the ones the worker read.
+Libraries only excluded or other units use are ignored. A dependency may
+have been staged under another name because of them (`inc1_params.spice`);
+the client reads the uploaded parent, verifies its digest, and follows the
+staged name in each `.include` or `.lib` directive. A file used both as a
+declared input and as a dependency must match the worker file at each use.
+The worker lists
+digests for a limited number of files; when the job holds more, a request for
+part of its libraries can be refused because some cannot be checked. A job
+without this evidence cannot be attached by id.
+
+Without `options.stage_model_inputs`, every direct attach also compares the
+local `models.param_file` with the worker report's
+`environment.models_param_file_sha256`, again with or without a matching
+record. The file must be byte-identical to the one the worker read, and a
+request that names none must attach a job that read none. The submitting
+host's copy of a PDK-relative file therefore has to match the runner's. That
+digest covers the one file, so a parameter file that names another by a
+relative path (`.include`, `.inc` or `.lib <file> <section>`) cannot be
+confirmed and is refused; submit such a request with
+`options.stage_model_inputs` if it has to be attachable. Absolute and `$VAR`
+targets are the runner's own files, like an unstaged `models.lib`. Without a
+matching local record, `inputs/request.json` must also name the requested
+`models.param_file`, under the same declared `models.pdk` and `models.pdk_root`.
+
+An `options.osdi_preload` entry that the runner resolves itself (`$PDK_ROOT/...`,
+a path under `models.pdk_root`, or any entry without staging) has no staged file
+to check, and the report names the requested spelling beside the runner's
+digest. Whenever the client reads `inputs/request.json`, which without a
+matching local record it does for every request with a preload, each such entry
+must be the one the job was sent, in the same position of a list of the same
+length. A literal `$PDK_ROOT/` or `${PDK_ROOT}/` path depends on the runner's
+`models.pdk_root` pin. A runner-resolved `pdk_relative` entry depends on
+both that pin and `models.pdk`.
+
+The same
+`inputs/request.json` must give the requested `monte_carlo.injected_scale`,
+because a row's injected draws do not fix the scale. For
+`monte_carlo.mismatch_scale`, the client also compares the effective parameter
+names and values from the worker's `environment.monte_carlo` when present. A
+worker sent explicit points may omit that block. Without a matching local
+record, the client then checks the resolved assignments in those submitted
+points. A request for zero units accepts only zero rows. Monte Carlo
+statistics count a row collected under a worker-specific ID for the unit its
+coordinates name; `corners[]` keeps the worker's ID. Runner echo checks for
+features such as `corners.params` and `corners.options` still require the
+dispatched IDs and order.
+
+Missing units, duplicate IDs and surplus rows raise
+`error.code: "batch_report_invalid"` before the rows are graded. For example,
+with neither local record, `--attach <shard job id>` with the whole request
+can fail with `no result for 2 of 4 requested corner(s)`.
+
+A job id with no `job.json` in the
 bucket fails with exit `1` and `error.code: "batch_unknown_job"`. That code is
 reserved for a plain "not found" answer: a lookup that fails any other way
 (`AccessDenied`, S3 throttling, a timeout) has
@@ -10332,8 +10421,13 @@ carries the expected seeds too, so it is no evidence: neither a unit that
 never ran nor one the PDK gate withheld (`pdk_stamp_mismatch`,
 `pdk_stamp_not_comparable`, still reported beside `lost_shard`). A harvested
 job with a unit set aside is not re-attached: its outstanding units take a new
-job. Every run that reads an adopted map records what it found under
-`environment.remote.legacy_fingerprint`:
+job. A `--attach <job id>` beside an adopted map is judged the same way: a row
+under its requested id that differs only in its drawn seeds, and the injected
+draws taken from them, is listed as unverified, while any other difference
+still refuses the whole attach
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). Without an
+adoption record, other seeds refuse the attach too. Every run that reads an
+adopted map records what it found under `environment.remote.legacy_fingerprint`:
 
 ```json
 {

@@ -25,6 +25,7 @@ import math
 from typing import Any
 
 from ._jsonnum import is_finite_number
+from .sim_corner_report import requested_corner_id
 
 
 def _reading(
@@ -112,6 +113,6 @@ def _point_budget(
 
 def reduce(plan: Any, corners: list[dict[str, Any]]) -> dict[str, Any]:
     """``{"points": [...], "complete": bool}`` for ``plan`` over ``corners``."""
-    by_id = {corner.get("corner_id"): corner for corner in corners}
+    by_id = {requested_corner_id(corner): corner for corner in corners}
     points = [_point_budget(plan, base, by_id) for base in plan.bases]
     return {"points": points, "complete": all(point["complete"] for point in points)}

@@ -80,12 +80,10 @@ class _Fleet:
         if captured is None:
             return
         document, job = captured
-        ids = [
-            point.corner_id
-            for point in sim._corner_points_from_wire(document["_explicit_points"])
-        ]
+        points = sim._corner_points_from_wire(document["_explicit_points"])
+        ids = [point.corner_id for point in points]
         self.ran[job] = ids
-        self.runner.outputs_by_job[job] = {"report.json": _sim_report(tuple(ids))}
+        self.runner.outputs_by_job[job] = {"report.json": _sim_report(points=points)}
         if self.refuse is not None and self.refuse(ids):
             self.runner.queue(
                 f"launch --job {job} --apply",
@@ -401,7 +399,7 @@ def test_attach_timeout_uses_the_shards_launch_evidence(
 
 @pytest.mark.parametrize("receipt", ["kept", "gone", "unmatched"])
 def test_attach_after_the_map_is_gone_covers_only_what_the_job_was_sent(
-    tmp_path, monkeypatch, receipt
+    tmp_path, monkeypatch, capsys, receipt
 ):
     """A completed run drops the map; only the shard's own receipt still says
     which units a failed job was sent."""
@@ -429,14 +427,23 @@ def test_attach_after_the_map_is_gone_covers_only_what_the_job_was_sent(
 
     codes = {c["diagnostics"][0]["code"] for c in report["corners"]}
     assert codes == {"batch_job_failed"}
+    notice = capsys.readouterr().err
     if receipt == "kept":
         assert _all_named(report) == dict.fromkeys(_UNITS[:3], job_id)
+        assert report["environment"]["remote"]["shard"] == {
+            "unit_start": 0,
+            "unit_count": 3,
+            "request_unit_count": 6,
+        }
+        assert f"the job's submit receipt in {artifacts} narrows" in notice
+        assert "collects the whole request" not in notice
         # The shard that passed is narrowed the same way.
         sibling = fleet.owner()[_UNITS[5]]
         assert _all_named(run(attach_job_id=sibling)) == dict.fromkeys(
             _UNITS[3:], sibling
         )
     else:  # nothing says what the job was sent, so no row claims it
+        assert "shard" not in report["environment"]["remote"]
         assert len(report["corners"]) == 6 and _named(report) == {}
 
 

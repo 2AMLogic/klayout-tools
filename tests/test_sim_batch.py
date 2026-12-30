@@ -28,6 +28,7 @@ import pytest
 
 from helpers.batch_owner_fakes import answers_heartbeats
 from helpers.batch_status_fakes import missing_until_launched
+from helpers.sim_reports import sim_report as _sim_report
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -143,45 +144,6 @@ def _status(state: str, **overrides) -> str:
     }
     document.update(overrides)
     return json.dumps(document)
-
-
-def _sim_report(corner_ids=("tt_1.800_27",), **environment) -> str:
-    """A minimal `klt sim --format json` report, as the job instance's own
-    run would have redirected into `$EDA_OUTPUT_DIR/report.json`."""
-    env = {"engine": "ngspice", "engine_version": "46"}
-    env.update(environment)
-    return json.dumps(
-        {
-            "schema_version": 2,
-            "status": "pass",
-            "corner_count": len(corner_ids),
-            "passed": len(corner_ids),
-            "failed": 0,
-            "errored": 0,
-            "environment": env,
-            "measurements": [],
-            "corners": [
-                {
-                    "corner_id": corner_id,
-                    "process": "tt",
-                    "supply_v": {"vdd": 1.8},
-                    "temperature_c": 27,
-                    "status": "pass",
-                    "runtime_s": 1.0,
-                    "measurements": [],
-                    "diagnostics": [],
-                    "artifacts": {
-                        "log": None,
-                        "raw": None,
-                        "waveform": None,
-                        "deck": None,
-                    },
-                    "monte_carlo": None,
-                }
-                for corner_id in corner_ids
-            ],
-        }
-    )
 
 
 def _provision_script(tmp_path: Path, *, fleet_env: str | None = None) -> Path:
@@ -4594,7 +4556,7 @@ def test_timed_out_overlong_job_stays_batch_job_timeout_for_every_unit(
     and the collected report is truncated, no unit is claimed complete."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("timeout", exit_code="124"))
-    runner.outputs = {"report.json": _sim_report(corner_ids=("a", "b"))[:80]}
+    runner.outputs = {"report.json": _sim_report(points=_corner_points(2))[:80]}
 
     corners, engine_version, environment = _run_one_batch(
         tmp_path, monkeypatch, runner, units=3, timeout_s=2000.0
@@ -6513,14 +6475,11 @@ def _split_runner(monkeypatch):
     def _capture(argv, timeout_s):
         captured = uploaded_request_of(argv)
         if captured is not None:
-            points = captured[0]["_explicit_points"]
+            points = sim._corner_points_from_wire(captured[0]["_explicit_points"])
             shard_sizes.append(len(points))
+            labels = [f"tt_1.800_{int(p.temperature_c)}" for p in points]
             runner.outputs_by_job[captured[1]] = {
-                "report.json": _sim_report(
-                    corner_ids=tuple(
-                        f"tt_1.800_{int(p['temperature_c'])}" for p in points
-                    )
-                )
+                "report.json": _sim_report(labels, points=points)
             }
         return runner(argv, timeout_s)
 
@@ -6863,7 +6822,7 @@ def test_attach_poll_timeout_reports_unrun_corners(tmp_path):
 def test_run_sim_attach_end_to_end_and_unknown_job_envelope(tmp_path, monkeypatch):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     path = _write_request(tmp_path, _batch_request(tmp_path))

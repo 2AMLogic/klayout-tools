@@ -78,7 +78,8 @@ class Fleet:
         self.runner.outputs_by_job.pop(job, None)
 
     def _report(self, points):
-        report = json.loads(_sim_report([p.corner_id for p in points]))
+        ids = [p.corner_id for p in points]
+        report = json.loads(_sim_report(ids, points=points))
         for corner, point in zip(report["corners"], points, strict=True):
             corner["monte_carlo"] = {
                 "sample_index": point.sample_index,

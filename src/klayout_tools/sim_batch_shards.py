@@ -18,6 +18,7 @@ from . import (
     sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_attach_scope import map_entry_for, note_shard_scope
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
 from .sim_batch_errored_retry import MAX_ATTEMPTS
 from .sim_batch_launch_seen import observed_state, record_observed_launch
@@ -141,34 +142,15 @@ def shard_map_mismatch(
     return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
 
 
-def shard_attach_scope(
-    resolved: Any, attach_job_id: str | None
-) -> tuple[list[Any], AttachEvidence]:
-    """Points for a bare attach and what can be shown about its job.
-
-    A resumed map may list uneven shards. Use the matched job's validated
-    units, reconstructing from the old partition only for a legacy entry.
-    Without a map row the job's receipt answers (:func:`receipt_scope`).
-    """
-    points = resolved.corner_points
-    if (
-        resolved.backend != "batch"
-        or attach_job_id is None
-        or attach_job_id.endswith(".json")
-        or resolved.artifacts_dir is None
-    ):
-        return points, AttachEvidence()
-    path = os.path.join(resolved.artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    try:
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        entry = next(
-            row
-            for row in document["shards"]
-            if isinstance(row, dict) and row.get("job_id") == attach_job_id
-        )
-    except (OSError, ValueError, KeyError, TypeError, StopIteration):
-        return receipt_scope(resolved.artifacts_dir, points, attach_job_id)
+def _map_scope(
+    artifacts_dir: str, job_id: str, points: list[Any], request: dict[str, Any]
+) -> tuple[list[Any], AttachEvidence] | None:
+    """The units and evidence of ``job_id``'s shard map row; ``None`` when no
+    map fingerprinting this request lists it (issue #11633)."""
+    found = map_entry_for(artifacts_dir, job_id, request)
+    if found is None:
+        return None
+    document, entry = found
     if "units" not in entry:
         try:
             hosts = min(int(document["hosts"]), len(points))
@@ -179,14 +161,46 @@ def shard_attach_scope(
     by_id = {point.corner_id: point for point in points}
     scoped = sim_batch_shard_map._entry_points(entry, by_id, set())
     if scoped is None:
+        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
         raise SimError(
-            f"--attach {attach_job_id}: cannot recover the shard's units from {path}",
+            f"--attach {job_id}: cannot recover the shard's units from {path}",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     launched = entry.get("state") in ("launched", "collected") or (
         entry.get("allocation_confirmed") is True
     )
     return scoped, AttachEvidence(launched=launched)
+
+
+def shard_attach_scope(
+    resolved: Any, attach_job_id: str | None
+) -> tuple[list[Any], AttachEvidence]:
+    """Points for a bare attach and what can be shown about its job.
+
+    A resumed map may list uneven shards. Use the matched job's validated
+    units, reconstructing from the old partition only for a legacy entry.
+    Without a map row the job's receipt answers (:func:`receipt_scope`). A
+    narrowing is said aloud and recorded for the report (issue #11633).
+    """
+    points = resolved.corner_points
+    scoped, evidence, from_map = points, AttachEvidence(), False
+    if (
+        resolved.backend == "batch"
+        and attach_job_id is not None
+        and not attach_job_id.endswith(".json")
+        and resolved.artifacts_dir is not None
+    ):
+        found = _map_scope(
+            resolved.artifacts_dir, attach_job_id, points, resolved.request
+        )
+        from_map = found is not None
+        scoped, evidence = found or receipt_scope(
+            resolved.artifacts_dir, points, attach_job_id
+        )
+    note_shard_scope(
+        attach_job_id, points, scoped, resolved.artifacts_dir, from_map=from_map
+    )
+    return scoped, evidence
 
 
 def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:

@@ -298,7 +298,7 @@ def test_probe_and_apply_share_capacity_wait_budget(tmp_path):
 def test_corner_attach_reports_stored_limit(tmp_path, monkeypatch, stored):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     runner.queue(
         "/job.json -", fake_completed(json.dumps({"cmd": "klt sim", **stored}))
     )

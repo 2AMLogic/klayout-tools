@@ -123,6 +123,7 @@ from .remote_launcher import (
     _signal_handlers_install,
     _signal_handlers_restore,
 )
+from .sim_batch_attach_scope import attach_recorded_job
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
@@ -188,7 +189,6 @@ from .sim_batch_reattach import (
     _resume_attach_config,
     _resume_or_submit_one_job,
     _try_reattach_job,
-    attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
@@ -2645,9 +2645,7 @@ def _run_batch(
             adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         )
     if attach_job_id is not None:
-        from . import sim_batch_legacy_fingerprint
-
-        attached = attach_recorded_job(
+        return attach_recorded_job(
             config=config,
             job_id=attach_job_id,
             attach_evidence=attach_evidence,
@@ -2663,9 +2661,6 @@ def _run_batch(
             request=request,
             measurements_spec=measurements_spec,
             request_dir=request_dir,
-        )
-        return sim_batch_legacy_fingerprint.verified_attach(
-            attached, artifacts_dir, corner_points, measurements_spec
         )
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).

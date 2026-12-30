@@ -21,11 +21,11 @@ from helpers.batch_submit_fakes import corner_case, install, no_capacity
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch_receipt_before_launch import (
+    PAID_REPORT,
     _fail_receipt_writes,
     _FullDiskStderr,
 )
 from test_sim_batch_submit_receipt_before_launch import (
-    CORNER_ID,
     _collected_by,
     _read,
     _resume,
@@ -39,7 +39,7 @@ def _run_blocking(path, out) -> dict:
 
 @pytest.fixture
 def fleet(monkeypatch):
-    return install(monkeypatch, PaidFleet(CORNER_ID))
+    return install(monkeypatch, PaidFleet(PAID_REPORT))
 
 
 @pytest.fixture

@@ -374,7 +374,7 @@ def test_an_attached_job_is_not_recorded_as_launched_by_this_process(
 
     runner.default = fake_completed(_status("done", job_id=job_id))
     runner.outputs = {
-        "report.json": _sim_report(),
+        "report.json": _sim_report(["default/novdd/27C"]),
         "runner_identity.json": _identity(_CLIENT_VERSION),
     }
     report = sim.run_sim(str(path), attach_job_id=job_id)

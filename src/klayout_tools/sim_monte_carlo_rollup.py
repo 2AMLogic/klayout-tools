@@ -20,6 +20,7 @@ from __future__ import annotations
 import statistics
 from typing import Any
 
+from .sim_corner_report import requested_corner_id
 from .sim_errors import SimError
 from .sim_measurement_grading import (
     _ABSENT_STATUS,
@@ -179,7 +180,7 @@ def _base_corner_id(corner: dict[str, Any]) -> str:
     pattern-matching the id, so a process/supply label that happens to
     contain ``/mc`` can never be mis-split.
     """
-    corner_id = corner["corner_id"]
+    corner_id = requested_corner_id(corner)
     suffix = f"/mc{corner['monte_carlo']['sample_index']}"
     if corner_id.endswith(suffix):
         return corner_id[: -len(suffix)]

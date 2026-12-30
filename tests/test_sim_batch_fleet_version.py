@@ -129,7 +129,9 @@ def test_refusal_launching_a_submitted_job_on_resume_keeps_other_jobs(
         runner.launched.update(jobs[2:])
         for _ in range(2):  # the launch check, then collection
             runner.queue(f"/{jobs[2]}/status.json -", fake_completed(_status("done")))
-        runner.outputs_by_job[jobs[2]] = {"report.json": _sim_report(old[2]["units"])}
+        runner.outputs_by_job[jobs[2]] = {
+            "report.json": _sim_report(points=_corner_points(4)[2:3])
+        }
 
     runner, _, (corners, _, remote) = _fleet(
         tmp_path, monkeypatch, hosts=4, setup=setup, resume=True
@@ -291,15 +293,7 @@ class _ResumableRunner(_FakeRunner):
                 "update the runner image", code=sb.BATCH_RUNNER_MISMATCH_CODE
             )
         else:
-            report = json.loads(_sim_report([point.corner_id]))
-            row = report["corners"][0]
-            row["temperature_c"] = point.temperature_c
-            if point.sample_index is not None:
-                row["monte_carlo"] = {
-                    "sample_index": point.sample_index,
-                    "seed": point.mc_seed["rndseed"],
-                }
-            report = json.dumps(report)
+            report = _sim_report(points=[point])
         self.outputs_by_job[job_id] = {
             "report.json": report,
             "runner_identity.json": _identity(

@@ -178,7 +178,7 @@ def test_run_sim_attach_reports_client_at_collection_scope(
     claiming a pre-dispatch ("staged") capture it cannot have made."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     path = _write_request(tmp_path, _batch_request(tmp_path))
@@ -211,7 +211,9 @@ def test_run_sim_resume_reports_scope_from_batch_dispatch(
     """Resume can collect every prior job or submit a replacement."""
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report(("tt/1.800V/27C",))}
+    runner.outputs = {
+        "report.json": _sim_report(points=[sim.CornerPoint("tt", {"vdd": 1.8}, 27)])
+    }
 
     def register_shard_report(argv, timeout_s):
         uploaded = uploaded_request_of(argv)
@@ -221,9 +223,7 @@ def test_run_sim_resume_reports_scope_from_batch_dispatch(
                 points = sim._corner_points_from_wire(request["_explicit_points"])
             else:
                 points = sim.expand_corners(request["corners"], [])
-            runner.outputs_by_job[job_id] = {
-                "report.json": _sim_report([point.corner_id for point in points])
-            }
+            runner.outputs_by_job[job_id] = {"report.json": _sim_report(points=points)}
         return runner(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", register_shard_report)

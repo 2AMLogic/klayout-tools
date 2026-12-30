@@ -106,6 +106,19 @@ def test_an_attach_after_an_unfinished_adoption_still_verifies(
     assert _unverified(one_job) == {bad: legacy.OTHER_SEEDS}
 
 
+def test_a_job_attach_without_an_adoption_refuses_other_seeds(tmp_path, monkeypatch):
+    """Other seeds are left to the legacy check only beside an adopted map."""
+    campaign = legacy_campaign(tmp_path, monkeypatch, mutate=_shift_process_seed(15))
+    assert legacy.ADOPTED_KEY not in campaign.read_map()
+
+    with pytest.raises(SimError) as err:
+        campaign.run(attach_job_id=campaign.jobs[3])
+
+    assert err.value.code == "batch_report_invalid"
+    assert "does not match its requested unit's coordinates" in str(err.value)
+    assert repr(campaign.units[3][0]) in str(err.value)
+
+
 @pytest.mark.parametrize("digest", [None, "0" * 64])
 def test_a_checkpoint_not_recording_this_request_is_not_adopted(
     tmp_path, monkeypatch, digest

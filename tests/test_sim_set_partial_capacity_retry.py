@@ -165,7 +165,7 @@ def _corner_fleet(tmp_path, monkeypatch, retries, *, worker_init=None):
             if options := worker.get("options", {}).get("ngspice_options"):
                 environment["ngspice_options"] = options
             runner.outputs_by_job[job] = {
-                "report.json": _sim_report(submitted[job], **environment)
+                "report.json": _sim_report(submitted[job], points=points, **environment)
             }
         if argv[1] == "launch" and "--apply" in argv:
             jobs.append(argv[3])

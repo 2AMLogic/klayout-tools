@@ -90,12 +90,10 @@ def _fleet(tmp_path, monkeypatch, **request_overrides):
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
-            ids = [
-                point.corner_id
-                for point in sim._corner_points_from_wire(document["_explicit_points"])
-            ]
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            ids = [point.corner_id for point in points]
             runner.outputs_by_job[job_id] = {
-                "report.json": _sim_report(corner_ids=tuple(ids)),
+                "report.json": _sim_report(points=points),
                 "worker_environment.json": _capture(cpu_model=job_id),
             }
             world.submitted.append(ids)
@@ -172,6 +170,8 @@ def test_submit_receipt_identifies_the_original_units_of_each_resumed_job(
     for job_id, units in before.items():
         report = world.run(attach_job_id=job_id, hosts=1)
         assert [c["corner_id"] for c in report["corners"]] == units
+        expected_temps = [TEMPERATURES[UNIT_IDS.index(unit)] for unit in units]
+        assert [row["temperature_c"] for row in report["corners"]] == expected_temps
         assert not _unfinished(report)
     assert len(_launches(world.runner)) == launches
 

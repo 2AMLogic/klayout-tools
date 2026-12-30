@@ -58,15 +58,11 @@ class _Fleet:
             self.uploads.append(
                 [(p.sample_index, p.mc_seed["rndseed"]) for p in points]
             )
-            report = json.loads(_sim_report([p.corner_id for p in points]))
-            for corner, point in zip(report["corners"], points, strict=True):
+            report = json.loads(_sim_report(points=points))
+            for corner in report["corners"]:
                 status = "fail" if self.fail_status else "pass"
                 corner.update(
                     status=status,
-                    monte_carlo={
-                        "sample_index": point.sample_index,
-                        "seed": point.mc_seed["rndseed"],
-                    },
                     measurements=[
                         dict(name="vout", value=1.0, margin=None, status=status)
                     ],

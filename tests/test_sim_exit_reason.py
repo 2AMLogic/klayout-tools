@@ -7,6 +7,7 @@ import json
 
 from klayout_tools.sim_exit_reason import exit_reason_env
 from test_sim_batch import (
+    _corner_points,
     _FakeRunner,
     _run_failed_job,
     _sim_report,
@@ -66,7 +67,10 @@ def test_other_exit_codes_have_no_exit_reason():
 
 
 def _mixed_report(errored=7, passed=3):
-    report = json.loads(_sim_report(tuple(f"u{i}" for i in range(errored + passed))))
+    count = errored + passed
+    report = json.loads(
+        _sim_report([f"u{i}" for i in range(count)], points=_corner_points(count))
+    )
     report["status"] = "error"
     for i, corner in enumerate(report["corners"]):
         if i < errored:

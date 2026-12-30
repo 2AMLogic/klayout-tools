@@ -1887,6 +1887,30 @@ enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
 
+**A shard job attached by id (issue #11633).** `environment.remote` of a
+`batch` `--attach <job id>` report whose shard map or submit receipt narrowed
+the request to one job's units gains the additive `shard` object,
+`{unit_start, unit_count, request_unit_count}`: the offset of those units in
+the request's unit order (`null` when they are not one contiguous run of it, as
+a resumed shard map's job can be), how many the job returned, and how many the
+request declares. `corner_ids` names them. The key is absent when the job is held to
+the whole request. Direct job-ID attach requires exactly one row with a
+distinct ID per scoped unit. Every row, under an exact or a worker-specific
+ID, must agree with the requested coordinates, including any applied Monte
+Carlo injections. A shard map's request fingerprint must match before its unit
+IDs can narrow the request. Without a matching receipt or map
+`request_sha256`, the job's submitted request must also confirm any named processes (with the PDK a
+relative library resolves under) and the injected mismatch scale. For
+`monte_carlo.mismatch_scale`, the worker's reported parameter names and values
+must agree with the request. When the worker omits the run-wide Monte Carlo
+block, a direct attach without a matching local record checks the resolved
+assignments in the job's submitted explicit points. A request for zero units
+accepts only zero rows. Statistics that join rows to requested units use the
+matched unit, while `corners[]` keeps the worker's `corner_id`.
+Violations raise `error.code: "batch_report_invalid"`. Additive field; no
+`schema_version` bump. Field-level record: [`docs/cli/sim.md`](cli/sim.md)
+"Waiting, job id, and re-attaching".
+
 **Which `models.lib` a resumed corner ran under (issue #10653).** A corner
 request's `models.lib` can be a file the `batch` worker reads from its own
 PDK, which the submitting host cannot see. A job block that carries
@@ -5109,7 +5133,7 @@ attest`'s stream checks.
   | `sim` | `batch_receipt_unwritable` | `--backend batch`, unsharded: the submit receipt (`batch-receipt.json`) could not be written to the artifacts directory before the launch, so the job was not launched and nothing was spent (issue #10567). Make the directory writable, with free space, and run again. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
   | `sim` | `batch_job_status_unreadable` | `--backend batch --resume`, unsharded: the receipt does not say whether the recorded job was launched, and the job's `status.json` could not be read to find out (issue #10567). The job was not launched again, since it may be running or finished. The message names it. Run `--resume` again later, or collect the job with `--attach`. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
   | `sim` | `batch_receipt_unreadable` | `--backend batch --resume`: `batch-receipt.json` exists but cannot be read or parsed as a JSON object, so the job it records cannot be identified (issue #10663). Raised before dispatch: nothing is uploaded, launched or billed by this invocation, and a recorded job may still be running. Not retryable unchanged: restore read access or the file's contents, then `--resume`. Removing the file makes the next run submit afresh, which can pay twice for the same corners. A corner request submitted without `--resume` (blocking or `--submit-only`) raises it too, rather than replace such a receipt (issue #10591): its inputs are staged but nothing is launched. Restore the file, or move it away once its job is accounted for. |
-  | `sim` | `batch_report_invalid` | `--backend batch`: the collected `report.json` is not valid JSON, not a JSON object, or is neither a report with a non-empty `corners` list of objects nor a klt error envelope (issue #10663). The job ran and was billed; no result is taken from it. Reading it again with `--attach` does not help. `--resume` of a recorded job replaces it with a new, billed job, at most once per invocation. A report that fails the runner option-echo or staged-netlist check keeps that check's diagnosis and is not replaced. |
+  | `sim` | `batch_report_invalid` | `--backend batch`: the collected `report.json` is not valid JSON, not a JSON object, or is neither a report with a non-empty `corners` list of objects nor a klt error envelope (issue #10663). The job ran and was billed; no result is taken from it. Reading it again with `--attach` does not help. `--resume` of a recorded job replaces it with a new, billed job, at most once per invocation. A report that fails the runner option-echo or staged-netlist check keeps that check's diagnosis and is not replaced. Also raised when `--attach <job id>` cannot match the report one for one to the scoped units (issue #11633). The rows are rejected before grading. |
   | `sim` | `batch_outputs_missing` | `--backend batch`: the job's outputs hold no `report.json` (issue #10663; this error had no `error.code` before). The job was billed. `--resume` of a recorded job replaces it with a new, billed job, at most once per invocation. A download failure that leaves the report's availability uncertain does not carry this code. `netlist`, `drc`, `lvs`, `extract` and `place-and-route` can also emit it, when a download fails only because the `report.json` object is missing. |
   | `sim` | `batch_submit_record_unwritable` | A single-job `--submit-only` could not write `batch-submit-<job-id>.json` into its artifacts directory, or could not sync it and its directory entry to disk (issue #10745). Refused before any upload or launch, so no job exists. Retry once the directory is writable. See [docs/cli/sim.md](cli/sim.md#submit-record). |
   | `sim` | `batch_submit_token_invalid` | `--submit-token` is not 1 to 128 letters, digits, `.`, `_` or `-` (issue #10745). Refused before any upload or launch. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |

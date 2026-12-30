@@ -93,14 +93,8 @@ def _submit_two_shards_with_shard1_state(tmp_path, monkeypatch, state: str):
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
-            points = document["_explicit_points"]
-            worker = json.loads(
-                _sim_report(
-                    corner_ids=tuple(
-                        f"default/1.800V/{int(p['temperature_c'])}C" for p in points
-                    )
-                )
-            )
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            worker = json.loads(_sim_report(points=points))
             for corner in worker["corners"]:
                 corner["measurements"] = [
                     {

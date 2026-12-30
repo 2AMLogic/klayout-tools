@@ -194,7 +194,7 @@ def test_resume_rejects_a_swapped_report_without_launching_again(tmp_path, monke
 
 
 def test_shard_with_a_wrong_digest_discards_only_its_corners(tmp_path, monkeypatch):
-    from test_sim_batch import _run_capped_fleet, _write_body
+    from test_sim_batch import _corner_points, _run_capped_fleet, _write_body
 
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
@@ -203,9 +203,18 @@ def test_shard_with_a_wrong_digest_discards_only_its_corners(tmp_path, monkeypat
     monkeypatch.setattr(sim_batch, "new_job_id", lambda: next(jobs))
     expected = _sha(_write_body(tmp_path).read_bytes())
     wrong = "0" * 64
+    first, second = _corner_points(2)
     runner.outputs_by_job = {
-        "job-a": {"report.json": _sim_report(["first"], netlist_sha256=expected)},
-        "job-b": {"report.json": _sim_report(["swapped"], netlist_sha256=wrong)},
+        "job-a": {
+            "report.json": _sim_report(
+                ["first"], points=[first], netlist_sha256=expected
+            )
+        },
+        "job-b": {
+            "report.json": _sim_report(
+                ["swapped"], points=[second], netlist_sha256=wrong
+            )
+        },
     }
     corners, _, _ = _run_capped_fleet(tmp_path, units=2, hosts=2)
     kept, lost = sorted(corners, key=lambda corner: corner["status"] == "error")

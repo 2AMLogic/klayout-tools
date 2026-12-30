@@ -137,22 +137,21 @@ class _RetryFleet(_FakeRunner):
 
     def register(self, document, job):
         self.jobs[job] = self.phase
-        points = document.get("_explicit_points")
-        ids = (
-            [p.corner_id for p in sim._corner_points_from_wire(points)]
-            if points
-            else [f"default/{voltage:.3f}V/27C" for voltage in SUPPLIES]
+        points = (
+            sim._corner_points_from_wire(document["_explicit_points"])
+            if "_explicit_points" in document
+            else sim.expand_corners(document["corners"], [])
         )
-        if self.phase == "seed" and ids[0] == "default/2.000V/27C":
+        if self.phase == "seed" and points[0].corner_id == "default/2.000V/27C":
             self.states[job] = _status("failed", exit_code="1")
         elif self.phase == "first_attempt":
             self.states[job] = _status("interrupted")
 
-        report = json.loads(_sim_report(corner_ids=ids))
+        report = json.loads(_sim_report(points=points))
         value = 0.75 if self.phase == "retry" else 0.50
         result = "fail" if value > 0.6 else "pass"
         if result == "fail":
-            report.update(status=result, passed=0, failed=len(ids))
+            report.update(status=result, passed=0, failed=len(points))
         for corner in report["corners"]:
             corner["status"] = result
             corner["measurements"] = [

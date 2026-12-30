@@ -61,14 +61,9 @@ def _fleet(monkeypatch):
     def _capture(argv, timeout_s):
         captured = uploaded_request_of(argv)
         if captured is not None:
-            runner.outputs_by_job[captured[1]] = {
-                "report.json": _sim_report(
-                    corner_ids=tuple(
-                        f"default/novdd/{int(p['temperature_c'])}C"
-                        for p in captured[0]["_explicit_points"]
-                    )
-                )
-            }
+            document, job_id = captured
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            runner.outputs_by_job[job_id] = {"report.json": _sim_report(points=points)}
         return runner(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", _capture)
@@ -470,4 +465,9 @@ def test_attach_shard_job_id_without_the_map_names_the_supported_form(
     # The supported form collects the shard alone and leaves the map.
     report = sim.run_sim(str(path), attach_job_id=jobs[0], artifacts_dir=out)
     assert [c["corner_id"] for c in report["corners"]] == CORNERS[:2]
+    assert report["environment"]["remote"]["shard"] == {
+        "unit_start": 0,
+        "unit_count": 2,
+        "request_unit_count": 4,
+    }
     assert _jobs(manifest) == jobs

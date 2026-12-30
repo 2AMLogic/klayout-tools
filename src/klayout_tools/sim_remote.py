@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
 from .sim_artifact_paths import report_entries
+from .sim_corner_report import monte_carlo_report, unit_report_fields
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
@@ -206,19 +207,6 @@ def _unrun_corner_report(
         }
         for spec in measurements_spec
     ]
-    monte_carlo: dict[str, Any] | None = None
-    if point.sample_index is not None:
-        assert point.mc_seed is not None  # every sampled point carries one
-        monte_carlo = {
-            "sample_index": point.sample_index,
-            "seed": point.mc_seed["rndseed"],
-            "process_seed": point.mc_seed["process_seed"],
-            "mismatch_seed": point.mc_seed["mismatch_seed"],
-        }
-        if "seed_scope" in point.mc_seed:
-            monte_carlo["seed_scope"] = point.mc_seed["seed_scope"]
-        if "seed_mode" in point.mc_seed:
-            monte_carlo["seed_mode"] = point.mc_seed["seed_mode"]
     diagnostic: dict[str, Any] = {
         "severity": "error",
         "code": code,
@@ -233,10 +221,7 @@ def _unrun_corner_report(
         "process": point.process,
         "supply_v": point.supply_v,
         "temperature_c": point.temperature_c,
-        **({"params": dict(point.params)} if point.params else {}),
-        **({"nodeset": dict(point.nodeset)} if point.nodeset else {}),
-        **({"analysis_args": point.analysis_args} if point.analysis_args else {}),
-        **({"options": dict(point.options)} if point.options else {}),
+        **unit_report_fields(point),
         "status": "error",
         "runtime_s": 0.0,
         "engine_exit_code": None,
@@ -244,7 +229,7 @@ def _unrun_corner_report(
         "measurements": measurements,
         "diagnostics": [diagnostic],
         "artifacts": {"log": None, "raw": None, "waveform": None, "deck": None},
-        "monte_carlo": monte_carlo,
+        "monte_carlo": monte_carlo_report(point),
         **({"variant": point.variant} if point.variant is not None else {}),
     }
 

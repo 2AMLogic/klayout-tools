@@ -27,6 +27,7 @@ from klayout_tools import sim, sim_remote
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_prelaunch as prelaunch
+from klayout_tools.sim_corner_point import CornerPoint
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -279,7 +280,8 @@ def test_status_and_attach_add_no_warning(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
 
     runner.default = fake_completed(_status("done", job_id=job_id))
-    runner.outputs = {"report.json": _sim_report(CORNER_IDS, engine_version="47.2")}
+    points = [CornerPoint(None, {}, temperature) for temperature in (-40, 27, 125)]
+    runner.outputs = {"report.json": _sim_report(points=points, engine_version="47.2")}
     request = json.loads(Path(path).read_text())
     assert sba.read_job_status(request, job_id)["state"] == "done"
     report = sim.run_sim(path, attach_job_id=job_id)

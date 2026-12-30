@@ -384,22 +384,28 @@ def test_the_code_is_a_post_grading_marker_not_a_selectable_option():
 # --- end to end through one batch job ---------------------------------------
 
 
-def _job_outputs(*, log: bool) -> dict[str, str]:
-    report = json.loads(_sim_report())
+#: The one unit a request with no ``corners`` runs: a ``--attach`` fixture's
+#: report names it, since with no receipt nothing else ties job to request.
+_ATTACHED_UNIT = "default/novdd/27C"
+
+
+def _job_outputs(*, log: bool, corner_id: str = "tt_1.800_27") -> dict[str, str]:
+    slug = corner_id.replace("/", "_")
+    report = json.loads(_sim_report(corner_ids=(corner_id,)))
     report["corners"][0]["artifacts"] = {
-        "log": f"{REMOTE}/tt_1.800_27/ngspice.log" if log else None,
+        "log": f"{REMOTE}/{slug}/ngspice.log" if log else None,
         "raw": None,
         "waveform": None,
-        "deck": f"{REMOTE}/tt_1.800_27/corner.cir",
+        "deck": f"{REMOTE}/{slug}/corner.cir",
     }
     outputs = {
         "report.json": json.dumps(report),
         # The worker's own ``--outdir "$EDA_OUTPUT_DIR/artifacts"`` copy (#11407).
         "artifacts/report.json": json.dumps(report),
-        "artifacts/tt_1.800_27/corner.cir": _deck(),
+        f"artifacts/{slug}/corner.cir": _deck(),
     }
     if log:
-        outputs["artifacts/tt_1.800_27/ngspice.log"] = "solver output"
+        outputs[f"artifacts/{slug}/ngspice.log"] = "solver output"
     return outputs
 
 
@@ -430,8 +436,8 @@ def test_receiptless_legacy_attach_keeps_artifacts_with_missing_include(
     path = _write_request(tmp_path, request)
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = _job_outputs(log=True)
-    corner = "tt_1.800_27"
+    runner.outputs = _job_outputs(log=True, corner_id=_ATTACHED_UNIT)
+    corner = "default_novdd_27C"
     unresolved = f'.include "{JOB_ROOT}/inputs/lost.inc"\n'
     runner.outputs[f"artifacts/{corner}/corner.cir"] = _deck(
         f"{REMOTE}/{corner}/{generated}"
@@ -444,7 +450,7 @@ def test_receiptless_legacy_attach_keeps_artifacts_with_missing_include(
 
     assert report["environment"]["remote"]["job_id"] == "job-1"
     (result,) = report["corners"]
-    assert result["corner_id"] == corner
+    assert result["corner_id"] == _ATTACHED_UNIT
     deck = Path(result["artifacts"]["deck"])
     assert deck == out / corner / "corner.cir"
     assert deck.read_text() == _deck(str(deck.with_name(generated)))

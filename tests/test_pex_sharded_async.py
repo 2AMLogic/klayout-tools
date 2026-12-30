@@ -15,6 +15,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
 from klayout_tools import pex as pex_module
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.pex import run_pex
 from test_pex import (
@@ -331,14 +332,8 @@ def _fake_fleet(monkeypatch, state_of, *, worker_environment=None):
         if captured is not None:
             document, job_id = captured
             job_ids.append(job_id)
-            report = json.loads(
-                _sim_report(
-                    corner_ids=tuple(
-                        f"default/novdd/{int(point['temperature_c'])}C"
-                        for point in document["_explicit_points"]
-                    )
-                )
-            )
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            report = json.loads(_sim_report(points=points))
             for corner in report["corners"]:
                 corner["measurements"] = [_measurement(1.4)]
             runner.outputs_by_job[job_id] = {

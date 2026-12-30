@@ -1,6 +1,5 @@
 """Interrupted-job and re-attach policy for ``klt sim`` (issues #2992, #3300,
-#5371, #5459, #8518); split out of :mod:`sim_batch` to keep it under its
-file-size ceiling."""
+#5371, #5459, #8518)."""
 
 from __future__ import annotations
 
@@ -29,16 +28,13 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
-from .sim_batch_corner_jobs import AttachEvidence
 from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_errors import SimError
-from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
     from .sim_batch import BatchConfig, _ShardManifest
-    from .sim_batch_netlist import BatchNetlist
 
 #: Grace applied to a resumed re-attach (issue #5371): the prior run already
 #: waited out ``interrupted_grace_s``, so a job still ``interrupted`` is
@@ -435,65 +431,3 @@ def _resume_one_job(
     if result is not None and resume_job.closure_verified:
         sim_batch_receipt.note_closure_verification(result[2], "receipt")
     return result
-
-
-def attach_recorded_job(
-    *,
-    config: _ConfigT,
-    job_id: str,
-    attach_evidence: AttachEvidence,
-    corner_points: list[Any],
-    netlist_path: str,
-    batch_netlist: BatchNetlist,
-    timeout_s: float,
-    keep_artifacts: bool,
-    want_waveforms: bool,
-    artifacts_dir: str,
-    request: dict[str, Any],
-    measurements_spec: list[dict[str, Any]],
-    request_dir: str | None,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """``--attach <job_id>`` on a job or shard (issue #2978): verify the
-    request against the local submit receipt -- its request digest, top-deck
-    digest and, since issue #8400, include-closure key, each before any poll,
-    collection or launch -- then collect the job without submitting it.
-    A closure that only the nonces of worker-read includes keep from the
-    receipt's is collected too, and the report names those entries as
-    unverified (issue #11346).
-    ``BatchError`` becomes the ``SimError`` every backend entry point raises.
-    """
-    from .sim_batch import _run_batch_job
-    from .sim_batch_submit_contract import mapped_submission
-
-    checked = sim_batch_receipt.check_attach_receipt(
-        artifacts_dir,
-        job_id,
-        request,
-        batch_netlist.sha256,
-        batch_netlist.closure_key(),
-    )
-    try:
-        corners, engine_version, environment = _run_batch_job(
-            config=config,
-            job_id=job_id,
-            corner_points=corner_points,
-            netlist_path=netlist_path,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            request=request,
-            measurements_spec=measurements_spec,
-            request_dir=request_dir,
-            attach=True,
-            attach_evidence=attach_evidence,
-            batch_netlist=batch_netlist,
-            recorded_submission=mapped_submission(artifacts_dir, job_id),
-        )
-    except BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if checked.closure_verified:
-        sim_batch_receipt.note_closure_verification(environment, "receipt")
-    elif checked.unverified and environment is not None:
-        environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
-    return corners, engine_version, environment

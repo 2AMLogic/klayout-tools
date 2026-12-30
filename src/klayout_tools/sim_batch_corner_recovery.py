@@ -14,6 +14,11 @@ from . import _warn, sim_batch_observer
 from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256, sha256_file_required
 from ._jsonnum import is_finite_number, is_int
+from .sim_batch_attach_scope import (
+    direct_attach,
+    matches_sample,
+    report_scope_problem,
+)
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_REPORT_FILENAME,
@@ -154,18 +159,6 @@ def _valid_measurement(row: dict[str, Any]) -> bool:
     ) and all(row[k] is None or is_finite_number(row[k]) for k in ("value", "margin"))
 
 
-def _matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
-    sample = corner["monte_carlo"]
-    if point.mc_seed is None:
-        return sample is None
-    return (
-        sample["sample_index"] == point.sample_index
-        and sample["seed"] == point.mc_seed["rndseed"]
-        and sample["process_seed"] == point.mc_seed["process_seed"]
-        and sample["mismatch_seed"] == point.mc_seed["mismatch_seed"]
-    )
-
-
 def _valid_result(
     corner: dict[str, Any], point: CornerPoint, measurements: list[dict[str, Any]]
 ) -> bool:
@@ -174,7 +167,7 @@ def _valid_result(
         and corner["temperature_c"] == point.temperature_c
         and corner["process"] == point.process
         and corner["supply_v"] == point.supply_v
-        and _matches_sample(corner, point)
+        and matches_sample(corner, point)
         and corner["status"] in ("pass", "fail", "error", "inconclusive")
         and is_finite_number(corner["runtime_s"])
         and corner["runtime_s"] >= 0
@@ -373,26 +366,6 @@ def recovered_timeout(environment: dict[str, Any] | None) -> bool:
     )
 
 
-def _missing_corner_ids(
-    job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
-) -> list[str]:
-    reported = {
-        cid for row in corners if isinstance(cid := row.get("corner_id"), str) and cid
-    }
-    missing = [p.corner_id for p in points if p.corner_id not in reported]
-    if len(missing) == len(points):
-        followed = followed_job(job_id)
-        if followed is None:
-            return []
-        # A complete standalone job can return its worker's own ID spelling.
-        # Joining to shards or checkpointed rows needs each requested ID.
-        if not followed.require_corner_ids and len(reported) == len(corners) == len(
-            points
-        ):
-            return []
-    return missing
-
-
 def collected_failure(
     job_id: str,
     report: dict[str, Any],
@@ -405,11 +378,11 @@ def collected_failure(
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
-    requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (or missing any ID needed for shard
-    or checkpoint reassembly) raises ``batch_report_invalid``, with the hint
-    for an attached job's ``attach_dir`` (#11581); so does an odd shape."""
-    if not points:
+    requested corners' failed rows, keeping its diagnosis. Unusable unit
+    coverage or an unrecognized shape raises ``batch_report_invalid``. For
+    an attached job with unusable coverage, include any shard-map hint (#11581).
+    """
+    if not points and (not direct_attach() or report.get("corners") == []):
         return None
     kind, error = classify_collected_report(report)
     if error is not None:
@@ -423,17 +396,16 @@ def collected_failure(
         )
     problem = "has an unrecognized shape"
     if kind == "report":
-        missing = _missing_corner_ids(job_id, report["corners"], points)
-        if not missing:
+        scope_problem = report_scope_problem(
+            job_id, report["corners"], points, environment=report.get("environment")
+        )
+        if scope_problem is None:
             return None
         # Deferred: sim_batch_shards imports sim_batch, which imports this one.
         from .sim_batch_shards import unlisted_shard_hint
 
-        hint = unlisted_shard_hint(attach_dir, job_id) or "" if attach_dir else ""
-        problem = (
-            f"has no result for {len(missing)} of {len(points)} requested "
-            f"corner(s), first {missing[0]!r}{hint}"
-        )
+        hint = unlisted_shard_hint(attach_dir, job_id) if attach_dir else None
+        problem = scope_problem + (hint or "")
     raise BatchError(
         f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE
     )

@@ -24,7 +24,7 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
-from test_sim_batch_receipt_before_launch import CORNER_ID
+from test_sim_batch_receipt_before_launch import PAID_REPORT
 from test_sim_commands import _approvals, _unit_outputs
 from test_sim_commands import _request as _command_request
 from test_sim_commands import fake as command_fleet  # noqa: F401
@@ -50,7 +50,7 @@ def _document(capsys):
 def test_report_collision_cannot_erase_a_paid_launch_receipt(
     tmp_path, monkeypatch, capsys, use_symlink
 ):
-    fleet = _install_fake_batch_transport(monkeypatch, runner=PaidFleet(CORNER_ID))
+    fleet = _install_fake_batch_transport(monkeypatch, runner=PaidFleet(PAID_REPORT))
     _write_body(tmp_path)
     request = str(_write_request(tmp_path, _batch_request(tmp_path)))
     outdir = tmp_path / "out"

@@ -50,6 +50,8 @@ RUNNER = "0.9.0"
 SKEWED = "0.5.0"
 
 JOB_ID = "klt-sim-abc123"
+#: The one unit of :func:`_corner_world`'s request.
+UNIT_ID = "default/novdd/27C"
 
 
 def _publish(tmp_path, monkeypatch, *images) -> list:
@@ -75,8 +77,9 @@ def _publish(tmp_path, monkeypatch, *images) -> list:
 def _corner_world(tmp_path, monkeypatch, *, runner=RUNNER, batch=None, **request):
     """A one-corner batch request against the fake S3 transport, whose
     done job ran ``runner`` and collected the report ``report`` describes;
-    ``batch`` updates its ``batch`` block."""
-    report = request.pop("report", {})
+    ``batch`` updates its ``batch`` block. The report names the request's
+    unit, as an attach from a directory with no receipt requires (#11633)."""
+    report = {"corner_ids": (UNIT_ID,), **request.pop("report", {})}
     transport = _FakeRunner()
     transport.default = fake_completed(_status("done"))
     transport.outputs = {
@@ -146,6 +149,26 @@ def test_corner_grid_attach_skips_the_published_engine_pin(tmp_path, monkeypatch
         assert "not submitted" not in str(exc.value)
     assert _launches(transport) == []
     assert reads == []
+
+
+def test_a_report_for_other_units_is_refused_before_its_engine_pin(
+    tmp_path, monkeypatch
+):
+    """A report that does not cover the requested units is not the request's
+    to grade, its engine version included (#11633)."""
+    transport, path = _corner_world(
+        tmp_path,
+        monkeypatch,
+        engine_version="99",
+        report={"engine_version": "46", "corner_ids": ("tt_1.800_27",)},
+    )
+    _publish(tmp_path, monkeypatch, _image(klt_version=RUNNER))
+
+    with pytest.raises(sim.SimError) as exc:
+        sim.run_sim(str(path), attach_job_id=JOB_ID)
+
+    assert exc.value.code == "batch_report_invalid"
+    assert _launches(transport) == []
 
 
 def test_corner_grid_attach_under_warn_reports_the_skew_of_the_job(

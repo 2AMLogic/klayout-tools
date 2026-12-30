@@ -142,7 +142,7 @@ def test_an_unchanged_worker_read_deck_reattaches_with_its_entries_unverified(
     checked = check_attach_receipt(str(tmp_path), "job-7", request, None, later)
 
     assert checked == AttachCheck(
-        False, ({"target": target, "unhashed_reason": reason},)
+        False, ({"target": target, "unhashed_reason": reason},), True
     )
     # --resume keeps its own rule (#10652): never beside a job that may run.
     assert (
@@ -178,7 +178,7 @@ def test_attach_collects_a_closure_only_nonces_keep_apart(
     the worker-read targets are the same, so only the nonces differ. The
     receipt vouches for nothing, and names what it cannot."""
     assert _check(tmp_path, recorded, _again(recorded)) == AttachCheck(
-        False, tuple(unverified)
+        False, tuple(unverified), True
     )
 
 
@@ -379,3 +379,18 @@ def test_attach_still_refuses_an_edited_deck_before_any_collection(
 
     assert error.value.code == REFUSED
     assert not runner.calls
+
+
+@pytest.mark.parametrize("digest", [True, False], ids=["recorded", "absent"])
+def test_only_a_recorded_request_digest_ties_the_job_to_the_request(tmp_path, digest):
+    """A receipt naming only the job says it was submitted from this
+    directory, not from this request (#11633)."""
+    request = {"netlist": "body.spice"}
+    receipt = {"job_id": "job-7"}
+    if digest:
+        receipt["request_sha256"] = sim_batch_receipt.receipt_request_sha256(request)
+    (tmp_path / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
+
+    checked = check_attach_receipt(str(tmp_path), "job-7", request)
+
+    assert checked.receipt_matched is digest

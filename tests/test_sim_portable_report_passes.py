@@ -15,6 +15,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from helpers.tool_probes import SKIP_NO_NGSPICE as real_ngspice
 from klayout_tools.cli import main
+from klayout_tools.sim_corner_point import CornerPoint
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -55,7 +56,8 @@ def test_batch_pass_rawfiles_name_the_installed_copy(
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".git").mkdir()
     remote_root = "/var/tmp/eda-x/outputs/artifacts"
-    document = json.loads(_sim_report(corner_ids=("tt",)))
+    point = CornerPoint(None, {}, 27)  # what `_batch_request` expands to
+    document = json.loads(_sim_report(corner_ids=("tt",), points=[point]))
     corner = document["corners"][0]
     corner["artifacts"] = {"log": f"{remote_root}/tt.log"}
     corner["passes"] = [

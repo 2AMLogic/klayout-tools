@@ -222,12 +222,6 @@ class CornerPoint:
         return _readable_slug(self.corner_id)
 
 
-def _params_report_field(point: CornerPoint) -> dict[str, Any]:
-    """The additive ``params`` field of a corner report: present only for a
-    point that carries parameters, so every other report is unchanged."""
-    return {"params": dict(point.params)} if point.params else {}
-
-
 def _ic_report_field(point: CornerPoint) -> dict[str, Any]:
     """The additive ``initial_conditions`` field of a corner report (issue
     #3881): present only for a point an ``options.initial_conditions`` rule
@@ -241,12 +235,6 @@ def _nodeset_report_field(point: CornerPoint) -> dict[str, Any]:
     """The additive ``nodeset`` field of a corner report (issue #3036):
     present only for a point an ``options.nodeset`` rule selected."""
     return {"nodeset": dict(point.nodeset)} if point.nodeset else {}
-
-
-def _options_report_field(point: CornerPoint) -> dict[str, Any]:
-    """The additive ``options`` field of a corner report (issue #3125):
-    present only for a point on a ``corners.options`` axis."""
-    return {"options": dict(point.options)} if point.options else {}
 
 
 def _options_deck_cards(point: CornerPoint) -> tuple[str | None, str | None]:
