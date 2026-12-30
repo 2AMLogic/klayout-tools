@@ -36,6 +36,7 @@ from .sim_batch_worker_engine_build import (
 )
 from .sim_exit_reason import exit_reason_env
 from .sim_include_digest import attach_runner_include_digests
+from .sim_model_closure import runner_closure
 
 #: The worker-observed simulator cluster (issues #3110, #5566) moved to
 #: :mod:`klayout_tools.sim_batch_worker_engine_build` (size ratchet) and is
@@ -273,6 +274,7 @@ def collected_report_env(
     return {
         **exit_reason_env(status, report),
         "runner_models_lib_sha256": runner_models_lib_sha256(report),
+        "runner_model_library_closure": runner_closure(report),
         "runner_corner_section_libs": runner_corner_section_libs(report),
         "runner_osdi_preload": runner_osdi_preload(report),
         "corner_ids": [corner["corner_id"] for corner in corners],

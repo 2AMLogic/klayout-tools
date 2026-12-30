@@ -1887,6 +1887,23 @@ enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
 
+**Nested model library files (#12250).** In a local ngspice corner report,
+`environment.model_library_closure` is an array of distinct model selections.
+Each selection is an ordered array of `{library, name, section, files}` objects.
+`library` is `"models.lib"` or `"corner_section_libs[N]"` for that host's
+zero-based library index. `name` is the root basename. `files` maps each
+dependency's path relative to the root library's real directory (possibly
+starting with `../`) to its lowercase 64-hex SHA-256. An empty map is a
+complete observation for a root with no dependencies. An empty outer array
+means no selected model library. Missing or `null` means unknown.
+
+The executing host resolves and hashes the files before dispatch. Batch
+collection lifts that worker's value to `environment.remote.runner_model_library_closure`
+or to the same key on its `fleet[]` member. A missing, incomplete or malformed
+observation yields no evidence for that job. This field is advisory and
+additive. Scope and search rules are documented in
+[Model library dependency hashes](cli/sim.md#model-library-dependency-hashes).
+
 **Which `models.lib` a resumed corner ran under (issue #10653).** A corner
 request's `models.lib` can be a file the `batch` worker reads from its own
 PDK, which the submitting host cannot see. A job block that carries
