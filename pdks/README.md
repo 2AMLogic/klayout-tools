@@ -178,6 +178,21 @@ compile the models into `libs.tech/ngspice/osdi/`, and preflight-check the
 letting a too-old ngspice reject every model deep in a simulation run with
 an opaque `NGSPICE only supports OSDI v0.3 but ... targets v0.4!`.
 
+**The SG13G2 modules are portable by default.** The script builds them for a
+generic CPU (the PDK helper's `--compile-model-generic`, i.e.
+`openvaf-r --target_cpu generic`), not for the build host's own, so a PDK
+copied to an older machine of the same architecture does not abort ngspice
+with `internal error -- illegal instruction` (which the load check alone
+cannot catch: it evaluates no device).
+
+**Refreshing an existing script-managed installation:** re-run
+`scripts/fetch-sg13g2-sim-toolchain.sh` (no flag needed). A
+`libs.tech/ngspice/osdi/.compiled-version` that records only the compiler tag
+marks a native-CPU build, so the models are rebuilt once and reused from then
+on; a failed rebuild is retried on the next run. Then re-copy the PDK to any
+host holding a copy, and rebuild any SG13G2 remote-sim AMI baked from a
+checkout without this default.
+
 ### ASAP7 BSIM-CMG OSDI module (`asap7-sim/`)
 
 lambdapdk's ASAP7 models (`asap7/base/spice/hspice/7nm_{TT,FF,SS}_160803.pm`)
