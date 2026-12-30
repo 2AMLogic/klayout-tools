@@ -29,6 +29,10 @@ from ._verilog_text import mask_verilog_comments_and_strings
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
+from .functional_verification_sdf_module_index import (
+    _VERILOG_MODULE_CHUNK_TEMPLATE,
+    _may_declare,
+)
 from .functional_verification_sdf_rename import _sdf_divider
 
 if TYPE_CHECKING:
@@ -127,15 +131,12 @@ def _find_gate_level_module(
     gate-level grammar (notably an **ANSI-style** module header, which that
     grammar does not model).
     """
-    from .functional_verification_sdf import _VERILOG_MODULE_CHUNK_TEMPLATE
-
     chunk_re = re.compile(
         _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(hdl_toplevel)), re.DOTALL
     )
     for text in source_texts:
-        # A commented-out declaration is not the module (issue #12086). The raw
-        # search only spares lexing a text that cannot hold it.
-        if chunk_re.search(text) is None:
+        # A commented-out declaration is not the module (issue #12086).
+        if not _may_declare(text, hdl_toplevel):
             continue
         found = chunk_re.search(mask_verilog_comments_and_strings(text))
         if found is None:

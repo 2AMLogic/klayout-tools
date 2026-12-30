@@ -23,9 +23,9 @@ an escaped Verilog name for instance) tries every header instead.
 The single-module lookups at the end (:func:`_find_toplevel_header`,
 :func:`_module_body`) do not read a ``module`` or ``endmodule`` inside a
 comment or a string literal as code (issue #12086). Lexing a large library
-costs far more than searching it, so only a text whose raw search hits is
-lexed, and the last few lexed texts are kept: a run looks up one module per
-cell type in the same library.
+costs far more than searching it, so only a text that may declare the module
+(:func:`_may_declare`) is lexed, and the last few lexed texts are kept: a run
+looks up one module per cell type in the same library.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from collections.abc import Iterable, Iterator
 from functools import lru_cache
 
 from ._verilog_text import VERILOG_OPAQUE_PATTERN, strip_verilog_comments
-from .functional_verification_hdl_units import _hdl_code
+from .functional_verification_hdl_units import _HDL_LITERAL
 
 #: The head of a ``module <name> ... endmodule`` chunk: the keyword and the
 #: name, closed by the ``\\b`` the per-cell scan applied after it.
@@ -63,8 +63,30 @@ _VERILOG_WORD_RE = re.compile(r"\w+")
 
 _ENDMODULE_LENGTH = len("endmodule")
 
+#: What may separate ``module`` from a name: whitespace and comments.
+_VERILOG_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)+"
+
+
+def _may_declare(text: str, module: str) -> bool:
+    """False only for a ``text`` that cannot declare ``module``, so that no
+    such text is lexed. Every declaration passes, one with comments before its
+    name included: unrelated text must not decide whether it is found."""
+    if module not in text:
+        return False
+    return re.search(rf"\bmodule{_VERILOG_GAP}{re.escape(module)}", text) is not None
+
+
+def _empty_strings(text: str) -> str:
+    """``text`` without comments, each string literal emptied to ``""``: no
+    text inside one is read as code, and it stays the operand it was, so that
+    ``["A"-1:3]`` is not read as ``[-1:3]``."""
+    return _HDL_LITERAL.sub(
+        lambda m: m["keep"] or ('""' if m[0].startswith('"') else " "), text
+    )
+
+
 _without_comments = lru_cache(maxsize=4)(strip_verilog_comments)
-_code_only = lru_cache(maxsize=4)(_hdl_code)
+_code_only = lru_cache(maxsize=4)(_empty_strings)
 
 
 class _VerilogModuleIndex:
@@ -165,7 +187,7 @@ def _find_toplevel_header(
                 text = handle.read()
         except OSError:
             continue
-        if re.search(start, text) is None:
+        if not _may_declare(text, hdl_toplevel):
             continue
         text = _without_comments(text)
         for match in token_re.finditer(text):
@@ -178,12 +200,13 @@ def _find_toplevel_header(
 
 def _module_body(source_texts: list[str], module: str) -> str | None:
     """Text of ``module``'s declaration after its header's terminating ``;``,
-    without comments or string literals, from the first source defining it."""
+    without comments and with every string literal emptied to ``""``, from
+    the first source defining it."""
     chunk_re = re.compile(
         _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(module)), re.DOTALL
     )
     for text in source_texts:
-        if chunk_re.search(text) is None:
+        if not _may_declare(text, module):
             continue
         chunk = chunk_re.search(_code_only(text))
         if chunk is not None:

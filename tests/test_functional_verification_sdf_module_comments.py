@@ -29,6 +29,7 @@ from klayout_tools.functional_verification_sdf import (
 )
 from klayout_tools.functional_verification_sdf_input_race import prepare_sdf_monitors
 from klayout_tools.functional_verification_sdf_timing_monitors import (
+    _module_ports,
     prepare_timing_checks,
 )
 from test_functional_verification_sdf_input_race import (
@@ -90,10 +91,11 @@ def _resolved(
     *,
     hdl_toplevel: str = "top",
     scope: str | None = None,
+    checks: str = _PIN_CHECKS,
 ) -> list[tuple[str | None, tuple[str, ...]]]:
     """``(reason, refs)`` of each declared check, for ``sources`` in order."""
     paths = [_write(directory / name, text) for name, text in sources.items()]
-    sdf_path = _write(directory / "t.sdf", _SDF % ("1ns", _PIN_CHECKS))
+    sdf_path = _write(directory / "t.sdf", _SDF % ("1ns", checks))
     sdf = {
         "timing_checks": True,
         "corner": "typ",
@@ -240,6 +242,71 @@ def test_a_string_operand_is_not_erased_before_the_nets_are_compared(
         sdf_path, pins
     )
     assert (0 if result is None else result[1]) == dropped
+
+
+#: Comments that may sit between ``module`` and the name, and lines above the
+#: declaration that do or do not spell ``module <name>``: the latter used to
+#: decide whether the former was found.
+_GAPS = ["/* cell model */ ", "// cell model\n", "/* a * b **/ // c\n"]
+_BANNERS = ["", "// module dfxr : a flop\n", "/* module dfxr : a flop */\n"]
+
+
+@pytest.mark.parametrize("banner", _BANNERS)
+@pytest.mark.parametrize("gap", _GAPS)
+def test_a_comment_before_the_name_is_found_with_or_without_a_banner(
+    tmp_path: Path, gap: str, banner: str
+) -> None:
+    body = "\n  input a; output y;\n  cell u1(.A(a), .X(y));\nendmodule"
+    source = f"{banner}module {gap}dfxr (a, y);{body}\n"
+    path = _write(tmp_path / "dfxr.v", source)
+    assert _find_toplevel_header([path], "dfxr")[1] == ("", "a, y")
+    assert _module_body([source], "dfxr") == body
+    assert [i["name"] for i in _find_gate_level_instances([source], "dfxr")] == ["u1"]
+
+
+def test_a_string_in_a_body_is_emptied_not_read_as_code() -> None:
+    source = 'module tb;\n  initial $display("a; bar dut(");\n  top dut();\nendmodule\n'
+    assert _module_body([source], "tb") == (
+        '\n  initial $display("");\n  top dut();\nendmodule'
+    )
+    assert _resolve_sdf_scope_module([source], "tb", "dut") == "top"
+
+
+#: A non-ANSI cell with a string operand in the range of ``D``. Icarus reads it
+#: as ``[64:3]``; with the string erased it would read as ``[-1:3]``.
+_STRING_RANGE = """\
+module dfxr(CLK, D);
+  input CLK;
+  input ["A"-1:3] D;
+endmodule
+"""
+
+
+def test_a_string_operand_leaves_a_port_range_unknown(tmp_path: Path) -> None:
+    path = _write(tmp_path / "dfxr.v", _STRING_RANGE)
+    ports = _module_ports([path], [_STRING_RANGE], "dfxr")
+    assert ports == {"CLK": ("CLK", None), "D": ("D", None)}
+    top = "module top(input CLK, input D);\n  dfxr u1(.CLK(CLK), .D(D));\nendmodule\n"
+    check = (
+        '  (CELL (CELLTYPE "dfxr") (INSTANCE u1)\n'
+        "    (TIMINGCHECK (HOLD (posedge D\\[2\\]) (posedge CLK) (0.5))))\n"
+    )
+    sources = {"dfxr.v": _STRING_RANGE, "top.v": top}
+    assert _resolved(tmp_path, sources, checks=check) == [("unresolved", ())]
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize("banner", _BANNERS)
+def test_live_run_reports_the_violation_of_a_cell_commented_before_its_name(
+    tmp_path: Path, banner: str
+) -> None:
+    request = _stage(tmp_path, path_delay="0.4", stimulus="#2.2 D = 1;")
+    flop = _FLOP.replace("module dfxr", f"{banner}module /* cell model */ dfxr")
+    _write(tmp_path / "dfxr.v", flop)
+    report = _run(request, timing_checks=True)
+    block = _timing(report)
+    assert report["status"] == "fail"
+    assert (block["evaluated"], block["violation_count"]) == (1, 1)
 
 
 @pytest.mark.parametrize("name", [r"\a//b ", r"\a/*b ", r"\module "])

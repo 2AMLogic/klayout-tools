@@ -72,7 +72,6 @@ from .functional_verification_sdf_instance import (
     _non_ansi_gate_level_chunk,
 )
 from .functional_verification_sdf_module_index import (
-    _VERILOG_MODULE_CHUNK_TEMPLATE,
     _find_toplevel_header,
     _module_body,
     _VerilogModuleIndex,
