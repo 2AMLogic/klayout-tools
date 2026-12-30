@@ -3792,6 +3792,106 @@ change and would earn a `schema_version` bump, which this change deliberately
 does not need). A consumer that has been special-casing `1e+39` by value keeps
 working unchanged; a consumer that keys on `timing_status` no longer has to.
 
+## Wire RC models (`applied.wire_rc`, issue #12167)
+
+OpenROAD estimates wire parasitics two ways, from two separate RC models:
+
+| Estimator | Reported figures it produces | RC it reads |
+|---|---|---|
+| `estimate_parasitics -placement` | `stages[]` `place` and `cts`, and what timing-driven placement, `repair_design`, `repair_timing` and CTS decide against | signal/clock wire RC from `set_wire_rc`, plus pin via resistance from `set_layer_rc -via` |
+| `estimate_parasitics -global_routing` | `stages[]` `route`, `corners[]`, `--eco` estimates, timing models written without SPEF | per-layer and per-via RC from `set_layer_rc`, else the tech LEF. `set_wire_rc` does **not** change it |
+
+`post_route_spef` timing (`spef_sta`) is timed on extracted SPEF, so neither
+model applies to it.
+
+By default both models come from the tech LEF, with `set_wire_rc -layer
+<io.layer_v>`.
+
+### `sg13g2_stdcell` defaults to the PDK's fit
+
+The SG13G2 tech LEF's wire RC is far below the PDK's own fit (on `Metal2`,
+0.515 Ω/µm and 0.09302 fF/µm against 2.53519 Ω/µm and 0.169121 fF/µm). So for
+`sg13g2_stdcell` every estimating session (`place`, `cts`, `route`, the corner
+sweep, `--eco`, timing models) first declares the `LAYERS_RC`/`VIAS_R` values
+of [IHP-Open-PDK v0.3.0's LibreLane config](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/libs.tech/librelane/config.tcl)
+with `set_layer_rc`. The values are pinned in `klt`, not read from the
+installed PDK. They are physical values, shown below in kΩ and pF. OpenROAD
+reads RC numbers in the session's command units (set by the first Liberty), so
+the generated scripts convert each one with `sta::resistance_sta_ui` /
+`sta::capacitance_sta_ui`, and a corner with a different
+`pulling_resistance_unit` gets the same RC.
+
+| Layer | kΩ/µm | pF/µm | | Via | kΩ per cut |
+|---|---|---|---|---|---|
+| `Metal1` | 0.00854576 | 1e-10 | | `Cont` | 0.0022 |
+| `Metal2` | 0.00253519 | 0.000169121 | | `Via1`–`Via4` | 0.002 |
+| `Metal3` | 0.00154329 | 0.000182832 | | `TopVia1` | 0.0004 |
+| `Metal4` | 0.000631424 | 0.000166454 | | `TopVia2` | 0.00022 |
+| `Metal5` | 0.000684051 | 0.0000857431 | | | |
+
+`TopMetal1` and `TopMetal2` have no fitted value and keep the tech LEF's. The
+fitted vias are about ten times *less* resistive than the tech LEF's (2 Ω
+against 20 Ω on `Via1`–`Via4`), so total net resistance can fall while
+capacitance rises. `set_layer_rc` also writes these values into the database's
+technology layers, so the run's `.odb` files carry them.
+
+`library.wire_rc` still sets signal and clock wire RC, which changes the
+**placement** estimate only. The global-routing estimate keeps the fit. Pin via
+resistance in the placement estimate comes from the fit either way. The
+override is not converted: OpenROAD reads `resistance_ohm_per_um` in the
+session's command units (see `library` under [Request](#request)). With the
+PDK's 1 kΩ Liberty that is **kΩ/µm**: pass `0.00253519`, not `2.53519`.
+
+The response names the model behind each estimate. `global_routing` is `null`
+for a run stopping before `route`, and both are `null` at `floorplan`:
+
+```json
+"applied": {
+  "wire_rc": {
+    "placement": {
+      "estimates": ["place", "cts"],
+      "model": "ihp-sg13g2-v0.3.0-fit",
+      "layer": "Metal2",
+      "resistance_kohm_per_um": 0.00253519,
+      "capacitance_pf_per_um": 0.000169121,
+      "via_resistance_model": "ihp-sg13g2-v0.3.0-fit"
+    },
+    "global_routing": {
+      "estimates": ["route", "corners"],
+      "model": "ihp-sg13g2-v0.3.0-fit",
+      "tech_lef_layers": ["TopMetal1", "TopMetal2"]
+    }
+  }
+}
+```
+
+`global_routing.estimates` lists `corners` only when the corner sweep returned
+results (`pdk.sweep_corners: []` gives `["route"]`).
+
+`placement.model` is `"request.library.wire_rc"` under an override (with
+`layer: null`, and the supplied values converted from command units to kΩ and
+pF; a value is `null` if the Liberty header does not declare the unit needed),
+or `"tech_lef"` when `io.layer_v` is a layer the fit leaves alone (with `null`
+values). An `--eco` run reports only `global_routing`, for
+`eco.electrical_checks.before.global_routing_estimate` and
+`eco.electrical_checks.after`. Other libraries have no `applied.wire_rc`.
+
+**The fit is an average, not an extraction.** Measured on two synthetic
+designs at the `slow_1p08V_125C` corner, each routed once and then timed three
+ways on the same geometry, against OpenRCX with the PDK's
+`IHP_rcx_patterns.rules`:
+
+| Design | Figure | Tech LEF estimate | Fit estimate | OpenRCX |
+|---|---|---|---|---|
+| 900 flops, 60 % utilization | total capacitance (pF) | 23.9 | 44.8 | 41.5 |
+| | setup slack (ns) | 2.52 | 1.97 | 1.86 |
+| 200 flops, 30 % utilization | total capacitance (pF) | 2.08 | 3.90 | 2.50 |
+| | setup slack (ns) | 1.24 | 1.00 | 1.19 |
+
+On the dense design the fit is much closer to extraction. On the small sparse
+one, where there is little coupling capacitance, it is pessimistic. Confirm
+signoff timing with extracted parasitics either way.
+
 ## Multi-corner setup/hold sweep (`worst_setup_slack_ns`, `worst_hold_slack_ns`)
 
 Issue #949 (Epic #700 Phase 3's post-route-STA survey, `docs/design/
@@ -6248,7 +6348,7 @@ live re-measurement above.
 | `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
 | `route_detailed_iterations` | integer \| omitted | Additive field (issue #11677). `0..64`; omitted emits no flag (the engine's own default, every pass). Passed as `detailed_route -droute_end_iter <n>` on every `detailed_route` call: the initial pass, each antenna-repair reroute and the `--eco` route. The last repair iteration the router runs -- iteration 0 is the initial route -- so `4` is the initial pass plus four optimization iterations and `0` is the initial pass alone. A bounded run that still has violations is `status: "ok"` with `route_drc_violation_count` nonzero and `congestion.detailed_route.converged: false`. A non-integer (a boolean included) or a value outside `0..64` is a request error naming the field. Echoed in `applied`. See [Bounding detailed-route iterations](#bounding-detailed-route-iterations-route_detailed_iterations-route_disable_via_gen-issue-11677). |
 | `route_disable_via_gen` | boolean \| omitted | Additive field (issue #11677). Default `false` (no flag). `true` adds `detailed_route -disable_via_gen` to the same calls, turning off on-the-fly via generation. A non-boolean is a request error naming the field. Echoed in `applied`. |
-| `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected. A range that includes a layer below the platform's minimum, e.g. `li1` on sky130hd, is applied and warned about -- see "Signal range below the platform minimum" (#10008)); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry (`extract_deck` excepted, next rows). A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
+| `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). It changes the placement estimate only, not the global-routing one (see [Wire RC models](#wire-rc-models-appliedwire_rc-issue-12167), which also covers the `sg13g2_stdcell` default). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected. A range that includes a layer below the platform's minimum, e.g. `li1` on sky130hd, is applied and warned about -- see "Signal range below the platform minimum" (#10008)); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry (`extract_deck` excepted, next rows). A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
 | `library.extract_deck` | `"asap7"` \| `"gf180mcu"` \| `"sg13cmos5l"` \| `"sg13g2"` \| `"sky130"` \| omitted | Additive field (issue #11834). The `klt extract` deck for a library with no built-in one, used by `post_route_spef` and the routed pin-connectivity audit. A built-in library accepts only its own deck here. The deck must match the resolved PDK's process family. See [Naming the extract deck for a custom library](#naming-the-extract-deck-for-a-custom-library-libraryextract_deck-issue-11834). |
 | `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
@@ -7216,7 +7316,7 @@ uncapped.
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
 | `engine_netlist` | object \| omitted | Additive field (issue #11854), present only when `request.netlist` carries instance parameter overrides and OpenROAD therefore read a derived copy: `{path, scope, content_hash, removed_parameter_overrides}`. See "Parameter overrides" under "Netlist pre-flight". |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
-| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `timing_driven_placement` and `resizer_repair` (booleans, additive issue #11833: whether the run's `-timing_driven` flag and repair calls are on; both `false` on an unconstrained run), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. When the request has `dont_touch` (issue #11745), `dont_touch` echoes `{"instances": [...], "nets": [...]}`; absent otherwise. |
+| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `timing_driven_placement` and `resizer_repair` (booleans, additive issue #11833: whether the run's `-timing_driven` flag and repair calls are on; both `false` on an unconstrained run), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. When the request has `dont_touch` (issue #11745), `dont_touch` echoes `{"instances": [...], "nets": [...]}`; absent otherwise. For `sg13g2_stdcell` (additive, issue #12167), `wire_rc` names the RC model behind each parasitic estimate; absent otherwise. See [Wire RC models](#wire-rc-models-appliedwire_rc-issue-12167). |
 | `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, an unconstrained run, or `resizer_repair: false`). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |

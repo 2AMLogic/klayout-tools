@@ -1547,6 +1547,7 @@
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
         "klayout_tools.place_and_route_well_overlap",
+        "klayout_tools.place_and_route_wire_rc",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
         "klayout_tools.place_and_route_via_index",
