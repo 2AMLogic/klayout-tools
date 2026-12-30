@@ -60,12 +60,22 @@ Not checked:
   case-insensitively. Comments and `.control` blocks are skipped.
 - **Units:** SPICE values. `w=80u`, `w=80e-6` and `w={80u}` are the same size.
 - **`.option scale`:** applied to every size, written or defaulted, as ngspice
-  does. A value that is not a single positive number (an expression, or two
-  different declarations) leaves every covered instance not evaluated.
+  does, in exact decimal arithmetic (`500n` and `5e-7` are the same). A value
+  that is not a single positive number (an expression, or two different
+  declarations) leaves every covered instance not evaluated.
 - **Omitted `w`/`l`:** an `X` call takes the subcircuit's default. A
   `.subckt` of that name in the netlist's own closure wins; otherwise the PDK
   model's `7u` (`capacitors_mod.lib`, same commit). A native `C` card has no
   default.
+- **Nested `.subckt`:** a definition is local to the body it is written in. A
+  call uses the definition in its own subcircuit, else the nearest enclosing
+  one. If one body defines the name twice with different defaults for an
+  omitted size, that call is not evaluated.
+- **`.if` / `.elseif` / `.else`:** a card in a branch that is not taken is
+  left out. Only a condition written as a plain number (`.if (0)`) is decided;
+  a covered card under any other condition is listed under `not_evaluated`. As
+  in ngspice, the blocks apply within one `.subckt` body: a block around a
+  whole `.subckt` does not remove that subcircuit's cards.
 - **Expressions:** parameters are not evaluated. A size written as a parameter
   reference or an expression (`w={cw}`, `w='2*40u'`) is listed under
   `not_evaluated`. This includes a size passed down from a parent subcircuit.
@@ -149,7 +159,7 @@ Not checked:
 | `evaluated_count` | integer | How many of those were sized and compared. |
 | `finding_count` | integer | Length of `findings`. |
 | `findings` | array\<object\> | One per instance and violated rule: `instance`, `subckt` (innermost enclosing `.subckt`, `null` at top level), `file` (`null` for the netlist itself, else the included file relative to it), `device`, `rule`, `quantity`, `bound`, `measured`, `limit`, `unit`, `w_um`, `l_um`, and `defaulted_params` (which of `w`/`l` came from a default). |
-| `not_evaluated` | array\<object\> | `instance`, `subckt`, `file`, `device`, `reason`, `detail`. `reason` is `unresolved_expression`, `missing_size`, `non_positive_size`, `out_of_range` or `invalid_scale`. |
+| `not_evaluated` | array\<object\> | `instance`, `subckt`, `file`, `device`, `reason`, `detail`. `reason` is `unresolved_expression`, `unresolved_condition`, `ambiguous_definition`, `missing_size`, `non_positive_size`, `out_of_range` or `invalid_scale`. |
 | `unchecked_devices` | array\<string\> | Lower-cased names called by `X` cards that are neither covered devices nor subcircuits the closure defines: no limit data was applied to them. |
 | `unread_includes` | array\<object\> | `target`, `reason` (`not_found`, `unset_variable`, `unreadable`), `file`. |
 | `unfollowed_libs` | array\<object\> | `target`, `section`, `file`. |

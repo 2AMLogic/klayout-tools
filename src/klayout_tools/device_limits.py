@@ -25,12 +25,12 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from ._option_scale import declared as declared_scale
+from ._option_scale import spellings as scale_spellings
+from ._spice_conditional import Conditions
 from ._spice_number import NUMBER_RE, suffix_scale
 from ._spice_text import circuit_lines, logical_lines
 from ._spice_tokens import split_card_assignments, split_spice_tokens
 from .decks.rules import RuleProvenance
-from .netlist_normalize import NormalizeError
 from .pdk_families import pdk_variant_family
 
 SCHEMA_VERSION = 1
@@ -105,11 +105,30 @@ DEVICE_LIMITS: dict[str, dict[str, LimitedDevice]] = {
 }
 
 
+@dataclass(eq=False)
+class _Scope:
+    """One ``.subckt`` body, or the top level (``name`` is ``None``)."""
+
+    name: str | None = None
+    parent: _Scope | None = None
+    defaults: dict[str, str] = field(default_factory=dict)
+    #: ``{lower-cased name: each definition of it made directly in this body}``
+    children: dict[str, list[_Scope]] = field(default_factory=dict)
+    conditions: Conditions = field(default_factory=Conditions)
+
+    def definitions(self, name: str) -> list[_Scope]:
+        """What ``name`` means in this body: ngspice looks here, then outward."""
+        if name in self.children:
+            return self.children[name]
+        return [] if self.parent is None else self.parent.definitions(name)
+
+
 @dataclass(frozen=True)
 class _Card:
     line: str
     file: str | None  # None: the netlist named on the command line
-    subckt: str | None  # innermost enclosing `.subckt`
+    scope: _Scope  # the body it is in
+    condition: bool | None  # None: an `.if` around it cannot be resolved
 
 
 @dataclass
@@ -119,19 +138,16 @@ class _Netlist:
     root_dir: str
     lines: list[str] = field(default_factory=list)
     cards: list[_Card] = field(default_factory=list)
-    #: lower-cased names of the subcircuits the closure defines
-    defined: set[str] = field(default_factory=set)
-    #: ``{defined subcircuit: {parameter: default}}``
-    defaults: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: the body being read
+    scope: _Scope = field(default_factory=_Scope)
     unread_includes: list[dict[str, Any]] = field(default_factory=list)
     unfollowed_libs: list[dict[str, Any]] = field(default_factory=list)
-    stack: list[str] = field(default_factory=list)
     active: set[str] = field(default_factory=set)
-    seen: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
+    seen: set[tuple[str, _Scope, bool | None]] = field(default_factory=set)
 
     def read(self, path: str, label: str | None, text: str) -> None:
         real = os.path.realpath(path)
-        site = (real, tuple(self.stack))
+        site = (real, self.scope, self.scope.conditions.active)
         if real in self.active or site in self.seen:
             return
         self.seen.add(site)
@@ -142,15 +158,16 @@ class _Netlist:
         self.active.discard(real)
 
     def _line(self, line: str, path: str, label: str | None) -> None:
+        if self.scope.conditions.directive(line):
+            return
         parts = line.split(None, 1)
         word = parts[0].lower()
         rest = parts[1] if len(parts) == 2 else ""
         if word == ".subckt":
             self._open_subckt(line)
         elif word == ".ends":
-            if self.stack:
-                self.stack.pop()
-        elif word == ".param" and self.stack:
+            self.scope = self.scope.parent or self.scope
+        elif word == ".param" and self.scope.parent:
             self._add_defaults(split_spice_tokens(line)[1:])
         elif word in (".include", ".inc") and rest:
             self._include(rest, path, label)
@@ -161,23 +178,22 @@ class _Netlist:
                     {"target": tokens[0], "section": tokens[1], "file": label}
                 )
         elif word[0] in "xc":
-            subckt = self.stack[-1] if self.stack else None
-            self.cards.append(_Card(line, label, subckt))
+            condition = self.scope.conditions.active
+            if condition is not False:
+                self.cards.append(_Card(line, label, self.scope, condition))
 
     def _open_subckt(self, line: str) -> None:
         tokens = split_spice_tokens(line)
         if len(tokens) < 2:
             return
-        self.stack.append(tokens[1])
-        name = tokens[1].lower()
-        self.defined.add(name)
-        self.defaults.setdefault(name, {})
+        scope = _Scope(tokens[1], self.scope)
+        self.scope.children.setdefault(tokens[1].lower(), []).append(scope)
+        self.scope = scope
         self._add_defaults(tokens[2:])
 
     def _add_defaults(self, tokens: list[str]) -> None:
         assignments, _ = split_card_assignments(tokens, unbraced_expressions=True)
-        current = self.defaults[self.stack[-1].lower()]
-        current.update({name.lower(): value for name, value in assignments})
+        self.scope.defaults.update({name.lower(): value for name, value in assignments})
 
     def _include(self, rest: str, parent: str, label: str | None) -> None:
         rest = rest.strip()
@@ -211,19 +227,37 @@ def _read_text(path: str) -> str:
         return handle.read()
 
 
+def _decimal(token: str) -> Decimal | None:
+    """A plain SPICE number as an exact decimal, else ``None``. Decimal, not
+    float: ``75u * 75u`` (or ``150`` under ``scale=500n``) must compare equal
+    to a 5625 um^2 limit."""
+    match = NUMBER_RE.match(token.strip())
+    if match is None or not math.isfinite(float(match.group(1))):
+        return None
+    return Decimal(match.group(1)) * Decimal(repr(suffix_scale(match.group(2))))
+
+
 def _metres(raw: str) -> Decimal | None:
     """``raw`` as an exact decimal, or ``None`` when it is not a plain number
-    (a parameter reference or expression). Decimal, not float: ``75u * 75u``
-    must compare equal to a 5625 um^2 limit."""
+    (a parameter reference or expression)."""
     value = raw.strip()
     while len(value) >= 2 and (
         value[0] + value[-1] in ("{}", "()", "''", '""')  # one wrapping pair
     ):
         value = value[1:-1].strip()
-    match = NUMBER_RE.match(value)
-    if match is None or not math.isfinite(float(match.group(1))):
-        return None
-    return Decimal(match.group(1)) * Decimal(repr(suffix_scale(match.group(2))))
+    return _decimal(value)
+
+
+def _scale(lines: list[str]) -> tuple[float | None, Decimal | None]:
+    """``(reported, applied)`` for the netlist's ``.option scale``: applied is
+    1 when it declares none, and ``None`` when it cannot be applied."""
+    values = {_decimal(raw) for raw in scale_spellings(lines)}
+    if not values:
+        return None, Decimal(1)
+    value = values.pop()
+    if values or value is None or not 0 < float(value) < math.inf:
+        return None, None
+    return float(value), value
 
 
 class _NotEvaluated(Exception):
@@ -264,6 +298,27 @@ def _device_of(card: _Card) -> tuple[str, str | None, dict[str, str]]:
     return tokens[0], model, {name.lower(): value for name, value in assignments}
 
 
+def _defaults(
+    definitions: list[_Scope],
+    name: str,
+    params: dict[str, str],
+    fallback: dict[str, str],
+) -> dict[str, str]:
+    """What an ``X`` call's omitted sizes take. A definition in the netlist's
+    own closure is what the simulator uses, so its defaults (or lack of them)
+    win over the PDK model's."""
+    if not definitions:
+        return fallback
+    for key in ("w", "l"):
+        if key not in params and len({d.defaults.get(key) for d in definitions}) > 1:
+            raise _NotEvaluated(
+                "ambiguous_definition",
+                f".subckt {name} is defined more than once with different "
+                f"{key}= defaults",
+            )
+    return definitions[0].defaults
+
+
 @dataclass
 class _Results:
     instance_count: int = 0
@@ -274,7 +329,6 @@ class _Results:
 
 def _check_card(
     card: _Card,
-    netlist: _Netlist,
     devices: dict[str, LimitedDevice],
     scale: Decimal | None,
     results: _Results,
@@ -283,30 +337,38 @@ def _check_card(
     name = (model or "").lower()
     device = devices.get(name)
     is_call = instance[0].lower() == "x"
+    definitions = card.scope.definitions(name)
     if device is None:
-        if is_call and name and name not in netlist.defined:
+        if is_call and name and not definitions:
             results.unchecked.add(name)
         return
     results.instance_count += 1
     where = {
         "instance": instance,
-        "subckt": card.subckt,
+        "subckt": card.scope.name,
         "file": card.file,
         "device": name,
     }
-    # A definition in the netlist's own closure is what the simulator uses, so
-    # its defaults (or lack of them) win over the PDK model's.
-    defaults = netlist.defaults.get(name, device.defaults) if is_call else None
     try:
+        if card.condition is None:
+            raise _NotEvaluated(
+                "unresolved_condition",
+                "inside an '.if' block whose condition is not a plain number",
+            )
         if scale is None:
             raise _NotEvaluated(
                 "invalid_scale", "'.option scale' is not a single positive number"
             )
+        defaults = (
+            _defaults(definitions, name, params, device.defaults) if is_call else None
+        )
         width = _size("w", params, defaults, scale)
         length = _size("l", params, defaults, scale)
         area = width * length * _UM2_PER_M2
-        if not math.isfinite(float(area)):
-            raise _NotEvaluated("out_of_range", "w*l is too large to report")
+        w_um, l_um = width * _UM_PER_M, length * _UM_PER_M
+        # JSON has no Infinity: every reported number must fit a float.
+        if not all(math.isfinite(float(v)) for v in (area, w_um, l_um)):
+            raise _NotEvaluated("out_of_range", "w, l or w*l is too large to report")
     except _NotEvaluated as exc:
         results.not_evaluated.append(
             {**where, "reason": exc.reason, "detail": exc.detail}
@@ -323,8 +385,8 @@ def _check_card(
                     "measured": float(area),
                     "limit": float(limit.limit_um2),
                     "unit": "um^2",
-                    "w_um": float(width * _UM_PER_M),
-                    "l_um": float(length * _UM_PER_M),
+                    "w_um": float(w_um),
+                    "l_um": float(l_um),
                     "defaulted_params": [k for k in ("w", "l") if k not in params],
                 }
             )
@@ -367,17 +429,13 @@ def run_device_limits(netlist_path: str, pdk: str) -> dict[str, Any]:
     netlist = _Netlist(os.path.dirname(os.path.abspath(netlist_path)))
     netlist.read(os.path.abspath(netlist_path), None, text)
 
-    try:
-        declared = declared_scale(netlist.lines)
-        scale = Decimal(1) if declared is None else Decimal(repr(declared))
-    except NormalizeError:
-        declared, scale = None, None
+    declared, scale = _scale(netlist.lines)
 
     family = pdk_variant_family(pdk)
     devices = DEVICE_LIMITS.get(family, {})
     results = _Results()
     for card in netlist.cards:
-        _check_card(card, netlist, devices, scale, results)
+        _check_card(card, devices, scale, results)
 
     if not devices:
         status = STATUS_NOT_CHECKED
