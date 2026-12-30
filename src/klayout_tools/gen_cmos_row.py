@@ -21,7 +21,7 @@ from ._layout import load_layout, write_layout
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash_bytes
 from .cmos_row import RowError, RowInput, RowPlan, normalize_spice_row
 from .cmos_row_geometry import complete_row_geometry
-from .cmos_row_plan import plan_row
+from .cmos_row_plan import DEFAULT_MAX_NODES, plan_row
 from .cmos_row_router import route_row, routed_layout
 from .cmos_row_schedule import schedule_row
 from .pdk_families import pdk_variant_family
@@ -38,34 +38,34 @@ _SUMMARY = (
     "Complementary CMOS row (sky130, gf180mcu 3.3 V) placed and routed from a "
     "flat MOS SPICE subcircuit, with a klt.cmos_row.report/1 document"
 )
-#: ``(name, type, description)`` of every accepted ``params`` key.
-_PARAMS = (
-    (
-        "netlist",
+#: Discovery type, default and description for each accepted parameter.
+_PARAMS = {
+    "netlist": (
         "string",
+        None,
         "SPICE file holding the subcircuit (required); relative to the --params "
         "file's directory, else to the working directory",
     ),
-    ("top", "string", "name of the .subckt to lay out (required)"),
-    ("rails", "object", "supply nets, {'vdd': net, 'vss': net} (required)"),
-    ("bodies", "object", "body nets, {'n': net, 'p': net} (required)"),
-    (
-        "pinned_order",
+    "top": ("string", None, "name of the .subckt to lay out (required)"),
+    "rails": ("object", None, "supply nets, {'vdd': net, 'vss': net} (required)"),
+    "bodies": ("object", None, "body nets, {'n': net, 'p': net} (required)"),
+    "pinned_order": (
         "object",
+        None,
         "left-to-right device order, {'n': [instance, ...], 'p': [...]}",
     ),
-    (
-        "port_constraints",
+    "port_constraints": (
         "object",
+        None,
         "exact boundary requests, {port: {'edge': ..., 'x_dbu': ...}}",
     ),
-    (
-        "report",
+    "report": (
         "string",
+        None,
         "report path (default: the output path with its suffix replaced by .row.json)",
     ),
-    ("max_nodes", "int", "planner and router search budget (default 100000)"),
-)
+    "max_nodes": ("int", DEFAULT_MAX_NODES, "planner and router search budget"),
+}
 _REQUIRED = ("netlist", "top", "rails", "bodies")
 _STRINGS = ("netlist", "top", "report")
 _OBJECTS = ("rails", "bodies", "pinned_order", "port_constraints")
@@ -86,15 +86,15 @@ def list_entry() -> dict[str, Any]:
         "name": GENERATOR,
         "summary": _SUMMARY,
         "params": [
-            {"name": name, "type": kind, "default": None, "description": text}
-            for name, kind, text in _PARAMS
+            {"name": name, "type": kind, "default": default, "description": text}
+            for name, (kind, default, text) in _PARAMS.items()
         ],
     }
 
 
 def _check_params(params: Mapping[str, Any]) -> None:
     """The shape of ``params``; net, device and port names are the row's checks."""
-    unknown = sorted(set(params) - {name for name, _, _ in _PARAMS})
+    unknown = sorted(params.keys() - _PARAMS.keys())
     missing = [name for name in _REQUIRED if name not in params]
     if unknown or missing:
         raise RowError(
@@ -151,16 +151,17 @@ def _normalize(
 
 def _output_paths(
     params: Mapping[str, Any], output: str | None, cell: str
-) -> tuple[str, str]:
-    """The requested stream and report paths, with defaults filled in."""
+) -> tuple[str, str, str]:
+    """The requested paths and the canonical suffix for the stream writer."""
     if output is None:
         if os.path.basename(cell) != cell:
             raise RowError("invalid_params", f"Cell {cell!r} needs an explicit -o path")
         output = f"{cell}.gds"
     stem, suffix = os.path.splitext(output)
-    if suffix.lower() not in _SUFFIXES:
+    suffix = suffix.lower()
+    if suffix not in _SUFFIXES:
         raise RowError("invalid_params", f"Output must end in .gds or .oas: {output}")
-    return output, params.get("report", f"{stem}.row.json")
+    return output, params.get("report", f"{stem}.row.json"), suffix
 
 
 def _checked_destination(path: str) -> str:
@@ -236,8 +237,8 @@ def _build(
     row: RowInput, variant: str | None, params: Mapping[str, Any], cell: str
 ) -> tuple[RowPlan, dict[str, Any], Mapping]:
     """Plan, size, draw and route ``row`` under the top cell name ``cell``."""
-    limits = {"max_nodes": params["max_nodes"]} if "max_nodes" in params else {}
-    plan = plan_row(row, **limits)
+    max_nodes = params.get("max_nodes", DEFAULT_MAX_NODES)
+    plan = plan_row(row, max_nodes=max_nodes)
     geometry = {
         **complete_row_geometry(row, schedule_row(row, plan)),
         "cell": cell,
@@ -247,7 +248,7 @@ def _build(
         ports=row["ports"],
         port_constraints=row["port_constraints"],
         variant=variant,
-        **limits,
+        max_nodes=max_nodes,
     )
     return plan, geometry, routing
 
@@ -302,15 +303,16 @@ def generate_row(
     """
     _check_params(params)
     family, variant = _resolve_pdk(pdk)
-    base = os.path.dirname(os.path.abspath(params_file)) if params_file else ""
+    # Keep symlinks and ".." in the params directory for the filesystem to traverse.
+    base = os.path.dirname(params_file) if params_file else ""
     netlist = os.path.join(base, params["netlist"])
     row, source = _normalize(netlist, family, params)
     cell = cell_name or row["cell"]
     inputs = (netlist, params_file) if params_file else (netlist,)
-    gds_path, report_path = _output_paths(params, output, cell)
+    gds_path, report_path, suffix = _output_paths(params, output, cell)
     stream_target, report_target = _destinations(gds_path, report_path, inputs)
     plan, geometry, routing = _build(row, variant, params, cell)
-    stream = _stream(geometry, routing, os.path.splitext(gds_path)[1])
+    stream = _stream(geometry, routing, suffix)
     provenance = build_provenance()
     provenance["input"] = {
         "content_hash": content_hash_bytes(source),

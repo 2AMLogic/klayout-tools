@@ -128,6 +128,30 @@ def test_fresh_processes_deliver_identical_bytes(pdk, cell, tmp_path):
     assert stream[bgnlib : bgnlib + 24] == bytes(24), "GDS carries a timestamp"
 
 
+def test_relative_netlist_follows_the_params_directory(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    design = tmp_path / "design"
+    (design / "child").mkdir(parents=True)
+    (tmp_path / "current").symlink_to(design / "child", target_is_directory=True)
+    source = (CORPUS / "sky130.spice").read_bytes()
+    (design / "sky130.spice").write_bytes(source)
+    decoy = source.replace(b"w=0.65", b"w=0.85", 1)
+    assert decoy != source
+    (tmp_path / "sky130.spice").write_bytes(decoy)
+    params = write_params(design, "sky130", "inv", netlist="sky130.spice")
+
+    for path, output in [(params, "direct.gds"), ("current/../params.json", "via.gds")]:
+        code, out = run_row(capsys, "--params", path, "--pdk", "sky130", "-o", output)
+        assert code == 0, out.err
+        assert json.loads(out.out)["provenance"]["input"]["content_hash"] == (
+            f"sha256:{hashlib.sha256(source).hexdigest()}"
+        )
+    for suffix in [".gds", ".row.json"]:
+        assert (tmp_path / f"via{suffix}").read_bytes() == (
+            tmp_path / f"direct{suffix}"
+        ).read_bytes()
+
+
 def test_report_and_layout_use_the_same_netlist_snapshot(tmp_path, capsys, monkeypatch):
     source = tmp_path / "input.spice"
     original = (CORPUS / "sky130.spice").read_bytes().replace(b"\n", b"\r\n")
@@ -443,11 +467,12 @@ def test_a_cell_name_with_a_separator_needs_an_output(tmp_path, capsys, monkeypa
     assert os.listdir(tmp_path) == ["params.json"]
 
 
-def test_text_output_names_both_files(tmp_path, capsys):
+@pytest.mark.parametrize("suffix", [".oas", ".Oas", ".OAS"])
+def test_oasis_output_and_text_summary(suffix, tmp_path, capsys):
     params = write_params(
         tmp_path, "sky130", "inv", report=str(tmp_path / "ports.json")
     )
-    gds = tmp_path / "inv.oas"
+    gds = tmp_path / f"inv{suffix}"
     argv = ["gen", "cmos_row", "--params", str(params), "--pdk", "sky130"]
     assert main([*argv, "-o", str(gds)]) == 0
     text = capsys.readouterr().out
@@ -457,9 +482,16 @@ def test_text_output_names_both_files(tmp_path, capsys):
     assert gds.read_bytes().startswith(b"%SEMI-OASIS")
 
 
-def test_the_generator_is_listed(capsys):
+def test_listed_generator_accepts_its_search_budget_default(capsys, tmp_path):
     assert main(["gen", "--list", "--format", "json"]) == 0
     listed = {g["name"]: g for g in json.loads(capsys.readouterr().out)["generators"]}
     assert list(listed) == sorted(listed)
-    names = [p["name"] for p in listed["cmos_row"]["params"]]
-    assert names[:4] == ["netlist", "top", "rails", "bodies"]
+    params = {p["name"]: p for p in listed["cmos_row"]["params"]}
+    assert list(params)[:4] == ["netlist", "top", "rails", "bodies"]
+    budget = params["max_nodes"]
+    request = write_params(tmp_path, "sky130", "inv", max_nodes=budget["default"])
+    code, out = run_row(
+        capsys, "--params", request, "--pdk", "sky130", "-o", tmp_path / "inv.gds"
+    )
+    assert code == 0, out.err
+    assert (budget["type"], budget["default"]) == ("int", 100_000)

@@ -21,7 +21,7 @@ in [the row contract](../design/cmos-row-contract.md).
 | `--params` | A JSON file or inline JSON object with the [params](#params) below. |
 | `--pdk` | `sky130` or `sky130A`; `gf180mcu` or `gf180mcuA` to `gf180mcuD`. Falls back to `$PDK`. |
 | `--cell-name` | Top cell name of the stream. Default: the subcircuit's name as its header spells it. The chosen stream format must preserve the name exactly. |
-| `-o` / `--output` | Layout path ending in `.gds` or `.oas`. Default: `<cell>.gds`. |
+| `-o` / `--output` | Layout path ending in `.gds` or `.oas` (case-insensitive). Defaults to `<cell>.gds`. |
 | `--format` | `text` (default) or `json`. |
 
 `--pdk-root` does not apply and is a usage error (exit `2`).
