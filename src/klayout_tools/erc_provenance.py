@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._paths import load_spec_json_with_digest
+from ._json_file import load_spec_json_with_digest
 from ._provenance import build_provenance
 from .decks import deck_source_path
 from .erc_disclosure import floating_gate_provenance

@@ -36,7 +36,7 @@ def _read_erc_supply_spec(path: str) -> tuple[dict[str, Any], str] | None:
         text = gzip.decompress(raw) if raw[:2] == GZIP_MAGIC else raw
         document = strip_annotations(json.loads(text.decode("utf-8")))
         json.dumps(document, allow_nan=False)
-    except (*READ_ERRORS, ValueError, RecursionError):
+    except READ_ERRORS + (ValueError, RecursionError):
         return None
     if not isinstance(document, dict):
         return None
