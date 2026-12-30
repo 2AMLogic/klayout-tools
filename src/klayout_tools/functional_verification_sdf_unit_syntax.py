@@ -4,6 +4,8 @@ identifiers, and the parenthesis matchers every SDF pass shares."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from decimal import Decimal
 from typing import NamedTuple
 
 from . import sdf_syntax
@@ -153,31 +155,67 @@ def _sdf_cell_target(
     return declared, text[slice(*instance.span(1))] if instance else ""
 
 
-def _delay_kinds(syntax: str, start: int, end: int) -> set[bool]:
-    """An INTERCONNECT uses the annotator's unit. Other entries use the cell's."""
-    return {
-        _SDF_INTERCONNECT_RE.match(syntax, entry) is not None
-        for delay in _SDF_DELAY_RE.finditer(syntax, start, end)
-        for group, _ in _children(syntax, delay.end())
-        for entry, _ in _children(syntax, group + 1)
-    }
+class _WireDelay(NamedTuple):
+    magnitude: Decimal
+    endpoints: str
+    instance: str | None
 
 
-def _sdf_delay_targets(text: str, syntax: str) -> list[_Target]:
-    """Targets with retained delays, including DELAYs at the annotation root."""
-    targets: list[_Target] = []
+def _wire_values(
+    syntax: str, head_end: int, corner: int
+) -> Iterator[tuple[Decimal, int]]:
+    """Selected propagation delays and the offset just after their endpoints."""
+    operands = _children(syntax, head_end)
+    endpoints_end = None
+    for start, end in operands:
+        if endpoints_end is None:
+            endpoints_end = start
+        # In a grouped delval the first value is the propagation delay. Any
+        # following values are pulse rejection limits, which Icarus ignores.
+        start, end = next(_children(syntax, start + 1), (start, end))
+        members = sdf_syntax.VALUE_BODY_RE.fullmatch(syntax, start + 1, end - 1)
+        if members:
+            index = corner + 1 if ":" in syntax[start:end] else 1
+            if written := members[index]:
+                value = Decimal("".join(written.split())).copy_abs()
+                if value:
+                    yield value, endpoints_end
+
+
+def _delay_entries(syntax: str, start: int, end: int) -> Iterator[int]:
+    for delay in _SDF_DELAY_RE.finditer(syntax, start, end):
+        for group, _ in _children(syntax, delay.end()):
+            for entry, _ in _children(syntax, group + 1):
+                yield entry
+
+
+def _sdf_delay_targets(
+    text: str, syntax: str, corner: int
+) -> tuple[list[_Target], _WireDelay | None]:
+    """Targets and the smallest nonzero wire delay at the selected corner.
+
+    Keep just one operand for the precision check, regardless of netlist size.
+    """
+    targets: dict[_Target, None] = {}
+    least: _WireDelay | None = None
     divider = "."
     for start, end in _file_clauses(syntax):
+        instance: str | None
         if _SDF_CELL_RE.match(syntax, start):
-            kinds = _delay_kinds(syntax, start, end)
-            if kinds:
-                cell = _sdf_cell_target(text, syntax, start, end)
-                targets.extend(_Target(*cell, divider, kind) for kind in kinds)
+            celltype, instance = _sdf_cell_target(text, syntax, start, end)
         elif _SDF_DELAY_RE.match(syntax, start):
-            targets.extend(
-                _Target(None, None, divider, kind)
-                for kind in _delay_kinds(syntax, start, end)
-            )
-        elif match := _SDF_DIVIDER.fullmatch(syntax, start, end):
-            divider = match[1]
-    return targets
+            celltype = instance = None
+        else:
+            if match := _SDF_DIVIDER.fullmatch(syntax, start, end):
+                divider = match[1]
+            continue
+        for entry in _delay_entries(syntax, start, end):
+            head = _SDF_INTERCONNECT_RE.match(syntax, entry)
+            targets[_Target(celltype, instance, divider, head is not None)] = None
+            if head is None:
+                continue
+            for magnitude, ports_end in _wire_values(syntax, head.end(), corner):
+                if least is None or magnitude < least.magnitude:
+                    ports = text[head.end() : ports_end].strip()
+                    least = _WireDelay(magnitude, ports, instance)
+    return list(targets), least

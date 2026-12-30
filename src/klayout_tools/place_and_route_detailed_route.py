@@ -55,7 +55,9 @@ from .place_and_route_antenna import repair_pass_lines
 from .place_and_route_base import (
     _ANTENNA_CANDIDATES_BEGIN,
     _ANTENNA_CANDIDATES_END,
+    _ANTENNA_CANDIDATES_FAILED,
     _ANTENNA_REPAIR_PASS_LINE,
+    ANTENNA_CLEAN_PASS,
     PlaceAndRouteError,
 )
 from .place_and_route_checkpoints import (
@@ -170,6 +172,7 @@ def detailed_route_lines(
     pin_access: PinAccessSettings | None = None,
     detailed: DetailedRouteSettings | None = None,
     checkpoint_odb: str | None = None,
+    ratio_margin: int = 0,
 ) -> list[str]:
     """Keep the historical paths for the final pass, isolate earlier passes.
 
@@ -177,8 +180,8 @@ def detailed_route_lines(
     append yesterday's violations to today's report. Nonfinal metrics use
     OpenROAD's metrics-stage formatter so their counters cannot collide with
     the final pass's unqualified keys (including the entire iteration series).
-    The pre-repair antenna check names candidates for the upcoming repair and
-    attributes its net and pin counts to the detailed route it just measured.
+    Before the repair cap, the candidate check closes the scope and decides
+    whether another repair is needed at the requested ratio margin.
     API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
     ``pin_access`` (issue #10349) appends ``request.route_pin_access``'s
     arguments after the seed, so the report and maze paths keep their
@@ -213,19 +216,38 @@ def detailed_route_lines(
     )
     if checkpoint_odb is not None:
         lines.append(f"klt_route_checkpoint {pass_index} {tcl_literal(checkpoint_odb)}")
-    if pass_index != final_pass:
-        repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
-            index=pass_index + 1, count=final_pass
-        )
-        lines.extend(
-            [
-                f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
-                f'puts "{repair_pass}"',
-                "check_antennas -verbose",
-                f'puts "{_ANTENNA_CANDIDATES_END}"',
-                "utl::pop_metrics_stage",
-            ]
-        )
+    if pass_index < final_pass:
+        lines += _candidate_lines(pass_index, final_pass, ratio_margin)
+    return lines
+
+
+def _candidate_lines(pass_index: int, final_pass: int, ratio_margin: int) -> list[str]:
+    """Measure the current design inside its pass's metrics scope, then close it."""
+    repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
+        index=pass_index + 1, count=final_pass
+    )
+    # The engine's Tcl wrapper returns the integer from ant::check_antennas.
+    # catch distinguishes a thrown error (even "0") from a count. Unknown
+    # results leave repair enabled. Keep the verbose output for failure hints.
+    lines = [
+        f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
+        f'puts "{repair_pass}"',
+        "if {[catch {",
+        "check_antennas -verbose",
+        "} klt_antenna_count]} {",
+        f'  puts "{_ANTENNA_CANDIDATES_FAILED} $klt_antenna_count"',
+        "  set klt_antenna_count unknown",
+        "}",
+        f'puts "{_ANTENNA_CANDIDATES_END}"',
+        "utl::pop_metrics_stage",
+    ]
+    if not ratio_margin:
+        lines += [
+            'set klt_antenna_clean [expr {$klt_antenna_count eq "0"}]',
+            "if {$klt_antenna_clean} {",
+            f"  utl::metric_integer {ANTENNA_CLEAN_PASS} {pass_index}",
+            "}",
+        ]
     return lines
 
 
@@ -242,11 +264,11 @@ def detailed_route_pass_lines(
     first_pass: int = 0,
 ) -> list[str]:
     """The route stage's ``detailed_route`` passes (issue #11677): the
-    initial route, then for each antenna-repair iteration a
+    initial route, then for each necessary antenna-repair iteration a
     ``repair_antennas`` pass followed by its reroute. Every pass is
     :func:`detailed_route_lines` with the same options, so a bound the
     request sets reaches the initial pass and each reroute alike.
-    ``final_pass`` is the reroute count (zero when ``diode_cell`` is
+    ``final_pass`` is the maximum reroute count (zero when ``diode_cell`` is
     ``None``: the library has no diode to insert).
 
     Each pass keeps a checkpoint (issue #11979): the proc
@@ -263,8 +285,8 @@ def detailed_route_pass_lines(
     ORFS's own ``flow/scripts/detail_route.tcl``, which re-runs
     ``detailed_route`` immediately after ``repair_antennas`` to
     route/legalize each new diode instance -- this repeats the
-    ``repair_antennas``/``detailed_route`` pair ``final_pass`` times (issue
-    #939; default ``1``, keeping the original single repair+reroute pass).
+    ``repair_antennas``/``detailed_route`` pair up to ``final_pass`` times (issue
+    #939, default ``1``). A positive margin keeps all remaining passes.
     ``repair_antennas`` itself is never called with ``-iterations`` here --
     OpenROAD's own ``GlobalRouter.cpp`` explicitly warns against
     ``-iterations != 1`` once ``detailed_route`` has already run, exactly
@@ -283,9 +305,17 @@ def detailed_route_pass_lines(
         final_pass=final_pass,
         pin_access=pin_access,
         detailed=detailed,
+        ratio_margin=ratio_margin,
     )
     lines = [*_CHECKPOINT_PROC]
+    if first_pass:
+        # The ODB is already routed. Check it before entering its first repair.
+        lines.append(f'utl::push_metrics_stage "route_pass:{first_pass - 1}__{{}}"')
+        lines += _candidate_lines(first_pass - 1, final_pass, ratio_margin)
     for pass_index in range(first_pass, final_pass + 1):
+        guarded = pass_index > 0 and ratio_margin == 0
+        if guarded:
+            lines.append("if {!$klt_antenna_clean} {")
         if pass_index:
             assert diode_cell is not None  # no diode: zero passes
             lines += repair_pass_lines(diode_cell, ratio_margin, pass_index)
@@ -296,4 +326,6 @@ def detailed_route_pass_lines(
             pass_index,
             checkpoint_odb=checkpoint_odb_path(output_dir, top, pass_index),
         )
+        if guarded:
+            lines.append("}")
     return lines
