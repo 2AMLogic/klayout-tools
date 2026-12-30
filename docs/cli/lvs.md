@@ -11295,6 +11295,10 @@ path when checking the report, for example
 `--format json`, the warning goes to stderr when a report is emitted. An
 application error produces only the JSON error document on stderr.
 
+Git is asked again when the report is built. A reference that becomes ignored
+during the run is warned about then, and under `--format json` the warning
+always agrees with the saved `reference`.
+
 ### Cheap mode (default)
 
 Reconciles all three hashes an LVS report can carry (unlike `klt drc`'s

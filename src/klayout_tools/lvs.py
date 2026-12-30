@@ -361,6 +361,7 @@ from .lvs_reference_parse_hint import (
     reference_parse_message as _reference_parse_message,
 )
 from .lvs_reference_stage import _read_reference_stage
+from .lvs_reference_warning import warn_if_reference_ignored
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
@@ -382,7 +383,7 @@ from .lvs_replay import (
     _validate_omit_net_correspondence,
     rerun_with_conversion_paths,
 )
-from .lvs_report import assemble_lvs_report, warn_if_reference_ignored
+from .lvs_report import assemble_lvs_report
 from .lvs_resistor_offset import (
     apply_layout_resistor_offset,
     apply_resistor_fixed_offset_option,
@@ -1326,7 +1327,9 @@ def _run_loaded_lvs(
     from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
     from .lvs_port_short import port_short_findings
 
-    warn_if_reference_ignored(layout_spec, reference_spec, request_dir)
+    reference_warned = warn_if_reference_ignored(
+        layout_spec, reference_spec, request_dir
+    )
     # Validate the gate-level reference before starting layout extraction.
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
 
@@ -1591,6 +1594,7 @@ def _run_loaded_lvs(
         portable_paths=portable_paths,
         request_dir=request_dir,
         opts=opts,
+        reference_warned=reference_warned,
     )
 
 

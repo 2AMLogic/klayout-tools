@@ -5,10 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from . import _warn, env_provenance
-from ._paths import resolve_relative
-from .env_provenance_repo import excluded_relative_path
-from .env_provenance_walk import common_repo_root
+from . import env_provenance
 from .lvs_checkpoint import checkpoint_block
 from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
@@ -17,6 +14,7 @@ from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_options_echo import options_echo
 from .lvs_reference_parameters import coverage_block
+from .lvs_reference_warning import input_checkout, warn_if_report_omits_reference
 from .lvs_replay import _same_nets_echo
 
 if TYPE_CHECKING:
@@ -55,35 +53,6 @@ def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
             user_deck.path, repo_root=repo_root
         )
     }
-
-
-def _input_checkout(layout: str, reference: str) -> str | None:
-    return common_repo_root(
-        [layout, reference], find_repo_root=env_provenance.find_checkout_root
-    )
-
-
-def warn_if_reference_ignored(
-    layout: dict[str, Any], reference: dict[str, Any], request_dir: str
-) -> None:
-    """Check the request before extraction, leaving path errors to LVS validation."""
-    layout_name = layout.get("file", layout.get("netlist"))
-    reference_name = reference.get("netlist")
-    if not isinstance(layout_name, str) or not isinstance(reference_name, str):
-        return
-    try:
-        layout_path = resolve_relative(layout_name, request_dir)
-        reference_path = resolve_relative(reference_name, request_dir)
-        root = _input_checkout(layout_path, reference_path)
-        ignored_reference = excluded_relative_path(reference_path, root)
-    except (OSError, ValueError):
-        return
-    if ignored_reference is not None:
-        _warn.warn(
-            "klt: warning: request.reference.netlist names a Git-ignored file, so the "
-            "saved report omits its location. Keep the reference and verify it with "
-            "'klt lvs --check REPORT --reference PATH'."
-        )
 
 
 def assemble_lvs_report(
@@ -134,6 +103,7 @@ def assemble_lvs_report(
     portable_paths: Any,
     request_dir: Any,
     opts: Any,
+    reference_warned: bool = False,
 ) -> dict[str, Any]:
     """Build provenance and the report, then apply the portable path rewrite.
 
@@ -232,8 +202,12 @@ def assemble_lvs_report(
         **deck_provenance_overrides(layout_deck_name),
     )
     provenance = deck_provenance_fixup(provenance, layout_deck_name)
-    # Git's ignore rules or index may have changed since the early warning.
-    repo_root = _input_checkout(layout_hash_source, reference_netlist_path)
+    # Git's ignore rules or index may have changed since the early check. The
+    # warning and the `reference` envelope below share this checkout's verdict.
+    repo_root = input_checkout(layout_hash_source, reference_netlist_path)
+    warn_if_report_omits_reference(
+        reference_netlist_path, repo_root, already_warned=reference_warned
+    )
     provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
     pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:

@@ -101,11 +101,20 @@ def test_lvs_reference_report_and_check(repo, kind, capfd):
         assert "request.reference.netlist" not in captured.err
 
 
-def test_lvs_saved_inputs_follow_ignore_rule_added_during_run(repo, monkeypatch):
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("", "*.spice\n"), ("*.spice\n", ""), ("*.spice\n", "*.spice\n")],
+    ids=["rule-added", "rule-removed", "rule-kept"],
+)
+def test_lvs_warning_and_report_follow_ignore_rule_during_run(
+    repo, before, after, fmt, capfd, monkeypatch
+):
     layout = repo / "layout.spice"
     reference = repo / "ref.spice"
     layout.write_text(_SPICE)
     reference.write_text(_SPICE)
+    (repo / ".gitignore").write_text(before)
     request = json.dumps(
         {"layout": {"netlist": str(layout)}, "reference": {"netlist": str(reference)}}
     )
@@ -113,16 +122,30 @@ def test_lvs_saved_inputs_follow_ignore_rule_added_during_run(repo, monkeypatch)
     read_reference = lvs.read_reference_netlist
 
     def read_after_rule_change(*args, **kwargs):
-        (repo / ".gitignore").write_text("*.spice\n")
+        # LVS runs in a forked worker: only the shared stderr reaches this test.
+        os.write(2, b"<rule change>\n")
+        (repo / ".gitignore").write_text(after)
         return read_reference(*args, **kwargs)
 
     monkeypatch.setattr(lvs, "read_reference_netlist", read_after_rule_change)
     report_path = repo / "report.json"
-    assert main(["lvs", request, "--format", "text", "-o", str(report_path)]) == 0
+    assert main(["lvs", request, "--format", fmt, "-o", str(report_path)]) == 0
+    stderr = capfd.readouterr().err
     report = json.loads(report_path.read_text())
     assert report["status"] == "match"
-    assert report["layout"] == _EXTERNAL
-    assert report["reference"] == _EXTERNAL
+    for field, name in (("layout", "layout.spice"), ("reference", "ref.spice")):
+        assert report[field] == (
+            _EXTERNAL if after else {"scope": "repo", "path": name}
+        )
+
+    # Text mode warns at preflight, before a later rule change can be seen.
+    before_change, _ = stderr.split("<rule change>")
+    warned_early = fmt == "text" and bool(before)
+    if warned_early or after:
+        _check_warning(stderr, "request.reference.netlist", _LVS_CHECK, repo)
+    else:
+        assert "request.reference.netlist" not in stderr
+    assert ("request.reference.netlist" in before_change) == warned_early
 
 
 def test_lvs_warns_before_inline_extraction(repo, capfd):
