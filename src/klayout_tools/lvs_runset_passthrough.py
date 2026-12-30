@@ -49,8 +49,11 @@ def reference_conversion_echo(
     from .lvs_runset_reference import is_sg13g2_runset
 
     form = ref_spec.get("form", "plain-element")
+    # A runset reads a plain-element reference itself: `reference.deck`, which
+    # steers only KLayout's reader, is not part of its echo.
+    spec = {k: v for k, v in ref_spec.items() if form == "subckt-call" or k != "deck"}
     echo = _reference_conversion_echo(
-        form, ref_spec, pin_order_files=pin_order_files, source_cards=source_cards
+        form, spec, pin_order_files=pin_order_files, source_cards=source_cards
     )
     if form == "subckt-call":
         echo["reference_conversion"].update(
