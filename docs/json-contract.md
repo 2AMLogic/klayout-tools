@@ -5040,6 +5040,17 @@ attest`'s stream checks.
   each printed Spot error code to a positive integer count for the final
   launch call. It is `{}` for other limits or when no pool rows were printed.
   See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
+- When a single-job corner or deck-list `--submit-only` launch ends with
+  `batch_no_capacity` or `batch_concurrency_cap`, `error.job_id` is the
+  string ID of the uploaded job. `error.jobs_prefix` is its resolved jobs
+  prefix with each occurrence of the configured bucket name replaced by
+  `<bucket>`. `error.region` is the configured region (string or `null`).
+  These fields also appear with a zero wait budget and in an eligible
+  `--report-out` copy. A refusal before upload omits them.
+  To use the ID with `--job-status` or `--cancel`, resolve
+  the same fleet settings through the original request or the environment
+  and fleet configuration. Cancellation requires the bucket and jobs prefix
+  to match the provisioner's `batch-fleet.env`.
 - For `batch_launch_unknown`, `error.job_id` is the string ID of the job
   whose paid launch could not be confirmed. A batch-set member carries the
   same field in its error. A split deck-list submit with any unknown launch
