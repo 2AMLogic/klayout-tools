@@ -2159,9 +2159,9 @@ Refining the finished stream cannot restore them, so:
 - whatever the written grid still cannot hold is **reported**, never silently
   dropped: `gds_view_rounding.status` is `"rounded"` and `warnings` names the
   view, the cells, the grid, and the `output_dbu_um` that preserves them. This
-  is the case whenever the stream dbu is the LEF's own (asap7's default when no
-  `output_dbu_um` is given) or does not divide the view's vertices
-  (`0.0002` for a `0.00025` view).
+  is the case whenever the stream dbu is the LEF's own (requested, or the
+  default where the family declares no stream dbu) or does not divide the
+  view's vertices (`0.0002` for a `0.00025` view).
 
 A view that merely *declares* a finer dbu while every coordinate sits on the
 LEF grid rounds nothing and is not reported.

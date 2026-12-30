@@ -233,7 +233,9 @@ def _assert_def_geometry(layout: kdb.Layout) -> None:
     assert str(wire) == str(kdb.DBox(0.991, 1.491, 1.409, 1.509))
 
 
-@pytest.mark.parametrize("request_fields", [{}, {"output_dbu_um": 0.00025}])
+@pytest.mark.parametrize(
+    "request_fields", [{}, {"output_dbu_um": 0.001}, {"output_dbu_um": 0.00025}]
+)
 def test_from_def_preserves_or_reports_off_grid_library_geometry(
     tmp_path, monkeypatch, capsys, request_fields
 ):
@@ -248,8 +250,9 @@ def test_from_def_preserves_or_reports_off_grid_library_geometry(
     rounding = report["gds_view_rounding"]
     assert rounding["status"] == ("exact" if preserved else "rounded")
     if request_fields:
-        assert report["gds_dbu_um"] == pytest.approx(0.00025)
-        assert preserved
+        asked = request_fields["output_dbu_um"]
+        assert report["gds_dbu_um"] == pytest.approx(asked)
+        assert preserved == (asked == 0.00025)
     if preserved:
         assert rounding["views"] == []
         assert report["warnings"] == []
@@ -276,6 +279,7 @@ def test_on_grid_view_at_a_finer_dbu_is_not_reported(tmp_path, monkeypatch, caps
         tmp_path,
         monkeypatch,
         capsys,
+        {"output_dbu_um": 0.001},
         gate_top=_ON_GRID_TOP,
         child_height=104,
         child_x=200,
