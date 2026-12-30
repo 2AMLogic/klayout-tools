@@ -34,6 +34,7 @@ import pytest
 
 from helpers.artifact_envelope import env as _envelope
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
+from helpers.sdf_cell_arcs import discarded_arcs
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
 from klayout_tools import functional_verification_sdf as fvs
@@ -222,12 +223,12 @@ def test_discarded_arcs_are_the_ifnone_edge_only_arcs():
     and neither is the unate buffer."""
     texts = [_CELL_MODELS_V]
 
-    assert fvs._verilog_cell_discarded_arcs("klt_xor2", texts) == {
+    assert discarded_arcs("klt_xor2", texts) == {
         ("A1", "Z"),
         ("A2", "Z"),
     }
-    assert fvs._verilog_cell_discarded_arcs("klt_mux2", texts) == {("S", "Z")}
-    assert fvs._verilog_cell_discarded_arcs("klt_buf", texts) == set()
+    assert discarded_arcs("klt_mux2", texts) == {("S", "Z")}
+    assert discarded_arcs("klt_buf", texts) == set()
 
 
 def test_discarded_arcs_with_only_one_qualified_arc():
@@ -238,7 +239,7 @@ def test_discarded_arcs_with_only_one_qualified_arc():
         "    ifnone (posedge A => (Z:A)) = (1.0,1.0);\n  endspecify\nendmodule\n"
     )
 
-    assert fvs._verilog_cell_discarded_arcs("klt_one", [model]) == {("A", "Z")}
+    assert discarded_arcs("klt_one", [model]) == {("A", "Z")}
 
 
 def test_discarded_arcs_ignore_a_non_ifnone_edge_path():
@@ -252,13 +253,11 @@ def test_discarded_arcs_ignore_a_non_ifnone_edge_path():
         "  endspecify\nendmodule\n"
     )
 
-    assert fvs._verilog_cell_discarded_arcs("klt_dff", [model]) == set()
+    assert discarded_arcs("klt_dff", [model]) == set()
 
 
 def test_discarded_arcs_is_empty_without_the_model():
-    assert fvs._verilog_cell_discarded_arcs(
-        "klt_xor2", ["module other; endmodule"]
-    ) == (set())
+    assert discarded_arcs("klt_xor2", ["module other; endmodule"]) == (set())
 
 
 def test_discarded_arcs_is_empty_on_an_unparseable_path_statement():
@@ -269,7 +268,7 @@ def test_discarded_arcs_is_empty_on_an_unparseable_path_statement():
         "     (posedge => ) = (1.0,1.0);",
     )
 
-    assert fvs._verilog_cell_discarded_arcs("klt_xor2", [model]) == set()
+    assert discarded_arcs("klt_xor2", [model]) == set()
 
 
 def test_discarded_arcs_ignore_timing_checks_and_specparams():
@@ -281,7 +280,7 @@ def test_discarded_arcs_ignore_timing_checks_and_specparams():
         "  endspecify\nendmodule\n"
     )
 
-    assert fvs._verilog_cell_discarded_arcs("klt_dffx", [model]) == {("CLK", "Q")}
+    assert discarded_arcs("klt_dffx", [model]) == {("CLK", "Q")}
 
 
 # --------------------------------------------------------------------------- #

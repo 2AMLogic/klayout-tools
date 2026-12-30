@@ -24,6 +24,7 @@ from ._verilog_params import (
 )
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_abc_timing import AbcStatsCapture
+from .synthesize_state import DEFAULT_STATE, StateOptions
 
 
 def _script_path_text(path: str, *, repo_root: str | None) -> str:
@@ -360,6 +361,7 @@ def _write_script_lines(
     repo_root: str | None,
     genlib_path: str | None = None,
     dff_dont_use_globs: tuple[str, ...] = (),
+    state: StateOptions = DEFAULT_STATE,
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
@@ -382,7 +384,11 @@ def _write_script_lines(
     and maps as before.
 
     An empty ``liberty_text`` is the generic target (issue #12001): no
-    ``read_liberty``, no ``dfflibmap``, and ``stat`` without ``-liberty``."""
+    ``read_liberty``, no ``dfflibmap``, and ``stat`` without ``-liberty``.
+
+    ``state.preserve_state`` (issue #12093) hides the flip-flops right after
+    ``proc``, ahead of the first pass that could remove one, and restores
+    them at the head of the tail (:mod:`~klayout_tools.synthesize_state`)."""
     path = functools.partial(_script_path_text, repo_root=repo_root)
     constr_text = None if constr_path is None else path(constr_path)
     abc_log_text = None if abc_log_path is None else path(abc_log_path)
@@ -422,15 +428,14 @@ def _write_script_lines(
     # `hierarchy`, so elaboration sees the overridden value.
     frontend += chparam_lines(parameters or {}, hdl_toplevel)
     frontend.append(f"hierarchy -check -top {hdl_toplevel}")
+    frontend += ["proc", *state.hide_lines()]
     if adder_techmap_path is not None:
-        frontend += ["proc", "opt_expr", "opt_clean"]
+        frontend += ["opt_expr", "opt_clean"]
         frontend += [f"read_verilog {path(source)}" for source in adder_sources]
         frontend.append(f"techmap -map {path(adder_techmap_path)}")
-    else:
-        frontend.append("proc")
     frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
 
-    tail: list[str] = []
+    tail = state.restore_lines()
     if latch_techmap_path is not None:
         tail.append(f"techmap -map {path(latch_techmap_path)}")
     if pre_map_stats_path is not None:

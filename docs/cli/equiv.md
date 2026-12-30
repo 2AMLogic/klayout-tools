@@ -1413,8 +1413,10 @@ The check then reports `unsupported` with an `incomplete register map` reason,
 and stage 2's bounded search cannot prove equivalence either. FSM re-encoding
 has the same effect. For a netlist from `klt synthesize`, set
 [`synthesis.memory_nordff`](synthesize.md#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff)
-to prevent the ROM case. The reason names both causes when the gate has more
-registers than gold.
+to prevent the ROM case, or
+[`synthesis.preserve_state`](synthesize.md#keeping-every-register-and-state-encoding-synthesispreserve_state)
+to prevent both. The reason names both causes when the gate has more registers
+than gold.
 
 #### Reset base case (issue #10176)
 
