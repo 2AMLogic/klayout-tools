@@ -221,6 +221,28 @@ def _paired_diode_layouts(
     return sources
 
 
+def _layout_read_names(
+    layout_netlist: Any, class_pairs: Sequence[tuple[Any, Any]]
+) -> set[str]:
+    """The lower-cased class names a report looks up on the layout side: those
+    the layout netlist instantiates (the comparer and the classifier read the
+    layout device's flags) and the diode layout classes of a declared pair,
+    whose flags coverage reads even when no device uses them."""
+    from klayout.db import DeviceClassDiode
+
+    names = {
+        device.device_class().name.lower()
+        for circuit in layout_netlist.each_circuit()
+        for device in circuit.each_device()
+    }
+    names.update(
+        layout.name.lower()
+        for layout, _ in class_pairs
+        if isinstance(layout, DeviceClassDiode)
+    )
+    return names
+
+
 def _parameter_scope(
     device_class: Any,
     placeholder_excluded: Set[tuple[str, str]],

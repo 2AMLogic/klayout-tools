@@ -234,3 +234,62 @@ def test_group_discloses_parameter_declared_by_only_one_layout_class(
         assert warning["details"]["not_compared_parameters"] == ["P", "PERIM2"]
         assert "declared by all members" in warning["description"]
     validate_schema(report)
+
+
+# `device_class_pairs` can spell unrelated classes alike: here layout `DB` pairs
+# with reference `DC`, while reference `DB` pairs with layout `DA`.
+_CROSSED_PAIRS = {"DA": "DB", "DB": "DC"}
+
+
+def _crossed_run(tmp_path, layout_cards, reference_cards, scopes):
+    netlist = ".subckt TOP A K B\n{}\n.ends\n"
+    return run(
+        tmp_path,
+        {"netlist": netlist.format(layout_cards), "top": "TOP"},
+        {"netlist": netlist.format(reference_cards), "top": "TOP"},
+        device_class_pairs=_CROSSED_PAIRS,
+        compare_parameters=scopes,
+    )
+
+
+@pytest.mark.parametrize(
+    ("layout", "reference", "scopes", "errors", "row"),
+    [
+        (
+            "R1 A K 1000 DB L=2U W=1U\nR2 K B 4000 DA L=4U W=1U",
+            "R1 A K 9000 DC L=4U W=1U\nR2 K B 4000 DB L=4U W=1U",
+            {"DB": ["L"], "DA": ["R"]},
+            {"l_um"},
+            (["L"], {"parameter": "R", "reason": "compare_parameters"}),
+        ),
+        (
+            "D1 A K DB A=1P P=6U\nD2 K B DA A=2P P=8U",
+            "D1 A K DC A=9P P=7U\nD2 K B DB A=2P P=8U",
+            {"DB": ["P"], "DA": ["A"]},
+            {"p"},
+            None,
+        ),
+        (
+            "R1 A K 1000 DB L=2U W=1U\nR2 K B 4000 DA L=4U W=1U",
+            "R1 A K 9000 DC L=4U W=1U\nR2 K B 4000 DB L=4U W=1U",
+            {"DA": ["R"]},
+            {"r", "l_um"},
+            (["R"], {"parameter": "L", "reason": "secondary"}),
+        ),
+    ],
+    ids=["resistor", "diode", "reference-only-scope"],
+)
+def test_same_spelled_classes_keep_their_own_exclusions(
+    tmp_path, layout, reference, scopes, errors, row
+):
+    report = _crossed_run(tmp_path, layout, reference, scopes)
+
+    assert report["status"] == "mismatch"
+    assert property_names(report) == errors
+    assert report["error_count"] == len(errors)
+    if row:
+        compared, uncompared = row
+        rows = {r["class"]: r for r in report["device_parameter_coverage"]}
+        assert rows["DB"]["compared"] == compared
+        assert uncompared in rows["DB"]["not_compared"]
+    validate_schema(report)

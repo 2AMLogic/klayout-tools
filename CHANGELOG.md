@@ -44,8 +44,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   members declare the parameter. When two `compare_parameters` keys reach
   one class and a later one re-enables a parameter, that parameter is no
   longer reported as excluded, for any device class, and a difference in it
-  is classified as `device.property`. Otherwise resistor, capacitor and MOS
-  coverage and warnings are unchanged. The comparer's verdict never changes.
+  is classified as `device.property`. When the two netlists spell unrelated
+  classes alike (a layout `DB` paired away while reference `DB` pairs with
+  another layout class), each keeps its own exclusions, so a scope on one no
+  longer hides or re-reports a parameter of the other. Otherwise resistor,
+  capacitor and MOS coverage and warnings are unchanged. The comparer's
+  verdict never changes.
 
 ## 0.10.16 (2026-12-29)
 
