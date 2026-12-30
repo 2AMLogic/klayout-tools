@@ -70,7 +70,30 @@ CELL = "gf180mcu_fd_io__asig_5p0"
 OPTION = "abstract_cell_name_binding"
 
 
-def _layout(path: Path, *, second_tap: bool = True, second_name: str = "sub2") -> None:
+def _two_class_deck() -> str:
+    """:data:`DECK` with a second tap class, ``ntap1``, drawn on layer 11."""
+    deck = DECK
+    for line, added in (
+        ("tie = input(10, 0)\n", "tie2 = input(11, 0)\n"),
+        ("connect(tie, cont)\n", "connect(tie2, cont)\n"),
+        (
+            'extract_devices(diode("ptap1", TapClass), {"P"=>tie,"N"=>bulk})\n',
+            'extract_devices(diode("ntap1", TapClass), {"P"=>tie2,"N"=>bulk})\n',
+        ),
+    ):
+        deck = deck.replace(line, line + added)
+    return deck
+
+
+def _layout(
+    path: Path,
+    *,
+    second_tap: bool = True,
+    second_name: str | None = "sub2",
+    sub_label: bool = True,
+    second_layer: int = 10,
+) -> None:
+    """``sub_label=False`` / ``second_name=None`` leave that well unlabelled."""
     ly = kdb.Layout()
     ly.dbu = 0.001
     top = ly.create_cell("TOP")
@@ -81,13 +104,14 @@ def _layout(path: Path, *, second_tap: bool = True, second_name: str = "sub2") -
     def text(layer: int, name: str, x: int, y: int) -> None:
         top.shapes(ly.layer(layer, 25)).insert(kdb.Text(name, x, y))
 
-    def tap(x: int) -> None:
-        box(10, x, -1700, x + 500, -1200)
+    def tap(x: int, layer: int = 10) -> None:
+        box(layer, x, -1700, x + 500, -1200)
         box(6, x + 150, -1550, x + 350, -1350)
         box(8, x, -1700, x + 500, -1200)
 
     box(9, -1000, -2500, 8000, 4000)
-    text(9, "sub", 7000, 3500)
+    if sub_label:
+        text(9, "sub", 7000, 3500)
     box(1, 0, 0, 1000, 400)
     box(2, 400, -100, 600, 500)
     for left in (100, 700):
@@ -104,9 +128,10 @@ def _layout(path: Path, *, second_tap: bool = True, second_name: str = "sub2") -
     text(8, "g", 1500, 650)
     if second_tap:
         box(9, 10000, -2500, 14000, 4000)
-        text(9, second_name, 13000, 3500)
+        if second_name is not None:
+            text(9, second_name, 13000, 3500)
         box(8, 5500, -1700, 11500, -1200)
-        tap(11000)
+        tap(11000, second_layer)
     ly.write(str(path))
 
 
@@ -116,13 +141,23 @@ def request(
     hints: dict | None = None,
     reference: str = REFERENCE,
     second_tap: bool = True,
-    second_name: str = "sub2",
+    second_name: str | None = "sub2",
+    sub_label: bool = True,
+    second_class: str = "ptap1",
 ) -> dict:
     request = json.loads(fx.request(tmp_path, 1))
     gds = tmp_path / "tie.gds"
-    _layout(gds, second_tap=second_tap, second_name=second_name)
+    _layout(
+        gds,
+        second_tap=second_tap,
+        second_name=second_name,
+        sub_label=sub_label,
+        second_layer=10 if second_class == "ptap1" else 11,
+    )
     (tmp_path / "ref.sp").write_text(reference)
-    (tmp_path / "pdk.lvs").write_text(DECK)
+    (tmp_path / "pdk.lvs").write_text(
+        DECK if second_class == "ptap1" else _two_class_deck()
+    )
     request["layout"] = {"file": str(gds), "top": "TOP"}
     request["reference"] = {"netlist": str(tmp_path / "ref.sp")}
     if hints is not None:
