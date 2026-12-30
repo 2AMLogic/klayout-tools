@@ -256,20 +256,13 @@ def _sdf_unresolvable_cell_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> list[tuple[int, str]]:
     """``(line, instance path)`` for each ``CELL`` that carries
     ``INTERCONNECT`` entries but whose ``INSTANCE`` path starts at no
-    instance in ``names``. ``entries`` is
-    :func:`functional_verification_sdf._sdf_interconnect_entries`' walk of
-    ``text``, for a caller that already holds it."""
-    from .functional_verification_sdf import (
-        _sdf_interconnect_entries,
-        _sdf_split_unescaped,
-    )
+    instance in ``names``."""
+    from .functional_verification_sdf import _sdf_split_unescaped
 
-    if entries is None:
-        entries = _sdf_interconnect_entries(text)
     offenders: dict[str, int] = {}
     for cell_instance, entry_start, _entry in entries:
         if cell_instance in ("", "*") or cell_instance in offenders:
@@ -286,7 +279,7 @@ def _raise_sdf_unresolvable_cell_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> None:
     """Raise over :func:`_sdf_unresolvable_cell_instances`'s offenders (issue
     #5002); a no-op when there are none."""

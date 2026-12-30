@@ -71,9 +71,7 @@ def _stage(tmp_path: Path, sdf_text: str) -> tuple[str, list[str]]:
 
 def _check(tmp_path: Path, sdf_text: str) -> None:
     sdf_path, sources = _stage(tmp_path, sdf_text)
-    context = fvi._load_sdf_scope_context(sdf_path, sources, "top", None)
-    assert context is not None
-    fvi._raise_sdf_unresolvable_cell_instances(*context)
+    fvi._reject_sdf_unresolvable_scopes(sdf_path, sources, "top")
 
 
 @pytest.mark.parametrize("instance", ["top", "nosuch", "nosuch/u1"])

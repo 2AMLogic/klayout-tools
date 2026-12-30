@@ -12,6 +12,7 @@ import pytest
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
 from klayout_tools import functional_verification as fv
 from klayout_tools import functional_verification_sdf as fvs
+from klayout_tools import functional_verification_sdf_instance as fvi
 from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
@@ -104,7 +105,7 @@ def test_mis_scoped_sdf_is_named_before_vvp(tmp_path):
 def test_correct_scope_and_named_instance_pass(tmp_path):
     sdf, sources = _stage(tmp_path)
     fvs._reject_sdf_mis_scoped_top_cell(sdf, sources, "tb", "dut")
-    fvs._reject_sdf_unresolvable_interconnect_instances(sdf, sources, "tb", "dut")
+    fvi._reject_sdf_unresolvable_scopes(sdf, sources, "tb", "dut")
     named, sources = _stage(tmp_path, instance="dut")
     fvs._reject_sdf_mis_scoped_top_cell(named, sources, "tb", None)
     # same module as the toplevel: unchanged behaviour
