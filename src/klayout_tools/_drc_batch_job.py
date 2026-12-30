@@ -18,6 +18,7 @@ from . import (
     drc_checkpoint,
     sim_batch,
 )
+from ._batch_tree import BATCH_REQUEST_FILENAME
 from .drc import DrcError
 
 #: ``--backend`` > ``$KLT_DRC_BACKEND`` > ``local``. A dedicated variable, as
@@ -25,7 +26,6 @@ from .drc import DrcError
 BACKEND_ENV = "KLT_DRC_BACKEND"
 
 BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
 BATCH_JOB_TOOL = "klayout"
 
 

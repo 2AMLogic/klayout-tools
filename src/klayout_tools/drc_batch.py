@@ -71,10 +71,11 @@ from . import (
     sim_batch,
     sim_batch_job_timeout,
 )
+from ._batch_tree import BATCH_REQUEST_FILENAME as BATCH_REQUEST_FILENAME
+from ._batch_tree import write_request_tarball as build_tarball
 from ._broken_pipe import print_diagnostic
 from ._drc_batch_job import (
     BACKEND_ENV,
-    BATCH_REQUEST_FILENAME,
     BATCH_TREE_FILENAME,
     DrcBatchError,
     build_job_spec,
@@ -222,15 +223,6 @@ def package(
         root, selected, err_cls=DrcBatchError, max_bytes=max_bytes
     )
     return tree, runner_request
-
-
-def build_tarball(
-    tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
-) -> None:
-    """The tracked files plus the generated ``request.json`` member."""
-    _batch_tree.write_request_tarball(
-        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
-    )
 
 
 def _with_deck_timeout(
