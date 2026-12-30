@@ -242,7 +242,8 @@ def test_request_level_selectors_are_defaults_an_entry_replaces_wholesale(
     ]
     assert [
         (c["testcase"], c["plusargs"], c["extra_env"]) for c in runner.test_calls
-    ] == (effective)
+    ] == [(t, p, {"PYTHONUNBUFFERED": "1", **env}) for t, p, env in effective]
+    assert [c["test_args"] for c in runner.test_calls] == [["-i"]] * 3  # #11810
     assert [
         (r["testcase"], r["plusargs"], r["env"]) for r in report["environment"]["runs"]
     ] == (effective)

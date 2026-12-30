@@ -100,21 +100,15 @@ implemented deliberately rather than rediscovered:
    coverage) is unaffected: the wrapper is only generated when
    ``request.options.sdf`` is present.
 
-8. **The transcript the SDF gate reads can itself be corrupted** (issue
-   #1136). Icarus's C-level diagnostic ``printf``s and cocotb's Python
-   logging share one stdout file descriptor; under a non-tty capture both
-   are commonly fully- rather than line-buffered, so a flush from one lands
-   *mid-line* inside a not-yet-flushed line from the other. The observed
-   splice ate the tail of a benign ``TIMINGCHECK`` warning -- including the
-   substring finding 6's exemption keys on -- and a fully-applied
-   annotation was reported as failed. :func:`_scan_sdf_diagnostics`
-   therefore classifies a line only once it matches
-   :data:`SDF_DIAGNOSTIC_LINE_RE` (the marker *plus* Icarus's own
-   ``<file>:<line>:`` locator); a marker-bearing line without that shape is
-   a splice, not evidence, and counts as neither actionable nor benign. A
-   line that has the shape but embeds a cocotb log header
-   (:data:`SDF_SPLICED_LOG_HEADER_RE`, issue #2996) is the same splice
-   landing after the locator and is dropped likewise.
+8. **An Icarus run's transcript is written unbuffered** (issues #1136,
+   #11810; :func:`_unbuffered_test_kwargs`). ``vvp``'s stdout, its stderr and
+   cocotb's Python share that file. A buffered writer was flushed mid-line
+   and another landed inside the line: a benign ``TIMINGCHECK`` warning read
+   as a failure, or a ``VPI error:`` record went unread.
+   :func:`_scan_sdf_diagnostics` still drops a marker-bearing line without
+   Icarus's ``<file>:<line>:`` shape, or with a cocotb log header inside it
+   (:data:`SDF_SPLICED_LOG_HEADER_RE`, issue #2996) -- a corrupted line is
+   evidence of nothing.
 
 9. **A bit-selected top-level-port ``INTERCONNECT`` entry can poison a
    sibling entry on the same net** (issue #1619, live on Icarus 13.0) --
@@ -241,6 +235,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     FunctionalVerificationError,
     _CarriedMessageError,
     _InitialStateError,
+    _unbuffered_test_kwargs,
     model_path_delays_in_force,
 )
 from .functional_verification_command import resolve_command, run_command
@@ -1433,7 +1428,7 @@ def _run_test(
             log_file=log_path,
             waves=waves,
             plusargs=plusargs or [],
-            extra_env=extra_env or {},
+            **_unbuffered_test_kwargs(engine, extra_env),
         )
     except (SystemExit, subprocess.CalledProcessError):
         # Expected on a failing regression -- the results file is the truth.
@@ -1691,7 +1686,6 @@ def run_functional_verification(
     # Renames (#2897), output concats (#7534), annotated copies (#5769).
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
-    sdf_paths: list[str] = []
     sdf_vvp_args: list[str] = []  # after the design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
@@ -1702,6 +1696,7 @@ def run_functional_verification(
             sources=sources,
             hdl_toplevel=hdl_toplevel,
             verilog_tb=verilog_tb,
+            timescale=timescale if (options or {}).get("timescale") else None,
             parameters=parameters,
             user_build_args=user_build_args,
             output_dir=output_dir,
@@ -1712,7 +1707,6 @@ def run_functional_verification(
         build_hdl_toplevel = prepared.build_hdl_toplevel
         run_inputs.pin_sdf(sdf)
         build_args += prepared.build_args
-        sdf_paths = prepared.sdf_paths
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
@@ -1744,10 +1738,10 @@ def run_functional_verification(
         sdf["model_path_delays_in_force"] = model_path_delays_in_force(sdf, build_args)
         _check_sdf_time_units(
             sdf,
-            sdf_paths,
+            prepared.sdf_paths,
             sources,
             verilog_tb["dut_instance"] if verilog_tb else hdl_toplevel,
-            timescale[0] if verilog_tb is None else None,
+            timescale if verilog_tb is None else None,
             includes,
             defines,
             user_build_args,

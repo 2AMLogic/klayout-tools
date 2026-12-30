@@ -151,8 +151,9 @@ def test_nfet_psd_only_covers_the_substrate_tap(tmp_path, generator, ring):
         (None, False, False),
     ],
 )
+@pytest.mark.parametrize("deck", ["sg13g2", "sg13cmos5l"])
 def test_missing_implant_on_independent_hierarchical_stream(
-    tmp_path, mask, gate, warns
+    tmp_path, deck, mask, gate, warns
 ):
     layout = kdb.Layout()
     layout.dbu = 0.001
@@ -170,7 +171,7 @@ def test_missing_implant_on_independent_hierarchical_stream(
     path = tmp_path / "control.gds"
     layout.write(str(path))
     for tile in (None, (3, 3)):
-        coverage = run_drc(str(path), "sg13g2", top="TOP", tile=tile)["coverage"]
+        coverage = run_drc(str(path), deck, top="TOP", tile=tile)["coverage"]
         warnings = coverage.get("implant_warnings", [])
         assert [w["cell"] for w in warnings] == (["TOP"] if warns else [])
         if warns:

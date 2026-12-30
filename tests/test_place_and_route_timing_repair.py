@@ -375,6 +375,8 @@ def test_timing_repair_parasitic_basis(
     # The block is top-level and additive: `applied` keeps its exact key set.
     assert set(report["applied"]) == {
         "placement_density",
+        "timing_driven_placement",
+        "resizer_repair",
         "route_congestion_iterations",
         "route_allow_congestion",
         "route_detailed_iterations",

@@ -7,9 +7,12 @@ import pytest
 
 import test_extract_runset as runset_fixtures
 import test_pex_net_correspondence as fixtures
+from helpers.extract_inverter_fixtures import (
+    _make_sg13cmos5l_bare_gate_layout as _bare_gate_layout,
+)
 from klayout_tools.cli import main
 from klayout_tools.pex_errors import PexError
-from klayout_tools.pex_merged_pins import replace_port_header
+from klayout_tools.pex_merged_pins import _resolve_ports, replace_port_header
 from klayout_tools.pex_netlist_text import _subckt_interfaces
 from test_asap7_finfet import M1, M1_PIN, _draw_device
 from test_pex_net_correspondence import _merged
@@ -42,23 +45,6 @@ def test_unresolved_declared_pin_refuses_atomic_output(
     assert raised.value.code == "merged_pin_unresolved"
     assert ("--label-layer" in str(raised.value)) is (cause == "missing")
     assert target.read_text() == "preserved\n"
-
-
-def _bare_gate_layout(*texts):
-    """The inverter with its gate left as bare poly (no contact, metal or
-    pin label), plus an ``X`` text there on each ``(layer, datatype)``."""
-    layout = fixtures._make_sg13cmos5l_inverter_layout()
-    top = layout.top_cell()
-    gate = kdb.Box(850, 1350, 1150, 1650)
-    for layer in ((6, 0), (8, 0), (8, 2)):
-        shapes = top.shapes(layout.layer(*layer))
-        for shape in list(shapes.each_touching(gate)):
-            shapes.erase(shape)
-    for layer in texts:
-        top.shapes(layout.layer(*layer)).insert(
-            kdb.Text("X", kdb.Trans(gate.center().x, gate.center().y))
-        )
-    return layout
 
 
 @pytest.mark.parametrize(
@@ -227,6 +213,87 @@ def test_split_or_unmatched_cluster_cannot_supply_a_port(tmp_path, fake_klayout)
         _merged(tmp_path, fake_klayout, pins=frozenset({"A", "VGND"}))
     assert raised.value.code == "merged_pin_unresolved"
     assert "--label-layer" not in str(raised.value)
+    # A probe did reach the cluster; its merge is the cause, not a missing one.
+    assert "no probe reached" not in str(raised.value)
+
+
+def test_a_bare_poly_gate_is_a_port_on_the_merged_leg(tmp_path, fake_klayout):
+    """Issue #11841: the gate has no contact, metal or pin label, only a
+    text on the deck's poly label layer. The curated leg promotes ``X``;
+    with nothing in the metal stack to probe, the correspondence probes the
+    runset cluster's own poly. ``X`` reaches the top header bound to the
+    node the runset devices' gates sit on, and the source/drain nets are
+    neither merged with nor matched to it."""
+    report = _merged(
+        tmp_path,
+        fake_klayout,
+        pins=frozenset({"X"}),
+        layout=lambda: _bare_gate_layout((5, 2)),
+    )
+    corr = report["net_correspondence"]
+    (port,) = corr["declared_ports"]
+    assert (port["declared"], port["curated"]) == ("X", "X")
+    # The bound runset node is the one every runset device's gate sits on,
+    # and the written cards spell it with the port's name.
+    assert {device["nets"]["g"] for device in report["devices"]} == {"X"}
+    assert _subckt_interfaces((tmp_path / "leg.spice").read_text())["top"][1] == ["X"]
+    assert [
+        (net["name"], net["pin_index"]) for net in report["nets"] if net["pin"]
+    ] == [("X", 0)]
+    assert [
+        (m["curated"], m["runset"]) for m in corr["matched"] if m["curated"] == "X"
+    ] == [("X", port["runset"])]
+    assert {m["curated"] for m in corr["matched"]} == {"VGND", "VPWR", "X", "Y"}
+    assert corr["disagreements"] == []
+
+
+def test_a_metal_less_pin_nothing_could_probe_is_refused_with_its_cause(
+    tmp_path, fake_klayout
+):
+    """The runset stores a poly layer the correspondence cannot identify, so
+    the gate gets no probe at all. The refusal says so, before simulation,
+    and does not point at ``--label-layer``: the label was read."""
+    fake_klayout["shaved_poly"] = True
+    target = tmp_path / "leg.spice"
+    target.write_text("preserved\n")
+    with pytest.raises(PexError) as raised:
+        _merged(
+            tmp_path,
+            fake_klayout,
+            pins=frozenset({"X"}),
+            layout=lambda: _bare_gate_layout((5, 2)),
+        )
+    message = str(raised.value)
+    assert raised.value.code == "merged_pin_unresolved"
+    assert message.startswith(
+        "merged PEX pin 'X': no unique runset correspondence: no probe reached "
+        "this net from the runset side"
+    )
+    assert "no metal or contact landing" in message
+    assert "--label-layer" not in message
+    assert target.read_text() == "preserved\n"
+
+
+def test_unmatched_pin_refusal_names_its_cause():
+    """A pin whose curated cluster matched nothing is refused with the
+    cause: no probe reached it, the coordinate frame disagreed, or -- when a
+    probe did reach it -- a split or merge, which keeps the bare text."""
+    nets = [{"net_id": 3, "pin_index": 0, "label_positions_um": [{"text": "X"}]}]
+    hit = [{"name": "kltcorr|metal0|1|0-0", "found": True, "net": "X", "cluster_id": 3}]
+    cases = [
+        (False, [], "no probe reached this net from the runset side", True),
+        (False, [{"reason": "coordinate_mismatch"}], "(coordinate_mismatch)", False),
+        (True, [], ": no unique runset correspondence", False),
+    ]
+    for reached, gaps, text, unprobed in cases:
+        corr = {"matched": [], "disagreements": [], "incomplete_geometry": gaps}
+        with pytest.raises(PexError) as raised:
+            _resolve_ports(frozenset({"X"}), nets, corr, None, hit if reached else [])
+        message = str(raised.value)
+        assert raised.value.code == "merged_pin_unresolved"
+        assert text in message
+        assert ("no probe reached" in message) is unprobed
+        assert "--label-layer" not in message
 
 
 @pytest.mark.parametrize(
@@ -249,15 +316,17 @@ def test_pin_alias_uses_curated_spelling(
     assert report["rename_declared_pins"] is rename
     spice = (tmp_path / "leg.spice").read_text()
     assert _subckt_interfaces(spice)["top"][1] == ["A", expected]
-    assert any(
-        expected in line.split()[1:]
-        for line in spice.splitlines()
-        if line.startswith("X")
-    )
     assert [p["curated"] for p in report["net_correspondence"]["declared_ports"]] == [
         "A",
         expected,
     ]
+    # The port's node reaches the devices as the hub or as one of its legs.
+    assert any(
+        token.split("__kltt")[0] == expected
+        for line in spice.splitlines()
+        if line.startswith("X")
+        for token in line.split()[1:-1]
+    )
 
 
 def test_pin_name_collision_on_an_unrelated_runset_net_is_refused(

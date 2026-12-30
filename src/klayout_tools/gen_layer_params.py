@@ -34,6 +34,14 @@ from .gen_cap_level import (
     check_cap_level_supported,
 )
 from .gen_cap_unit import cap_top_contact_array
+
+# Unit-device implant/well resolvers (#12103); re-exported here.
+from .gen_device_implant import (  # noqa: F401
+    _device_implant,
+    _device_well_enclosure_um,
+    _sd_implant_margin_um,
+    _sd_implant_min_space_um,
+)
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_layer_params` moved to `gen_diff_pair_describe.py`
     # (file-size ratchet); re-exported here so `gen`'s
@@ -262,72 +270,6 @@ def _gate_top_endcap_um(family: str) -> float:
     :data:`_PDK_GATE_TOP_ENDCAP_UM`), or ``0.0`` for a family that declares
     none -- byte-for-byte unchanged geometry there."""
     return _PDK_GATE_TOP_ENDCAP_UM.get(family, 0.0)
-
-
-#: Margin (um) :func:`_mos_unit_layout`/:func:`_mos_unit_strapped_layout`
-#: grow a source/drain implant box beyond the unit device's own ``active``
-#: box, on every side, when the resolved PDK family needs one (see
-#: :func:`_device_layer_params`'s ``sd_implant_layer``/``sd_implant_present``
-#: -- the family's ``"nplus"``/``"pplus"`` role, selected by ``flavor``).
-#:
-#: GF180mcu DF.12 requires an implant over every Comp body. The implant must
-#: enclose the full-height gate by 0.23 µm (NP.5a/PP.5a) and extend past
-#: Comp by 0.16 µm (NP.5b/PP.5b). The 0.25 µm margin clears both (#1577).
-#: SG13G2 PFET arrays resolve their device-specific pSD in :func:`_device_implant`.
-_PDK_SD_IMPLANT_MARGIN_UM: dict[str, float] = {
-    "gf180mcu": 0.25,  # NP.5a/PP.5a (gate overlap) are 0.23um
-    # sky130 (issue #2934): n/psdm.5a, "min. n/psdm enclosure diff except
-    # butting edge", 0.125um (sky130A.lydrc, PDK c6d73a35).
-    "sky130": 0.125,
-}
-
-
-#: Minimum same-layer spacing (um) between two separate source/drain implant
-#: shapes, for a family whose implant boxes can land closer than that
-#: between adjacent unit devices (issue #2934): sky130's ``nsdm.2``/``psdm.2``
-#: is 0.38um, while the per-unit boxes (diff + 0.125um margin) sit only
-#: ~0.15um apart in a ``mos_array``/``diff_pair`` row. Gaps below this are
-#: closed (the shapes merge) in :func:`~klayout_tools.gen._close_implant_gaps`.
-#: A family absent from this table is left untouched (``0.0``).
-_PDK_SD_IMPLANT_MIN_SPACE_UM: dict[str, float] = {
-    "sky130": 0.38,  # nsdm.2/psdm.2 (sky130A_mr.drc)
-}
-
-
-def _device_implant(
-    family: str, flavor: str, voltage_flavor: str = ""
-) -> tuple[Any, float, float]:
-    """Drawing layer, active enclosure and inter-island spacing, in µm."""
-    if family == "sg13g2" and flavor == "pfet":
-        import klayout.db as kdb
-
-        # The channel ends at the active edge. Give pSD.i/i1 one 5 nm
-        # grid step of headroom for independently rounded implant and gate edges.
-        margin = 0.405 if voltage_flavor == "hv" else 0.305
-        return kdb.LayerInfo(14, 0), margin, 0.31  # pSD.b
-    role = "nplus" if flavor == "nfet" else "pplus"
-    return (
-        _role_layer_info(family, role),
-        _sd_implant_margin_um(family),
-        _sd_implant_min_space_um(family),
-    )
-
-
-def _device_well_enclosure_um(family: str, params: dict[str, Any]) -> float:
-    if family == "sg13g2" and params.get("flavor") == "pfet":
-        return 0.62 if params.get("voltage_flavor") == "hv" else 0.31  # NW.c1 / NW.c
-    return WELL_ENCLOSURE_MARGIN_UM
-
-
-def _sd_implant_min_space_um(family: str) -> float:
-    return _PDK_SD_IMPLANT_MIN_SPACE_UM.get(family, 0.0)
-
-
-def _sd_implant_margin_um(family: str) -> float:
-    """Return ``family``'s source/drain implant margin (see
-    :data:`_PDK_SD_IMPLANT_MARGIN_UM`), or ``0.0`` for a family that declares
-    none -- byte-for-byte unchanged geometry there (no implant drawn)."""
-    return _PDK_SD_IMPLANT_MARGIN_UM.get(family, 0.0)
 
 
 #: Margin (um) a tap/collector *ring*'s own implant
@@ -1809,8 +1751,9 @@ def _device_layer_params(
             f"on PDK family '{family}' (no PMOS counterpart); use "
             "flavor='nfet'"
         )
+    flavor = params.get("flavor", "nfet")
     sd_implant, sd_implant_margin, sd_implant_space = _device_implant(
-        family, params.get("flavor", "nfet"), voltage_flavor
+        family, flavor, voltage_flavor
     )
     # MOS capacitor (issue #3283): the marker layer must resolve and `w_um`
     # must clear the deck's own COMP min-width rule for the selected oxide,

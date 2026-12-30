@@ -269,6 +269,19 @@ missing `path_group_stages` means the query did not run. See
 [`docs/cli/sta.md`](cli/sta.md#stage-tables-for-every-path-group-constraintsreport_path_group_stages-issue-11855)'s
 "Stage tables for every path group".
 
+`klt sta`'s selected net measurements are another such case (issue #11998):
+the additive request key `constraints.report_nets` (a list of `{"pin": name}`
+/ `{"net": name}` selections, `verilog` mode only) and the additive response key
+`net_electrical`, one result per selection in request order, on the
+single-corner response and on every `corners[]` entry. A measured `0` stays a
+number; anything not measured is `null` next to a `status`, and a limit check
+that compared nothing has `violators: null`, not `[]`. There is no
+`schema_version` bump, and a request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` silently ignores the key, so a
+missing `net_electrical` means nothing was measured. See
+[`docs/cli/sta.md`](cli/sta.md#selected-net-measurements-constraintsreport_nets-issue-11998)'s
+"Selected net measurements".
+
 `klt sta`'s per-path-class report is another (issue #11747): the additive
 request key `constraints.report_path_classes` (a boolean, `false` when
 omitted; an explicit `null` is a request error) and the additive response
@@ -1241,8 +1254,10 @@ form-dependent default when omitted; always `false` on the netgen engine,
 which cannot anchor), and `anchored_pin_count` is the number the entry's
 `details.pin_count` already carried, in a named place. The entry is
 unchanged, the block does not feed grading, and `--rerun` excludes the block
-from drift for a report committed before it existed. Omitted on the
-`klayout-runset` engine, which has no such option. No `schema_version` bump;
+from drift for a report committed before it existed. Since issue #11984 the
+`klayout-runset` engine carries the block too (`enabled` is its
+`options.anchor_top_level_pins` as given, `false` when omitted; a report
+committed before it carries none and reruns without drift). No `schema_version` bump;
 `docs/schemas/lvs-response.schema.json` lists the block as required and
 describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
 and its `top_level_pin_anchoring` field row.
@@ -1380,6 +1395,19 @@ each class it carries, and `error.sdf.dropped` holds a per-class `count` and
 arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
+
+Issue #12090 adds two classes to this map. `iopath_overwritten` records
+a plain path whose unconditional SDF entries overwrite a differing delay
+at the run's corner. `iopath_bounded` records paths the explicit
+`options.sdf.bound_iopaths: true` approximation timed with a per-transition
+bound. In both, `count` counts affected pin pairs once per `CELL` and
+`arcs` lists distinct `{celltype, from, to}` records across instances.
+Either class sets `partial: true`. Only a request enabling the option
+adds `environment.sdf.bound_iopaths`, an object with `bound` (`"min"` at
+the min corner, `"max"` at typ and max), `merged_arcs` and `rewritten_arcs`.
+Both lists use the same sorted arc records and may be empty. They name SDF
+arcs with multiple entries combined and cell-model paths rewritten in build
+copies. The file envelope continues to hash the caller's SDF.
 
 **A new optional list beside an open map is additive too.** Issue #11246 adds
 `environment.sdf.cond_path_wrappers` to `klt functional-verification`'s
@@ -4935,6 +4963,11 @@ violations report with exit code `3`. Under `--format text`, and for
 library callers that never arm the deferral, the warnings print as they
 happen, byte-identical to before, ahead of the plain-text error line.
 
+One warning is not lost with the rest: `klt sim`'s unknown `remote` key
+warning (issue #12019), because the run it fails may already have submitted a
+job. Its error envelope, on stderr and in a saved report, lists each message in
+`error.warnings[]` (additive; absent otherwise).
+
 Not deferred, by design: streaming batch progress/heartbeat lines, the
 curated `klt drc` engine's slow-rule progress lines (issue #8307, see
 [`klt drc`](cli/drc.md) → "Large layouts"), the per-pass lines of
@@ -5966,6 +5999,26 @@ the three `unapplied` counts (issue #9371); a positive count adds none. The
 flag's refusals are the five `lvs_report_*`
 codes above, each exit `1`. See [`cli/extract.md`](cli/extract.md),
 "Reference net names from an LVS report".
+
+### `klt extract --load-solve` (issue #12099)
+
+`klt extract` adds one top-level `load_solve` object, present **only** when
+`--load-solve` (request field `load_solve`) was given, so every other report is
+byte-identical to before the flag existed (additive under the opt-in-flag rule;
+**no `schema_version` bump**). Its keys are `status` (`ok` | `incomplete` |
+`not_converged` | `unsupported`), `net` (string), `ports[]` (`{name, voltage_v,
+current_into_net_a, status}`), `terminals[]` (`{name, current_into_net_a,
+voltage_v, status}`, one per load), `conservation`
+(`{terminal_current_into_net_a, port_current_into_net_a, residual_a,
+unsolved_current_into_net_a}` or `null`), `solver` (`{method, iterations,
+residual}` or `null`; `method` is `direct` or `iterative`), `nodes` and `edges`
+(integers) and `diagnostics[]` (`{code, message, detail}`). Every current is
+into the net. `voltage_v` of a load and `current_into_net_a` of a port are
+`number | null`; a load with no voltage is reported with a `status`, never as
+`0` and never dropped. A per-entry `status` is `ok`, `unattached`,
+`no_path_to_port`, `not_converged`, `conflicting_port_voltage` or
+`not_solved`. The exit code stays `0` for every `load_solve.status`. See
+[`cli/extract.md`](cli/extract.md), "Load-vector DC solve".
 
 ### `klt lvs` `net.merged` / `net.split` `layout_locations` and `--markers` (issue #9502)
 

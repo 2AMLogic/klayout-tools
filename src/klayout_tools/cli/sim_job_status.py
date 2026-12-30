@@ -50,7 +50,7 @@ def _run_job_status(args: argparse.Namespace) -> int:
         )
     try:
         request = load_request(args.request) if args.request is not None else {}
-        status = read_job_status(request, args.job_status)
+        status = read_job_status(request, args.job_status, request_path=args.request)
     except SimError as exc:
         return emit_error("sim", str(exc), args.format, code=exc.code)
     emit_success(status, args.format, print_job_status_text)
