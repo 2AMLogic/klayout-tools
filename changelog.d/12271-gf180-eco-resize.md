@@ -1,0 +1,1 @@
+- Added a live regression for a single GF180 7-track resize through `klt place-and-route --eco`, using the ODB and the DEF with guides from the same route (#12271).
