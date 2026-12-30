@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TextIO
 
 from .drc import DrcError
 from .drc_klayout_artifacts import STDOUT
@@ -39,6 +41,11 @@ def strip_progress(stdout: str) -> str:
     return _MARKER_LINE_RE.sub("", stdout)
 
 
+#: The longest piece of a retained log read at once. A longer line is no
+#: marker, so no line has to fit in memory.
+_SCAN_LIMIT = 64 * 1024
+
+
 def last_progress(stdout: str) -> str | None:
     """The name on the last marker line of ``stdout``, or ``None``.
 
@@ -54,19 +61,34 @@ def timeout_progress(
 ) -> str | None:
     """The last marker a timed-out run reached, or ``None``.
 
-    With ``raw_log_dir`` the deck wrote straight to a file there; otherwise
-    the exception carries what was captured before the kill -- as ``bytes`` on
-    POSIX, even for a text-mode run."""
+    With ``raw_log_dir`` the deck wrote straight to a file there, which is
+    scanned a line at a time: it can be larger than memory, and failing here
+    would lose both the timeout and the retained logs. Otherwise the exception
+    carries what was captured before the kill -- as ``bytes`` on POSIX, even
+    for a text-mode run."""
     if raw_log_dir is None:
         captured = exc.stdout or ""
-    else:
-        try:
-            captured = (raw_log_dir / STDOUT).read_bytes()
-        except OSError:
-            return None
-    if isinstance(captured, bytes):
-        captured = captured.decode(errors="replace")
-    return last_progress(captured)
+        if isinstance(captured, bytes):
+            captured = captured.decode(errors="replace")
+        return last_progress(captured)
+    reached = None
+    try:
+        with (raw_log_dir / STDOUT).open(errors="replace", newline="\n") as log:
+            for line in _lines(log):
+                reached = last_progress(line) or reached
+    except OSError:
+        return None
+    return reached
+
+
+def _lines(log: TextIO) -> Iterator[str]:
+    """``log``'s lines. A line longer than :data:`_SCAN_LIMIT` yields only its
+    start, which has no newline and so is never read as a marker."""
+    starts_line = True
+    while piece := log.readline(_SCAN_LIMIT):
+        if starts_line:
+            yield piece
+        starts_line = piece.endswith("\n")
 
 
 class KlayoutDeckTimeout(DrcError):

@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import tracemalloc
 from pathlib import Path
 
 import klayout.db as kdb
@@ -14,6 +15,8 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.decks.asap7_rules import DECK_PATH, RULE_IDS
+from klayout_tools.drc import DrcError
+from klayout_tools.drc_klayout_list import _not_listable
 from klayout_tools.drc_klayout_progress import (
     last_progress,
     strip_progress,
@@ -78,6 +81,51 @@ def test_nothing_captured_or_no_log_names_nothing(tmp_path):
     exc = subprocess.TimeoutExpired(["klayout"], 1)
     assert timeout_progress(exc, None) is None
     assert timeout_progress(exc, tmp_path / "absent") is None
+
+
+def _kept_log_progress(tmp_path: Path, log: bytes) -> str | None:
+    (tmp_path / "deck-stdout.log").write_bytes(log)
+    return timeout_progress(subprocess.TimeoutExpired(["klayout"], 1), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("log", "reached"),
+    [
+        (b"klt-drc-progress: A\nnoise\nklt-drc-progress: B\r\nnoise\n", "B"),
+        (b"klt-drc-progress: A\nnoise\nklt-drc-progress: B", "A"),
+        (b"\xff\nklt-drc-progress: A\nklt-drc-progress: \n", "A"),
+        (b"x\rklt-drc-progress: mid-line\n", None),
+    ],
+)
+def test_kept_log_is_read_like_captured_output(tmp_path, log, reached):
+    assert _kept_log_progress(tmp_path, log) == reached
+    assert last_progress(log.decode(errors="replace")) == reached
+
+
+@pytest.mark.parametrize("length", [65535, 65536, 65537, 200_000])
+def test_an_over_long_line_does_not_hide_or_forge_a_marker(tmp_path, length):
+    # The second line carries marker text right where a bounded read splits it.
+    filler = b"x" * length + b"klt-drc-progress: forged\n"
+    log = b"klt-drc-progress: A\n" + filler
+    assert _kept_log_progress(tmp_path, log) == "A"
+    assert _kept_log_progress(tmp_path, log + b"klt-drc-progress: B\n") == "B"
+
+
+def test_a_large_kept_log_is_not_held_in_memory(tmp_path):
+    noise = (b"x" * 63 + b"\n") * (8 * 1024 * 1024 // 64)
+    one_line = b"y" * (8 * 1024 * 1024) + b"\n"
+    log = b"klt-drc-progress: V1.M1.EN.1\n" + noise + one_line + b"klt-drc-pro"
+
+    (tmp_path / "deck-stdout.log").write_bytes(log)
+    tracemalloc.start()
+    try:
+        reached = timeout_progress(subprocess.TimeoutExpired(["klayout"], 1), tmp_path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert reached == "V1.M1.EN.1"
+    assert peak < 2 * 1024 * 1024
 
 
 # --------------------------------------------------------------------------
@@ -145,6 +193,26 @@ def test_timeout_before_any_marker_names_nothing(stand_in, capsys, keep):
     assert "klayout did not complete within 2.0s" in error["message"]
     assert "last reached" not in error["message"]
     assert "last_progress" not in error
+
+
+def test_listing_timeout_keeps_the_last_marker(stand_in, capsys):
+    stand_in.setenv("TEST_DECK_STDOUT", "klt-drc-progress: demo-rule\n")
+    stand_in.setenv("TEST_DECK_HANG", "1")
+
+    args = ["drc", "--engine", "klayout", "--deck-file", "deck.lydrc"]
+    args += ["--list-rule-categories", "--timeout-s", "2", "--format", "json"]
+    assert main(args) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "could not list rule categories" in error["message"]
+    assert error["message"].endswith("last reached in the deck: demo-rule")
+    assert error["last_progress"] == "demo-rule"
+
+
+def test_listing_keeps_every_envelope_field_of_the_failure():
+    cause = DrcError("boom", code="klayout_deck_aborted")
+    cause.details = {"abort": {"deck": "d"}}
+
+    assert vars(_not_listable("/d.drc", cause)) == vars(cause)
 
 
 def test_markers_stay_out_of_deck_output(stand_in, capsys):
