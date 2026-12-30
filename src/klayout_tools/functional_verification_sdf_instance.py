@@ -307,25 +307,6 @@ def _raise_sdf_unresolvable_cell_instances(
     )
 
 
-def _reject_sdf_unresolvable_cell_instance(
-    sdf_path: str,
-    source_paths: list[str],
-    hdl_toplevel: str,
-    scope: str | None = None,
-) -> None:
-    """Raise ``FunctionalVerificationError`` when a ``CELL`` with
-    ``INTERCONNECT`` entries is scoped to an instance that is not in the
-    annotation scope's module (issue #5002).
-
-    Conservative like its #3740 sibling: a no-op when the scope module's
-    instance list cannot be derived, when the ``DIVIDER`` is not ``.``/``/``,
-    and for the design's own root cell (empty or ``*`` ``INSTANCE``).
-    """
-    context = _load_sdf_scope_context(sdf_path, source_paths, hdl_toplevel, scope)
-    if context is not None:
-        _raise_sdf_unresolvable_cell_instances(*context)
-
-
 def _reject_sdf_unresolvable_scopes(
     sdf_path: str,
     source_paths: list[str],
