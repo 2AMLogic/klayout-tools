@@ -2805,22 +2805,22 @@ def list_generators() -> dict[str, Any]:
 
 
 def load_params_arg(value: str | None) -> dict[str, Any]:
-    """Resolve a CLI ``--params`` value into a ``params`` dict.
+    """The ``params`` of :func:`load_params_source`."""
+    return load_params_source(value)[0]
 
-    ``value`` is either a path to a JSON file (existing files win first) or
-    an inline JSON object string, per docs/cli/gen.md. ``None`` (flag
-    omitted) resolves to ``{}`` -- every generator's parameters have
-    defaults, so an empty ``params`` object is a valid request.
 
-    Raises :class:`GenError` if the value is neither a readable JSON file
-    nor valid inline JSON, or decodes to something other than a JSON object.
+def load_params_source(value: str | None) -> tuple[dict[str, Any], str | None]:
+    """A CLI ``--params`` value as ``(params, params file or None)``.
+
+    A path to a JSON file (existing files win first), inline JSON, or ``None``
+    for ``{}``, per docs/cli/gen.md. Raises :class:`GenError` on anything else.
     """
     import json
 
     if value is None:
-        return {}
-
-    if os.path.isfile(value):
+        return {}, None
+    source = value if os.path.isfile(value) else None
+    if source is not None:
         try:
             with open(value, encoding="utf-8") as handle:
                 data = json.load(handle)
@@ -2839,7 +2839,7 @@ def load_params_arg(value: str | None) -> dict[str, Any]:
 
     if not isinstance(data, dict):
         raise GenError("--params must decode to a JSON object")
-    return data
+    return data, source
 
 
 def generate(request: dict[str, Any]) -> dict[str, Any]:

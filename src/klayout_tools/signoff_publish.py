@@ -89,11 +89,21 @@ def _stage_changes(
     return staged
 
 
+def _require_checked_targets(
+    staged: Sequence[tuple[str, Path, Path, Path | None]], exact: bool
+) -> None:
+    """With ``exact``, refuse a rename target that is not the path as given."""
+    for path, target, _, _ in staged:
+        if exact and str(target) != path:
+            raise OSError(None, "destination changed after it was checked", path)
+
+
 def publish_together(
     artifacts: Sequence[tuple[str, bytes]],
     refusal: Callable[[], str | None] | None = None,
     *,
     guard: Callable[[], AbstractContextManager[None]] | None = None,
+    exact: bool = False,
 ) -> str | None:
     """Write every ``(path, bytes)`` or none: stage each changed file and a
     copy of what it replaces, then rename into place in the order given,
@@ -103,14 +113,18 @@ def publish_together(
     them until done. ``refusal`` is asked once the directories are held, so no
     other publisher can change its answer; a reason it returns is returned
     here with nothing written. After staging, ``guard`` can verify and hold a
-    prerequisite for the duration of the renames. Raises ``OSError`` naming
-    the path as given."""
+    prerequisite for the duration of the renames. With ``exact``, every path is
+    a target the caller has already resolved and checked: one that resolves
+    elsewhere by staging time is refused, not followed. Raises ``OSError``
+    naming the path as given."""
     with ExitStack() as files:
         lock_publication_directories(files, (path for path, _ in artifacts))
         problem = None if refusal is None else refusal()
         if problem is not None:
             return problem
         staged = _stage_changes(files, artifacts)
+        # These are the targets the renames below will use.
+        _require_checked_targets(staged, exact)
         if guard is not None:
             files.enter_context(guard())
         published: list[tuple[Path, Path | None]] = []

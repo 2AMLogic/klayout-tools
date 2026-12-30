@@ -12,7 +12,8 @@ import json
 import os
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,7 @@ _SUMMARY = (
     "flat MOS SPICE subcircuit, with a klt.cmos_row.report/1 document"
 )
 #: Discovery type, default and description for each accepted parameter.
-_PARAMS = {
+_PARAMS: dict[str, tuple[str, object, str]] = {
     "netlist": (
         "string",
         None,
@@ -51,18 +52,19 @@ _PARAMS = {
     "bodies": ("object", None, "body nets, {'n': net, 'p': net} (required)"),
     "pinned_order": (
         "object",
-        None,
+        {},
         "left-to-right device order, {'n': [instance, ...], 'p': [...]}",
     ),
     "port_constraints": (
         "object",
-        None,
+        {},
         "exact boundary requests, {port: {'edge': ..., 'x_dbu': ...}}",
     ),
     "report": (
         "string",
         None,
-        "report path (default: the output path with its suffix replaced by .row.json)",
+        "report path; null or omitted: the output path with its suffix replaced "
+        "by .row.json",
     ),
     "max_nodes": ("int", DEFAULT_MAX_NODES, "planner and router search budget"),
 }
@@ -129,7 +131,9 @@ def _normalize(
     netlist: str, family: str, params: Mapping[str, Any]
 ) -> tuple[RowInput, bytes]:
     try:
-        source = Path(netlist).read_bytes()
+        # Not through Path, which drops a trailing "/" or "/." from the spelling.
+        with open(netlist, "rb") as handle:
+            source = handle.read()
         row = normalize_spice_row(
             source,
             top=params["top"],
@@ -205,6 +209,20 @@ def _destinations(output: str, report: str, inputs: tuple[str, ...]) -> tuple[st
     return stream_target, report_target
 
 
+@contextmanager
+def _unchanged_destinations(
+    paths: tuple[str, str], inputs: tuple[str, ...], targets: tuple[str, str]
+) -> Iterator[None]:
+    """Refuse to publish unless the requested paths still bind as checked."""
+    if _destinations(*paths, inputs) != targets:
+        raise RowError(
+            "write_failed",
+            f"output {paths[0]} or report {paths[1]} changed during generation; "
+            "no output was changed",
+        )
+    yield
+
+
 def row_report(
     plan: RowPlan,
     geometry: Mapping,
@@ -273,9 +291,19 @@ def _stream(geometry: Mapping, routing: Mapping, suffix: str) -> bytes:
         raise RowError("write_failed", f"could not render the layout: {exc}") from exc
 
 
-def _publish(files: list[tuple[str, bytes]]) -> None:
+def _publish(
+    files: list[tuple[str, bytes]],
+    paths: tuple[str, str],
+    inputs: tuple[str, ...],
+) -> None:
+    """Publish to the checked targets, rechecked under the publication locks."""
+    targets = (files[0][0], files[1][0])
     try:
-        publish_together(files)
+        publish_together(
+            files,
+            exact=True,
+            guard=lambda: _unchanged_destinations(paths, inputs, targets),
+        )
     except OSError as exc:
         raise RowError(
             "write_failed",
@@ -301,6 +329,9 @@ def generate_row(
     ``invalid_params``, ``unreadable_netlist`` or ``write_failed``; a raise
     leaves every destination as it was.
     """
+    # The advertised null report is the default: derived from the output path.
+    if params.get("report", "") is None:
+        params = {name: value for name, value in params.items() if name != "report"}
     _check_params(params)
     family, variant = _resolve_pdk(pdk)
     # Keep symlinks and ".." in the params directory for the filesystem to traverse.
@@ -320,5 +351,9 @@ def generate_row(
     }
     report = row_report(plan, geometry, routing, provenance=provenance)
     document = json.dumps(report, indent=2) + "\n"
-    _publish([(stream_target, stream), (report_target, document.encode("utf-8"))])
+    _publish(
+        [(stream_target, stream), (report_target, document.encode("utf-8"))],
+        (gds_path, report_path),
+        inputs,
+    )
     return RowOutputs(report, gds_path, report_path)

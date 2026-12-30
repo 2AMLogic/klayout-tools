@@ -34,9 +34,9 @@ in [the row contract](../design/cmos-row-contract.md).
 | `top` | yes | Name of the `.subckt` to lay out. The file may hold several. |
 | `rails` | yes | `{"vdd": net, "vss": net}`. |
 | `bodies` | yes | `{"n": net, "p": net}`. Every device's B terminal must be its polarity's body. |
-| `pinned_order` | no | `{"n": [...], "p": [...]}`: every instance of a polarity, left to right. Omit a polarity to let the planner order it. |
-| `port_constraints` | no | `{port: {"edge": "top"\|"bottom"\|"left"\|"right", "x_dbu": int}}`, either key or both. |
-| `report` | no | Report path, relative to the working directory like `-o`. Default: the output path with its suffix replaced by `.row.json`. |
+| `pinned_order` | no | `{"n": [...], "p": [...]}`: every instance of a polarity, left to right. Omit a polarity to let the planner order it. Default `{}`. |
+| `port_constraints` | no | `{port: {"edge": "top"\|"bottom"\|"left"\|"right", "x_dbu": int}}`, either key or both. Default `{}`. |
+| `report` | no | Report path, relative to the working directory like `-o`. Omitted or `null`: the output path with its suffix replaced by `.row.json`. |
 | `max_nodes` | no | Search budget of the planner and of the router (default 100000 each). |
 
 The accepted SPICE (device cards, units, suffixes) is the contract's
@@ -86,7 +86,7 @@ stderr, and `error.code` names it:
 | --- | --- |
 | `invalid_params` | Missing, unknown or mistyped params; no PDK; a bad output suffix; colliding paths; a cell name the output format cannot preserve. |
 | `unreadable_netlist` | The netlist cannot be read as UTF-8 text. |
-| `write_failed` | The layout or report path is invalid, its directory is missing, or the file cannot be written. |
+| `write_failed` | The layout or report path is invalid, its directory is missing, the file cannot be written, or what the path names changed during the run. |
 | `infeasible_port` | A port request has no legal access. The message names the port. |
 | `search_limit` | `max_nodes` ran out in the planner or router. |
 | `unroutable` | The router found no legal routing. |

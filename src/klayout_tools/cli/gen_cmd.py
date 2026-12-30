@@ -35,7 +35,14 @@ import argparse
 import os
 
 from ..cmos_row import RowError
-from ..gen import REQUEST_SCHEMA, GenError, generate, list_generators, load_params_arg
+from ..gen import (
+    REQUEST_SCHEMA,
+    GenError,
+    generate,
+    list_generators,
+    load_params_arg,
+    load_params_source,
+)
 from ..gen_cmos_row import GENERATOR as CMOS_ROW
 from ..gen_cmos_row import RowOutputs, generate_row, list_entry
 from ..pdk_pcell import generate_pdk_pcell, list_pdk_pcells
@@ -119,11 +126,10 @@ def _run_cmos_row(args: argparse.Namespace) -> int:
             exit_code=EXIT_USAGE_ERROR,
         )
     try:
-        params = load_params_arg(args.params)
+        params, params_file = load_params_source(args.params)
     except GenError as exc:
         return emit_error("gen", str(exc), args.format, code="invalid_params")
 
-    params_file = args.params if args.params and os.path.isfile(args.params) else None
     try:
         outputs = generate_row(
             params,

@@ -18,6 +18,7 @@ from cmos_row_cli_support import (
     merged,
     read_top,
     run_row,
+    snapshot,
     write_params,
 )
 from klayout_tools import gen_cmos_row
@@ -182,13 +183,6 @@ def test_report_and_layout_use_the_same_netlist_snapshot(tmp_path, capsys, monke
     assert (tmp_path / "changed.row.json").read_bytes() == (
         tmp_path / "clean.row.json"
     ).read_bytes()
-
-
-def snapshot(directory):
-    return {
-        path.name: path.read_bytes() if path.is_file() else None
-        for path in directory.iterdir()
-    }
 
 
 UNTERMINATED = ".subckt nand2 A B Y VPWR VGND\n"

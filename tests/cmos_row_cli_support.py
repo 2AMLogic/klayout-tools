@@ -42,6 +42,14 @@ def write_params(directory, pdk, cell, name="params.json", **extra):
     return path
 
 
+def snapshot(directory):
+    """Every entry of ``directory``; ``None`` for one that is not a file."""
+    return {
+        path.name: path.read_bytes() if path.is_file() else None
+        for path in directory.iterdir()
+    }
+
+
 def corpus_row(pdk, cell, **options):
     return normalize_spice_row(
         CORPUS / f"{pdk}.spice", top=cell, pdk=pdk, dbu_um=0.001, **ROLES, **options
