@@ -3743,7 +3743,9 @@ sends the cancel again; check `--job-status` and `--list-jobs` first. The fleet
 script can itself watch longer than 45 s for an instance from a launch still in
 flight, so list the fleet for this job even when its status already reads
 `cancelled`. Any other script failure also names the job and, unless the script
-says it wrote nothing, may have been partly applied.
+says it wrote nothing, may have been partly applied. A script whose output is
+not valid UTF-8 is `batch_cancel_unconfirmed` too, with none of its bytes
+repeated (the set retry's `cancel-queued` included).
 
 <a id="cancel-can-come-back"></a>
 **A cancelled job can come back `running`.** `cancelled` is a fleet-side
@@ -4776,11 +4778,16 @@ by `batch.launch_timeout_s` only.
   refusal, and `--resume` launches it.
 - The deadline also covers writing the launch record and waiting for a subprocess
   slot. If it expires before dispatch, even the first paid command is skipped.
+  A launcher stopped by the deadline that is confirmed never to have started is
+  `batch_launch_budget_expired` too, not an unknown launch.
+- It also cuts off the reads that recheck a resumed job before another paid
+  command. An unanswered recheck sends nothing and keeps the job for `--resume`.
 - **A paid command cut off part way is not a refusal.** It is reconciled as
   described above and, unconfirmed, fails with `batch_launch_unknown`; it is
   never sent again or cancelled for you. Recovery (ending the launcher's process
   group, then the fleet inventory and `status.json`) is bounded by a further
-  55 s. **A wait shorter than a launch normally takes therefore stops healthy
+  55 s, counted from when the command itself ran out of time; an earlier wait
+  for a subprocess slot does not use it up. **A wait shorter than a launch normally takes therefore stops healthy
   launches and reports them as unknown**: leave the wait unset, or make it
   comfortably longer than a launch.
 
@@ -4794,8 +4801,10 @@ provisioner reports something recognized (a fleet limit, per-pool or AWS API
 error codes, a credential failure, a short fleet, an unconfirmed reservation),
 and otherwise at least every 25 s. A launcher that has said nothing is reported
 as having not answered, cause unknown. The `batch_launch_unknown` message keeps
-the recognized diagnostics. Only fixed text, codes and counts are repeated,
-never raw provisioner output, and stdout stays clean.
+the recognized diagnostics, as does a `batch_launch_budget_expired` that follows
+a launch report. Only fixed text, recognized error codes and operation names,
+and counts are repeated (an unfamiliar code reads `(unrecognized code)`), never
+raw provisioner output, and stdout stays clean.
 
 ```text
 klt sim: job klt-sim-…: launch attempt 1 in flight, 2s elapsed, 598s of the 600s capacity wait budget left; the provisioner reports: waiting for the shared vCPU budget

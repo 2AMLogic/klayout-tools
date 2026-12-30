@@ -152,6 +152,7 @@ def _verify_launch_limit(
             raise
         except (BatchError, UnicodeError) as exc:
             if bounds is not None:  # past the deadline, that is what ended it
+                bounds.observe(exc.__cause__ or exc)
                 bounds.checked_remaining(phase, paid=False)
             # The report launches nothing, so a lookup that timed out is replayed.
             transient = isinstance(exc, BatchCredentialError) and exc.transient

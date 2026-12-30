@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
-from . import sim_batch_observer
+from . import sim_batch_launch_bounds, sim_batch_observer
 from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
 from .sim_batch_refusal import BatchLaunchUnknown
@@ -93,11 +93,13 @@ def run_paid_launch(
     issue #12243) the command is sent only before the deadline and cut off at
     it, and the reads after a timeout are bounded too.
     """
-    limit_s = timeout_s = config.launch_timeout_s
+    limit_s = config.launch_timeout_s
     sent_at = 0.0
+    dispatching = False  # a timeout ahead of the command is an admission read's
     try:
         with (
             hold_launch(job_id, abort, bounds=bounds),
+            sim_batch_launch_bounds.admitting(bounds),
             sim_batch_observer.launch_phase(on_phase),
         ):
             watching: AbstractContextManager[float] = contextlib.nullcontext(limit_s)
@@ -108,6 +110,7 @@ def run_paid_launch(
                 watching = bounds.watching(phase, limit_s, paid=True)
             try:
                 with watching as timeout_s:
+                    dispatching = True
                     result = _run_checked(
                         run,
                         argv,
@@ -133,13 +136,13 @@ def run_paid_launch(
                 raise
     except BatchError as exc:
         cause = _timeout_of(exc)
-        if cause is None:
+        if cause is None or not dispatching:
             raise
         # Record the doubt first: the reads below can be interrupted.
         on_phase("launch_unknown")
         detail, reads, within_s = str(exc), run, None
         if bounds is not None:
-            reads, within_s = bounds.recovery_runner(run, sent_at, timeout_s)
+            reads, within_s = bounds.recovery_runner(run)
             detail = f"{detail}. {bounds.timeout_note(cause, limit_s)}"
         if _launch_evidence(config, job_id, reads, within_s):
             return True

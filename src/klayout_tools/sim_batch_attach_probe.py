@@ -15,6 +15,7 @@ from .sim_batch_contract import (
     CANCELLED_STATE,
     BatchError,
 )
+from .sim_batch_launch_bounds import admission_runner
 from .sim_batch_launch_seen import CancelledUnlaunched, observed_state
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -89,7 +90,7 @@ class UnlaunchedJob:
     ) -> None:
         self._config = config
         self._job_id = job_id
-        self._run = run
+        self._run = admission_runner(run)
         self._confirm_queued = confirm_queued
         self._record = record
         self._notify = notify

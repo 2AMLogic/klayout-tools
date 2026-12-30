@@ -351,10 +351,14 @@ def _interrupted(
     )
 
 
-def _withdrawn(status: io.BufferedIOBase | io.RawIOBase) -> bool:
+def _withdrawn(
+    status: io.BufferedIOBase | io.RawIOBase, wait_s: float | None = None
+) -> bool:
     """Whether the supervisor of an interrupted launch confirms that its
     launcher never ran; ``False`` when it cannot say."""
-    if not select.select([status], [], [], TERM_GRACE_S + _REPORT_SLACK_S)[0]:
+    if wait_s is None:
+        wait_s = TERM_GRACE_S + _REPORT_SLACK_S
+    if not select.select([status], [], [], wait_s)[0]:
         return False
     return os.read(status.fileno(), 64) == b"not-started"
 
@@ -397,7 +401,15 @@ def _run_launcher(
             finally:
                 os.close(lifeline_read)
                 os.close(status_write)
-            stdout, stderr = _communicate(supervisor, lifeline, argv, timeout_s)
+            try:
+                stdout, stderr = _communicate(supervisor, lifeline, argv, timeout_s)
+            except subprocess.TimeoutExpired:
+                # ``_communicate`` already waited for the supervisor, so its
+                # receipt is in the pipe by now if it could write one.
+                if supervisor.poll() is not None and _withdrawn(status, 0):
+                    if expired := launch_bounds.never_sent(timeout_s):
+                        raise expired from None
+                raise
             outcome = status.read().decode("ascii").split()
         except BatchClientInterrupted as exc:
             # A signal handler raised past the status read below. Keep what the

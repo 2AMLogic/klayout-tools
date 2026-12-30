@@ -213,6 +213,18 @@ def cancel_runner(run: CommandRunner) -> BoundedRunner:
     return bounded
 
 
+def cancel_undecodable(job_id: str, verb: str) -> SimError:
+    """The error for a ``cancel`` whose answer could not be read as text. The
+    cancel was sent, so its outcome is unknown and it is not sent again."""
+    return SimError(
+        f"cancel of job {job_id} is unconfirmed: batch-fleet-provision.sh {verb} "
+        "answered with output that is not valid UTF-8, so it may or may not have "
+        f"been applied. It was not retried: check klt sim --job-status {job_id} "
+        "and klt sim --list-jobs before cancelling again",
+        code=BATCH_CANCEL_UNCONFIRMED_CODE,
+    )
+
+
 def cancel_failure(
     config: BatchConfig, job_id: str, run: BoundedRunner, exc: BatchError
 ) -> SimError:

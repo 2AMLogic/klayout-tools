@@ -188,6 +188,9 @@ def _run_cancel(
             classify=_classify_cancel_failure,
             redact=config.bucket,
         )
+    except UnicodeError:  # raised decoding the answer of a command already sent
+        # ``from None``: the exception holds the provider's raw bytes.
+        raise sim_batch_oneshot.cancel_undecodable(job_id, verb) from None
     except BatchError as exc:
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
             if limited:
