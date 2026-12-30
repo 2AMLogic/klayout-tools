@@ -16,6 +16,8 @@ module loads neither, so both may load it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -80,6 +82,19 @@ def requested_repair_corners(pdk_spec: Any) -> tuple[str, ...] | None:
     return tuple(value)
 
 
+def reject_rebuild_combination(pdk_spec: Any) -> None:
+    """``repair_corners`` and ``rebuild_corners`` are exclusive corner modes,
+    for a run and for ``--check`` alike."""
+    if requested_repair_corners(pdk_spec) is not None and (
+        "rebuild_corners" in pdk_spec
+    ):
+        raise PlaceAndRouteError(
+            f"{_FIELD} and request.pdk.rebuild_corners are mutually exclusive -- "
+            "rebuild_corners builds one layout per corner, repair_corners "
+            "repairs one layout at several"
+        )
+
+
 def validate_repair_corners(
     pdk_spec: Any, *, clock_period_ns: float | None, resizer_repair: bool
 ) -> tuple[str, ...] | None:
@@ -87,12 +102,7 @@ def validate_repair_corners(
     names = requested_repair_corners(pdk_spec)
     if names is None:
         return None
-    if "rebuild_corners" in pdk_spec:
-        raise PlaceAndRouteError(
-            f"{_FIELD} and request.pdk.rebuild_corners are mutually exclusive -- "
-            "rebuild_corners builds one layout per corner, repair_corners "
-            "repairs one layout at several"
-        )
+    reject_rebuild_combination(pdk_spec)
     if clock_period_ns is None:
         raise PlaceAndRouteError(
             f"{_FIELD} requires request.constraints.clocks or clock_period_ns "
@@ -154,6 +164,9 @@ class RepairCorners:
     #: each macro's. ``pdk.corner`` leads: the first corner defined is
     #: OpenSTA's default one.
     decks: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: ``(liberty path, content hash)`` for every deck, taken once before the
+    #: first stage: what the repair stages must read and the report records.
+    digests: tuple[tuple[str, str | None], ...] = ()
 
     @property
     def names(self) -> list[str]:
@@ -201,6 +214,27 @@ class RepairCorners:
             return []
         return [path for _, paths in self.decks for path in paths]
 
+    def require_unchanged(self, stage: str) -> None:
+        """Fail ``stage``, if it repairs timing, when a deck no longer holds
+        the bytes it held before the first stage."""
+        if stage not in REPAIR_STAGES:
+            return
+        for path, digest in self.digests:
+            if content_hash(path) != digest:
+                raise PlaceAndRouteError(
+                    f"{_FIELD}: Liberty deck '{path}' changed during the run "
+                    f"(detected at the {stage} stage), so the report could not "
+                    "name what timing repair read -- leave the decks in place "
+                    "and run again"
+                )
+
+    @contextmanager
+    def unchanged_decks(self, stage: str) -> Iterator[None]:
+        """:meth:`require_unchanged` before and after ``stage``'s engine run."""
+        self.require_unchanged(stage)
+        yield
+        self.require_unchanged(stage)
+
     def response_fields(self, target_stage: str) -> dict[str, list[str] | None]:
         """``timing_repair.corners``: absent when the request named none,
         ``null`` when the run stopped before the first repair."""
@@ -209,13 +243,14 @@ class RepairCorners:
         return {"corners": self.names if reaches_repair_stage(target_stage) else None}
 
     def provenance_fields(self, target_stage: str) -> dict[str, dict[str, str | None]]:
-        """Hash the extra standard-cell decks in the completed repair stages."""
+        """The digests of the extra standard-cell decks the completed repair
+        stages read. Never re-hashed here: a file replaced after its last use
+        must show up in ``--check`` as drift."""
         if len(self.decks) < 2 or not reaches_repair_stage(target_stage):
             return {}
+        digests = dict(self.digests)
         return {
-            "repair_decks": {
-                name: content_hash(paths[0]) for name, paths in self.decks[1:]
-            }
+            "repair_decks": {name: digests[paths[0]] for name, paths in self.decks[1:]}
         }
 
 
@@ -239,18 +274,18 @@ def resolve_repair_corners(
     ordered = repair_corner_names(names, corner)
     decks = repair_stdcell_decks(ordered[1:], cell_library, pdk_info)
     decks[corner] = liberty_path
-    return RepairCorners(
-        tuple(
+    loaded = tuple(
+        (
+            name,
             (
-                name,
-                (
-                    decks[name],
-                    *_sweep_macro_libs(macros, name, required_cells=required_cells),
-                ),
-            )
-            for name in ordered
+                decks[name],
+                *_sweep_macro_libs(macros, name, required_cells=required_cells),
+            ),
         )
+        for name in ordered
     )
+    paths = dict.fromkeys(path for _, deck in loaded for path in deck)
+    return RepairCorners(loaded, tuple((path, content_hash(path)) for path in paths))
 
 
 def resolve_run_decks(

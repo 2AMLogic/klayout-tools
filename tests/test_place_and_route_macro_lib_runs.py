@@ -97,13 +97,13 @@ def test_each_distinct_path_is_read_once_in_order(tmp_path, monkeypatch):
     """The run's corner and every swept corner resolve the same macro list,
     so one file can arrive several times: it is parsed once."""
     parsed: list[str] = []
-    inner = macro_lib.parse_liberty
+    inner = macro_lib._effective_text
 
     def recording(path: str):
         parsed.append(os.path.basename(path))
         return inner(path)
 
-    monkeypatch.setattr(macro_lib, "parse_liberty", recording)
+    monkeypatch.setattr(macro_lib, "_effective_text", recording)
     tt = _one_arc_lib(tmp_path / "tt.lib", _ALL)
     ss = _one_arc_lib(tmp_path / "ss.lib", _ALL)
 
@@ -213,10 +213,10 @@ def test_stubbed_default_keyed_lib_is_parsed_once_across_every_corner(
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
     parsed: list[str] = []
-    inner = macro_lib.parse_liberty
+    inner = macro_lib._effective_text
     monkeypatch.setattr(
         macro_lib,
-        "parse_liberty",
+        "_effective_text",
         lambda path: (parsed.append(os.path.basename(path)), inner(path))[1],
     )
 

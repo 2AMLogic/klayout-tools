@@ -24,6 +24,7 @@ from ._report_verify import (
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_corner_decks import (
     reaches_repair_stage,
+    reject_rebuild_combination,
     repair_corner_names,
     repair_deck_hashes,
     requested_repair_corners,
@@ -113,6 +114,7 @@ def check_place_and_route_report(
     committed = load_committed_report(report_path, PlaceAndRouteError)
     request = place_and_route.load_request(request_path, threads=threads)
     rebuild_corners = place_and_route._validate_rebuild_corners(request)
+    reject_rebuild_combination(request.get("pdk"))  # a run refuses the pair
     request_dir = os.path.dirname(os.path.abspath(request_path))
     stage_root = place_and_route._stage_root(request_dir, request)
     hdl_toplevel = str(request["hdl_toplevel"])

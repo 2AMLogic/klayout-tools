@@ -1043,7 +1043,8 @@ def _run_single_corner(
         )
         route_stage.before_launch(stage)
 
-        with _checkpoints.failure_recorded(route_stage, stage):  # issue #11979
+        failures = _checkpoints.failure_recorded(route_stage, stage)  # issue #11979
+        with failures, repair_corners.unchanged_decks(stage):
             completed, script_path, lines = _fence_release.run_stage_releasing(
                 run_stage,
                 stage,

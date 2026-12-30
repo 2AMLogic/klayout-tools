@@ -12,7 +12,8 @@ response's only hint is ``sta::GateTableModel::driveResistance`` in a stack
 trace that names no file, cell or pin.
 
 :func:`check_output_transition_tables` names them instead, before the engine
-starts. It reads each resolved file with the shared Liberty reader
+starts. It reads each resolved file, with its ``include_file`` statements
+expanded, with the shared Liberty reader
 (:mod:`klayout_tools.liberty_parse`) and raises a request error listing every
 delay-only output arc. A repair-corner deck must also declare each signal
 macro cell bound to that file. Other unparseable files are left to the engine.
@@ -48,12 +49,19 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from ._jsongz import READ_ERRORS, open_text
-from .liberty_parse import Group, LibertyParseError, parse_liberty, parse_liberty_text
+from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
 
 #: The groups whose member ``pin`` groups carry arcs of their own and take
 #: the group's ``direction`` when they state none.
 _MEMBER_HOSTS = frozenset({"bus", "bundle"})
+
+#: An ``include_file (name);`` statement; comments and strings match first so
+#: that one written inside either is left alone.
+_INCLUDE = re.compile(
+    r'(?s:/\*.*?\*/)|"(?:[^"\\\n]|\\[\s\S])*"'
+    r"|(?<![\w.])include_file[ \t]*\((?P<name>[^)\n]*)\)[ \t]*;?"
+)
 
 #: A bit range inside a group name, ``[31:0]`` however the file spaces it.
 _BIT_RANGE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
@@ -91,14 +99,44 @@ class RequiredMacroCell:
         return f"signal macro '{self.instance}' ({self.cell}) at corner '{self.corner}'"
 
 
+def _effective_text(path: str) -> tuple[str, list[str]]:
+    """``(text, unopened)``: the Liberty at ``path`` with each
+    ``include_file`` replaced by the file's contents, as the engine reads it.
+
+    Like OpenSTA, a name is taken literally, is relative to the working
+    directory (which the engine inherits), may not itself include another file,
+    and contributes nothing when it cannot be opened (the engine only warns);
+    ``unopened`` lists those names."""
+    unopened: list[str] = []
+
+    def expand(match: re.Match[str]) -> str:
+        if match["name"] is None:
+            return match[0]  # a comment or a string
+        name = match["name"].lstrip(" ")
+        try:
+            handle = open_text(name, errors="replace")
+        except OSError:
+            unopened.append(name)
+            return " "
+        with handle:
+            included = handle.read()
+        if any(found["name"] is not None for found in _INCLUDE.finditer(included)):
+            raise LibertyParseError(
+                f"included file '{name}' has its own include_file, which the "
+                "engine does not support"
+            )
+        return f"\n{included}\n"
+
+    with open_text(path, errors="replace") as handle:
+        text = handle.read()
+    return _INCLUDE.sub(expand, text), unopened
+
+
 def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None:
     """Read a macro deck once and verify every repair binding that uses it."""
     try:
-        if models:
-            with open_text(path, errors="replace") as handle:
-                library = parse_liberty_text(handle.read(), source=path)
-        else:
-            library = parse_liberty(path)
+        text, unopened = _effective_text(path)
+        library = parse_liberty_text(text, source=path)
     except READ_ERRORS + (LibertyParseError,) as exc:
         if models:
             raise PlaceAndRouteError(
@@ -110,9 +148,15 @@ def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None
         cells = {group.args[0] for group in library.children("cell") if group.args}
         for model in models:
             if model.cell not in cells:
+                detail = "".join(
+                    f" -- include_file '{name}' cannot be opened from the "
+                    "working directory"
+                    for name in unopened
+                )
                 raise PlaceAndRouteError(
                     f"request.pdk.repair_corners requires request.macros[].lib "
-                    f"'{path}' to define cell '{model.cell}' for {model.description}"
+                    f"'{path}' to define cell '{model.cell}' for "
+                    f"{model.description}{detail}"
                 )
     return library
 
