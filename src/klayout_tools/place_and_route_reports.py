@@ -8,6 +8,8 @@ import re
 import tempfile
 from typing import Any
 
+from .place_and_route_base import ANTENNA_CLEAN_PASS
+
 # The routing completeness block lives in ``place_and_route_completeness``;
 # its public names stay importable from here for the route script, the flow
 # and the tests that read them.
@@ -96,6 +98,19 @@ def write_route_metrics(
     Replace the inode atomically: a Docker engine may own the readable
     original file even though its containing directory belongs to this user.
     """
+    if (last := metrics.get(ANTENNA_CLEAN_PASS)) is not None:
+        # This routing pass ran inside a pass scope. Publish its routing
+        # counters under the normal final keys, including duplicate histories.
+        # The final, ordinary antenna check supplies its own unqualified keys.
+        prefix = f"route_pass:{last}__"
+        for values in (metrics, metrics.get("klt__repeated_metrics", {})):
+            values.update(
+                {
+                    key.removeprefix(prefix): value
+                    for key, value in values.items()
+                    if key.startswith(prefix + "route__")
+                }
+            )
     metrics["route__drc_errors"] = drc_count
     try:
         with tempfile.TemporaryDirectory(
