@@ -1,7 +1,8 @@
 """Request validation and ``subckt-call`` reference conversion for the
 ``klayout-runset`` LVS engine (issue #4805).
 
-Split out of ``lvs_runset`` to keep that module under its file-size ceiling.
+Split out of ``lvs_runset`` to keep that module under its file-size ceiling,
+as were the path and ``deck_vars`` request helpers (issue #11984).
 ``lvs_runset`` imports this lazily (it needs ``RUNSET_ENGINE`` back)."""
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import lvs_runset_gate_level as gate_level
+from . import runset_launch
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
 from .lvs_runset_dropped_cards import reference_filter
@@ -28,6 +30,7 @@ from .lvs_runset_top import (
     resolve_relative_includes,
 )
 from .lvs_source_cards import filter_source_cards, parse_source_cards
+from .runset_deck_vars import normalize_deck_vars
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -79,6 +82,33 @@ def refuse_unsupported(
         )
     if "netlist" not in ref_spec:
         raise LvsError(f"engine '{RUNSET_ENGINE}' requires reference.netlist")
+
+
+def _existing_file(raw: Any, request_dir: str, label: str) -> str:
+    """``raw`` resolved against ``request_dir`` and verified present. Moved
+    here from ``lvs_runset`` with :func:`_parse_deck_vars` for issue #11984,
+    so that module stays under its file-size ceiling."""
+    from .lvs_runset import RUNSET_ENGINE
+
+    if not isinstance(raw, str) or not raw:
+        raise LvsError(f"engine '{RUNSET_ENGINE}' requires {label}")
+    path = runset_launch.resolve_path(raw, request_dir)
+    if not os.path.isfile(path):
+        raise LvsError(f"{label} not found: {path}")
+    return path
+
+
+def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
+    from .lvs_runset import RUNSET_ENGINE
+
+    return normalize_deck_vars(
+        raw_vars,
+        error_cls=LvsError,
+        not_object="request.deck_vars must be a JSON object of name -> value",
+        reserved=f"deck_vars may not set '{{name}}': the {RUNSET_ENGINE} engine "
+        f"sets {{reserved}} itself",
+        not_scalar="deck_vars['{name}'] must be a string, number or boolean",
+    )
 
 
 def _drop_capacitor_placeholder(text: str, placeholder_classes: dict[str, str]) -> str:

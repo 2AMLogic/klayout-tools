@@ -207,10 +207,10 @@
     "body_verification": {"$ref": "#/$defs/body_verification"},
     "top_level_pin_anchoring": {
       "type": "object",
-      "description": "Issue #8197. The effective top-level pin anchoring state of this compare, beside (never folded into) status. options.anchor_top_level_pins stays the request echo (null when omitted); read this block for whether anchoring ran.",
+      "description": "Issue #8197. The effective top-level pin anchoring state of this compare, beside (never folded into) status. options.anchor_top_level_pins stays the request echo (null when omitted); read this block for whether anchoring ran. Since issue #11984 the klayout-runset engine carries the block on every report too: enabled is options.anchor_top_level_pins as given (false when omitted) and anchored_pin_count the top-level pins its comparison wrapper bound with same_nets! before the foundry compare.",
       "required": ["enabled", "anchored_pin_count"],
       "properties": {
-        "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). Always false on the netgen engine."},
+        "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). On the klayout-runset engine the option as given, no default. Always false on the netgen engine."},
         "anchored_pin_count": {"type": "integer", "minimum": 0, "description": "Pin names asserted on the comparer for the reported pass -- the same number as the topology.top_level_pins_anchored entry's details.pin_count when that entry is present; 0 when enabled but no pin name is declared on both sides."}
       },
       "additionalProperties": true
@@ -511,7 +511,7 @@
     },
     "runset_provenance": {
       "type": "object",
-      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (the deck included, unmodified, behind klt's comparison wrapper: issue #8560's abstract-cell name-binding overlay, issue #11557's layout-tie overlay, or both). A name-binding run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
+      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (the deck included, unmodified, behind klt's comparison wrapper: issue #8560's abstract-cell name-binding overlay, issue #11557's layout-tie overlay, issue #11984's top-level pin anchors, or any of them together). A name-binding run adds abstract_cell_name_binding; the anchored pins are the report's top_level_pin_anchoring block and topology.top_level_pins_anchored entries. content_hash is always the foundry deck's own.",
       "properties": {
         "comparison_mode": {"enum": ["foundry_runset", "foundry_runset_plus_overlay"]},
         "abstract_cell_name_binding": {

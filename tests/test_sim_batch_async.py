@@ -486,7 +486,7 @@ def test_attach_names_a_never_started_job_once_after_the_grace(tmp_path, capsys)
         tmp_path, capsys, unstarted_grace_s=30.0, timeout_s=200.0
     )
 
-    assert err.count("was never started") == 1
+    assert err.count("counts it as never started") == 1
     assert "klt-sim-deadbeef" in err
     assert "batch_concurrency_cap" in err
 
@@ -518,7 +518,7 @@ def test_attach_pending_job_emits_the_note_end_to_end(tmp_path, monkeypatch, cap
 
     sim.run_sim(str(path), attach_job_id=job_id)
 
-    assert "was never started" in capsys.readouterr().err
+    assert "counts it as never started" in capsys.readouterr().err
 
 
 # --- issue #4616: staleness verdict on a frozen non-terminal status ---
