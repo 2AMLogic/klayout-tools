@@ -2366,6 +2366,25 @@ once, and `hosts` counts all listed shards. An interrupted resume leaves the
 previous map or the complete replacement map on disk.
 ([#8440](https://github.com/2AMLogic/klayout-tools/issues/8440))
 
+<a id="resume-cancelled-shard"></a>
+**A cancelled corner shard is submitted again**
+([#11999](https://github.com/2AMLogic/klayout-tools/issues/11999)). When
+`--resume` reads a shard's job as `cancelled` -- one that ran or one whose
+paid launch is unconfirmed (read by the harvest), or one never launched
+(`submitted`, read by the dispatch before it launches) -- it submits the
+shard's units as a new job under a new ID. The cancelled ID is not
+launched again, and collected shards are not resubmitted. To give up a shard
+job that will not start, run `klt sim <request> --cancel <job-id>` and then
+repeat `--resume`. A refused cancel writes no `cancelled` status, so the job
+stays held. `cancelled` is only a marker, written before any instance is
+terminated (["A cancelled job can come back
+`running`"](#cancel-can-come-back)), so the job is replaced only while the
+fleet inventory lists no instance for it. If it lists one, or cannot be read,
+the shard's units are `lost_shard`, nothing is launched for them, and a later
+`--resume` checks again. This applies to a sharded run; the `--resume` of a
+single-job corner request still stops with `batch_job_cancelled`, and only a
+run without `--resume` submits it again.
+
 **Units that ran and errored are reused by `--resume`; `--retry-errored` re-runs
 them once** ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)).
 A job whose command exits `4` is a completed run: the fleet may list it
@@ -2746,15 +2765,19 @@ before the paid `launch` command runs, and clears it once the command reports
 success, a refusal, or a failure other than a timeout. A later write that
 fails therefore cannot make a timed-out launch look safe to repeat. A client
 killed while the command runs leaves the flag set, so no age authorizes a
-second launch of that job. `--cancel` is refused for a job that never got an
-instance, so run without `--resume` to give it up. A shard whose `launching`
+second launch of that job. To give it up, cancel it with `--cancel <job-id>`
+([below](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351));
+a sharded corner run's next `--resume` then
+[submits its units again](#resume-cancelled-shard), and any other request is
+run again without `--resume`. A shard whose `launching`
 record cannot be written is not launched (`batch_receipt_unwritable`). A later
 `--resume`, including a `--batch-set` member's `--retry-interrupted` retry,
 keeps that job ID. It checks both sources again, with the bounded wait
 described below, and collects the job once either confirms it. Until then it
 reports the affected shard's units as errored and launches nothing for them;
-a corner shard's `lost_shard` diagnostic names the way out above, since
-repeating `--resume` never launches the job. Other shards resume as usual. A
+a corner shard's `lost_shard` diagnostic names the `--cancel` command for its
+job, since repeating `--resume` alone never launches it. Other shards resume
+as usual. A
 single deck job still awaiting confirmation
 returns `batch_launch_unknown` and its original job ID. Resume first looks
 once for evidence, and records a confirmed deck launch, after which the usual
@@ -3537,6 +3560,7 @@ envelope carries the job ID, instance IDs and the client-resolved `region`,
 which can be `null` when the provisioner selects the region. The profile is
 the one the same request, `KLT_BATCH_PROFILE` or the fleet config selects.
 
+<a id="cancel-can-come-back"></a>
 **A cancelled job can come back `running`.** `cancelled` is a fleet-side
 marker, not a lock ([#9375](https://github.com/2AMLogic/klayout-tools/issues/9375)):
 `klt` keeps no record of a cancel, `state: "cancelled"` lives only in the
@@ -3591,6 +3615,8 @@ provisioned** (`--job-status` reads `state: "pending"` — for example after a
 `--wait-for-capacity` budget ran out) is cancelled like any other on a fleet
 provisioner since 2am#8954: with no instance to terminate only `status.json`
 is marked `cancelled`, and no later launch of the job can create an instance.
+For a shard of a corner run, the next `--resume`
+[submits its units again](#resume-cancelled-shard).
 An older provisioner refuses it with `batch_cancel_nothing_to_cancel` instead
 ([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): its cancel
 verb short-circuits before the `status.json` write that would keep
