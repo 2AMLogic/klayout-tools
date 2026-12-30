@@ -50,6 +50,7 @@ not `klt --version`, if you need to detect this kind of drift. See
   longer hides or re-reports a parameter of the other. Otherwise resistor,
   capacitor and MOS coverage and warnings are unchanged. The comparer's
   verdict never changes.
+
 - **`klt place-and-route` writes asap7 streams at the packaged FinFET deck's
   `0.00025 µm` dbu by default** (#12081, additive — `schema_version`
   unchanged). The pinned `asap7_tech.lef` declares `DATABASE MICRONS 1000`,

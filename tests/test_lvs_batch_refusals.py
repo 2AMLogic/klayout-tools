@@ -86,7 +86,7 @@ def test_unknown_backend_value_is_refused(repo, fake, capsys, monkeypatch) -> No
     ("changes", "named"),
     [
         ({"layout": {"netlist": "layout/pads.gds", "file": None}}, "layout.netlist"),
-        ({"reference": {"form": "plain-element"}}, "reference.form 'plain-element'"),
+        ({"reference": {"form": "cdl"}}, "reference.form 'cdl'"),
         ({"engine": "netgen"}, "engine 'netgen'"),
         ({"engine": "klayout-runset"}, "engine 'klayout-runset'"),
         ({"reference": {"pdk_root": "/opt/pdk"}}, "reference.pdk_root"),

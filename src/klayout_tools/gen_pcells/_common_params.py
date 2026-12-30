@@ -117,7 +117,7 @@ def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
 
 
 def declare_ring_gap_contact_enclosure(pcell: Any) -> None:
-    """Declare the standalone ring's required Comp enclosure at a cut face."""
+    """Declare the ring's required Comp enclosure at a cut face."""
     pcell.param(
         "gap_contact_enclosure_um",
         pcell.TypeDouble,
@@ -268,6 +268,21 @@ def declare_mos_stack_params(pcell: Any, kdb: Any) -> None:
         pcell.TypeLayer,
         "Source/drain implant drawing layer (only used when sd_implant_present)",
         default=kdb.LayerInfo(0, 0),
+        hidden=True,
+    )
+
+
+def declare_tap_clearance_param(pcell: Any) -> None:
+    """Declare ``tap_poly_space_um`` (issue #12046).
+
+    Append newer params after it because KLayout replays values by position.
+    """
+    pcell.param(
+        "tap_poly_space_um",
+        pcell.TypeDouble,
+        "Harness-resolved least Poly2 to ring/tap-pad space "
+        "(see _PDK_TAP_POLY_SPACE_UM)",
+        default=0.0,
         hidden=True,
     )
 

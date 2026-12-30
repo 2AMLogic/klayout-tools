@@ -35,7 +35,6 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "DF.4d_LV",
         "DF.4e_LV",
         "DF.5_LV",
-        "DF.6_LV",
         "DF.7_LV",
         "DF.8_LV",
         "DF.9",
@@ -69,17 +68,13 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "LPW.3",
         "LPW.5",
     ),
-    # `poly2.rb` remainder: gate width, end caps, field-poly space, bent
-    # gates and the V5_Xtor rules; `PL.1_LV` is aliased to
-    # `poly2.width.1`.
+    # `poly2.rb` remainder: gate width, bent gates and the V5_Xtor rules;
+    # `PL.1_LV` is aliased to `poly2.width.1`.
     "poly2.rb": (
         "PL.11",
         "PL.12",
         "PL.1a_LV",
         "PL.2_LV",
-        "PL.4_LV",
-        "PL.5a_LV",
-        "PL.5b_LV",
         "PL.6",
         "PL.7_LV",
         "PL.9",

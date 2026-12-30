@@ -5042,6 +5042,22 @@ check`, the `klayout-runset` LVS engine's text-layer scan, the
 `klt place-and-route` pin-connectivity audit, `klt render` and `klt signoff
 attest`'s stream checks.
 
+**A local `klt lvs` heartbeat can precede the error envelope (issue #12211).**
+These lines are not deferred, so a run that writes one and then fails leaves it
+ahead of the envelope. Read the envelope as the trailing object, as above.
+
+- With `--progress`, or by default when stderr is not a TTY, every 30 s the
+  open stage writes `klt lvs: <stage> still running (…)`, or
+  `klt extract: <stage> still running (…)` during the inline layout extraction.
+  `--progress` also writes each stage's start and finish lines, so those can
+  precede the envelope of a run that fails at once. `--no-progress` writes none
+  of these.
+- The `klayout` engine's compare heartbeat, `klt lvs: comparing netlists, …`,
+  follows neither rule: a compare that runs for 30 s can write it under
+  `--no-progress`, or on a TTY.
+
+See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hierarchy-issue-4165).
+
 ```json
 {
   "schema_version": 1,

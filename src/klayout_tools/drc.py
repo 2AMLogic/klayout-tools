@@ -106,8 +106,9 @@ from .drc_edge_band import run_edge_band_check, validate_edge_band
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
+    CONTEXT_SELECTORS,
     _cell_region_or_empty,
-    carve,
+    carve_derived,
     cell_other_region,
     cell_primary_region,
     derived_layer_dependencies,
@@ -601,13 +602,11 @@ def _derived_region(
 def _apply_context(
     region: Any, context_region: Any, sized_by_um: float, mode: str, dbu: float
 ) -> Any:
-    """One near/far whole-polygon partition of ``region`` by ``context_region``
-    oversized by ``sized_by_um``."""
+    """One whole-polygon selection of ``region`` by the oversized ``context_region``:
+    ``"near"`` (touching), ``"far"``, or ``"overlapping"`` (by area, #12046)."""
     size_dbu = round(sized_by_um / dbu)
     ctx = context_region.sized(size_dbu) if size_dbu else context_region
-    if mode == "near":
-        return region.interacting(ctx)
-    return region.not_interacting(ctx)
+    return getattr(region, CONTEXT_SELECTORS[mode])(ctx)
 
 
 def _context_region(
@@ -1506,7 +1505,7 @@ def _cell_check_regions(
     else:
         region = cell_primary_region(rule, cell, layer_index)
     if rule.derived_layer is not None:
-        region = carve(region, cell, layout, rule.derived_layer.subtract)
+        region = carve_derived(region, cell, layout, rule.derived_layer)
     if rule.other_derived_layer is not None:
         other_region = derived_other_region(rule, cell, layout)
     else:

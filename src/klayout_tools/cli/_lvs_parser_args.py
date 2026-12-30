@@ -272,9 +272,14 @@ def add_lvs_parser(
             "where the compare runs: 'local' (this host) or 'batch' (the "
             "batch runner, through the same S3 job contract as `klt extract "
             "--backend batch`). Default: $KLT_LVS_BACKEND, else 'local'. "
-            "Carries the layout.file shape with a gate-level-verilog "
-            "reference on engine 'klayout'; a batch failure is an error (exit "
-            "1), never a fallback to a local run. Not with --check/--rerun. "
+            "Carries the layout.file shape on engine 'klayout' against a "
+            "standalone SPICE reference (reference.form 'plain-element', the "
+            "default, or 'subckt-call'), a gate-level-verilog one, or a "
+            "composite of both. layout.top and reference.top are required; "
+            "reference.library or reference.pin_order_files only when Verilog "
+            "is read. A SPICE netlist must be self-contained (no .include). A "
+            "batch failure is an error (exit 1), never a fallback to a local "
+            "run. Not with --check/--rerun. "
             "See docs/cli/lvs.md's 'Batch backend'"
         ),
     )

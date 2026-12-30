@@ -4773,7 +4773,8 @@ library fields and the SPICE side's form) and `environment.reference_verilog`
 (one `{path, sha256, modules}` per file). `--check` re-hashes each Verilog file
 beside `reference.netlist`, and `--rerun` replays the whole reference. With
 `--backend batch` the Verilog files must be tracked files under the batch root,
-and `reference.netlist` must be self-contained (no `.include` / `.inc`).
+and `reference.netlist` must be self-contained (no `.include` / `.inc`, and no
+`.lib` that names a file).
 
 ## Power/ground connectivity (issue #1952)
 
@@ -6359,11 +6360,12 @@ reduced layout, both reports and the `--check --rerun` output.
 --backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
 `KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
 `batch-fleet.env` resolution and the same runner-version preflight. It is
-for the compare whose inline extraction outlives a session: a routed block
-abstracted against its gate-level netlist, the shape
+for the compare that outlives a session: a routed block abstracted against
+its gate-level netlist, the shape
 [`layout.abstract_cells`](#mixed-level-lvs-a-transistor-level-region-plus-black-box-cells-layoutabstract_cells-issue-2853)
 and ["Digital gate-level LVS"](#digital-gate-level-lvs-referenceform--gate-level-verilog-issue-1336)
-describe.
+describe, or a large flat device-level compare against a SPICE netlist
+(issue #12180). You choose it: there is no size threshold.
 
 ```bash
 klt lvs lvs.json --backend batch --format json -o lvs-report.json
@@ -6375,12 +6377,53 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   byte-identical to a run before this flag existed.
 - **The shape it carries.** The inline-extraction `layout.file` form — with
   or without `layout.abstract_cells`, `layout.abstract_cell_lef` and
-  `layout.abstract_cell_pins` — against a `reference.form:
-  "gate-level-verilog"` reference, on engine `"klayout"`. `layout.netlist`,
-  `engine: "netgen"` / `"klayout-runset"` (with `--deck-file` /
-  `--deck-var`), and every other `reference.form` are refused before any S3
-  write, naming the field: their compare is short, or writes its own
-  scratch files. Run those with `--backend local`.
+  `layout.abstract_cell_pins` — on engine `"klayout"` (the default), against
+  one of the reference shapes below. `layout.netlist`, `engine: "netgen"` /
+  `"klayout-runset"` (with `--deck-file` / `--deck-var`) and an unknown
+  `reference.form` are refused before any S3 write, naming the field. Run
+  those with `--backend local`. Every shape needs `layout.file`,
+  `layout.deck`, `layout.top`, `reference.netlist` and `reference.top`.
+
+  | Reference | `reference.form` | Pin-order source (`reference.library` or `reference.pin_order_files`) |
+  | --- | --- | --- |
+  | Standalone SPICE | `"plain-element"` (or omitted), `"subckt-call"` | Not needed. A local run ignores both fields, and batch leaves them out of the runner's request. That does not exclude the files they name: the tracked-tree selection ("What is uploaded", below) decides what is uploaded. |
+  | Gate-level Verilog | `"gate-level-verilog"` | Required. |
+  | [Composite](#composite-reference-a-spice-top-plus-gate-level-verilog-referencegate_level_verilog-issue-11156) (SPICE top plus `reference.gate_level_verilog`) | `"plain-element"` (or omitted), `"subckt-call"` | Required. |
+
+- **Standalone SPICE.** No Verilog, pin-order library or PDK selection is
+  needed. `subckt-call` is converted on the runner with the request's
+  `reference.deck` / `reference.device_map`, and the collected report's
+  `reference_conversion` records them. A `plain-element` request's
+  `reference.deck` is recorded there too.
+
+  ```json
+  {
+    "layout": {"file": "layout/dac.gds", "deck": "sky130", "top": "dac"},
+    "reference": {
+      "netlist": "netlist/dac.spice",
+      "top": "dac",
+      "form": "subckt-call",
+      "deck": "sky130"
+    }
+  }
+  ```
+
+  ```bash
+  klt lvs lvs-dac.json --backend batch --wait-for-capacity 600 --format json -o lvs-report.json
+  klt lvs --check lvs-report.json --format json   # re-hashes the stream and netlist
+  ```
+
+- **A SPICE netlist must be self-contained.** The collected report pins the
+  files the request names, not an include closure, so a SPICE
+  `reference.netlist` (standalone or composite) that reads another file is
+  refused before any S3 write, naming the card: any `.include` / `.inc`, and
+  any `.lib` other than a one-argument `.lib <section>` opening (bare or
+  quoted). Its line breaks must be LF or CRLF: a lone CR, form feed, vertical
+  tab or other Unicode line break is refused too, because the `subckt-call`
+  converter starts a new card there and the SPICE reader does not. The check
+  reads the netlist as archived for upload. This holds
+  whether the other file is tracked or not. Inline it (or flatten the netlist) to use
+  batch, or run `--backend local`, which records the closure.
 - **One compare per job.** `--check` (with or without `--rerun`), `--layout`
   and `--reference` run on this host; with an explicit `--backend batch`,
   `--check` is refused (exit `1`).
@@ -6391,8 +6434,8 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   input path made root-relative, executed on the runner as
   `klt lvs request.json` with `KLT_LVS_BACKEND=local` (no recursion).
   `layout.file`, `layout.def_pins`, `layout.abstract_cell_lef`,
-  `reference.netlist` and `reference.pin_order_files` must be tracked files
-  under the root, so the runner has them where the request says. So must
+  `reference.netlist` and (where one is read) `reference.pin_order_files` must
+  be tracked files under the root, so the runner has them where the request says. So must
   every file a pin-order library pulls in through `.include` / `.inc`
   (resolved as a local run resolves them, nested ones too): one that is
   untracked, outside the root or left out by `--batch-exclude` is refused
@@ -6424,11 +6467,12 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   its own PDK install; name `reference.pdk` to pick its variant) and
   `options.keep_extracted` (its netlist would be written under the runner's
   scratch tree, and the report binds the original stream, so no intermediate
-  SPICE is needed). `reference.library` needs `reference.pdk` on the batch
+  SPICE is needed). For a shape that reads pin orders,
+  `reference.library` needs `reference.pdk` on the batch
   path — it selects the runner image's PDK variant, whose own install
   resolves the library — while a pin-order library tracked in the checkout
   goes through `reference.pin_order_files` and needs no PDK at all.
-  Supply at least one of those pin-order sources. Batch also checks the
+  Those shapes need at least one of the two pin-order sources. Batch also checks the
   engine-specific options before upload and rejects `options.runset_timeout_s`,
   `options.klayout_binary` and `options.abstract_cell_name_binding`. A field
   the collected report would not echo as requested is refused too, since the
@@ -6459,7 +6503,9 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `environment.layout_sha256`, `environment.reference_sha256` and the
   `sha256` of every staged pin-order source, and each staged include of a
   pin-order library must appear in that source's `includes` with its staged
-  digest. Each requested PDK library must have a named source record with a
+  digest. A SPICE reference's `environment.reference_netlist_closure` must be
+  the netlist alone, and it is renamed to your checkout's path with the other
+  envelopes. Each requested PDK library must have a named source record with a
   `$PDK_ROOT/` file path and SHA-256 digest, including when the request also
   supplies tracked pin-order files. `provenance.deck` must name the requested
   `layout.deck` and carry a `content_hash` that `--check` can verify, so a
@@ -7211,7 +7257,7 @@ section this engine buckets rather than fully structures:
 | `reference` | object \| string | The resolved reference netlist as the same `{"path", "scope"}` envelope as `layout` (issue #4984, `schema_version` 3), built from the file `environment.reference_sha256` hashes — no longer the request's verbatim, request-relative echo, which only re-hashed from the directory it was relative to. `--check` resolves it from the report's own repo, independent of cwd. A report predating v3 (and a `klayout-runset` report) carries the bare request string and is still checked as before. **One root per report (issue #5631):** `layout` and `reference` are normalised against a single repo root -- the innermost root containing every input, i.e. the outermost when inputs sit in nested repos (a vendored clone or submodule), falling back to the layout's root for unrelated sibling repos (the other input then reads `scope: "external"`). **Each input is also judged by git's verdict on its own path (issue #9457):** one the repository excludes -- above all a `.git`-less copy of a checkout staged under an unrelated repository -- reads `{"path": null, "scope": "external"}`, its content hash still pinning it, as for `klt sim` (issues #9454, #9460). Residual limitation: `--check` anchors on the report's own nearest `.git`, so a report committed *inside* the nested repo while its inputs are anchored to the outer root does not re-verify; a report written before this rule with an inner-relative `reference` must be regenerated. |
 | `top` | string | The compared top circuit's name (the layout side's resolved top cell/circuit name). |
 | `reference_top` | string | The **reference** side's resolved top circuit name (issue #1205). Equal to `top` for the ordinary compare, but different by construction for an LVS negative control — a deliberately-broken `<cell>_shorted` layout compared against the *intact* `<cell>`'s reference netlist. Recording only one top made such a report unreconstructable by `--check --rerun` (it applied the single `top` to both sides and failed with "top cell/subcircuit not found in reference netlist"). |
-| `reference_conversion` | object | Issue #2673. Present for `reference.form: "subckt-call"` or `"gate-level-verilog"`, and for any composite reference (`gate_level_verilog` beside the SPICE side's form, issue #11156). For `plain-element`, the block appears when the report records `source_cards`, `device_bulk`, `ideal_passives`, or `net_ties`. `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved paths\|null>}`, each path spelled as `provenance.pin_order_sources[].path` is (issue #9778): `"$PDK_ROOT/<relative>"` under the resolved PDK root, `{"path": "<repo-relative>", "scope": "repo"}` inside the request's checkout, else the absolute path it was read from. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. `plain-element` (issue #9183): `{"form": "plain-element", "source_cards": <object>}`; with `device_bulk` instead of or beside the policy (issue #9362): `{"form": "plain-element", "device_bulk": <object>}`. `source_cards` rides either SPICE form's block whenever the request set `reference.source_cards` (issue #9183): the applied policy, `{<letter>: "open"\|"short"}` with the letters normalised to upper case, which `--check --rerun` re-applies — without it a reference that only parses because its source cards were filtered could not be re-read. `device_bulk` rides the block of **any** form whenever the request set `reference.device_bulk` (issue #9362) and echoes the map as given, `{"<device class / model name>": "<reference net name>"}`, which `--check --rerun` re-applies — without it the rerun left the reference class one terminal short and reported its own `device.bulk_reconciled` entry as drift. On either IHP runset, `ideal_passives` echoes the binding map on either SPICE form (issues #9749, #9779). `--check --rerun` uses it to rebuild native passives before applying net ties. The `"klayout-runset"` engine emits the block the same way for an `"open"` policy on either SPICE form (issue #9316); its `subckt-call` block then carries `passthrough_callees` / `passthrough_cards` too, and (issue #9437) `native_cards`: `true` when the runset is IHP's `sg13g2.lvs` or `sg13cmos5l.lvs` and the native-card conversion ran, `false` for every other runset -- absent on reports committed before it existed. On that engine a request that declared `hints.short_nets.nets` adds `net_ties` (issue #9731) to either SPICE form's block: one `{scope, from, to}` row per group, subcircuit and replaced net, in request order -- `scope` is the `.subckt` the rewritten card sits in, as the reference spells it, or `null` outside every `.subckt`; `from` is the replaced net and `to` the group's first member, both as the request spells them. Evidence only: `--check --rerun` replays the top-level `hints` echo and recomputes these, then compares them. `net_ties` and `ideal_passives` can appear together on either SPICE form. An `ideal_passives` entry that drops a card (`{"drop": "open" \| "short"}`, issue #11087) is echoed as given like a binding, as are an R/C binding's `m` and `top` (issue #11559), which the rerun re-applies to the card; `--check --rerun` re-applies it and recomputes its `reference.ideal_passive_dropped` warning. |
+| `reference_conversion` | object | Issue #2673. Present for `reference.form: "subckt-call"` or `"gate-level-verilog"`, and for any composite reference (`gate_level_verilog` beside the SPICE side's form, issue #11156). For `plain-element`, the block appears when the report records `deck`, `source_cards`, `device_bulk`, `ideal_passives`, or `net_ties`. `deck` is the request's `reference.deck`: it selects how the reference reader classes devices, so it can change the verdict, and `--check --rerun` restores it. The `"klayout-runset"` engine, whose runset reads the reference itself, does not record it. `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved paths\|null>}`, each path spelled as `provenance.pin_order_sources[].path` is (issue #9778): `"$PDK_ROOT/<relative>"` under the resolved PDK root, `{"path": "<repo-relative>", "scope": "repo"}` inside the request's checkout, else the absolute path it was read from. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. `plain-element` (issue #9183): `{"form": "plain-element", "source_cards": <object>}`; with `device_bulk` instead of or beside the policy (issue #9362): `{"form": "plain-element", "device_bulk": <object>}`. `source_cards` rides either SPICE form's block whenever the request set `reference.source_cards` (issue #9183): the applied policy, `{<letter>: "open"\|"short"}` with the letters normalised to upper case, which `--check --rerun` re-applies — without it a reference that only parses because its source cards were filtered could not be re-read. `device_bulk` rides the block of **any** form whenever the request set `reference.device_bulk` (issue #9362) and echoes the map as given, `{"<device class / model name>": "<reference net name>"}`, which `--check --rerun` re-applies — without it the rerun left the reference class one terminal short and reported its own `device.bulk_reconciled` entry as drift. On either IHP runset, `ideal_passives` echoes the binding map on either SPICE form (issues #9749, #9779). `--check --rerun` uses it to rebuild native passives before applying net ties. The `"klayout-runset"` engine emits the block the same way for an `"open"` policy on either SPICE form (issue #9316); its `subckt-call` block then carries `passthrough_callees` / `passthrough_cards` too, and (issue #9437) `native_cards`: `true` when the runset is IHP's `sg13g2.lvs` or `sg13cmos5l.lvs` and the native-card conversion ran, `false` for every other runset -- absent on reports committed before it existed. On that engine a request that declared `hints.short_nets.nets` adds `net_ties` (issue #9731) to either SPICE form's block: one `{scope, from, to}` row per group, subcircuit and replaced net, in request order -- `scope` is the `.subckt` the rewritten card sits in, as the reference spells it, or `null` outside every `.subckt`; `from` is the replaced net and `to` the group's first member, both as the request spells them. Evidence only: `--check --rerun` replays the top-level `hints` echo and recomputes these, then compares them. `net_ties` and `ideal_passives` can appear together on either SPICE form. An `ideal_passives` entry that drops a card (`{"drop": "open" \| "short"}`, issue #11087) is echoed as given like a binding, as are an R/C binding's `m` and `top` (issue #11559), which the rerun re-applies to the card; `--check --rerun` re-applies it and recomputes its `reference.ideal_passive_dropped` warning. |
 | `parameter_tolerance` | number \| `null` | Echo of the effective `options.parameter_tolerance` (issue #589) — `null` when the option was omitted (the default exact compare). Always present, never omitted, so a consumer reading only the response can always tell whether a `"match"` was reached under a caller-supplied design tolerance at all. |
 | `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `25` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted; an empty list per class means topology only, issue #9361), `device_class_pairs` (object, issue #9361 — the resolved `{"<layout class>": "<reference class>"}` mapping; present only when the option was given, so a request without it produces a byte-identical report), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form). That key is the request echo, **not** the effective value: read the top-level `top_level_pin_anchoring` block (issue #8197) for whether anchoring ran and how many pins it asserted, and the `topology.top_level_pins_anchored` entry in `mismatches[]` for which pins it anchored. Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted), and `derive_net_anchors` (`true` only when the option was on, issue #9146 — omitted when off, the convention `compare_timeout_s` follows), and `apply_resistor_fixed_offset` (`false` only when the caller switched the resistor fixed-offset correction off, issue #9923 — omitted when it ran, the same convention). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
