@@ -85,7 +85,7 @@ class _RefusingRunner(_FakeRunner):
             unstarted = argv[-2:-1] and argv[-2].endswith("/status.json")
             if unstarted and job_id_of(argv[-2]) not in self.allocated:
                 self.calls.append(list(argv))
-                return fake_completed(returncode=1)
+                return fake_completed(returncode=1, stderr="NoSuchKey")
             return super().__call__(argv, timeout_s)
         job_id = argv[argv.index("--job") + 1]
         with self._lock:

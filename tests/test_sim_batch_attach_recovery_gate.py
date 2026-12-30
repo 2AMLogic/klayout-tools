@@ -41,7 +41,9 @@ def _never_launched(world, job_id):
     """No ``status.json`` for the probe, nor for the one after the runner
     check."""
     for _ in range(2):
-        world.runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+        world.runner.queue(
+            f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+        )
 
 
 @pytest.mark.parametrize(
@@ -116,7 +118,7 @@ def _finish_during_pointer_read(monkeypatch, unpublished, finishing):
             unpublished.discard(argv[3])
         joined = " ".join(argv)
         if joined.endswith("status.json -") and any(j in joined for j in unpublished):
-            return fake_completed(returncode=1)
+            return fake_completed(returncode=1, stderr="NoSuchKey")
         return transport(argv, timeout_s)
 
     def read_pointer(*args, **kwargs):
@@ -180,7 +182,9 @@ def test_attach_skips_gates_when_submitted_shard_needs_no_launch(
         document = world.read_map()
         document["shards"][-1]["allocation_confirmed"] = True
         world.map_path.write_text(json.dumps(document))
-        world.runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+        world.runner.queue(
+            f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+        )
     reads = _publish(tmp_path, monkeypatch, _image(klt_version=SKEWED))
     launches = _launches(world.runner)
 

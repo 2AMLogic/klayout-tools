@@ -7450,7 +7450,9 @@ def test_resume_launches_a_submitted_never_launched_shard_once(tmp_path, monkeyp
     fleet()
     job_id = _unlaunch(manifest_path, 1, "submitted")
     launches_before = len(_launches(runner))
-    runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    runner.queue(
+        f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+    )
 
     _, _, environment = fleet(resume=True)
 
@@ -7474,7 +7476,9 @@ def test_resume_never_relaunches_a_possibly_launched_shard(
     job_id = _unlaunch(manifest_path, 1, state)
     launches_before = len(_launches(runner))
     if not status_published:
-        runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+        runner.queue(
+            f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+        )
 
     fleet(resume=True)
 

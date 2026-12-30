@@ -49,7 +49,9 @@ def test_resume_reports_the_launch_it_made_and_omits_the_job_it_only_collected(
 
     # Shard 1 was submitted but never launched; resume launches it.
     job_id = _unlaunch(manifest_path, 1, "submitted")
-    runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    runner.queue(
+        f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+    )
     _, _, environment = fleet(request=request, resume=True)
 
     assert "capacity_wait" not in environment["fleet"][0]  # collected only
