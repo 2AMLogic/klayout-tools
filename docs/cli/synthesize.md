@@ -259,6 +259,9 @@ write_verilog -noattr <netlist path>
 The three bracketed lines are emitted together, or none of them: only when the
 resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
 
+[`synthesis.flatten`](#flattening-before-mapping-synthesisflatten) adds two
+lines between `setattr` and `synth`.
+
 **`(* whitebox *)` modules (issue #10949).** Every `read_verilog` of the RTL
 `sources` carries `-nowb`, and the reads end with the one `setattr` line. A
 module marked `(* whitebox *)` (or `(* lib_whitebox *)`) in `sources` is this
@@ -485,6 +488,7 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_fsm.enc` | The FSM encoding map `synth -encfile` wrote (issue #10176; `fsm_encoding_path` in the response): `.fsm <module> <signal>` and one `.map <RTL bits> <netlist bits>` line per state of every state machine Yosys re-encoded. Empty — and reported as `null` — when there was none. It is an input to a later `klt equiv`, not to this run's own proof: the gate reads it from the run directory. |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
+| `<top>_hierarchy_stats.json` | The `stat -json` taken just before `flatten`, naming every module the design uses — present only with [`synthesis.flatten`](#flattening-before-mapping-synthesisflatten). |
 | `<top>_pre_map_stats.json` | The `stat -json` taken just before `dfflibmap`, after `synth` and the `latch_map` `techmap` — where every inferred latch is still a `$_DLATCH_*_` primitive unless `latch_map` already mapped it. The file `structural.latches` is read from (issue #10775). |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below), and never on the [`abc_genlib`](#genlib-mapping-for-small-libraries-synthesisabc_genlib) path. |
 | `<top>_abc.genlib` | The gate library `abc -genlib` mapped through (`synthesis.abc_genlib.path` in the response) — present only with `synthesis.abc_genlib`: one `GATE` per usable Liberty cell, generated from its `area` and pin `function` attributes, plus three placeholder gates. A run artifact like the script: the generated `.ys` reads it from the run directory, so it replays with the script. |
@@ -504,7 +508,8 @@ and `run_id` still identifies the retained directory next to that request.
 
 Use the optional top-level `synthesis` object to select ABC mapping effort and a wall-clock budget.
 The same object carries [`memory_nordff`](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff)
-and [`preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state),
+[`flatten`](#flattening-before-mapping-synthesisflatten) and
+[`preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state),
 which are independent of the settings below.
 
 | Request | Generic mapping | Standard-cell mapping |
@@ -799,6 +804,53 @@ combines with `abc_fast`, `abc_script`, `abc_genlib`, `memory_nordff` and the
 It can change `area_um2`, `instance_count` and timing. The report's
 `synthesis` block records `"preserve_state": true`; with the option off the key
 is absent and the generated script is unchanged.
+
+### Flattening before mapping (`synthesis.flatten`)
+
+By default the module hierarchy survives synthesis and ABC maps each module on
+its own, so it cannot optimize a combinational path that crosses a module
+boundary.
+
+```json
+{"synthesis": {"flatten": true}}
+```
+
+`flatten` is a boolean, `false` when omitted. `true` adds these lines to the
+generated script, after `proc` (and after any
+[adder substitution](#arithmetic-architecture-adders)) and before `synth`, so
+the flattening happens before any mapping:
+
+```
+tee -q -o <top>_hierarchy_stats.json stat -json -top <hdl_toplevel>
+flatten -noscopeinfo
+```
+
+- **A `(* keep_hierarchy *)` module stays a separate module**, with its own
+  `modules` row. So does an instance that carries the attribute. Unmarked
+  modules below a kept one are flattened into it.
+- Blackboxes — [hard macros](#hard-macros-requestmacros), `(* blackbox *)`
+  modules and library cells the RTL instantiates — stay instances.
+- Child modules are gone from the netlist and from
+  [`modules`](#modules-per-module-area-and-cell-counts) and
+  [`memory_mapping`](#memory_mapping-inferred-memory-evidence): a child's
+  memory is reported under the module it was flattened into, once per
+  instance. Their nets and registers are renamed with the instance path
+  (`\u_bank.r0`).
+- `-noscopeinfo` prevents each dissolved instance from adding a bookkeeping
+  cell to `instance_count`. On older Yosys builds such as 0.33, plain
+  `flatten` already has this behavior and the script omits the flag.
+- Every script that maps the design carries the passes: the mapping script,
+  the pre-ABC stage of an
+  [`abc_timeout_s`](#generic-abc-timeout-and-pre-abc-checkpoint) run,
+  arithmetic and declaration-order trials, and the memory-evidence script
+  (without the first line). It combines with every other `synthesis` setting.
+- The report's `synthesis` block records `"flatten": true`. The key is absent
+  when the option is off, and so are the lines in the generated script.
+- [`outputs.elaborated_design`](#elaborated_design-the-design-before-mapping)
+  is not affected; it stays hierarchical.
+
+Flattening changes `area_um2`, `instance_count` and timing, in either
+direction.
 
 ### ABC constraints, delay target, and cell exclusions
 
@@ -1453,7 +1505,9 @@ read.
 
 The script runs `synth`, then `abc -g simple`, `stat -json` and
 `write_verilog -noattr`. It has no `read_liberty`, `dfflibmap`, `-liberty` or
-`hilomap`. Hierarchy is kept, as for a library target.
+`hilomap`. Hierarchy is kept unless the request sets
+[`synthesis.flatten`](#flattening-before-mapping-synthesisflatten), as for a
+library target.
 
 ### Gate set and netlist form
 
@@ -1526,7 +1580,7 @@ Each of these needs a library. Giving one is an error (exit 1) that names it:
 - `--restructure-timing`
 
 Everything else applies, including `parameters`, `defines`, `sv_frontend`,
-`structural.expected_latches`, `synthesis.abc_fast` (whose
+`structural.expected_latches`, `synthesis.flatten`, `synthesis.abc_fast` (whose
 `reduced_passes` then reads `generic_gates` where a library run reads
 `liberty`), `synthesis.abc_timeout_s`, `synthesis.memory_nordff`,
 `synthesis.preserve_state` and `outputs.elaborated_design`.
@@ -2501,6 +2555,7 @@ separately if it turns out to matter for evidence-record committing.
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `synthesis.memory_nordff` | boolean \| omitted | Keep flip-flops out of memory and ROM read ports (`synth -nordff`). Default `false`. See [Keeping registers out of memory read ports](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff). |
+| `synthesis.flatten` | boolean \| omitted | Flatten the module hierarchy before mapping, so ABC optimizes across module boundaries. `(* keep_hierarchy *)` modules stay separate. Default `false`. See [Flattening before mapping](#flattening-before-mapping-synthesisflatten). |
 | `synthesis.preserve_state` | boolean \| omitted | Keep every flip-flop, latch and state encoding in the netlist. Default `false`. See [Keeping every register and state encoding](#keeping-every-register-and-state-encoding-synthesispreserve_state). |
 | `synthesis.abc_genlib` | boolean \| omitted | Map through a gate library generated from the resolved liberty (`abc -genlib`) instead of `abc -liberty` — the way to synthesize a library ABC's own reader refuses (fewer than three cell classes, or no buffer). Default `false`. On this path `abc` gets no `-constr`/`-D`/`-dont_use` and `timing` is `null`; the exclusion list is applied by leaving cells out of the genlib (and, for sequential cells, by `dfflibmap -dont_use`). Mutually exclusive with `abc_script`. See [Genlib mapping](#genlib-mapping-for-small-libraries-synthesisabc_genlib). |
 | `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout` and an optional boolean `structural_fallback` (default `false`, see [the structural fallback](#structural-fallback-for-an-inconclusive-proof)). Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
@@ -2911,9 +2966,11 @@ diff when it predates them.
 ## Fan-out control: replicated drivers (`keep_hierarchy`)
 
 To cap fan-out by duplicating a driver (a flop or gate) in RTL, the copies
-must survive synthesis. The generated script runs `synth -top` without
-`flatten`, then `dfflibmap` and `abc`, and Yosys's `opt_merge` folds
-identical drivers back into one.
+must survive synthesis. The generated script runs `synth -top` (without
+`flatten` unless the request sets
+[`synthesis.flatten`](#flattening-before-mapping-synthesisflatten)), then
+`dfflibmap` and `abc`, and Yosys's `opt_merge` folds identical drivers back
+into one.
 
 - **Registers: mark every copy `(* keep *)`.** Two registers with the same
   `d` map to two flops, each driving its own loads
@@ -3791,9 +3848,8 @@ field a report grows.
 
 ### Child instance names after linking
 
-`synth -top <hdl_toplevel>` maps each module once and leaves the hierarchy in
-place; nothing is flattened. `<top>_synth.v` still declares every child module,
-and the top instantiates each one under the instance name the RTL gave it:
+With the default hierarchical mapping, `synth -top <hdl_toplevel>` maps each
+module once. The child instances in `<top>_synth.v` keep their RTL names.
 
 ```verilog
 module child(...);
@@ -3812,6 +3868,11 @@ name in the placed DEF. Cells of the top module keep bare names. `klt
 place-and-route`'s `instance_groups` globs match these names, so
 `"u_child_0/*"` names one child instance's cells; see
 [Placement regions](place-and-route.md#placement-regions) (issue #11289).
+
+With [`synthesis.flatten`](#flattening-before-mapping-synthesisflatten), a
+child dissolved during mapping loses its instance path, so a placement glob
+such as `"u_child_0/*"` no longer selects its logic. To retain that boundary
+for placement, mark the module or instance `(* keep_hierarchy *)`.
 
 ## Named sources the top does not use
 
@@ -4101,7 +4162,10 @@ script and netlist it produced.
 `hdl_toplevel`, since each is mapped by its own ABC run — in a hierarchical
 design the registers usually sit below the top, where only the top's
 declarations moving left nothing to permute. The used modules are read from
-the as-written run's own `<top>_stats.json`: `stat -top` lists the top and
+the as-written run's own `<top>_stats.json` (with
+[`synthesis.flatten`](#flattening-before-mapping-synthesisflatten), from
+`<top>_hierarchy_stats.json`, taken before the hierarchy is dissolved):
+`stat -top` lists the top and
 the modules under it, so a module nothing instantiates is absent, left
 exactly as written and not counted. A module instantiated more than once is
 one entry, and one elaborated with overridden parameters appears there
@@ -4322,9 +4386,10 @@ hashed under its own label and never equals either of them, so a report that
 carries a pin still drifts on a reorder whatever its `content_hash` says.
 
 The `synthesis` check compares the fast flag, reduced passes, custom script
-SHA-256, `memory_nordff` and `preserve_state`. A legacy report with no block uses default mapping.
-A malformed block or a change in mapping effort, script content,
-`memory_nordff` or `preserve_state` reports `drifted`. Full
+SHA-256, `memory_nordff`, `preserve_state` and `flatten`. A legacy report with
+no block uses default mapping. A malformed block or a change in mapping
+effort, script content, `memory_nordff`, `preserve_state` or `flatten`
+reports `drifted`. Full
 `--rerun` compares both the original and restructured netlist proof verdicts
 and ignores the elapsed time of each proof.
 
@@ -4774,8 +4839,8 @@ from the run directory instead, so this layout does not resolve there (see
   `--hosts` flag.
 - **Observability stripping and negative controls.** This command has no
   flag, request field or pre-pass that removes debug or probe logic, and it
-  does not report a "before and after" flop delta. Synthesis is never
-  flattened: the generated script runs `synth -top` and leaves the
+  does not report a "before and after" flop delta. By default synthesis is
+  not flattened: the generated script runs `synth -top` and leaves the
   hierarchy intact.
   One consequence matters for anyone building an observability negative
   control. Suppose you write a wrapper top that leaves a module's debug
@@ -4788,9 +4853,10 @@ from the run directory instead, so this layout does not resolve there (see
   (issue #2746) records reproducible experiments. It rejects a
   general-purpose pre-pass driven by signal names or by attributes, and
   proposes a bounded alternative: a caller-authored wrapper, measured as a
-  flatten-matched pair. Any production change, such as an opt-in flatten
-  control, needs a separately reviewed follow-up issue. The spike is not
-  a shipped feature.
+  flatten-matched pair.
+  [`synthesis.flatten`](#flattening-before-mapping-synthesisflatten) (issue
+  #11986) provides the flattening such a pair needs; the wrapper and the
+  comparison remain the caller's. The spike is not a shipped feature.
 - **A second synthesis engine.** `request.engine` exists from day one so a
   later backend (e.g. a Siemens tool) is an additive enum value and a new
   glue module, never a contract-shape change — but only `"yosys"` is

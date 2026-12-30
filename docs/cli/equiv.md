@@ -871,7 +871,8 @@ clear the attribute on modules and on cells immediately before `flatten`
   still prove `"equivalent"`. A mapped run reports a trace as
   `"inconclusive"` (see "FSM encoding map" above).
 - Only the comparison flattens. `klt synthesize`'s own netlist keeps its
-  hierarchy and its replicated drivers exactly as before.
+  hierarchy and its replicated drivers exactly as before, unless the request
+  sets [`synthesis.flatten`](synthesize.md#flattening-before-mapping-synthesisflatten).
 - A module declared opaque (`blackbox_verilog` / `blackbox_liberty`) has no
   body to flatten and stays an opaque instance ("Opaque instances" below).
 - A named opaque cut refuses a non-blackbox child that survives flattening.
