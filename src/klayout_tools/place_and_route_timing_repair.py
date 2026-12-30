@@ -110,6 +110,14 @@ class TimingRepairMargins:
             field: self.constrained and getattr(self, field) for field in SWITCH_FIELDS
         }
 
+    def reaches_repair(self, target_stage: str) -> bool:
+        """Can the run reach the first setup and hold repair in place?"""
+        return (
+            self.constrained
+            and self.resizer_repair
+            and STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
+        )
+
     def response_block(self, target_stage: str) -> dict[str, Any]:
         """The additive top-level ``timing_repair`` block: the validated
         margins echoed (``null`` when omitted) and the parasitic basis the
@@ -117,20 +125,13 @@ class TimingRepairMargins:
         ``"placement"`` only when ``repair_timing`` actually ran -- a
         constrained run with ``resizer_repair`` on whose ``target_stage`` is
         ``place`` or later -- and ``null`` otherwise."""
-        repaired = self.applied_fields()["resizer_repair"] and _reaches_repair(
-            target_stage
-        )
         return {
             "setup_margin_ns": self.setup_ns,
             "hold_margin_ns": self.hold_ns,
-            "parasitic_basis": PARASITIC_BASIS if repaired else None,
+            "parasitic_basis": PARASITIC_BASIS
+            if self.reaches_repair(target_stage)
+            else None,
         }
-
-
-def _reaches_repair(target_stage: str) -> bool:
-    """True when ``target_stage`` is ``place`` or later, i.e. the run
-    reaches the first ``repair_timing`` call."""
-    return STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
 
 
 def _validate_switch(request: dict[str, Any], field: str) -> bool:

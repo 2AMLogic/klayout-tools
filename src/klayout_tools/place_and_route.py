@@ -921,7 +921,6 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the same masters that OpenROAD will load.
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
@@ -946,8 +945,8 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    # Announce layout risks before DRT-0218 or DPL-0701 can prevent a report.
     layer_floor = preflight_layer_floor(cell_library, library, corner_override)
-    # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
@@ -960,6 +959,8 @@ def _run_single_corner(
         corner_override,
         netlist_path,
         hdl_toplevel,
+        target_stage=target_stage,
+        timing_margins=timing_margins,
     )
 
     placement_routability: dict[str, Any] = {}
@@ -970,8 +971,7 @@ def _run_single_corner(
     resumed_stages: list[str] = []
     released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
-    # Issue #7411: deduplicated STA-1253/STA-1311 lines, for `warnings`.
-    liberty_warning_lines: list[str] = []
+    liberty_warning_lines: list[str] = []  # deduplicated STA-1253/STA-1311 (#7411)
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
     compose = _stage_script.script_composer(

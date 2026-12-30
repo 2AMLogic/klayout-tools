@@ -8521,9 +8521,14 @@ instances, re-synthesize without those masters or increase the tap
 The warning separately lists over-wide masters that repair or CTS may
 select. These masters have a signal pin (a `PIN` whose `USE` is anything
 other than `POWER`, `GROUND` or `NC`). Library defaults and
-`library.dont_use` filter this list. A default that hold repair lifts
-([ASAP7's `HB*` delay cells](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927))
-does not filter it, since hold repair can still insert such a master.
+`library.dont_use` filter this list. The pre-flight counts
+[ASAP7 hold buffers](#asap7-hold-buffers-are-for-hold-repair-only-issue-11927)
+as candidates for hold repair only when the request has a clock, reaches
+`place` or later and leaves `resizer_repair` enabled.
+If `library.cts_buffer` names a hold buffer, the pre-flight also counts that
+one master when a constrained run reaches `cts` or `route`, even with repair
+disabled. CTS can use it if a clock has registered fanout. Choose a narrower
+clock buffer or increase the tap distance to fit it.
 Existing instances of excluded masters still count. A master exactly as wide
 as the gap fits. A request with no tap insertion skips the check.
 
@@ -8570,7 +8575,7 @@ pre-flight flagged the request, `error.tap_gap_risk` is this object.
 | `pitch_um` | number | The interior-row tap-to-tap pitch, in µm. |
 | `gap_um` | number | `pitch_um` less the tap master's width. |
 | `masters` | array\<object\> | Every selectable over-wide master in LEF name order, each `{name, width_um}`. Empty if all are excluded. |
-| `dont_use` | array\<string\> | Names from `masters` that can be appended to `request.library.dont_use` to prevent future selections. |
+| `dont_use` | array\<string\> | Names from `masters` that can be appended to `request.library.dont_use` to prevent future selections. An ASAP7 hold buffer selected for CTS stays in `masters` and is omitted here because the request cannot exclude its clock buffer. |
 | `instantiated_masters` | array\<object\>, optional | Over-wide masters already in the input design, in LEF name order. Each entry contains `name`, `width_um` and `instance_count`. Present only when the pre-flight finds at least one such instance. |
 
 The key is absent when the pre-flight found no risk. `DPL-0701` alone does

@@ -28,7 +28,6 @@ from klayout_tools.place_and_route_eco_script import (
     repair_script_lines,
 )
 from klayout_tools.place_and_route_request import _validate_library
-from klayout_tools.place_and_route_tap_gap import tap_gap_risk
 from klayout_tools.place_and_route_timing_repair import TimingRepairMargins
 from test_place_and_route_eco import _parse
 from test_place_and_route_library import _stage_lines
@@ -338,48 +337,6 @@ def test_eco_sessions_exclude_hold_buffers_and_repair_nothing(
     )
     for lines in (repair_script_lines(session), after_script_lines(session)):
         assert _replay(lines) == ([], _ALL)
-
-
-@pytest.mark.parametrize("name", _NAMES)
-def test_tap_gap_still_counts_an_over_wide_hold_buffer(tmp_path, name):
-    """Hold repair can still insert one, so the default does not hide it."""
-    tech_lef = tmp_path / "t.lef"
-    tech_lef.write_text(
-        "VERSION 5.7 ;\nUNITS\n  DATABASE MICRONS 1000 ;\nEND UNITS\nEND LIBRARY\n"
-    )
-    cell_lef = tmp_path / "c.lef"
-    cell_lef.write_text(
-        "VERSION 5.7 ;\n"
-        "MACRO TAPCELL_ASAP7_75t_R\n  SIZE 0.108 BY 0.27 ;\n"
-        "END TAPCELL_ASAP7_75t_R\n"
-        "MACRO HB4xp67_ASAP7_75t_R\n  SIZE 60 BY 0.27 ;\n"
-        "  PIN A\n    DIRECTION INPUT ;\n  END A\n"
-        "END HB4xp67_ASAP7_75t_R\nEND LIBRARY\n"
-    )
-
-    def risk(library, **netlist):
-        power = pnr._validate_power({"preset": "asap7sc7p5t"}, name, library)
-        lefs = str(cell_lef), str(tech_lef)
-        return tap_gap_risk(name, library, power, *lefs, **netlist)
-
-    assert [master for master, _width in risk(_library(name)).masters] == [
-        "HB4xp67_ASAP7_75t_R"
-    ]
-    assert risk(_library(name, dont_use=["HB*"])) is None
-
-    # An existing instance counts whether or not the master is still selectable.
-    netlist = tmp_path / "top.v"
-    netlist.write_text(
-        "module top (a);\n  input a;\n  HB4xp67_ASAP7_75t_R u0 (.A(a));\nendmodule\n"
-    )
-    existing = {"netlist_path": str(netlist), "hdl_toplevel": "top"}
-    instantiated = (("HB4xp67_ASAP7_75t_R", 60.0, 1),)
-    default = risk(_library(name), **existing)
-    assert [master for master, _width in default.masters] == ["HB4xp67_ASAP7_75t_R"]
-    assert default.instantiated_masters == instantiated
-    excluded = risk(_library(name, dont_use=["HB*"]), **existing)
-    assert excluded.masters == ()
-    assert excluded.instantiated_masters == instantiated
 
 
 @pytest.mark.parametrize("name", _NAMES)

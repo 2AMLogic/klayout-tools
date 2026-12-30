@@ -170,13 +170,14 @@ def hold_repair_exclusions(
 
 
 def always_excluded_patterns(
-    cell_library: str, library: dict[str, Any] | None
+    cell_library: str, library: dict[str, Any] | None, *, hold_repair: bool
 ) -> tuple[str, ...]:
-    """The exclusions no step lifts: a master matching one is never selected."""
+    """Patterns in force throughout the requested repair passes."""
+    patterns = effective_patterns(cell_library, library)
+    if not hold_repair:
+        return patterns
     lifted = hold_repair_exclusions(cell_library, library).lifted
-    return tuple(
-        glob for glob in effective_patterns(cell_library, library) if glob not in lifted
-    )
+    return tuple(glob for glob in patterns if glob not in lifted)
 
 
 def cell_exclusion_fields(
