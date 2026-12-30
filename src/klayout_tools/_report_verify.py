@@ -469,9 +469,9 @@ EXTRACT_PATH_ONLY_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("resistance_subcircuit", "path"),
         ("abstracted_cells", LIST_ITEM, "lef_path"),
         ("parasitics", "coefficient_file", "path"),
+        ("parasitics", "resistance_temperature", "coefficient_file", "path"),
         ("pdk", "root"),
-        # Run-scoped, not a path: wall-clock measurements of this one run
-        # (issue #3181) -- never part of the result being compared.
+        # Run-scoped wall-clock measurements, never compared (issue #3181).
         ("timing",),
     }
 )

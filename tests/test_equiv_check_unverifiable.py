@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv_elaboration, equiv_report
+from klayout_tools import equiv_elaboration, equiv_report, equiv_yosys
 from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
 from test_equiv_fsm_encoding import _COUNTER_RTL, _RING_RTL
@@ -89,16 +90,28 @@ def test_a_yosys_error_during_reelaboration_is_unverifiable(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "declaring,stage",
-    [(False, "yosys (elaboration)"), (True, "yosys (opaque-instance check)")],
+    "declaring,script,stage",
+    [
+        (False, "equiv_seq_elaborate.ys", "yosys (elaboration)"),
+        (True, "equiv_seq_opaque.ys", "yosys (opaque-instance check)"),
+    ],
     ids=["elaboration", "opaque-check"],
 )
 def test_a_reelaboration_that_times_out_is_unverifiable(
-    tmp_path, capsys, declaring, stage
+    tmp_path, monkeypatch, capsys, declaring, script, stage
 ):
-    committed, request = _mapped_report(tmp_path, declaring=declaring, timeout_s=0.001)
+    committed, request = _mapped_report(tmp_path, declaring=declaring)
+    launched = []
+
+    def time_out(cmd, **kwargs):
+        launched.append(Path(cmd[2]).name)
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    # A real budget, however small, can be beaten by a fast enough Yosys.
+    monkeypatch.setattr(equiv_yosys, "run_in_group", time_out)
 
     _assert_unverifiable(committed, request, f"{stage} did not complete", capsys)
+    assert launched == [script] * 3
 
 
 def test_an_input_edited_during_reelaboration_is_unverifiable(

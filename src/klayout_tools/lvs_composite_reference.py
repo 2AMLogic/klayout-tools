@@ -213,6 +213,7 @@ def prepare_composite_reference(
     combined = "\n".join(texts)
     port_aliases: dict[str, dict[str, str]] = {}
     case_folds: list[dict[str, str]] = []
+    master_pin_orders: dict[str, list[str]] = {}
     converted = _convert_reference_text(
         ", ".join(files),
         combined,
@@ -220,6 +221,7 @@ def prepare_composite_reference(
         False,
         case_folds,
         port_aliases,
+        master_pin_orders=master_pin_orders,
     )
     netlist = _read_spice(converted)
     module_names = reference_module_names_from_text(combined)
@@ -251,6 +253,7 @@ def prepare_composite_reference(
         converted_text=None,
         source_sha256=None,
         module_names=module_names,
+        master_pin_orders=master_pin_orders,
         composite=composite,
     )
 

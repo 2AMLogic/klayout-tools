@@ -409,7 +409,7 @@ def assemble_lvs_report(
             "anchored_pin_count": len(anchored_pins),
         },
         **derived_net_anchors_block(derived_anchors),
-        # Issue #2461: per participating resistor/capacitor device class,
+        # Issue #2461: per participating resistor/capacitor/diode device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the
         # `device.geometry_not_compared` warning (and of the

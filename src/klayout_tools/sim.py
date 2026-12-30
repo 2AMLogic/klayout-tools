@@ -427,6 +427,7 @@ from . import (
     sim_include_reader,
     sim_population_limits,
     sim_regrade,
+    sim_step_tline,
     sim_xspice_bridge,
 )
 from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
@@ -1771,9 +1772,9 @@ def _dispatch_deck_request(
 
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
-    """Everything :func:`_prepare_sim_request` validated and resolved, before any
-    corner is dispatched. Field names match the locals of the dispatch tail in
-    :func:`_run_sim_corners`, which unpacks them one-for-one."""
+    """Validated inputs from :func:`_prepare_sim_request` before dispatch.
+    Field names match the locals unpacked by :func:`_run_sim_corners`.
+    """
 
     analysis: Any
     artifacts_dir: Any
@@ -1820,6 +1821,7 @@ class _ResolvedSimRequest:
     portable_artifacts: Any
     preflight_warning: Any
     provenance_pdk: Any
+    recovery_check: Callable[[], None] | None
     repo_root: Any
     request: Any
     request_dir: Any
@@ -1864,20 +1866,14 @@ def _prepare_sim_request(
     capacity_retries: int | None = None,
     timeout_s: float | None = None,
     dry_run: bool = False,
+    attach_job_id: str | None = None,
 ) -> _ResolvedSimRequest:
-    """The up-front validate-and-resolve phase of :func:`_run_sim_corners`.
+    """Validate the loaded, expanded request before writing artifacts or dispatching.
 
-    ``request`` is the caller's already-loaded request (the
-    :func:`load_request` result from :func:`run_sim` or batch preflight);
-    the file is read and its measurement templates expanded exactly once
-    per entry point, never re-read here. ``request_path`` is still used to
-    resolve relative inputs and provenance. ``dry_run`` reaches only
-    :func:`_maybe_gate_instances` (issue #11404): everything else here is
-    validated exactly as a real run validates it.
-
-    Everything here runs before the first artifact write or backend dispatch;
-    the order of the checks is the error precedence the JSON reports, so it
-    must not be reordered."""
+    Use ``request_path`` for relative inputs and provenance. Preserve check order
+    for JSON error precedence. Only instance gating treats a dry run differently
+    (#11404). An attach defers the T-line check to shard recovery (#12201).
+    """
     request_identity = sim_netlist_identity.request_identity(request)  # #11395
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
@@ -2402,14 +2398,17 @@ def _prepare_sim_request(
     sim_supply_relative.validate_limits(
         measurements_spec, supply_maps, monte_carlo_spec
     )
-    # Issue #2482: the same pre-dispatch check for a step's own `alter`
-    # overrides (plus a clash with the corner's own supply axis).
+    # Issue #2482: step `alter`s; #12201: a repeated `tran` over a lossless line.
     sim_steps.validate_alter_targets(analysis, *checked)
     sim_passes.validate_alter_targets(analysis, *checked)
+    recovery_check = sim_step_tline.preflight(
+        analysis,
+        dispatch_netlist_path,
+        *checked[2:],
+        attaching=attach_job_id is not None,
+    )
     _validate_search_targets(measurements_spec, netlist_path, corner_points)
-    # Issue #2977: the declarative timed stimulus, validated and expanded
-    # before any corner is dispatched (an off-host worker re-expands it
-    # from the forwarded request).
+    # Issue #2977: off-host workers re-expand the stimulus from the request.
     stimulus_signals, stimulus_by_corner = _resolve_stimulus(
         request, analysis, engine, *checked
     )
@@ -2560,6 +2559,7 @@ def _prepare_sim_request(
         portable_artifacts=portable_artifacts,
         preflight_warning=preflight_warning,
         provenance_pdk=provenance_pdk,
+        recovery_check=recovery_check,
         repo_root=repo_root,
         request=request,
         request_dir=request_dir,
@@ -2613,11 +2613,9 @@ def _run_sim_corners(
     retry_errored: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """The corner-sweep body of :func:`run_sim`, which documents every
-    parameter, the request/response contract and the deck-list alternative.
-    Its own function so the deck dispatch adds nothing to this sweep's
-    complexity budget. ``request`` is ``run_sim``'s already-loaded one, so the
-    file is read and expanded once per run."""
+    """Sweep corners using the request :func:`run_sim` loaded and expanded once.
+    Keeping deck dispatch separate preserves the sweep's complexity budget.
+    """
     # An attach submits nothing, so the flag reaches no job (issue #12097).
     launch_wait_s = capacity_wait_s if attach_job_id is None else None
     resolved = _prepare_sim_request(
@@ -2639,6 +2637,7 @@ def _run_sim_corners(
         pdk_root=pdk_root,
         timeout_s=timeout_s,
         dry_run=dry_run,
+        attach_job_id=attach_job_id,
     )
     sim_batch_pdk.require_expected_stamp(resolved.request, submit_only, attach_job_id)
     analysis = resolved.analysis
@@ -3093,6 +3092,7 @@ def _run_sim_corners(
                     "batch_netlist": netlist_digests,
                     "capacity_wait_flag": launch_wait_s,
                     "attach_evidence": attach_evidence,
+                    "recovery_check": resolved.recovery_check,
                     "explicit_points": dispatch_points if resume_subset else None,
                 }
                 if backend == "batch"

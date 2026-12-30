@@ -13,10 +13,12 @@ _extract_request`), so both forms run through these parsers unchanged.
 from __future__ import annotations
 
 import argparse
+from typing import Any
 
 from ..extract import ExtractError
 from ..extract_runset import RUNSET_ENGINE
 from ..parasitics_file import layer_source_file
+from ..parasitics_temperature import resistance_temperature_from_flags
 
 
 def _require_deck(args: argparse.Namespace) -> None:
@@ -111,6 +113,17 @@ def _parse_resistance_paths(
     return queries
 
 
+def _coefficient_args(args: argparse.Namespace) -> dict[str, Any]:
+    """``run_extract``'s coefficient inputs: ``--parasitics-file`` (issue
+    #11236) and the resistance-temperature pair (issue #12122)."""
+    return {
+        "parasitics_file": args.parasitics_file,
+        "resistance_temperature": resistance_temperature_from_flags(
+            args.resistance_temperature_c, args.resistance_tempco_file
+        ),
+    }
+
+
 def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
     """The requirement a parasitic-only flag breaks without ``--parasitics``
     (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
@@ -122,6 +135,12 @@ def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
         return None
     if args.parasitic_variants:
         return "--parasitic-variant requires --parasitics"
+    temperature = _coefficient_args(args)["resistance_temperature"]
+    if temperature is not None and args.engine != RUNSET_ENGINE:
+        return (
+            "--resistance-temperature-c and --resistance-tempco-file require "
+            "--parasitics"
+        )
     if (
         args.parasitics_file
         and args.engine != RUNSET_ENGINE

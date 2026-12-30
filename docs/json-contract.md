@@ -4002,6 +4002,7 @@ ignored (issue #5586) — a per-list-entry exclusion belongs in a
 | `extract` | `resistance_subcircuit.path` | `{path, scope}` of the deck `--resistance-subcircuit` writes (issue #10677), present only when the flag was given and `null` when no net qualified. Its sibling `resistance_subcircuit.sha256` is **not** path-only: it binds the report to the written bytes whatever the scope |
 | `extract` | `abstracted_cells.*.lef_path` | `{path, scope}` of the LEF file an abstracted cell's pins came from (a plain string in `schema_version` <= 5 reports), `null` when no LEF supplied the cell's pins |
 | `extract` | `parasitics.coefficient_file.path` | `{path, scope}` of the `--parasitics-file` coefficient file (issue #11236), present only when the flag was given. Its sibling `parasitics.coefficient_file.sha256` is **not** path-only: it binds the report to the file's bytes whatever the scope |
+| `extract` | `parasitics.resistance_temperature.coefficient_file.path` | `{path, scope}` of the `--resistance-tempco-file` temperature-coefficient file (issue #12122), present only when the flag was given. Its sibling `parasitics.resistance_temperature.coefficient_file.sha256` is **not** path-only: it binds the report to the file's bytes whatever the scope |
 | `extract` | `pdk.root` | `{path, scope}` of the PDK install (never absolute, but host-dependent) |
 | `extract` | `timing` | run-scoped, not a path (issue #3181): wall-clock seconds for this run, differs on every run |
 
@@ -5041,6 +5042,22 @@ and `klt pex` share, `klt gen-compose`'s block reads, `klt layout-plan
 check`, the `klayout-runset` LVS engine's text-layer scan, the
 `klt place-and-route` pin-connectivity audit, `klt render` and `klt signoff
 attest`'s stream checks.
+
+**A local `klt lvs` heartbeat can precede the error envelope (issue #12211).**
+These lines are not deferred, so a run that writes one and then fails leaves it
+ahead of the envelope. Read the envelope as the trailing object, as above.
+
+- With `--progress`, or by default when stderr is not a TTY, every 30 s the
+  open stage writes `klt lvs: <stage> still running (…)`, or
+  `klt extract: <stage> still running (…)` during the inline layout extraction.
+  `--progress` also writes each stage's start and finish lines, so those can
+  precede the envelope of a run that fails at once. `--no-progress` writes none
+  of these.
+- The `klayout` engine's compare heartbeat, `klt lvs: comparing netlists, …`,
+  follows neither rule: a compare that runs for 30 s can write it under
+  `--no-progress`, or on a TTY.
+
+See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hierarchy-issue-4165).
 
 ```json
 {

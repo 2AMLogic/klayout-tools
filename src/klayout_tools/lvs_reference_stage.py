@@ -8,7 +8,7 @@ keeps working and no import cycle is created at module load.
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import lvs as _lvs
 from ._instance_parameters import recording
@@ -29,6 +29,9 @@ from .lvs_reference_parameters import reference_parameter_report
 from .lvs_source_cards import SourceCard, apply_source_cards
 from .netlist_normalize import sim_model_classes
 from .netlist_normalize_scan import spice_name_key
+
+if TYPE_CHECKING:
+    from .lvs_layout_stage import LayoutCircuitNames
 
 
 class _ReferenceStage(NamedTuple):
@@ -71,7 +74,7 @@ def _read_reference_stage(
     request_dir: str,
     opts: Any,
     layout_netlist: Any,
-    layout_circuit_names: Any,
+    layout_circuit_names: LayoutCircuitNames,
     flatten_warnings: list[dict[str, Any]],
     gate_level_port_alias_warnings: list[dict[str, Any]],
     power_only_pruning_warnings: list[dict[str, Any]],
@@ -234,7 +237,7 @@ def _read_reference_stage(
     unresolved_subckt_call_findings = _lvs._unresolved_reference_subckt_calls(
         reference_netlist,
         # Composite stubs are defined, just not in `reference.netlist`.
-        layout_circuit_names | (composite.defined if composite else set()),
+        layout_circuit_names.declared | (composite.defined if composite else set()),
         form=reference_form,
         top=reference_spec.get("top"),
         reference_path=reference_netlist_path,
@@ -373,6 +376,10 @@ def _read_reference_stage(
             gate_level=gate_level_form == "gate-level-verilog",
             supply_nets=opts.supply_nets,
             expanded_subckts=expanded_subckts,
+            layout_top=layout_spec.get("top"),
+            layout_reachable=layout_circuit_names.reachable,
+            master_pin_orders=binding.master_pin_orders if binding else None,
+            composite=composite is not None,
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)

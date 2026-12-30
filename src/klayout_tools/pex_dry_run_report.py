@@ -10,8 +10,10 @@ Nothing here reads a file or an extraction; the dry run owns every check.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 from .parasitics_file import recorded_deck_options
+from .parasitics_temperature import REPORT_KEY, temperature_warnings
 
 
 def legs(device_only_leg: bool) -> list[str]:
@@ -20,6 +22,23 @@ def legs(device_only_leg: bool) -> list[str]:
     copies of the testbench request with only the DUT netlist swapped (see
     ``pex._prepare_dut_swapped_request``)."""
     return ["schematic", "extracted"] + (["device-only"] if device_only_leg else [])
+
+
+def coefficient_fields(
+    file_out: Mapping[str, Any], repo_root: str | None
+) -> dict[str, Any]:
+    """The additive coefficient fields the preflight collected in ``file_out``:
+    ``parasitics_file`` (issue #11236) and ``resistance_temperature`` (issue
+    #12122), each present only when its flags were given."""
+    fields: dict[str, Any] = {}
+    if "coefficient_file" in file_out:
+        loaded = file_out["coefficient_file"]
+        fields["parasitics_file"] = loaded.report_block(repo_root=repo_root)
+    if REPORT_KEY in file_out:
+        fields[REPORT_KEY] = file_out[REPORT_KEY].report_block(repo_root)
+        if warnings := temperature_warnings(fields[REPORT_KEY]):
+            fields["warnings"] = warnings
+    return fields
 
 
 def resolved_deck_options(
