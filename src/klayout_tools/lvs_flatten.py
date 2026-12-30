@@ -162,9 +162,7 @@ def flatten_reference(
         if not layout_flattened:
             # An unflattened layout still has its calls, so the compare sees a
             # stub flattened here. A cell it never calls would vanish unseen.
-            stubs = {
-                s for s in stubs if spice_name_key(s) not in layout_reachable
-            }
+            stubs = {s for s in stubs if spice_name_key(s) not in layout_reachable}
         # Resolve user globs against all circuits, including device-bearing wrappers.
         matches = _keep_matcher(keep)
         keep = {c.name for c in netlist.each_circuit() if matches(c.name)} | stubs

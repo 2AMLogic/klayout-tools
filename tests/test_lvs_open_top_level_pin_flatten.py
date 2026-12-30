@@ -424,9 +424,7 @@ def test_the_deferred_flatten_keeps_the_black_boxes(tmp_path, options):
     )
 
 
-def test_the_names_are_read_before_the_flatten_the_stage_defers(
-    tmp_path, monkeypatch
-):
+def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path, monkeypatch):
     """With ``options.normalize_stacks`` the layout flatten waits for
     ``_stack_normalise``, which runs once the stage has returned. The names
     are read before the stage returns -- as its other pre-flatten snapshots
