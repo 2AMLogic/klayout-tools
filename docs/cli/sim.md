@@ -244,8 +244,9 @@ this document (and the code) win.
   include the off-host stager would ship, one `{name, source_path, sha256}`
   per file; `[]` on `local`/`local-parallel` -- see
   [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
-  and `warnings[]` (unknown top-level request keys; a warning only, never an
-  error; on `remote`/`batch` with `models.pdk` set, also one entry per
+  and `warnings[]` (unknown top-level request keys, and unknown `remote.*`
+  keys as described under [Remote backend](#remote-backend); a warning only,
+  never an error; on `remote`/`batch` with `models.pdk` set, also one entry per
   staged include read from another PDK tree, see the same section; on
   `remote`/`batch`, also one entry per runner-resolved `options.osdi_preload`
   string, see
@@ -2094,6 +2095,23 @@ implements against.
 | `remote.ssh_ready_timeout_s` | number | Overall budget waiting for SSH to become reachable after the instance reaches `running`. Defaults to 600s (raised from an original 240s after a live run observed cold boots — AMI first-boot cloud-init, not just the instance reaching `running` — take longer than that on some instance types/regions). Raise this further if `wait_for_ssh` still times out on a cold-boot run. Must be finite (see ["Non-finite numbers"](#non-finite-numbers)). |
 | `remote.ssh_timeout_s` | number | Overall SSH-command timeout for the remote `klt sim` invocation itself. Defaults to a conservative fully-serial-worst-case bound (`options.timeout_s * corner_count + 120`) — the provisioned box is right-sized to run every corner concurrently, so real runs finish far faster. Must be finite (see ["Non-finite numbers"](#non-finite-numbers)). |
 | `remote.ami_manifest` | string | Explicit override path for the AMI manifest (`remote_launcher.load_ami_manifest`'s resolution order, step 1 of 4) — use this to point at an operator-built manifest (e.g. one `scripts/aws/build-remote-sim-ami.sh` wrote) without relying on the `$KLT_AMI_MANIFEST` env var or the user-scope/packaged fallbacks. No default: when absent, resolution falls through to `$KLT_AMI_MANIFEST`, then `~/.config/klt/remote-sim-ami-manifest.json`, then the packaged `data/remote-sim-ami-manifest.json`. |
+
+**Unknown `remote` keys warn.** Any other key under `remote` is ignored, and
+`klt sim` says so by name: `klt sim: warning: unknown request key
+'remote.<key>' (ignored by klt sim)` on stderr. This holds on every backend
+and request form, for real runs and submissions as well as `--dry-run`; a
+corner `--dry-run` also lists the message in `warnings[]`. It is never an
+error, so no existing request starts failing. `remote.max_units_per_job` caps
+nothing: the message points to `batch.max_units_per_job` /
+`--max-units-per-job`. Another unknown key close to a known one gets a "did
+you mean" hint. `remote.hosts` and the fields in the table above are
+recognized. For a command list the `remote.max_units_per_job` message says
+instead that a batch command list runs as one job, so no cap applies. A
+`--batch-set --dry-run` also lists the messages in the member's
+`plan.warnings[]`. Under `--format json`, as for other warnings, the line is
+printed with the report. A run that ends in the error envelope prints no line;
+the envelope lists the messages in `error.warnings[]` instead, since a job may
+already have been submitted.
 
 **AMI manifest resolution order** (first hit wins, mirroring [`klt pdk
 find`](pdk.md)'s documented search order): (1) `remote.ami_manifest`
@@ -5580,7 +5598,7 @@ when the bound fits. A fully reused checkpoint has no new dispatch to assess.
   "check": "warn",
   "max_units_per_job": 29,
   "recommended_hosts": 3,
-  "warning": "batch job bound 7680s (options.timeout_s 120s x 63 units + 120s; ...) ... Set request.remote.hosts to at least 3 ..."
+  "warning": "batch job bound 7680s (options.timeout_s 120s x 63 units + 120s; ...) ... Set request.remote.hosts to at least 3 ..., or set request.batch.max_units_per_job (--max-units-per-job) to at most 29"
 }
 ```
 
@@ -5589,6 +5607,10 @@ when the bound fits. A fully reused checkpoint has no new dispatch to assess.
 (the selected profile’s ceiling in `batch-fleet.env`), or `"default"` (`3600`,
 the value 2am's harness falls back to when the instance's `MaxJobSeconds`
 tag is absent). `warning` is present only when `exceeds_ceiling` is `true`.
+When a split can bring the job under the ceiling, its text names both
+`remote.hosts` and `batch.max_units_per_job` / `--max-units-per-job` (under
+`job_ceiling_check: "enforce"`, which refuses the cap, it adds that the cap
+needs `"warn"` or `"split"`).
 `recommended_hosts` is `null` when no `hosts` value fits. `unit_count` is
 the number of units to dispatch after any checkpoint reuse.
 `job_unit_count` is the number of units behind
