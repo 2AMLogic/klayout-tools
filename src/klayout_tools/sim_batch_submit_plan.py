@@ -36,7 +36,10 @@ from .sim_batch_submit_contract import (
     retain_submission,
     verify_uploaded_contracts,
 )
-from .sim_batch_submit_dispatch import dispatch_corner_shards
+from .sim_batch_submit_dispatch import (
+    dispatch_corner_shards,
+    refuse_unknown_states,
+)
 from .sim_batch_verified_input import VerifiedBatchInput, share_identical_files
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
@@ -340,6 +343,8 @@ def submit_batch_shards(
     launched stay recorded and keep running.
     """
     from .sim_batch_complete import discard_record
+
+    refuse_unknown_states(manifest)
 
     def prepare(index: int, job_id: str) -> BatchJobSpec:
         points = shards[index]

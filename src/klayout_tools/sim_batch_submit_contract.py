@@ -21,12 +21,17 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256
+from .sim_batch_contract import BATCH_WAITING_STATES
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
 from .sim_batch_request_identity import collection_request_sha256
 from .sim_batch_stale import _submitted_timeout_s
 from .sim_errors import SimError
+
+#: The ``status.json`` states only a job that got an instance reaches. A queued
+#: job can publish ``pending``, and ``cancelled`` can withdraw one that never ran.
+_RAN_STATES = (*BATCH_WAITING_STATES, "done", "failed", "timeout")
 
 
 def _read_contract(
@@ -66,8 +71,9 @@ def reconcile_launched(
     launching from a ``pending`` or ``submitted`` one would act on a running job
     or pay for it twice. Such a job is unlaunched only when its ``status.json``
     is confirmed missing and the inventory accounts for every instance without
-    listing it; anything else raises. A ``launching`` row without evidence,
-    readable or not, stays as it is: the retry never launches it again
+    listing it; anything else raises. A ``launching`` row moves only on an
+    instance or a status that says the job ran (:data:`_RAN_STATES`), and
+    otherwise stays as it is: the retry never launches it again
     (issue #12300)."""
     unsettled = {
         key: str(entry["job_id"])
@@ -84,10 +90,12 @@ def reconcile_launched(
         unconfirmed = entries[key].get("state") == "launching"
         if listed is not None and job_id in listed:
             phase = "allocated"
-        elif _launch_published(config, job_id, run, required=not unconfirmed):
-            phase = "launched"
         elif unconfirmed:
-            continue
+            if not _status_says_ran(config, job_id, run):
+                continue
+            phase = "launched"
+        elif sim_batch_launch_record.status_published(config, job_id, run):
+            phase = "launched"
         elif listed is None or None in listed:
             raise sim_batch.BatchError(
                 f"cannot tell whether batch job {job_id} was launched, so it was "
@@ -105,21 +113,18 @@ def reconcile_launched(
         entries[key] = updated or entries[key]
 
 
-def _launch_published(
+def _status_says_ran(
     config: sim_batch.BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
-    *,
-    required: bool,
 ) -> bool:
-    """Whether the job has a ``status.json``. A read that fails raises when the
-    answer is ``required``, and otherwise counts as no evidence."""
+    """Whether the job's ``status.json`` parses and states that it ran. One that
+    cannot be read is no evidence."""
     try:
-        return sim_batch_launch_record.status_published(config, job_id, run)
+        status = sim_batch._read_status(config, job_id, run)
     except sim_batch.BatchError:
-        if required:
-            raise
         return False
+    return status is not None and status.get("state") in _RAN_STATES
 
 
 def _settings(document: dict[str, Any]) -> dict[str, Any]:

@@ -3156,6 +3156,17 @@ a fleet short of vCPU budget: pass `--wait-for-capacity`, or set
   `error.message` names every unfinished shard by index, job ID and map state,
   and the retained map. After one shard fails no further shard starts; those
   already launching are waited for.
+- **Every shard launched, still no receipt.** The submit also exits `1` when
+  the final map could not be written (`error.code:
+  "resume_fingerprint_mismatch"`; the map may still read `launching`), or when
+  it handled a SIGINT or SIGTERM (`batch_client_interrupted`), even one that
+  arrived after the last launch returned. Both errors name the launched job IDs
+  and the map. Run the same command again, after making the output directory
+  writable in the first case; it launches no job twice.
+- **A map row in an unknown state** (anything but `pending`, `submitted`,
+  `launching`, `launched`, `collected`, or none at all in an older map) is
+  refused with `resume_fingerprint_mismatch`, naming the shard and state, before
+  anything is probed, uploaded or launched.
 - **Continuing.** Run the same command again, with the same request file, flags
   and `-o` directory, for instance
   `klt sim grid.json --backend batch --submit-only --max-units-per-job 5 -o out --format json`.
@@ -3167,9 +3178,11 @@ a fleet short of vCPU budget: pass `--wait-for-capacity`, or set
   client was interrupted or killed, the command timed out, or the launcher
   failed with something other than a refusal). The error reports it as
   `launch outcome unknown` and lists it under `Unconfirmed job(s):`. The next
-  submit looks for it in the fleet inventory and for its `status.json`; either
-  one records it `launched`. With neither, that submit launches the other
-  eligible shards and still exits `1`, with `error.code:
+  submit looks for it in the fleet inventory and reads its `status.json`. A
+  listed instance, or a status that says the job ran (`running`,
+  `interrupted`, `done`, `failed` or `timeout`), records it `launched`; a
+  queued job's `pending`, or `cancelled`, confirms nothing. With neither, that
+  submit launches the other eligible shards and still exits `1`, with `error.code:
   "batch_launch_unknown"`, `error.job_id` and the
   [recovery steps](#split-submit-unconfirmed). For a corner split, the
   `--resume` of the last step submits the cancelled jobs' corners as new jobs,
@@ -3202,9 +3215,11 @@ inventory once and then, for each job with no listed instance, its
 `status.json`. A job with a listed instance or a status is recorded as
 `launched` and left alone; the instance covers the time before the job publishes
 its first status. The retry reads the same for a `launching` row, which it
-never launches again: without that evidence, a failed status read included, the
-row stays `launching`. A `pending` or `submitted` job with neither is launched only if the inventory could be
-read and names the job of every instance. Otherwise, and for a status read that
+never launches again, but there only a listed instance or a status that says the
+job ran is evidence: a `pending` or `cancelled` status, or a failed status read,
+leaves the row `launching`. A `pending` or `submitted` job with neither a listed
+instance nor a status is launched only if the inventory could be read and names
+the job of every instance. Otherwise, and for a status read that
 fails for any reason but a missing object, the retry stops with
 `error.code: "batch_job_status_unreadable"` (or the credential failure's own code).
 Repeating a submit therefore needs a readable inventory even when the earlier
@@ -5206,10 +5221,12 @@ it started share a process group that lives no longer than the client:
   refusal, stderr and JSON `error.message` say that no launch is outstanding.
   A corner request leaves the earlier `batch-receipt.json` in the output
   directory, or no receipt if the directory began without one.
-- **A split corner `--submit-only`** stops every running launcher, starts no
-  queued shard and exits with `error.code: "batch_client_interrupted"`, naming
+- **A split corner `--submit-only`** stops every running launcher and input
+  upload, starts no queued shard and exits with `error.code: "batch_client_interrupted"`, naming
   each unfinished shard and keeping the map
-  ([continuing](#corner-submit-launch)).
+  ([continuing](#corner-submit-launch)). A shard stopped part-way through its
+  upload stays `pending` under its job ID, and the next submit uploads it
+  again.
 - **A split deck list** stops the same way, queued slices included. The
   blocking run ends its status waits too and prints its partial report: the
   decks of an unfinished slice carry `batch_client_interrupted`, and
