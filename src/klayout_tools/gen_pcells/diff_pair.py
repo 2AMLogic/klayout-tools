@@ -63,9 +63,8 @@ def _ring_well_mark_box(
 def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
     """Build the same resolved pair and ring geometry for validation and drawing."""
     from klayout_tools.gen import _diff_pair_layout, _pcell_tap_reach_um
-    from klayout_tools.gen_ring_gap import _fit_ring_to_drawn_gap
 
-    info = _diff_pair_layout(
+    return _diff_pair_layout(
         pcell.w_um,
         pcell.l_um,
         pcell.splits,
@@ -89,12 +88,6 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         dummy=pcell.dummy,
         tap_poly_space_um=pcell.tap_poly_space_um,
         row_poly_space_um=pcell.row_poly_space_um,
-    )
-    return _fit_ring_to_drawn_gap(
-        info,
-        pcell.gap_contact_enclosure_um,
-        pcell.mfg_grid_um,
-        pcell.contact_fixed_size_um,
     )
 
 

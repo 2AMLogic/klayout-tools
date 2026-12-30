@@ -178,6 +178,42 @@ def test_missing_implant_on_independent_hierarchical_stream(
             assert "pSD (14/0)" in warnings[0]["description"]
 
 
+@pytest.mark.parametrize(
+    ("generator", "padding_um", "gap_um", "north_contacts"),
+    [
+        ("mos_array", 0, 1.82, 2),
+        ("mos_array", 0, 1.83, 0),
+        ("diff_pair", 0.25, 0.81, 2),
+        ("diff_pair", 0.25, 0.82, 0),
+    ],
+)
+def test_ring_keeps_contacts_at_exact_cnt_c_enclosure(
+    tmp_path, generator, padding_um, gap_um, north_contacts
+):
+    # Widening the centered cut by 10 nm takes both faces from 70 to 65 nm
+    # of Activ enclosure after placement and snapping to the 5 nm grid.
+    _, layout, report = _generate_layout(
+        tmp_path,
+        generator,
+        {
+            "flavor": "pfet",
+            "add_guard_ring": True,
+            "ring_padding_um": padding_um,
+            "ring_gap_side": "N",
+            "ring_gap_um": gap_um,
+        },
+    )
+    active = _region(layout, 1)
+    bbox = active.bbox()
+    width = next(p["width_um"] for p in report["ports"] if p["name"] == "TAP_E")
+    north = kdb.Box(
+        bbox.left, bbox.top - round(width / layout.dbu), bbox.right, bbox.top
+    )
+    contacts = _region(layout, 6).inside(kdb.Region(north))
+    assert contacts.count() == north_contacts
+    assert (contacts.sized(round(0.07 / layout.dbu)) - active).is_empty()
+
+
 # Judged in the ring's own frame, this opening starts past the north tap
 # port. Placed and snapped onto the 5 nm grid, it covers the port.
 _PORT_EDGE_GAP = {

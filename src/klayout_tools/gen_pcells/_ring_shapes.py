@@ -20,9 +20,12 @@ def _draw_composed_guard_ring(
     dbu: float,
     info: dict[str, Any],
     *,
-    gap_contact_enclosure_um: float = 0.0,
+    gap_contact_enclosure_um: float | None = None,
 ) -> None:
-    """Draw the translated ring supplied by a composed generator."""
+    """Draw the translated ring, checking the placed cuts when requested.
+
+    An enclosure of zero still excludes contacts overlapping the snapped gap.
+    """
     _draw_ring_shapes(
         pcell,
         li_tap,
@@ -46,7 +49,7 @@ def _draw_ring_shapes(
     *,
     implant_layer: Any | None,
     offset_um: tuple[float, float] = (0.0, 0.0),
-    gap_contact_enclosure_um: float = 0.0,
+    gap_contact_enclosure_um: float | None = None,
 ) -> None:
     """Draw the tap, metal, contacts and implant in per-layer insertion order.
 
@@ -59,7 +62,7 @@ def _draw_ring_shapes(
         _insert_ring,
         _shift_box,
     )
-    from klayout_tools.gen_ring_layout import _contacts_clear_of_gap
+    from klayout_tools.gen_ring_gap import _contacts_clear_of_gap
 
     ox, oy = offset_um
     gap_box = (
@@ -86,7 +89,7 @@ def _draw_ring_shapes(
         pcell.mfg_grid_um,
     )
     contacts = ring["contact_boxes_um"]
-    if gap_box is not None and gap_contact_enclosure_um > 0.0:
+    if gap_box is not None and gap_contact_enclosure_um is not None:
         contacts = _contacts_clear_of_gap(
             contacts,
             ring["gap"],

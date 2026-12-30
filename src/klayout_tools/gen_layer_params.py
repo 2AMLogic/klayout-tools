@@ -57,7 +57,6 @@ from .gen_layer_tables import (  # noqa: F401
     _PDK_CAP_GEOMETRY_MIN_UM,
     _PDK_CAP_PARALLEL_UNIT_RANGE_UM,
     _PDK_CAP_STACK_GEOMETRY_UM,
-    _PDK_DEVICE_RING_GAP_CONTACT_ENCLOSURE_UM,
     _PDK_RING_GAP_CONTACT_ENCLOSURE_UM,
     CAP_BOTTOM_PLATE_MARGIN_UM,
     CAP_PARALLEL_VIA_EDGE_INSET_UM,
@@ -2181,6 +2180,9 @@ def _ring_layer_params(
     else:
         well_tie = well is not None and params.get("flavor") == "pfet"
     ring_implant = _ring_tap_implant_layer(family, well_tie)
+    gap_enclosure = _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0)
+    if family == "sg13g2" and generator_name in ("mos_array", "diff_pair"):
+        gap_enclosure = 0.07  # Cnt.c: Activ enclosure at each cut face.
     # The standalone ring resolves its own voltage marker (#6025).
     flavor_params = (
         _voltage_flavor_layer_params(family, params.get("voltage_flavor", ""))
@@ -2191,11 +2193,7 @@ def _ring_layer_params(
         **flavor_params,
         "tap_layer": _role_layer_info(family, "tap"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "gap_contact_enclosure_um": (
-            _PDK_DEVICE_RING_GAP_CONTACT_ENCLOSURE_UM
-            if generator_name in ("mos_array", "diff_pair")
-            else _PDK_RING_GAP_CONTACT_ENCLOSURE_UM
-        ).get(family, 0.0),
+        "gap_contact_enclosure_um": gap_enclosure,
         "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
         "contact_fixed_size_um": cut_fixed_size_um(
             family, PDK_ROLE_LAYERS[family].get("contact")

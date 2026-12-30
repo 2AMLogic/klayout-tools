@@ -16,7 +16,7 @@ from .gen_layer_tables import _PDK_RING_GAP_CONTACT_ENCLOSURE_UM, PDK_ROLE_LAYER
 from .gen_ring_gap import (
     _boxes_overlap,
     _contacts_clear_of_gap,
-    _fit_ring_to_drawn_gap,
+    _drop_covered_tap_port,
 )
 from .gen_snap import _GRID_DBU_UM, _snap_square_box_um
 from .gen_spec import _GeneratorSpec
@@ -149,12 +149,8 @@ def _resolved_mos_array_layout(
         dummy_rows=params["dummy_rows"],
         tap_poly_space_um=layer["tap_poly_space_um"],
     )
-    return _fit_ring_to_drawn_gap(
-        info,
-        layer.get("gap_contact_enclosure_um", 0.0),  # absent when ringless
-        layer["mfg_grid_um"],
-        layer["contact_fixed_size_um"],
-    )
+    _drop_covered_tap_port(info, layer["mfg_grid_um"])
+    return info
 
 
 def _resolve_device_ring(

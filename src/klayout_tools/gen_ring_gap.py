@@ -31,7 +31,7 @@ def _contacts_clear_of_gap(
     fixed_cut_um: float,
     offset_um: tuple[float, float] = (0.0, 0.0),
 ) -> list[tuple[float, float, float, float]]:
-    """Keep contacts with sufficient Comp past their final drawn edges."""
+    """Keep contacts with enough tap enclosure at the drawn opening."""
     from .gen import _ring_grid_dbu, _shift_box, _snap_ring_box_um
 
     snapped_gap = _snap_ring_box_um(
@@ -55,44 +55,24 @@ def _contacts_clear_of_gap(
     return retained
 
 
-def _fit_ring_to_drawn_gap(
-    info: dict[str, Any],
-    contact_enclosure_um: float,
-    mfg_grid_um: float,
-    fixed_cut_um: float,
-) -> dict[str, Any]:
-    """Judge a composed ring's opening as drawn: placed, then snapped outward.
-
-    :func:`_ring_layout` sees only the nominal opening in the ring's own
-    frame. The PCell places the ring before snapping the cut onto the
-    manufacturing grid, so the drawn opening can be wider: drop the contacts
-    it leaves under-enclosed and the tap port it leaves without metal.
-    Updates ``info["ring"]`` in place and returns ``info``.
-    """
+def _drop_covered_tap_port(info: dict[str, Any], mfg_grid_um: float) -> None:
+    """Suppress a tap port if the placed, outward-snapped cut reaches it."""
     from .gen import _pcell_library, _shift_box, _snap_ring_box_um
 
     ring = info["ring"]
     if ring is None or ring["gap"] is None:
-        return info
-    dbu = _pcell_library().layout().dbu
-    offset = info["ring_offset_um"]
-    ring["contact_boxes_um"] = _contacts_clear_of_gap(
-        ring["contact_boxes_um"],
-        ring["gap"],
-        contact_enclosure_um,
-        dbu,
-        mfg_grid_um,
-        fixed_cut_um,
-        offset,
-    )
+        return
     side = ring["gap"]["side"]
     port = ring["ports"].get(side)
-    if port is not None:
-        axis = 0 if side in ("N", "S") else 1
-        drawn = _snap_ring_box_um(
-            _shift_box(ring["gap"]["box_um"], *offset), mfg_grid_um, dbu
-        )
-        along = port[axis] + offset[axis]
-        if drawn[axis] - 1e-9 <= along <= drawn[axis + 2] + 1e-9:
-            del ring["ports"][side]
-    return info
+    if port is None:
+        return
+    offset = info["ring_offset_um"]
+    drawn = _snap_ring_box_um(
+        _shift_box(ring["gap"]["box_um"], *offset),
+        mfg_grid_um,
+        _pcell_library().layout().dbu,
+    )
+    axis = 0 if side in ("N", "S") else 1
+    along = port[axis] + offset[axis]
+    if drawn[axis] - 1e-9 <= along <= drawn[axis + 2] + 1e-9:
+        del ring["ports"][side]
