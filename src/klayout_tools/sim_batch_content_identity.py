@@ -98,8 +98,12 @@ def unestablished_reason(netlist: BatchNetlist) -> str | None:
     )
 
 
-def _staged_model_digests(resolved: _ResolvedSimRequest) -> list[list[str]]:
-    """The model files ``options.stage_model_inputs`` ships with the job."""
+def _staged_model_digests(
+    resolved: _ResolvedSimRequest, netlist: BatchNetlist
+) -> list[list[str]]:
+    """``[staged name, field, kind, digest]`` of each model file
+    ``options.stage_model_inputs`` ships with the job. The name says which file
+    a selected section reads; the digest is of the bytes the worker receives."""
     if not sim_staging.stage_model_inputs_requested(resolved.request):
         return []
     staged = sim_staging.stage_sim_job(
@@ -109,9 +113,10 @@ def _staged_model_digests(resolved: _ResolvedSimRequest) -> list[list[str]]:
         netlist_staged_name=BATCH_NETLIST_FILENAME,
         reserved_names=(BATCH_REQUEST_FILENAME,),
         backend="batch",
+        captured_netlist=netlist.staged,  # names them as the upload does
     )
     return sorted(
-        [asset.field, asset.kind, asset.source_sha256 or asset.sha256]
+        [asset.name, asset.field, asset.kind, asset.sha256]
         for asset in staged.model_assets
     )
 
@@ -120,14 +125,20 @@ def content_identity(
     resolved: _ResolvedSimRequest,
     fingerprint: Callable[[], str],
     netlist: BatchNetlist,
+    staged_digests: dict[str, str] | None = None,
 ) -> tuple[str | None, str | None]:
     """``(identity, None)``, or ``(None, why it cannot be established)``.
 
     A submit and a lookup both come through here, from the same prepared
-    request and the same fingerprint, so the two cannot disagree."""
+    request and the same fingerprint, so the two cannot disagree.
+    ``staged_digests``, when given, receives the digest of each model file the
+    identity hashed, by staged name."""
     if (reason := unestablished_reason(netlist)) is not None:
         return None, reason
     param_file = resolved.param_file
+    models = _staged_model_digests(resolved, netlist)
+    if staged_digests is not None:
+        staged_digests.update((name, digest) for name, _, _, digest in models)
     document = {
         "scheme": SCHEME,
         "fingerprint": fingerprint(),
@@ -135,7 +146,7 @@ def content_identity(
         "keep_artifacts": resolved.keep_artifacts,
         "waveforms": resolved.want_waveforms,
         "param_file_sha256": sha256_file(param_file) if param_file else None,
-        "staged_model_inputs": _staged_model_digests(resolved),
+        "staged_model_inputs": models,
     }
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest(), None
@@ -151,8 +162,9 @@ def note_submission(
     """Give the jobs this run is about to stage their content identity."""
     if backend != "batch" or submits_nothing:
         return
-    identity, _ = content_identity(resolved, fingerprint, netlist)
-    sim_batch_job_identity.note_input_identity(identity)
+    staged: dict[str, str] = {}
+    identity, _ = content_identity(resolved, fingerprint, netlist, staged)
+    sim_batch_job_identity.note_input_identity(identity, staged)
 
 
 def unit_slice(
@@ -182,16 +194,24 @@ def narrow_to_job_units(
     single shard's report would read as the whole request's.
 
     The third item is ``hosts`` as ``--attach <job id>`` is gated on it: 1 once
-    the metadata accounts for the job's units, so one shard of a request that
-    asks for ``remote.hosts`` is collectable by its id.
+    a shard map, a receipt or the metadata accounts for the job's units, so one
+    shard of a request that asks for ``remote.hosts`` is collectable by its id
+    from any output directory.
 
-    One ``job.json`` head read, none for a one-unit request: it has nothing to
-    narrow, and its attach may yet be refused as ``local``. A job staged without
-    ``units-sha256``, or one that is not there, leaves all three as they are."""
+    At most one ``job.json`` head read: none when a map or receipt answers, nor
+    for a one-unit request, which has nothing to narrow and whose attach may yet
+    be refused as ``local``. A job staged without ``units-sha256``, or one that
+    is not there, leaves all three as they are."""
     from ._batch_common import is_job_id
 
     unchanged = points, evidence, hosts
-    if evidence.units or job_id is None or not is_job_id(job_id) or len(points) < 2:
+    bare = job_id is not None and is_job_id(job_id) and not job_id.endswith(".json")
+    if not bare or resolved.backend != "batch":
+        return unchanged
+    assert job_id is not None
+    if evidence.units:
+        return points, evidence, 1
+    if len(points) < 2:
         return unchanged
     recorded = _recorded_units(resolved.request, job_id)
     if recorded is None or recorded[0] > len(points):

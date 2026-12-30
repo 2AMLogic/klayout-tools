@@ -36,13 +36,15 @@ same.
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_int
+from ._provenance import sha256_file
 from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_batch_request_identity import corner_request_sha256
 
@@ -72,8 +74,19 @@ _READ_WIDTH = 8
 #: The digest of the request the current run is submitting.
 _SUBMITTING: ContextVar[str | None] = ContextVar("klt_sim_submitting", default=None)
 
-#: The content identity of that request, once a batch dispatch computes it.
-_INPUT: ContextVar[str | None] = ContextVar("klt_sim_input_identity", default=None)
+
+class InputIdentity(NamedTuple):
+    """A request's content identity, and what it read of the staged models."""
+
+    sha256: str
+    #: ``(staged name, digest)`` of each model file the identity hashed.
+    staged: tuple[tuple[str, str], ...] = ()
+
+
+#: That of the run's request, once a batch dispatch computes it.
+_INPUT: ContextVar[InputIdentity | None] = ContextVar(
+    "klt_sim_input_identity", default=None
+)
 
 
 def listing_sha256(request: dict[str, Any]) -> str:
@@ -105,12 +118,16 @@ def submitting_sha256() -> str | None:
     return _SUBMITTING.get()
 
 
-def note_input_identity(identity: str | None) -> None:
-    """Note the content identity of what this run is about to dispatch."""
-    _INPUT.set(identity)
+def note_input_identity(
+    identity: str | None, staged: Mapping[str, str] | None = None
+) -> None:
+    """Note the content identity of what this run is about to dispatch, and the
+    digests of the staged model files it was computed from."""
+    pinned = tuple((staged or {}).items())
+    _INPUT.set(None if identity is None else InputIdentity(identity, pinned))
 
 
-def input_identity() -> str | None:
+def input_identity() -> InputIdentity | None:
     """The run's content identity, carried by ``BatchConfig`` like the digest."""
     return _INPUT.get()
 
@@ -128,7 +145,7 @@ def identified_job_id(fresh: str) -> str:
     identity = _INPUT.get()
     if identity is None or not fresh.startswith("klt-sim-"):
         return fresh
-    return identity_job_prefix(identity) + fresh.removeprefix("klt-sim-")
+    return identity_job_prefix(identity.sha256) + fresh.removeprefix("klt-sim-")
 
 
 @dataclass(frozen=True)
@@ -141,15 +158,27 @@ class JobIdentityFields:
         default_factory=submitting_sha256, compare=False, kw_only=True
     )
     #: The run's content identity, for the same upload (#12097).
-    input_identity_sha256: str | None = field(
+    run_input_identity: InputIdentity | None = field(
         default_factory=input_identity, compare=False, kw_only=True
     )
+
+    def identity_of_upload(self, inputs_root: str) -> str | None:
+        """The run's content identity, if the files about to be uploaded from
+        ``inputs_root`` are the ones it hashed, else ``None``. Model files are
+        read again to stage a job, and may have been edited in between."""
+        identity = self.run_input_identity
+        if identity is None:
+            return None
+        for name, digest in identity.staged:
+            if sha256_file(os.path.join(inputs_root, name)) != digest:
+                return None
+        return identity.sha256
 
     @contextlib.contextmanager
     def noting_identity(self) -> Iterator[None]:
         """See the run's content identity again, on a shard thread that names
         a job."""
-        token = _INPUT.set(self.input_identity_sha256)
+        token = _INPUT.set(self.run_input_identity)
         try:
             yield
         finally:

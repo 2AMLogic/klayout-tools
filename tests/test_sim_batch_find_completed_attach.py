@@ -79,12 +79,29 @@ def test_attach_of_one_shard_when_the_request_itself_asks_for_hosts(tmp_path, st
 
     match = finder.find_completed(path)["matches"]
     assert [m["job_id"] for m in match if m["results_available"]] == [jobs[1]]
+    # The submitting run's directory holds a shard map; a fresh one does not.
+    for outdir in ("other", "first"):
+        report = sim.run_sim(
+            path, attach_job_id=jobs[1], artifacts_dir=str(tmp_path / outdir)
+        )
+
+        assert [c["corner_id"] for c in report["corners"]] == [
+            p.corner_id for p in _points()[2:]
+        ]
+
+
+def test_attach_under_hosts_takes_the_units_a_receipt_names(tmp_path, store):
+    path = _request(tmp_path / "req")
+    (job_id,) = _submit(path, tmp_path / "first")
+    store.finish(job_id, _points())
+    del store.metadata[f"jobs/{job_id}/job.json"]
+
     report = sim.run_sim(
-        path, attach_job_id=jobs[1], artifacts_dir=str(tmp_path / "other")
+        path, attach_job_id=job_id, artifacts_dir=str(tmp_path / "first"), hosts=2
     )
 
     assert [c["corner_id"] for c in report["corners"]] == [
-        p.corner_id for p in _points()[2:]
+        p.corner_id for p in _points()
     ]
 
 

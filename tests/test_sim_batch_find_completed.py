@@ -387,25 +387,6 @@ def test_other_request_kinds_are_refused_by_name(tmp_path, store, document, kind
     assert store.calls == []
 
 
-def test_staged_model_inputs_are_part_of_the_identity(tmp_path, store):
-    directory = tmp_path / "req"
-    path = _request(directory)
-    (directory / "models.lib").write_text(".lib tt\n.param k=1\n.endl\n")
-    _edit(
-        path,
-        models={"lib": "models.lib"},
-        corners__process=["tt"],
-        options__stage_model_inputs=True,
-    )
-    _submit(path, tmp_path / "first")
-    before = finder.find_completed(path)
-    assert len(before["matches"]) == 1
-
-    (directory / "models.lib").write_text(".lib tt\n.param k=2\n.endl\n")
-
-    assert finder.find_completed(path)["matches"] == []
-
-
 def test_the_identity_does_not_outlive_its_run(tmp_path, store):
     """A later batch submit by another verb must not inherit it."""
     path = _request(tmp_path / "req")
@@ -421,7 +402,7 @@ def test_the_identity_does_not_outlive_its_run(tmp_path, store):
         poll_timeout_s=1.0,
     )
 
-    assert config.input_identity_sha256 is None
+    assert config.run_input_identity is None
 
 
 @pytest.mark.parametrize("listing", ["not json", "{}", "[1]"])

@@ -74,7 +74,8 @@ def submit_job(
     are stored as the object's metadata, so a later status read can tie the
     job to its request (#11675) and to the caller's name for it (#10745); the
     body stays 2am's contract. With ``units_sha256``, the digest of the job's
-    unit ids, the run's content identity goes there too (#12097)."""
+    unit ids, the run's content identity goes there too (#12097), provided the
+    staged files are the ones it was computed from."""
     from . import sim_batch
 
     sim_batch_observer.admit_dispatch()
@@ -86,16 +87,25 @@ def submit_job(
         destination = sim_batch.report_job_uri(config, job_id)
         sim_batch._progress(f"klt: batch job {job_id} submitting to {destination}")
     digest = config.request_listing_sha256
-    identity = config.input_identity_sha256 if units_sha256 is not None else None
-    metadata = metadata_args(
-        job_metadata(digest, unit_count, shard, submit_token, units_sha256, identity)
-    )
     with (
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
     ):
         stage_inputs = sim_batch_transport.stage_job_inputs
         inputs_root = staged_inputs_root or stage_inputs(spec, staging)
+        identity = None
+        if units_sha256 is not None and config.run_input_identity is not None:
+            identity = config.identity_of_upload(inputs_root)
+            if identity is None:
+                sim_batch._progress(
+                    f"klt: batch job {job_id}: a staged model file changed while "
+                    "the job was being prepared; --find-completed will not match it"
+                )
+        metadata = metadata_args(
+            job_metadata(
+                digest, unit_count, shard, submit_token, units_sha256, identity
+            )
+        )
         if spec.inputs:
             copy = ("s3", "cp", inputs_root, f"{prefix}/inputs", "--recursive")
             sim_batch._run_checked(

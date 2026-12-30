@@ -22,7 +22,13 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import sim, sim_batch, sim_batch_job_identity, sim_batch_pdk, sim_include_reader
+from . import (
+    sim_batch,
+    sim_batch_job_identity,
+    sim_batch_pdk,
+    sim_errors,
+    sim_include_reader,
+)
 from ._batch_common import is_job_id
 from .sim_batch_content_identity import (
     NOT_ESTABLISHED,
@@ -80,6 +86,8 @@ def _prepare(
 ) -> tuple[Any, str | None, str | None]:
     """``(prepared request, identity, why there is none)``: the steps a
     ``--backend batch`` submit takes to its identity, and no further."""
+    from . import sim  # the orchestrator: unloaded until a lookup runs
+
     request = sim_batch_pdk.apply_request_gate(
         sim.load_request(request_path), require_pdk_match
     )
@@ -89,7 +97,7 @@ def _prepare(
                 f"--find-completed does not support {kind} (`{field}`) requests",
                 code=UNSUPPORTED_CODE,
             )
-    sim.sim_errors.refuse_non_finite_remote(request)
+    sim_errors.refuse_non_finite_remote(request)
     resolved = sim._prepare_sim_request(
         request_path,
         request=request,

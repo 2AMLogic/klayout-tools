@@ -3886,9 +3886,10 @@ reserved for a plain "not found" answer: a lookup that fails any other way
 credentials are missing or expired. The message names the job and the cause
 ([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)).
 `--attach <job_id>` applies to a single job on `batch` only: it is refused
-for other backends, for sharded (`hosts > 1`) requests unless the job's own
-metadata says which units it ran (see "Finding completed jobs by their inputs"
-below), and with `--batch-set` or `--submit-only`.
+for other backends, for sharded (`hosts > 1`) requests unless a shard map, a
+submit receipt or the job's own metadata says which units it ran (see "Finding
+completed jobs by their inputs" below), and with `--batch-set` or
+`--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
 in). Before polling the job, `klt` compares the requested deck IDs, in
@@ -3946,6 +3947,11 @@ written in the request count as written. Flags that rewrite
 the request (`--timeout-s`, `--require-pdk-match`) or choose the client's PDK
 (`--pdk-root`) must be given as they were to the submit.
 
+Staged model files count by staged name as well as content, so two of them
+that trade contents no longer match. A submit reads them again to upload them:
+if one changed in between, the job is staged without an identity, stderr says
+so, and no lookup matches it.
+
 **What a match does not establish** (`not_established[]`): the PDK revision and
 model files on the worker that are not staged with the job, and the worker's
 simulator build and runner `klt` release. Check `runner_klt_version` here and
@@ -3989,9 +3995,10 @@ is not mistaken for absent.
 **Split requests.** Each shard is its own match. Attach them one by one: a job
 staged with its identity also records which units it ran, so `--attach
 <job_id>` from a directory with no shard map or receipt reports just those
-units, with an `attach_partial_request` warning in `diagnostics[]`, and is
-accepted for a request that sets `remote.hosts`. Check `complete` before
-treating a set of shard reports as the whole request.
+units, with an `attach_partial_request` warning in `diagnostics[]`. It is
+accepted for a request that sets `remote.hosts` from that directory and from
+the submitting run's, whose shard map or receipt names the units. Check
+`complete` before treating a set of shard reports as the whole request.
 
 The command conflicts (exit `2`) with `--dry-run`, `--submit-only`,
 `--attach`, `--attach-deck`, `--collect-partial`,
