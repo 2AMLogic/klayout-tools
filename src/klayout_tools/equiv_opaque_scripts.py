@@ -70,6 +70,9 @@ def expose_lines(
         *[f"select -assert-count 1 c:{name}" for name in names],
         "expose -evert " + " ".join(f"c:{name}" for name in names),
         "select -clear",
+        # Directional buffers have served their purpose in pin validation.
+        # Restore assignments before opt_clean can drop a buffer driven by Z.
+        "techmap -map +/simcells.v t:$_BUF_",
         "memory_map",
         "opt_clean",
         f"write_rtlil {yosys_path_token(stored_il)}",

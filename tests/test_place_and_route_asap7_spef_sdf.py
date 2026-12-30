@@ -157,8 +157,9 @@ def _request() -> dict:
                 "capacitance_pf_per_um": 0.00016579,
             },
         },
-        # The packaged deck measures FinFET geometry at 0.25 nm.
-        "output_dbu_um": 0.00025,
+        # No `output_dbu_um`: asap7's required stream dbu is the packaged
+        # FinFET deck's own 0.00025 um (issue #12081), so the default stream
+        # is one `klt extract` can read.
         "post_route_spef": True,
         "post_route_sdf": True,
         "seed": 1,
@@ -173,6 +174,8 @@ def test_asap7_route_with_post_route_spef_and_sdf(
     tmp_path, monkeypatch, record_property, descriptor
 ):
     import time
+
+    import klayout.db as kdb
 
     pdk_root = tmp_path / "pdkroot"
     _make_asap7_install(pdk_root, descriptor=descriptor)
@@ -195,6 +198,12 @@ def test_asap7_route_with_post_route_spef_and_sdf(
     assert report["status"] == "ok"
     assert report["stage_reached"] == "route"
     assert [corner["name"] for corner in report["corners"]] == ["TT"]
+    # Issue #12081: the route stage's default stream is written at the
+    # packaged deck's grid, not the tech LEF's 0.001 the DEF was read at.
+    assert report["gds_dbu_um"] == pytest.approx(0.00025)
+    merged = kdb.Layout()
+    merged.read(report["gds_path"])
+    assert merged.dbu == pytest.approx(0.00025)
 
     out_dir = Path(report["def_path"]).parent
     spef = out_dir / "top_route.spef"

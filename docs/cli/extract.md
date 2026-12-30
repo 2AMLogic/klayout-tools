@@ -123,7 +123,10 @@ two disagree, this document (and the code) win.
   carries `-- done/total instances` on its heartbeat and `finished` line
   (issue #10075), and while `--resistance-graph` is on a net the heartbeat
   ends with that net's name and terminal count, plus its node count once the
-  graph is built (issue #11175); `--no-progress` writes nothing. Unset (the
+  graph is built (issue #11175), and a `parasitics_compute` heartbeat names the
+  [phase](#phases-inside-parasitics_compute-issue-12168) running, with a
+  completed/total count where the phase has one (issue #12168);
+  `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -470,6 +473,9 @@ shell line inside a driver script.
 }
 ```
 
+A request with `"engine": "openrcx"` has a field set of its own — see
+["OpenRCX engine"](#openrcx-engine-spef-from-a-routed-def-issue-12076).
+
 A parasitics run, scoped to two nets:
 
 ```json
@@ -633,6 +639,10 @@ Everything in the rest of this document describes the default `klayout`
 engine unless it says otherwise. `--engine klayout` is the default, so every
 invocation and every report that predates the flag is unchanged by it: a
 curated-deck report carries no `engine` field at all.
+
+A third value, `"engine": "openrcx"`, exists only in a request document: it
+reads a routed DEF and writes SPEF. See
+["OpenRCX engine"](#openrcx-engine-spef-from-a-routed-def-issue-12076).
 
 ### `--engine klayout-runset` (issue #5481)
 
@@ -1241,6 +1251,171 @@ both pinning cases and their edge cases (`klayout_version: null`,
 [`../json-contract.md`](../json-contract.md) → "Pinning the KLayout engine
 version" for the shared contract.
 
+## OpenRCX engine: SPEF from a routed DEF (issue #12076)
+
+`"engine": "openrcx"` in a [request document](#request-document) takes a
+routed DEF, not a GDSII/OASIS stream, and writes one SPEF per interconnect
+corner by running OpenROAD's OpenRCX (`extract_parasitics`) with the PDK's own
+rules file. It needs `openroad` on `$PATH`. It writes no SPICE netlist.
+
+```json
+{
+  "schema": "klt.extract.request/1",
+  "engine": "openrcx",
+  "file": "build/top_routed.def",
+  "lefs": ["pdk/sky130_fd_sc_hd.lef", "macros/sram.lef"],
+  "corners": {
+    "min": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__min.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.min.spef_extractor"
+    },
+    "nom": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__nom.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.nom.spef_extractor"
+    },
+    "max": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__max.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.max.spef_extractor"
+    }
+  },
+  "output_dir": "build/spef"
+}
+```
+
+```bash
+klt extract rcx.json --format json
+```
+
+| Field | Type | Meaning |
+| ----- | ---- | ------- |
+| `engine` | string | `"openrcx"` — required to select this engine. |
+| `file` | string | The routed DEF (plain text). **Required.** |
+| `lefs` | array\<string\> | **Required**, non-empty: the standard-cell LEF(s) and any macro LEF the DEF instantiates, read after the corner's tech LEF. |
+| `corners` | object | **Required**: any non-empty subset of `min` / `nom` / `max`, each `{"tech_lef": ..., "rules": ...}`. |
+| `output_dir` | string \| omitted | Where the SPEFs, the generated Tcl and `openroad-logs/` go. Default `.klt/openrcx/` next to the request (the current directory for the stdin and inline forms). |
+| `merge_via_res` | boolean \| omitted | Default `true`. `false` adds `-no_merge_via_res` (LibreLane's `RCX_MERGE_VIA_WIRE_RES`). |
+
+`schema` and `_comment` are accepted as for every request document. Paths
+resolve like the other request fields ([Relative paths](#relative-paths)).
+No other request field and no input flag applies; either is an error.
+
+Each input is resolved through its links once, at the start of the run:
+OpenRCX reads that file, and the report's path and digest both name it. SPEF
+names still follow the DEF name the request gives.
+
+**Nothing is inferred from a corner name.** PDKs ship several rules files per
+corner (sky130: `.magic`, `.spef_extractor`, `.calibre`; gf180mcu also an
+unsuffixed one), and tech LEFs per corner, so the request names both. They
+live under `$PDK_ROOT/<pdk>/libs.tech/librelane/` and
+`$PDK_ROOT/<pdk>/libs.ref/<library>/techlef/`; the PDK's
+`libs.tech/librelane/config.tcl` says which rules flavour LibreLane selects.
+
+### Which parasitic model this is
+
+| | `klt extract --parasitics --spef` | `engine: "openrcx"` |
+| --- | --- | --- |
+| Input | GDSII/OASIS | routed DEF + LEFs |
+| R and C | klt's curated per-deck tables, or `--parasitics-file` | capacitance (ground and coupling) from the OpenRCX rules file; wire and via resistance from the tech LEF (`-lef_res`) |
+| Interconnect corners | one model per run | one tech LEF + rules file per corner |
+
+The two are separate estimates of the same wires and are not expected to agree
+number for number. Neither replaces the other. `klt place-and-route`'s
+`post_route_spef` still uses the first.
+
+Each corner runs in its own OpenROAD session: `read_lef` (tech LEF first),
+`read_def`, `define_process_corner -ext_model_index 0 X`, `extract_parasitics
+-ext_model_file <rules> -lef_res`, `write_spef` — LibreLane's `rcx.tcl`
+recipe. After `read_def` the session also prints the design name and net count
+from OpenROAD's database, which is where the report gets them.
+
+### Report
+
+```json
+{
+  "schema_version": 8,
+  "engine": "openrcx",
+  "engine_version": "26Q3-1510-g6cb3f2b704",
+  "design": "top",
+  "def": { "path": "build/top_routed.def", "scope": "repo", "sha256": "sha256:..." },
+  "lefs": [{ "path": null, "scope": "external", "sha256": "sha256:..." }],
+  "merge_via_res": true,
+  "def_net_count": 10,
+  "corners": {
+    "nom": {
+      "spef": { "path": "build/spef/top_routed.nom.spef", "scope": "repo", "sha256": "sha256:..." },
+      "rules": { "path": null, "scope": "external", "sha256": "sha256:..." },
+      "tech_lef": { "path": null, "scope": "external", "sha256": "sha256:..." },
+      "net_count": 10,
+      "engine_version": "26Q3-1510-g6cb3f2b704",
+      "engine_log": { "...": "as klt sta's engine_log" }
+    }
+  },
+  "warnings": [],
+  "provenance": {
+    "...": "the shared provenance block; input is the DEF",
+    "engine": { "name": "openroad", "version": "26Q3-1510-g6cb3f2b704" }
+  }
+}
+```
+
+- Files are named `<DEF file stem>.<corner>.spef` in `output_dir`, the stem
+  spelled as the DEF's own name (spaces and all).
+- `design` is the DEF's `DESIGN` name as OpenROAD read it.
+- Paths are the usual `{path, scope}` envelopes, never absolute. A SPEF whose
+  path is withheld (`scope: "external"`, for example outside any checkout)
+  also carries `request_dir_path`, relative to the request's directory, when
+  it lies below it.
+- Each corner's `engine_version` is the build its own run announced. When the
+  corners ran different builds, the top-level `engine_version` and
+  `provenance.engine.version` are `null` and `warnings` names each build.
+- `net_count` is the SPEF's complete `*D_NET` ... `*END` records;
+  `def_net_count` is the number of nets OpenROAD read from the DEF that are not
+  special, which is the `NETS` section less any net also in `SPECIALNETS`.
+- `warnings` carries OpenRCX's `[WARNING RCX-...]` lines, prefixed with the
+  corner (except the notice that `-ext_model_file` is deprecated, which is
+  `klt`'s own choice of option), and a line for each corner with fewer SPEF
+  nets than the DEF declares. **A partly routed DEF is not an error**: OpenRCX
+  leaves the unrouted nets out, so check this.
+- A SPEF's `sha256` identifies that file. It does not reproduce across runs,
+  because OpenRCX writes a `*DATE` header. The input digests do.
+
+### Feeding `klt sta`
+
+The SPEFs go into [`klt sta`](sta.md)'s `spef` unedited, one file as a string
+or several as the `min`/`nom`/`max` map:
+
+```json
+"spef": {
+  "min": "build/spef/top_routed.min.spef",
+  "nom": "build/spef/top_routed.nom.spef",
+  "max": "build/spef/top_routed.max.spef"
+}
+```
+
+### Errors and limits
+
+Each of these is exit 1 with the usual error envelope, never a report: a DEF,
+LEF or rules file that is missing or unreadable; an unknown corner key; an
+OpenRCX failure (including a crash on a rules file for the wrong PDK); a run
+that writes no SPEF, a SPEF with no nets (OpenRCX exits 0 on an unrouted
+DEF) or one with a cut-off net record; an input that changes while the run is
+using it; and an `output_dir` where a SPEF, script or metrics file would be
+written over one of the run's own inputs. SPEFs take their
+final names only when every requested corner succeeded, and all together, so
+a failed run leaves earlier SPEFs as they were. A run works in its own
+`.openrcx-*` directory under `output_dir` and removes it afterwards; it remains
+only if a replaced SPEF could not be put back (it is inside), or if the run was
+killed. A second run on a busy `output_dir` is refused with `error.code` `outdir_locked`.
+
+Each SPEF is replaced atomically: a reader that opens a name holding an earlier
+SPEF gets the whole old file or the whole new one. The corners are replaced one
+at a time, though, so a reader opening several while a run is publishing (or
+undoing a failed publication) can get corners from different runs. The output
+lock only keeps other extractions out. Where a consistent set matters, read
+after the run has exited, or give each run its own `output_dir`.
+
+`--backend batch` and `--check` do not support this engine; both refuse it.
+
 ## Deviation from the spike
 
 The spike's proposed invocation is flag-only (`klt extract <file> --deck
@@ -1746,6 +1921,45 @@ binding alone. On the generated block of `benchmarks/abstract-cells/README.md`
 both passes are a small, linear share of the run (measured there, 2026-12-27);
 the time after the count fills on a real block is attributable from these two
 stages and the enclosing `netlist_postprocess` one.
+
+#### Phases inside `parasitics_compute` (issue #12168)
+
+`parasitics_compute` is one `timing.stages` entry but several passes, and on a
+large routed block it can run for tens of minutes. Its heartbeat ends with the
+phase running and, where that phase walks a list known up front, how much of it
+is done:
+
+```
+klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels
+klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase unmodelled_overlaps
+```
+
+| Phase, in order | Count | What runs |
+| --- | --- | --- |
+| *(none named)* | — | Net selection and reading the drawn layers. |
+| `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
+| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
+| `shielded_landings` | — | Capacitor landing deductions. |
+| `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
+| `coupling_merge` | — | Measuring the deducted areas and merging the coupled pairs. |
+| `gate_reference_geometry` | `nets` | Geometry of the reference nets of the deck's gate-sidewall rows. |
+| `cross_layer_coupling` | — | Cross-layer and gate-sidewall coupling. |
+| `ground_entries` | `nets` | The per-net report rows, including `--resistance-graph` solves. |
+| `unmodelled_overlaps` | — | The [non-adjacent overlap](#non-adjacent-metal-overlap-issue-10570) diagnostic. |
+| `substrate_globals` | — | Tagging the nets a substrate tap joins. |
+
+A count is a fraction of **the current phase's work items**, not of the stage or
+of the extraction, and not of time: items differ in cost (a supply net is far
+more work than a two-pin stub, and a `net-levels` item costs more the more nets
+the level above holds, so the upper levels' items can finish many times faster
+than the first ones). It never carries into a later phase, and the stage's
+`finished` line states neither a phase nor a count. A phase with no work returns
+at once, so a heartbeat is unlikely ever to name it. Phases are stderr only:
+the response's `timing.stages`, the SPEF and every extracted value are
+unchanged. `klt place-and-route`'s `post_route_spef` extraction prints the same
+lines. A FinFET (`asap7`) deck has no separate `parasitics_compute` stage: the
+same phases follow its `device_extraction` heartbeat. Where the time goes on a routed SG13G2 block is measured in
+`docs/design/sg13g2-parasitics-compute-profile.md`.
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -4720,7 +4934,7 @@ Under `--format json` the error envelope carries `error.code`
 | `error.code` | Raised for |
 | --- | --- |
 | `finfet_malformed_geometry` | A gate finger over active with no crossing fin. A fin clipped by the active edge. A fin that does not cross from source to drain. A channel without exactly two source/drain neighbours. A gate length outside the deck's declared set (ASAP7: 20 nm). Active under a gate with neither, or both, select implants. A PMOS channel not inside the well, or an NMOS channel inside it. A channel touching two VT markers. |
-| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. |
+| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. `klt place-and-route`, `klt gen` and `klt gen-compose` write asap7 streams at 0.00025 um by default (issue #12081), so the default route stream is not refused; a request that overrides `output_dbu_um` to another dbu is. |
 
 `error.message` lists each finding (up to 20) with its bounding box in
 micrometres.
@@ -7021,30 +7235,24 @@ the substrate internally, but no separate substrate pin is emitted on the
 
 ### Device-card node order matches the bound subcircuit's own declared order (issue #1673)
 
-Every bound `X` card's terminal order comes from a **fixed, hand-curated
-tuple per device kind** — `pdk_models.DeviceBinding.terminals` — not from
-KLayout's own extraction order, and not derived dynamically from the
-resolved subcircuit at bind time. The writer joins nets in exactly that
-tuple's order (`_ModelBindingSpiceWriterDelegate.write_device`: `pins = "
-".join(net_str(terminal) for terminal in binding.terminals)`), so the
-position of, say, a MOS gate on the emitted card is a property of the
-*device kind*, verified once against the real vendor subcircuit's own
-declaration — never a property of the particular extraction run, the
-layout, or the order KLayout happened to discover the device's terminals
-in:
+The SPICE writer emits each bound `X` card's nodes in the order given by
+`pdk_models.DeviceBinding.terminals`. For sky130 MiM capacitors, the first
+subcircuit pin (`c0`) is the **top plate** and the second (`c1`) is the
+**bottom plate**. This also applies to the device's nodes after
+`--parasitics` inserts series resistances. The default KLayout LVS engine
+accepts either reference plate order, so check the `X` card itself when
+verifying which electrode is `c0`.
 
 | Device kind | Node order on the `X` card | Matches |
 |---|---|---|
 | `mos` (`nfet`/`pfet`) | `D G S B` | sky130's/gf180mcu's/sg13g2's MOS subcircuits' own `d g s b` declaration |
 | `resistor` (2-terminal) | `A B` | the target `.subckt`'s own two-pin declaration |
 | `resistor` (bulk-tied — sg13g2's `rsil`/`rppd`/`rhigh`) | `A B W` | the target `.subckt`'s own three-pin declaration, bulk tie last |
-| `capacitor` | `A B` | the target `.subckt`'s own two-pin declaration |
+| `capacitor` (sky130 MiM) | `B A` | `sky130_fd_pr__cap_mim_m3_1` takes capm then met3. `sky130_fd_pr__cap_mim_m3_2` takes capm2 then met4. Both match Magic's `ext2spice` order. |
+| `capacitor` (gf180mcu, sg13g2) | `A B` | the extraction terminals in their existing binding order |
 | `bipolar` (sky130 `pnp`) | `C B E` | the vendor subcircuit's own `c b e` declaration |
 
-This is identical across every curated family — `resolve_device_bindings`
-builds the same per-kind tuple regardless of `family` (sky130, gf180mcu,
-sg13g2), so a caller does not need to special-case a PDK to know where a
-gate sits on a card. Two real emitted cards confirming the `mos` row:
+The MOS gate is pin 2 across the curated families. Both cards below put gate `A` there.
 
 ```
 XM1 Y A VGND VGND sky130_fd_pr__nfet_01v8 L=0.15u W=0.65u   # D=Y G=A S=VGND B=VGND
@@ -7083,13 +7291,9 @@ Only the MOS case reorders; every other class this repo extracts writes its
 bare card in the same order `terminal_definitions()` reports. **Do not
 assume `terminal_definitions()` order for an unbound MOS card** — check the
 actual written card (or KLayout's own writer source) instead, not the raw
-terminal declaration. For every device kind this repo curates, the unbound
-order above happens to coincide with the bound order in the first table
-(`D G S B`, `A B[ W]`, `C B E`) — so the receiver/driver classification
-described above holds identically whether or not `--pdk` was given, even
-though the bound and unbound orders are produced by two unrelated
-mechanisms (a hand-curated tuple checked against the vendor subcircuit, vs.
-KLayout's own built-in primitive-card writer).
+terminal declaration. A bare sky130 MiM `C` card writes `A B` (bottom then
+top). Reading a bound sky130 MiM subcircuit call back into a plain-element
+netlist restores that order. For MOS, the gate is pin 2 in both forms.
 
 **Scope limits** (deliberately narrower than the general PDK-device-metadata
 resolver `docs/design/pdk-device-corner-metadata-spike.md` proposes as a

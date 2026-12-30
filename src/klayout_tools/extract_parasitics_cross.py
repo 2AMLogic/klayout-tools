@@ -34,9 +34,11 @@ it fed lists ``["gate", <role>]`` in ``cross_layer_pairs``, beside the
 says which declaration charged it.
 
 A leaf by design, like the coupling module: it imports ``klayout.db``, the
-deck types, ``spice_safe_net_name`` and the lateral pass's own two geometry
-helpers, never ``extract_parasitics`` or ``extract``. A **private
-implementation module, not part of the public API**.
+deck types, ``spice_safe_net_name``, the lateral pass's own two geometry
+helpers and the shared candidate search
+(:mod:`klayout_tools.extract_parasitics_neighbours`), never
+``extract_parasitics`` or ``extract``. A **private implementation module, not
+part of the public API**.
 """
 
 from __future__ import annotations
@@ -54,9 +56,11 @@ from .decks.parasitics import (
 )
 from .extract_base import spice_safe_net_name
 from .extract_parasitics_coupling import _lateral_facing_length_um, _net_pair_key
+from .extract_parasitics_neighbours import neighbour_index
+from .extract_progress_phases import phase
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
     import klayout.db as kdb
 
@@ -84,38 +88,6 @@ def _coefficient_table(parasitics_deck: ParasiticsDeck) -> dict[RolePair, CrossL
             *parasitics_deck.gate_sidewalls,
         )
     }
-
-
-def _neighbour_index(
-    regions: list[kdb.Region],
-) -> Callable[[kdb.Region, int], list[int]]:
-    """A box-tree query over ``regions``: ``near(region, lookback_dbu)`` gives,
-    ascending, the positions of those with a polygon whose bounding box comes
-    within ``lookback_dbu`` of one of ``region``'s -- a superset of every
-    region that can have a facing edge."""
-    import klayout.db as kdb
-
-    layout = kdb.Layout()
-    shapes = layout.create_cell("near").shapes(layout.layer(1, 0))
-    for position, region in enumerate(regions):
-        tag = layout.properties_id([[0, position]])
-        for polygon in region.each():
-            shapes.insert(polygon.bbox(), tag)
-
-    def near(region: kdb.Region, lookback_dbu: int) -> list[int]:
-        found: set[int] = set()
-        for polygon in region.each():
-            window = polygon.bbox().enlarged(lookback_dbu)
-            found.update(
-                shape.property(0)
-                for shape in shapes.each_touching(kdb.Shapes.SAll, window)
-            )
-        # The closure must hold `layout`, which owns `shapes`. Not an
-        # `assert`: `python -O` would compile the reference away.
-        _ = layout
-        return sorted(found)
-
-    return near
 
 
 def _accumulate_role_pair(
@@ -150,7 +122,7 @@ def _accumulate_role_pair(
         isinstance(r, str) and r not in (POLY_ROLE, GATE_ROLE) for r in roles
     )
     nets_b = list(regions_b.items())
-    near = _neighbour_index([region for _net, region in nets_b])
+    near = neighbour_index([region for _net, region in nets_b])
     for net_a, region_a in regions_a.items():
         a_is_critical = critical_nets is None or (
             spice_safe_net_name(net_names[net_a]) in critical_nets
@@ -407,6 +379,7 @@ def add_cross_layer_coupling(
     geometry, folded into the ``coupled_pairs`` list
     :func:`~klayout_tools.extract_parasitics_coupling.compute_coupling`
     returned -- the call ``_compute_parasitics`` makes after it."""
+    phase("cross_layer_coupling")
     cross_ff, cross_pairs = compute_cross_layer_coupling(
         metal_regions,
         poly_regions,

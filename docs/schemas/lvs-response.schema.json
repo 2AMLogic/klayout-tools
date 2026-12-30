@@ -144,7 +144,7 @@
     },
     "hints": {
       "type": "object",
-      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets (issue #9731) and/or hints.layout_short_nets.nets (issue #11557): the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the short_nets groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back, and re-asserts the layout_short_nets groups as tap-device ties of the extracted layout, recomputing their hints.layout_short_nets_applied warnings. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
+      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets (issue #9731) and/or hints.layout_short_nets (nets, issue #11557; taps, issue #12166): the request's own net groups and tap selectors, echoed verbatim. The echo --check --rerun replays -- it re-applies the short_nets groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back, and re-asserts the layout_short_nets groups and selectors as tap-device ties of the extracted layout, recomputing their hints.layout_short_nets_applied warnings. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
       "anyOf": [
         {"required": ["short_nets"]},
         {"required": ["layout_short_nets"]}
@@ -164,12 +164,28 @@
         },
         "layout_short_nets": {
           "type": "object",
-          "required": ["nets"],
+          "anyOf": [
+            {"required": ["nets"]},
+            {"required": ["taps"]}
+          ],
           "properties": {
             "nets": {
               "type": "array",
               "minItems": 1,
               "items": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 1}}
+            },
+            "taps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["rail", "device_class"],
+                "properties": {
+                  "rail": {"type": "string", "minLength": 1},
+                  "device_class": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+              }
             }
           },
           "additionalProperties": false

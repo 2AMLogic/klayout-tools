@@ -36,8 +36,8 @@ Model
   fit it, and an incompatible exact width or scale raises a named error.
 * **Area.** ``area`` is the minimum area of one merged shape on the metal
   (sky130 ``m1.6`` / ``m2.6``; gf180mcu ``M1.3`` / ``M2.3``, 0.1444 um²),
-  rounded up to whole square DBU. The router checks it on the shapes it
-  draws together with the terminals it joins.
+  rounded up to whole square DBU; ``hole_area`` is that of a void inside one
+  (sky130 ``m1.7`` / ``m2.7``). The router checks both, and ``min_width``.
 * **Not modelled.** Same-net merging and via arrays, and every rule of any
   layer other than the two metals and the cut.
 """
@@ -96,6 +96,8 @@ class LayerRules:
     pad: int
     #: Minimum area of one merged shape, in square DBU.
     area: int
+    min_width: int  # the rule's; ``width`` above is what wires draw
+    hole_area: int
 
     def gap(self, extent_dbu: int, other_dbu: int = 0) -> int:
         """Minimum space imposed by either metal shape's shorter side."""
@@ -134,6 +136,7 @@ class _Metal:
     wide_threshold: str
     enclosures: tuple[_Rule, ...]
     area: _Rule
+    holes: _Rule | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +175,7 @@ _SKY130 = RowRuleFamily(
                 ),
             ),
             area=_Rule("m1.6", _SKY130_MR, deck="met1.area.1", note=_AREA_NOTE),
+            holes=_Rule("m1.7", _SKY130_MR, deck="met1.holes_area.1", note=_AREA_NOTE),
         ),
         _Metal(
             layer=(69, 20),
@@ -194,6 +198,7 @@ _SKY130 = RowRuleFamily(
                 ),
             ),
             area=_Rule("m2.6", _SKY130_MR, deck="met2.area.1", note=_AREA_NOTE),
+            holes=_Rule("m2.7", _SKY130_MR, deck="met2.holes_area.1", note=_AREA_NOTE),
         ),
     ),
     via_layer=(68, 44),
@@ -335,6 +340,8 @@ def _values(family: RowRuleFamily, pdk: str) -> dict[_Rule, Fraction]:
                 out[rule] = Fraction(rule.value)
             else:
                 out[rule] = _deck_value(rule, deck, nominal, square=rule is metal.area)
+        if metal.holes is not None:
+            out[metal.holes] = _deck_value(metal.holes, deck, nominal, square=True)
     for rule in (family.via_size, family.via_space, *family.grids):
         out[rule] = _deck_value(rule, deck, nominal, grid=rule in family.grids)
     return out
@@ -419,6 +426,8 @@ def _refs(
         for rule in metal.enclosures:
             add(rule, to_dbu(values[rule], dbu))
         add(metal.area, to_dbu(values[metal.area], dbu * dbu))
+        if metal.holes:
+            add(metal.holes, layers[role].hole_area)
     add(family.via_size, via)
     add(family.via_space, via_space)
     for rule in family.grids:
@@ -465,6 +474,7 @@ def resolve_row_rules(
     for role, metal in zip(_METALS, family.metals, strict=True):
         width = requested.get(role, minimums[role])
         enclosure = max(to_dbu(values[r], dbu) for r in metal.enclosures)
+        holes = values[metal.holes] if metal.holes else Fraction(0)
         layers[role] = LayerRules(
             name=names[role],
             width=width,
@@ -473,6 +483,8 @@ def resolve_row_rules(
             wide_threshold=Fraction(metal.wide_threshold) / dbu,
             pad=max(width, via + 2 * _round_up(enclosure, step)),
             area=to_dbu(values[metal.area], dbu * dbu),
+            min_width=to_dbu(values[metal.width], dbu),
+            hole_area=to_dbu(holes, dbu * dbu),
         )
     pitch = max(
         via + via_space,

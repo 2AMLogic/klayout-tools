@@ -94,7 +94,7 @@ def test_rule_distances_round_up_to_whole_dbu(pdk, dbu_um, expected):
     for rule in grid["rules"]:
         rule_um = Fraction(str(rule["value_um"]))
         measured = Fraction(rule["value_dbu"]) * scale
-        if rule["id"] in ("m1.6", "m2.6", "M1.3", "M2.3"):
+        if rule["id"] in ("m1.6", "m2.6", "m1.7", "m2.7", "M1.3", "M2.3"):
             measured *= scale
         assert measured >= rule_um, rule["id"]
     assert grid["wire_width_dbu"] == dict(zip((m1, m2), expected["width"], strict=True))

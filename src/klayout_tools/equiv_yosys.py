@@ -35,6 +35,7 @@ from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_gold_x import bits_differ, miter_proof_lines
+from .equiv_liberty_ff import liberty_logic_reads
 
 #: Environment-variable override for the wrapped Yosys binary (issue #2423, the
 #: port of ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
@@ -209,16 +210,11 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     """
     mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
-    if side.get("liberty"):
-        # No `-lib`: turns each cell's liberty `function` string into
-        # real logic (a plain module `flatten` can inline), not an
-        # opaque blackbox -- see `_resolve_side`'s `liberty` docs.
-        # `-ignore_miss_func` skips any cell lacking a `function` spec
-        # (e.g. a pure sequential cell) rather than erroring the whole
-        # liberty read; such a cell surfaces instead as a missing-submodule
-        # `hierarchy` error if the netlist actually instantiates it.
-        liberty = _engine_liberty_path(side["liberty"])
-        lines.append(f"read_liberty -ignore_miss_func {liberty}")
+    if path := side.get("liberty"):
+        # Import functional cell logic that `flatten` can inline. Cells with
+        # missing functions are skipped and `hierarchy` only reports them
+        # when the netlist instantiates them.
+        lines += liberty_logic_reads(path, _engine_liberty_path(path))
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
@@ -227,9 +223,10 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     # (`liberty`'s own reading, so both sides expand it identically);
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
-    if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
-        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
+    if path := side.get("liberty_fallback"):
+        lines += liberty_logic_reads(
+            path, _engine_liberty_path(path), ignore_redef=True
+        )
     lines += [
         line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
     ]

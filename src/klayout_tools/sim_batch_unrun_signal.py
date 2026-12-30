@@ -73,6 +73,23 @@ def attach_advice(map_path: str, inputs: Sequence[str], effect: str) -> str:
     )
 
 
+def unlaunched_remedy(map_path: str) -> str:
+    """How to launch the shards of the map at ``map_path`` that were submitted
+    but never launched: ``--resume``, or a plain ``--attach`` of the map when
+    ``--resume`` refuses it (issue #12042)."""
+    inputs = resume_refused_inputs(map_path)
+    if not inputs:
+        return (
+            "For verifiable inputs, rerun with --resume and the same outdir to "
+            f"launch them (shard map: {map_path})"
+        )
+    return attach_advice(
+        map_path,
+        inputs,
+        "it launches them under their recorded job ids and collects the finished jobs.",
+    )
+
+
 def with_unrun_signal(
     environment: dict[str, Any] | None, unrun: int, state_path: str | None
 ) -> tuple[dict[str, Any] | None, bool]:

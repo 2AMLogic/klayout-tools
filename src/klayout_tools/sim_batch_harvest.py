@@ -37,7 +37,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, NamedTuple
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch, sim_batch_owner, sim_batch_resume_status, sim_batch_shard_map
 from . import sim_batch_init_lines as init_lines
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
@@ -409,24 +409,22 @@ def harvest_resume_shards(
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
-    Probe each launched job, retrying unreadable status (#7115). Leave pending
-    and submitted jobs for dispatch. Record probe results to keep running groups
-    intact (#10613) and persist observed launches before collection (#10670).
-    Attach to terminal jobs without waiting or launching. A failed lookup or
-    collection adds loss reports to ``held`` for this invocation only.
-    Refuse a retry if an uncollected job may still own a contested unit.
+    Refuse a live submitter (#12049). Probe launched jobs, retrying unreadable
+    status (#7115). Leave pending and submitted jobs for dispatch. Persist probe
+    results to keep groups intact (#10613) and record launches (#10670) before
+    collecting terminal jobs without waiting or launching. Failed lookups or
+    collections add loss reports to ``held`` for this invocation only. Refuse a
+    retry if an uncollected job may still own a contested unit.
 
-    Return corners, engine version and fleet provenance in map order. Only
-    shards with executed corners contribute provenance, possibly ``None``; a
-    held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
+    Return corners, engine version and fleet provenance in map order (only shards
+    with executed corners contribute; held shards keep a ``None`` slot).
     Nothing found returns ``([], None, None)``, but legacy adoption is
     reported even with no collected shards. A mismatched request raises
     ``batch_shard_manifest``, which ``run`` (a ``RunFingerprint``) only words.
-
-    Shards are collected :data:`HARVEST_MAX_CONCURRENT` at a time (or
-    ``max_concurrent``), and ``on_collected(result, fleet_entry)`` sees each
-    as it arrives, with its ``fleet[]`` job block (``None`` if none).
-    ``discard`` forgets results an init-line adoption sets aside (#11960)."""
+    Collect up to ``max_concurrent`` shards at once (default
+    :data:`HARVEST_MAX_CONCURRENT`). ``on_collected(result, fleet_entry)`` sees
+    each as it finishes (``fleet[]`` entry or ``None``), and ``discard`` forgets
+    results an init-line adoption sets aside (#11960)."""
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     loaded = load_resume_shard_map(path, fingerprint, request, run=run)
     if loaded is None:
@@ -441,6 +439,8 @@ def harvest_resume_shards(
         check_budget_ceiling=False,
     )
     verify_corner_location(path, document, request, config, "--resume")
+    if token := sim_batch_owner.admit(path, document, config, "--resume"):
+        document[sim_batch_owner.RECORD_KEY] = token
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     writes = _MapWrites(path, document)

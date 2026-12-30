@@ -580,6 +580,13 @@ a job without them or when the read failed (a stderr warning), like
 result may be waiting, finished or never launched. `schema_version` is unchanged
 on both payloads. See [`docs/cli/sim.md`](cli/sim.md)'s "List jobs on the fleet".
 
+`klt sim <request> --find-completed` (issue #12097) is a read-only lookup with
+its own payload (`schema_version` `1`, `lookup` `"find_completed"`): the batch
+jobs that already ran the request, matched by a content identity. No match is
+exit `0` with `matches: []`; `searched: false` means no identity could be
+established and `content_identity.unavailable_reason` says why. Fields are
+listed in [`docs/cli/sim.md`](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097).
+
 `klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
 account for the job's own budget (issue #9712). A `running` / `executing`
 record is stale only once its `updated_at` is older than the later of 900 s
@@ -1511,6 +1518,18 @@ and `engine_supports_dont_use`, which have no place-and-route analogue, and,
 only when a sequential cell in the netlist still matches a pattern, moves that
 pattern from `effective` to `not_applied` (issue #11930; see
 `engine_supports_dfflibmap_dont_use` in the synthesize page).
+Place-and-route alone adds `lifted_for_hold_repair` (issue #11927), for a
+library with a default that only hold repair may use (the ASAP7 names): the
+patterns in `effective` that hold repair lifts and that match at least one
+Liberty cell the request's own patterns do not. It is an overlap of klt's
+pattern lists, not a promise that the resizer can use the cell: the Liberty's
+own `dont_use` attribute is not read. The value is `[]` if there is no such
+cell. If the Liberty cell list cannot be established, the value is `[]` only
+when a single requested pattern, made of literal text and `*`, covers the whole
+default (`HB*`, `HB*xp*`), and `null` otherwise, including for a `?` or `[...]`
+pattern that does cover it.
+It reads the same on a run that repairs no timing.
+An additive field with no `schema_version` bump.
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).
 
@@ -1674,8 +1693,8 @@ and [#2124](https://github.com/2AMLogic/klayout-tools/issues/2124).
 
 Verbs whose verdict depends on the exact tool build, PDK release, and rule
 deck — currently `drc`, `lvs`, `extract`, `sim`, `size`, `precheck`, `erc`,
-`power`, `economy`, `ring-check`, `gen`, `gen-compose`, and `array-check`
-— emit a
+`power`, `economy`, `ring-check`, `gen`, `gen-compose`, `array-check`, and
+`abut-check` — emit a
 shared top-level `provenance` block so a "clean"/"pass"/"match" result is
 auditable and reproducible later. Two runs made against different deck
 revisions or PDK releases are otherwise indistinguishable in the output, so a
@@ -1722,7 +1741,10 @@ carries neither, and both read as `null`.
 For sharded batch simulation, `environment.remote.run` records whole-run
 completion, the original host count, observed rounds, distinct jobs with launch
 evidence and the observed launch-to-terminal span. `environment.remote.fleet`
-covers jobs harvested or dispatched during the reporting invocation. The
+covers jobs harvested or dispatched during the reporting invocation. On a
+`--resume` report, `environment.remote.run.jobs[]` also lists the run's earlier
+jobs, each with its retained record or `record_status: "unknown"`
+([whole-run job list](cli/sim.md#whole-run-job-list)). The
 `history_coverage` field identifies partial history from older artifacts.
 See the [simulation report contract](cli/sim.md#whole-run-batch-summary) for
 the fields and their null semantics.
@@ -3840,6 +3862,7 @@ its handle in an ordinary checkout.
 | `sta` | `sdf` / `corners[].sdf` — a written output: the envelope plus `content_hash` (`null` unless `request.sdf: true`; additive, no bump) | 2 | #2886 |
 | `functional-verification` | `environment.{results_xml,test_log,build_log}`, `environment.initial_state.runs[].results_xml`, `mutation_testing.results[].log_path` (`{path: null, scope: "absent"}` when there is none, e.g. `results_xml` on the Verilog-bench path, and every `initial_state.runs[].results_xml` there, issue #9111; `--format text` still prints the real paths), and (schema_version 3, #5784) the echoed *inputs*: `environment.sdf.file`, `environment.initial_state.netlist`, and `environment.source_defines` — the last retyped from an absolute-path-keyed object to a list of `{"source": <envelope>, "defines": {...}}` (an envelope cannot be a JSON object key, and a source outside the repo has no path to key on; `[]` when absent). The `environment.{results_xml,test_log,build_log}` and `initial_state.runs[].results_xml` envelopes also carry an additive `sha256` (`sha256:<hex>` of the file as written, `null` when it was not produced, #4931). These fields and `environment.sources[]` use the repo containing the base for relative paths in the request. By default the base is the request file's directory, or the invoking directory for stdin and inline JSON, whose envelopes can therefore differ between invocations. `--base-dir` overrides either default. The same request file with its default base, or a fixed absolute `--base-dir`, keeps the classification repo stable. A relative `-o/--outdir` follows the invoking directory, so an artifact's path or scope can still change. If the base is outside every repo, present paths have scope `external` (#6762). Version 4 adds `coverage.info_path` in the same hashed envelope, anchored to the request repo | 4 | #4279 (moved from the plain-string table; schema-1 evidence carries absolute strings), #5784 (the echoed inputs; schema-2 evidence carries absolute strings) |
 | `array-check` | `file` (the hashed input layout) | 2 | #5788 |
+| `abut-check` | `files[].path` (each hashed input stream) | 1 | #12141 |
 
 **Plain-string fields** — intentionally unchanged:
 
@@ -5040,6 +5063,17 @@ attest`'s stream checks.
   each printed Spot error code to a positive integer count for the final
   launch call. It is `{}` for other limits or when no pool rows were printed.
   See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
+- When a single-job corner or deck-list `--submit-only` launch ends with
+  `batch_no_capacity` or `batch_concurrency_cap`, `error.job_id` is the
+  string ID of the uploaded job. `error.jobs_prefix` is its resolved jobs
+  prefix with each occurrence of the configured bucket name replaced by
+  `<bucket>`. `error.region` is the configured region (string or `null`).
+  These fields also appear with a zero wait budget and in an eligible
+  `--report-out` copy. A refusal before upload omits them.
+  To use the ID with `--job-status` or `--cancel`, resolve
+  the same fleet settings through the original request or the environment
+  and fleet configuration. Cancellation requires the bucket and jobs prefix
+  to match the provisioner's `batch-fleet.env`.
 - For `batch_launch_unknown`, `error.job_id` is the string ID of the job
   whose paid launch could not be confirmed. A batch-set member carries the
   same field in its error. A split deck-list submit with any unknown launch
@@ -5082,6 +5116,8 @@ attest`'s stream checks.
   | `sim` | `batch_submit_token_unsupported` | `--submit-token` names one job, and the `--submit-only` request is split into several, or is a deck list whose `-o` directory already holds a `batch-shards.json`, even one listing a single job (issue #10745). The Python API also raises it for a token without `submit_only` or with `dry_run`, which the CLI reports as usage errors without a code. `sim_decks.run_deck_request` raises it for a backend other than `batch`; the CLI and `sim.run_sim` report that case as `submit_only_unsupported`. Refused before any upload or launch. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_reservation_unconfirmed` | `--backend batch`: 2am's fleet launcher refused the job because it could not confirm the reservation record it writes before requesting an instance (an S3 error, a denied write, throttling, or a credential lookup that timed out on the submitting host; the launcher does not say which). No instance was requested and the submitted job is intact. Used only for the launcher's own refusal (exit status `1` and its `error: cannot confirm this launch's ... refusing to launch` line): the same text as a warning, inside another error, or beside a signal or another exit status never gets this code and is never launched again. Returned after the client re-launched the same job id up to 3 times within any configured `batch.capacity_wait_s` budget; never treated as a capacity refusal. See [docs/cli/sim.md](cli/sim.md) "Capacity refusal and `batch_no_capacity`". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
+  | `sim` | `find_completed_unsupported_request` | `klt sim --find-completed` was given a `decks` or `commands` request, which it does not search (issue #12097). See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
+  | `sim` | `find_completed_store_unreadable` | `klt sim --find-completed` could not list or read the batch job store, and the failure had no more specific code (issue #12097). Never reported as "no match". See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
   | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list submit can also report this code for an unconfirmed launch in its shard map. Use the recovery commands in the message before considering a new submission. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb refused with "nothing to cancel" -- an unknown job id, or an unfinished job with no pending or running instance -- and wrote nothing (issue #4351). A finished job (`done` / `failed` / `timeout`) is refused in other words: that error has no `error.code`, and the refusal may report that it released the job's stranded launch reservation (issue #11897). An already cancelled job is not refused. Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
@@ -5095,6 +5131,7 @@ attest`'s stream checks.
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
   | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |
   | `sim` | `batch_launch_record_failed` | A state of a shard's job was read, but `batch-shards.json` could not be rewritten to record the shard as `launched`, after retries. The job is paid for and may still be running. `error.message` names the job, the map and the edit to make before the next `--resume`. Where this happens inside a dispatched or attached shard, the same message is that shard's `lost_shard` reason instead. See [docs/cli/sim.md](cli/sim.md) (issue #10670). |
+  | `sim` | `batch_submitter_live` | `--backend batch` sharded `--resume` or `--submit-only` retry while another invocation of the run holding the same shard map wrote its heartbeat less than 300 s ago. Nothing is launched. `error.message` names the invocation id, host, pid, last-seen time and the `KLT_BATCH_TAKE_OVER` override. `--attach` is never refused. See [docs/cli/sim.md](cli/sim.md#submitter-heartbeat) (issue #12049). |
   | `sim` | `batch_retry_record_failed` | `--resume --retry-errored` could not save its recovery state before submission: `checkpoint.json` could not save the harvested results or retry ledger, `batch-complete.json` could not be rewritten to drop the re-opened units, or `batch-shards.json` / `batch-receipt.json` could not mark the superseded job. Nothing was submitted. `error.message` names the file; make it and its directory writable (a completion record can instead be deleted to run the request again) and rerun with `--resume --retry-errored`. See [docs/cli/sim.md](cli/sim.md) (issue #11689). |
   | `place-and-route` | `report_missing_status` | The run ended with a report that carries no `status` string (empty or truncated), so nothing was written to stdout and the command exits `1` instead of emitting a payload an exit-code-only caller could read as success (issue #9493). A failure in a step after the route stage is reported through `error.step` and `error.message`, not through this code. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Failures after the route stage". |
   | `place-and-route` | `batch_runner_lacks_place_and_route_backend` | `--backend batch` (a `pdk.rebuild_corners` request): the runner's `klt` predates `place-and-route --backend` (older than `0.7.1.dev1091`, which includes `0.7.0`), so every corner's job would fail on the argument (issue #4124). Raised once as an error envelope before any upload or launch when the AMI manifest publishes only such images; otherwise the runner-side preflight exits 87 with an envelope carrying this code, recorded as each `corner_runs[].error_code`. `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Runner support for `--backend`". |

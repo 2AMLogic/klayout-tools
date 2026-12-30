@@ -370,11 +370,14 @@ def _resolve_check(
     scope_module: str | None,
     divider: str,
     check: _Declared,
+    cell_ports: dict[str, dict[str, _PortShape]] | None = None,
 ) -> _Declared:
     """Give a monitorable ``check`` its Verilog references, or mark it
     ``unresolved``: each component of its ``INSTANCE`` path must be an
     instance in the module the previous component's cell names, and its
-    pins ports of the last. A check already unevaluated is returned as is."""
+    pins ports of the last. A check already unevaluated is returned as is.
+    ``cell_ports`` carries each module's ports from one check to the next,
+    so the sources are searched once per module, not once per check."""
     if check.reason or not check.pins:
         return check
     components = [
@@ -391,7 +394,10 @@ def _resolve_check(
             detail=f"instance {check.instance!r} is not an instance path of "
             f"module {scope_module!r}",
         )
-    ports = _module_ports(source_paths, source_texts, module.name)
+    cell_ports = {} if cell_ports is None else cell_ports
+    if module.name not in cell_ports:
+        cell_ports[module.name] = _module_ports(source_paths, source_texts, module.name)
+    ports = cell_ports[module.name]
     refs = [_pin_reference(pin.name, ports) for pin in check.pins]
     if None in refs:
         return replace(
@@ -460,8 +466,11 @@ def prepare_timing_checks(
         source_texts, hdl_toplevel, sdf.get("scope")
     )
     divider = _sdf_divider(read_text(annotated[0]) or "") if annotated else "."
+    cell_ports: dict[str, dict[str, _PortShape]] = {}
     resolved = [
-        _resolve_check(sources, source_texts, units, scope_module, divider, check)
+        _resolve_check(
+            sources, source_texts, units, scope_module, divider, check, cell_ports
+        )
         for check in declared
     ]
     # Negative limits pair across entries, so only once their pins resolve.

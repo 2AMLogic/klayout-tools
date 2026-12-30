@@ -2,11 +2,14 @@
 
 import re
 
+# An escaped identifier or a string literal, each to be consumed whole. Compile
+# it with ``re.S``: a backslash-newline continues a string onto the next line.
+VERILOG_OPAQUE_PATTERN = r'\\\S+|"(?:\\.|[^"\\])*"'
+
 # Match escaped identifiers and strings as whole tokens so punctuation or
 # keywords inside them are never mistaken for comments or module boundaries.
 _VERILOG_TOKEN_RE = re.compile(
-    r'\\\S+|"(?:\\.|[^"\\])*"'
-    r"|(?P<comment>/\*.*?\*/|//[^\n]*)"
+    VERILOG_OPAQUE_PATTERN + r"|(?P<comment>/\*.*?\*/|//[^\n]*)"
     r"|(?P<endmodule>(?<![\w$])endmodule(?![\w$]))",
     re.S,
 )
@@ -15,6 +18,20 @@ _VERILOG_TOKEN_RE = re.compile(
 def strip_verilog_comments(text: str) -> str:
     return _VERILOG_TOKEN_RE.sub(
         lambda token: " " if token.lastgroup == "comment" else token[0], text
+    )
+
+
+def mask_verilog_comments_and_strings(text: str) -> str:
+    """``text`` with its comments and string literals blanked and its length
+    kept, so a span found here can be sliced out of ``text``. For locating
+    code only: a parser must read the slice, not this mask."""
+    return _VERILOG_TOKEN_RE.sub(
+        lambda token: (
+            " " * len(token[0])
+            if token.lastgroup == "comment" or token[0].startswith('"')
+            else token[0]
+        ),
+        text,
     )
 
 

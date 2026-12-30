@@ -31,7 +31,7 @@ from klayout_tools.layout_plan_execute import (
     exit_code_for,
 )
 from klayout_tools.lvs import run_lvs
-from test_layout_plan_mixed_sky130_block import _NETLIST, _request
+from test_layout_plan_mixed_sky130_block import _bottom_plate_rc_request
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
@@ -48,7 +48,7 @@ def pdk_root(tmp_path):
 
 def _padded_request(tmp_path, pdk_root):
     """The mixed block with room to shrink."""
-    request = _request(tmp_path, pdk_root)
+    request = _bottom_plate_rc_request(tmp_path, pdk_root)
     request["rows"][0]["spacing_um"] = 6.0
     request["rows"][1]["margin_um"] = 2.0
     return request
@@ -65,9 +65,11 @@ def _width(response):
     return response["bbox_um"]["x1"] - response["bbox_um"]["x0"]
 
 
-def _published_verdict(gds):
+def _published_verdict(response, request):
     """LVS and curated DRC of a written stream through the real engines."""
-    reference = _reference()
+    gds = response["gds_path"]
+    reference = dict(request["netlist"])
+    reference["netlist"] = reference.pop("path")
     report = run_lvs(
         json.dumps({"layout": {"file": gds, "deck": "sky130"}, "reference": reference})
     )
@@ -76,23 +78,6 @@ def _published_verdict(gds):
         report["body_verification"]["status"],
         run_drc(gds, "sky130")["violation_count"],
     )
-
-
-def _netlist_spec():
-    """The request-shaped reference: ``netlist.path`` plus the reader hints."""
-    return {
-        "path": str(_NETLIST),
-        "top": "glitch_filter",
-        "form": "subckt-call",
-        "deck": "sky130",
-    }
-
-
-def _reference():
-    """The same reference as ``klt lvs`` spells it."""
-    spec = _netlist_spec()
-    spec["netlist"] = spec.pop("path")
-    return spec
 
 
 def _narrower_than(width_um):
@@ -123,13 +108,14 @@ def _gen_compose_request(tmp_path, monkeypatch, pdk_root):
         return real(compose_request, request_dir, **kwargs)
 
     monkeypatch.setattr(layout_plan_ports, "compose", capture)
+    plan = _padded_request(tmp_path, pdk_root)
     execute_layout_plan_document(
-        _padded_request(tmp_path, pdk_root),
+        plan,
         request_dir=str(tmp_path),
         work_dir=str(tmp_path / "work"),
     )
     request = captured["request"]
-    request["netlist"] = _netlist_spec()
+    request["netlist"] = plan["netlist"]
     return request
 
 
@@ -170,7 +156,7 @@ def _compacted_gen_compose_report(tmp_path, pdk_root, monkeypatch, capsys):
     assert block["area_reduction_fraction"] > 0.5
     assert report["gds_path"] == str(tmp_path / "compact.gds")
     assert report["unrouted_nets"] == []
-    assert _published_verdict(report["gds_path"]) == ("match", "verified", 0)
+    assert _published_verdict(report, request) == ("match", "verified", 0)
     _assert_economy_paths(block, report["gds_path"])
 
     # The default text output summarises the search.
@@ -204,7 +190,7 @@ def test_opt_in_compaction_shrinks_the_padded_block_and_verifies(tmp_path, pdk_r
     assert (block["candidates_rejected"], block["search_steps"]) == (0, 1)
     assert block["rejections"] == []
     assert response["gds_path"] == request["options"]["output"]
-    assert _published_verdict(response["gds_path"]) == ("match", "verified", 0)
+    assert _published_verdict(response, request) == ("match", "verified", 0)
     _assert_economy_paths(block, response["gds_path"])
     # The reported groups are the published placement: 6um gaps became the
     # generators' clearance, and the tie rings left their padded row.
@@ -247,7 +233,7 @@ def test_rejected_candidates_roll_back_to_the_verified_baseline(
     )
     assert response["bbox_um"] == expected["bbox_um"]
     assert Path(request["options"]["output"]).read_bytes() == baseline_bytes
-    assert _published_verdict(response["gds_path"]) == ("match", "verified", 0)
+    assert _published_verdict(response, request) == ("match", "verified", 0)
 
 
 def test_rejected_channels_back_off_to_the_smallest_verified_gaps(
@@ -271,7 +257,7 @@ def test_rejected_channels_back_off_to_the_smallest_verified_gaps(
     assert [r.split(":")[0] for r in block["rejections"]][
         0
     ] == "candidate 1 at back-off 0"
-    assert _published_verdict(response["gds_path"]) == ("match", "verified", 0)
+    assert _published_verdict(response, request) == ("match", "verified", 0)
 
 
 def test_gen_compose_compaction_verifies_against_the_request_netlist(
@@ -320,7 +306,7 @@ def test_gen_compose_compaction_of_a_tight_placement_publishes_it_unchanged(
         Path(report["gds_path"]).read_bytes()
         == Path(compacted["gds_path"]).read_bytes()
     )
-    assert _published_verdict(report["gds_path"]) == ("match", "verified", 0)
+    assert _published_verdict(report, request) == ("match", "verified", 0)
 
 
 def test_compaction_refuses_a_baseline_that_does_not_verify(tmp_path, pdk_root):

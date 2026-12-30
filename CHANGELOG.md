@@ -41,6 +41,44 @@ not `klt --version`, if you need to detect this kind of drift. See
   scopes differ, `varies_by_layout_class` records each class's scope for
   that parameter. Resistor, capacitor and MOS coverage and warnings are
   unchanged. Verdicts never change.
+- **`klt place-and-route` writes asap7 streams at the packaged FinFET deck's
+  `0.00025 µm` dbu by default** (#12081, additive — `schema_version`
+  unchanged). The pinned `asap7_tech.lef` declares `DATABASE MICRONS 1000`,
+  so an ASAP7 route with no `request.output_dbu_um` was written at
+  `0.001 µm` — a stream the packaged `asap7` extraction deck refuses
+  outright (`finfet_dbu_mismatch`) — and `klt extract`, `klt lvs` and the
+  request's own `post_route_spef` all failed until the request set
+  `output_dbu_um: 0.00025`. asap7 now declares its required stream dbu
+  (`0.00025`, `pdk_output_dbu._REQUIRED_STREAM_DBU_UM`), the same family
+  policy gf180mcu's `0.001` already uses: the DEF is still read and every
+  repair pass still runs at the tech LEF's dbu, and the finished stream is
+  refined onto the deck's grid in the `dbu_refine` pass — a lossless x4
+  integer refinement, so on this version the default `gds_path` is
+  byte-identical to the one an explicit `output_dbu_um: 0.00025` writes
+  (the bytes can differ from what an earlier release wrote for that same
+  request). The refinement (this default, and
+  any finer explicit `output_dbu_um`) keeps every cell's name: a master
+  placed in several orientations is no longer split into `<name>$VAR<n>`
+  copies, which `--from-def --gds` read as a DEF/GDS mismatch, and stored
+  paths stay paths. `gds_dbu_um` reports `0.00025` on
+  the route stage and `--from-def`; an explicit `output_dbu_um` still wins
+  (including `0.001`, which keeps writing the LEF-native stream the deck
+  refuses), and a non-integer ratio is still rejected before any repair
+  pass. Because the policy is shared, `klt gen` now writes every asap7
+  stream at `0.00025` even when the install ships a readable tech LEF
+  (before: the LEF's `0.001`, unreadable by the deck), and `klt
+  gen-compose` refines coarser blocks onto `0.00025` for asap7 instead of
+  writing at the finest input block's dbu. Both refinements are refused,
+  with nothing written, when a stored value (including a path centerline
+  point that lies outside the drawn outline) would not fit the signed
+  32-bit coordinate range once scaled, or when a single shape would become
+  wider or taller than `2147483647` dbu, which KLayout can read back as
+  empty. These checks apply to every family's `gen-compose` refinement and
+  to any finer explicit `output_dbu_um`; otherwise gf180mcu and undeclared
+  families are unchanged.
+  See [`docs/cli/place-and-route.md`](docs/cli/place-and-route.md)
+  (`output_dbu_um`) and [`docs/cli/pdk.md`](docs/cli/pdk.md)
+  ("Stream vs. tech-LEF dbu resolution").
 
 ## 0.10.16 (2026-12-29)
 

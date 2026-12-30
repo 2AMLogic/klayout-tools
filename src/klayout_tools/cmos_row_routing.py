@@ -16,7 +16,7 @@ from .cmos_row_clearance import strip_box
 from .cmos_row_frame import Shape
 from .cmos_row_geometry import row_layout
 from .cmos_row_rules import ROW_RULE_FAMILIES
-from .decks import get_layer_names
+from .decks import get_extraction_deck, get_layer_names
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -47,7 +47,7 @@ class Via(TypedDict):
 
 
 class Port(TypedDict):
-    """An achieved boundary port; this stage places none."""
+    """An achieved boundary port on the reported conductor layer."""
 
     name: str
     layer: str
@@ -65,12 +65,12 @@ class RowRouting(TypedDict):
     ports: list[Port]
 
 
-def _pairs(pdk: str) -> dict[str, list[int]]:
+def _pairs(pdk: str) -> dict[str, tuple[int, int]]:
     """Layer name to ``[layer, datatype]`` for the two routing metals and cut."""
     family = ROW_RULE_FAMILIES[pdk]
     names = get_layer_names(pdk)
     return {
-        names[pair]: list(pair)
+        names[pair]: pair
         for pair in (family.metals[0].layer, family.metals[1].layer, family.via_layer)
     }
 
@@ -124,6 +124,14 @@ def routed_layout(geometry: Mapping, routing: Mapping) -> kdb.Layout:
         top.shapes(layout.layer(*pairs[shape["layer"]])).insert(
             kdb.Box(*shape["box_dbu"])
         )
+    if ports := routing.get("ports"):
+        deck = get_extraction_deck(geometry["pdk"])
+        labels = dict(zip(deck.metals, deck.metal_labels, strict=True))
+        for port in ports:
+            pin = labels[pairs[port["layer"]]]
+            assert pin is not None  # both row routing metals have label purposes
+            text = kdb.Text(port["name"], port["x_dbu"], port["y_dbu"])
+            top.shapes(layout.layer(*pin)).insert(text)
     return layout
 
 

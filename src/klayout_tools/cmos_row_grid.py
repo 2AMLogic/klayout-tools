@@ -218,6 +218,14 @@ def _obstacles(
     return out
 
 
+def grid_centre(left: int, right: int, rules: ResolvedRules) -> int:
+    """The legal wire and via centre nearest a span's midpoint, ties lower."""
+    step = rules.grid_step
+    midpoint = (left + right) // 2
+    below = midpoint - (midpoint - rules.via // 2) % step
+    return below if left + right - 2 * below <= step else below + step
+
+
 def _axis(
     low: int,
     high: int,
@@ -235,11 +243,7 @@ def _axis(
         raise RowError("no_room", f"No aligned wire fits between {low} and {high} DBU")
 
     def nearest(left: int, right: int) -> int:
-        midpoint = (left + right) // 2
-        below = midpoint - (midpoint - phase) % step
-        # Compare to the exact (possibly half-DBU) midpoint; ties go lower.
-        coordinate = below if left + right - 2 * below <= step else below + step
-        return min(max(coordinate, lo), hi)
+        return min(max(grid_centre(left, right, rules), lo), hi)
 
     centres = set()
     for left, right in access_spans:

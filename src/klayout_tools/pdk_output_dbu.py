@@ -16,7 +16,11 @@ questions**, and both are needed:
   resolve_pdk_dbu` otherwise. ``klt gen`` writes at this value (issue
   #5721). ``klt place_and_route`` reads its DEF at ``resolve_pdk_dbu`` but,
   unless ``request.output_dbu_um`` says otherwise, converts its finished
-  stream onto the declared requirement (issue #11211).
+  stream onto the declared requirement (issue #11211). The two disagree in
+  both directions across the declared families: gf180mcu's stream is
+  *coarser* than its LEF (0.001 vs 0.0005), asap7's is *finer* (0.00025 vs
+  0.001, the grid its packaged FinFET extraction deck measures at, issue
+  #12081).
 - :func:`required_stream_dbu` (here too) is the narrower half of that
   answer -- only a *declared* requirement, ``None`` with no fall-through.
   ``klt gen-compose`` resolves its target with it: its fallback when no
@@ -46,17 +50,32 @@ from .pdk_families import pdk_variant_family
 #: rejected whole-cell by the PDK's own deck (and by every downstream tool
 #: that enforces it). Every GDS the gf180mcu install itself ships, and its
 #: runset's rule, sit at 0.001; the LEF's 2000 is headroom nothing in the
-#: install uses. Families with no declared requirement are absent from this
-#: table and fall through to :func:`klayout_tools.pdk.resolve_pdk_dbu`.
+#: install uses.
+#:
+#: They disagree the *other* way on asap7 (issue #12081): the pinned
+#: ``asap7_tech.lef`` declares ``DATABASE MICRONS 1000`` (=> 0.001), but the
+#: packaged FinFET extraction deck measures gate length and fin pitch at
+#: 0.00025 um (:data:`klayout_tools.decks.asap7.EXTRACTION_DECK`'s
+#: ``nominal_dbu_um``, the pinned ``asap7.lyt`` technology's own dbu) and
+#: refuses any other dbu outright (``finfet_dbu_mismatch``,
+#: :func:`klayout_tools.extract_finfet.check_dbu`) rather than rescale -- so
+#: a route stream at the LEF's 0.001 could be read by neither ``klt
+#: extract`` nor ``klt lvs`` until the request set ``output_dbu_um:
+#: 0.00025``. The conversion is a lossless x4 integer refinement of the
+#: finished merge (the LEF grid divides the deck's), so nothing is rounded.
+#: Families with no declared requirement are absent from this table and fall
+#: through to :func:`klayout_tools.pdk.resolve_pdk_dbu`.
 #:
 #: This is deliberately **not** :func:`~klayout_tools.decks.get_nominal_dbu`:
 #: that answers "the dbu klt's *curated* deck transcribed its thresholds
 #: against", not "the dbu the PDK's stream must be at" -- and it raises for
-#: families whose packaged deck legitimately wants a finer dbu (asap7).
-#: Keeping the two answers separate leaves the next PDK's requirement
-#: expressible here without touching deck transcription.
+#: every family without a registered DRC deck (asap7's entry here is its
+#: *extraction* deck's grid, which that registry does not carry). Keeping
+#: the two answers separate leaves the next PDK's requirement expressible
+#: here without touching deck transcription.
 _REQUIRED_STREAM_DBU_UM: dict[str, float] = {
     "gf180mcu": 0.001,
+    "asap7": 0.00025,
 }
 
 
@@ -65,7 +84,9 @@ def resolve_output_dbu(pdk_info: dict[str, Any]) -> float | None:
     **written for this PDK** must be at -- e.g. ``0.001`` for gf180mcu,
     whose native DRC runset rejects any other dbu with a whole-cell ``DBU``
     marker, even though its tech LEF's ``DATABASE MICRONS 2000`` resolves
-    (via :func:`klayout_tools.pdk.resolve_pdk_dbu`) to ``0.0005``.
+    (via :func:`klayout_tools.pdk.resolve_pdk_dbu`) to ``0.0005``; and
+    ``0.00025`` for asap7, whose packaged FinFET extraction deck refuses the
+    tech LEF's own ``0.001`` (issue #12081).
 
     Returns ``None`` -- never raises -- exactly when
     :func:`klayout_tools.pdk.resolve_pdk_dbu` itself would (no ``libs_ref``,

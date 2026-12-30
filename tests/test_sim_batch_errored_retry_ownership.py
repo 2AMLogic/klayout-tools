@@ -9,7 +9,7 @@ import json
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim_batch
+from klayout_tools import sim, sim_batch
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_errored_retry import refuse_set_member
 from klayout_tools.sim_errors import SimError
@@ -21,6 +21,7 @@ from test_sim_batch_errored_retry_run import (
     _graded,
     _jobs,
     _launches,
+    _submit_two_shards,
     _sweep,
 )
 from test_sim_batch_unsharded_resume import _deny_removal
@@ -34,6 +35,30 @@ RETRY = ["--resume", "--retry-errored"]
 @pytest.fixture
 def sweep(tmp_path, monkeypatch):
     return _sweep(tmp_path, monkeypatch)
+
+
+def test_live_submitter_blocks_retry_before_superseding_a_shard(sweep, tmp_path):
+    _submit_two_shards(sweep)
+    sweep.fleet.heartbeats.rewrite(state="running")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    path = copy / sim_batch.BATCH_SHARDS_FILENAME
+    original = (sweep.local / path.name).read_bytes()
+    path.write_bytes(original)
+    launches = _launches(sweep.fleet)
+
+    with pytest.raises(SimError) as err:
+        sim.run_sim(
+            str(sweep.path),
+            artifacts_dir=str(copy),
+            hosts=2,
+            resume=True,
+            retry_errored=True,
+        )
+
+    assert err.value.code == "batch_submitter_live"
+    assert path.read_bytes() == original
+    assert _launches(sweep.fleet) == launches
 
 
 def test_retry_collects_newer_shards_before_selecting(sweep, monkeypatch):

@@ -50,6 +50,7 @@ from .sim_check_models_cmd import reject_stray_pdk
 from .sim_check_models_cmd import run as _run_check_models
 from .sim_dry_run_text import print_dry_run_text as _print_dry_run_text
 from .sim_error import emit_sim_error
+from .sim_find_completed import run_find_completed
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
@@ -135,6 +136,8 @@ def run(args: argparse.Namespace) -> int:
         return _run_batch_set(args)
     if (misuse := _reject_single_request_misuse(args)) is not None:
         return misuse
+    if getattr(args, "find_completed", False):
+        return run_find_completed(args)
     if getattr(args, "list_jobs", False):
         return run_job_list(args)
     if getattr(args, "op_lint", False):
@@ -268,6 +271,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             ("--job-status", getattr(args, "job_status", None)),
             ("--cancel", getattr(args, "cancel", None)),
             ("--list-jobs", getattr(args, "list_jobs", False)),
+            ("--find-completed", getattr(args, "find_completed", False)),
             ("--require-pdk-match", getattr(args, "require_pdk_match", None)),
             ("--pdk-root", getattr(args, "pdk_root", None)),
             ("--pdk", getattr(args, "pdk", None)),
