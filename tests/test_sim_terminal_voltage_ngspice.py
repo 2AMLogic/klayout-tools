@@ -142,10 +142,11 @@ def test_startup_samples_and_tied_terminals(fixture_report):
     ("args", "peak", "reasons", "check_status", "run_status"),
     [
         ("0.1n 10n", 3.5, [], "fail", "fail"),
+        ("0.1n 10n 2n", 3.5, ["late_start"], "fail", "fail"),
         ("0.1n 10n 6n", 0.0, ["late_start"], "incomplete", "inconclusive"),
     ],
 )
-def test_startup_violation_before_recording(
+def test_recording_window_and_startup_violation(
     tmp_path, args, peak, reasons, check_status, run_status
 ):
     netlist = (

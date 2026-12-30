@@ -14503,9 +14503,10 @@ block and no `schema_version` bump:
   `vdb` drain and bulk, and so on. `peak_time_s` is the first time it occurs.
   A negative excursion counts by its magnitude; a pair on one node reads `0`.
 - `window` gives the first and last recorded timepoints. The check uses every
-  sample in that window. If recording starts after zero (for example, with a
-  positive `tran` start time), the check reports `late_start`: an earlier
-  peak may be missing. An observed exceedance still fails the check.
+  sample in that window. A positive `tran` start time (`tstart`) can hide a
+  startup peak. When the first sample is after zero, the check reports
+  `late_start` and grades the window as `incomplete` unless a recorded
+  voltage exceeds its rating, in which case the check fails.
 - Pair `status` is `pass`, `exceeds`, `unrated` (no limit) or `unavailable`
   (no waveform). `margin_v` is `limit_v - peak_v`, negative when exceeded.
   Equality passes (within 1 nV).
