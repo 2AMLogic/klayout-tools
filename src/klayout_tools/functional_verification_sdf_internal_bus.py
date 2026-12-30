@@ -400,8 +400,14 @@ def _reject_sdf_internal_bus_delays(
         "such an arc ('Could not find intermodpath!'), and klt does not drop "
         "a real delay, so the run is refused before the build. Workaround: in "
         "the simulated netlist, connect every pin on that bit to a scalar "
-        "wire ('assign <bus>[<bit>] = <wire>;' keeps the bus driven). The SDF "
-        "names pins, so it needs no change (issue #11977)",
+        "wire. For a vector input fed by a concatenation, move all operands "
+        "from that bus (and any other bus bit) in it to scalar wires together "
+        "and connect the port to them directly. Do not also read those wires "
+        "with an 'assign' or a second concatenated port: Icarus then misapplies "
+        "the delay with no diagnostic. Drive a still-needed old bus through a "
+        "buffer cell ('assign <bus>[<bit>] = <wire>;' is safe for scalar pins "
+        "only). The SDF names pins, so it needs no change (issues #11977, "
+        "#12252)",
         carried=tuple(rejected[:5]),
     )
     zero_pins = _collect_sdf_internal_bus_net_pins(source_paths, module)
