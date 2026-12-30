@@ -12,7 +12,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_set
+from klayout_tools import sim_set, sim_set_member
 from klayout_tools.cli import main
 from klayout_tools.sim_set_text import print_set_text
 from test_sim_batch import _CAP_REFUSAL, _status
@@ -34,9 +34,11 @@ class _Resumed:
         self.tmp_path = tmp_path
         self.capsys = capsys
         self.withdrawal = withdrawal
+        self.restore_capacity = False
         self.refusals = dict.fromkeys(("d0", "d1", "d2"), _NO_CAPACITY)
         self.cancelled: list[str] = []
         self.withdrawals: list[str] = []
+        self.commands: list[tuple[str, str]] = []
         poll = sb.poll_status
         self.fleet, _clock = _fleet(monkeypatch)
         # The real poll, so the set observes a launched job reach ``done``.
@@ -52,13 +54,14 @@ class _Resumed:
             return read(argv, timeout_s)
 
         def launch(job, attempt):
+            self.commands.append(("launch", job))
             message = self.refusals.get(self._deck(job))
             if not message:
                 self.fleet.statuses[job] = {"state": "done", "exit_code": "0"}
             return message
 
         monkeypatch.setattr(sb, "_run_subprocess", transport)
-        monkeypatch.setattr(sim_set, "CAPACITY_RETRY_BACKOFF_S", 0)
+        monkeypatch.setattr(sim_set_member, "CAPACITY_RETRY_BACKOFF_S", 0)
         self.fleet.launcher.refuse = launch
         request = _request(tmp_path, count=3, max_units_per_job=1, capacity_wait_s=6)
         self.path = write_request(tmp_path, request)
@@ -69,8 +72,10 @@ class _Resumed:
         _, first = self.run(retries=0)
         assert first["refused_codes"] == ["batch_no_capacity"]
         assert len(first["requests"][0]["job_ids"]) == 3
-        assert list(self.launched().values()) == [["d0"], ["d1"], ["d2"]]
-        self.fleet.launcher.attempts.clear()
+        assert list(self.launched().values()) == ["d0", "d1", "d2"]
+        self.original = {
+            self._deck(job): job for job in first["requests"][0]["job_ids"]
+        }
         self.refusals = {"d1": _NO_CAPACITY, "d2": _CAP_REFUSAL}
 
     def _deck(self, job: str) -> str:
@@ -82,6 +87,9 @@ class _Resumed:
         if not self.withdrawal:
             return fake_completed(returncode=2, stderr=UNKNOWN_VERB)
         self.cancelled.append(job)
+        self.commands.append(("cancelled", job))
+        if self.restore_capacity:
+            self.refusals.pop(self._deck(job), None)
         return fake_completed(json.dumps({"job_id": job, "state": "cancelled"}))
 
     def run(self, *, retries: int, resume: bool = False) -> tuple[int, dict]:
@@ -99,17 +107,18 @@ class _Resumed:
 
     def member(self, entry: dict) -> tuple[dict, dict]:
         """The member's report and its set-manifest record."""
+        assert entry["error"] is None, entry
         report = json.loads(Path(entry["report"]).read_text())
         manifest = json.loads(
             (self.tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text()
         )
         return report, manifest["requests"][0]
 
-    def launched(self) -> dict[str, list[str]]:
-        """Jobs given a paid launch command since the first run, each with the
+    def launched(self) -> dict[str, str]:
+        """Jobs given a paid launch command across both invocations, each with the
         deck it carries, in deck order."""
         jobs = sorted(self.fleet.launcher.attempts, key=self._deck)
-        return {job: [self._deck(job)] for job in jobs}
+        return {job: self._deck(job) for job in jobs}
 
 
 def _assert_stopped_on_both_refusals(run: _Resumed, code: int, envelope: dict):
@@ -126,7 +135,7 @@ def _assert_stopped_on_both_refusals(run: _Resumed, code: int, envelope: dict):
         "batch_concurrency_cap",
     ]
     launched = run.launched()
-    assert list(launched.values()) == [["d0"], ["d1"], ["d2"]]
+    assert list(launched.values()) == ["d0", "d1", "d2"]
     assert sorted(entry["job_ids"]) == sorted(launched)
     assert sorted(manifest["job_ids"]) == sorted(launched)
     assert manifest["attempts"] == 1
@@ -161,19 +170,7 @@ def test_retry_runs_only_the_unfinished_decks_within_the_limit(
     tmp_path, monkeypatch, capsys, restored
 ):
     run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=True)
-    refuse = run.fleet.launcher.refuse
-    refused: dict[str, str] = {}  # deck -> its first refused job
-
-    def capacity_returns(job, attempt):
-        # Capacity is back for a deck once its resumed job has given up.
-        if restored and refused.get(run._deck(job), job) != job:
-            run.refusals.pop(run._deck(job), None)
-        message = refuse(job, attempt)
-        if message:
-            refused.setdefault(run._deck(job), job)
-        return message
-
-    run.fleet.launcher.refuse = capacity_returns
+    run.restore_capacity = restored
 
     code, envelope = run.run(retries=1, resume=True)
 
@@ -182,14 +179,13 @@ def test_retry_runs_only_the_unfinished_decks_within_the_limit(
     assert entry["capacity_retries"] == 1 and manifest["attempts"] == 2
     # The finished deck is not launched again; each other deck gets one
     # replacement, only after its queued job was withdrawn.
-    assert [deck for (deck,) in run.launched().values()] == [
-        "d0",
-        "d1",
-        "d1",
-        "d2",
-        "d2",
-    ]
-    assert sorted(run.cancelled) == sorted(refused.values())
+    launched = run.launched()
+    assert list(launched.values()) == ["d0", "d1", "d1", "d2", "d2"]
+    assert set(run.cancelled) == {run.original["d1"], run.original["d2"]}
+    for job, deck in launched.items():
+        if job != run.original[deck]:
+            withdrawal = run.commands.index(("cancelled", run.original[deck]))
+            assert withdrawal < run.commands.index(("launch", job))
     if restored:
         assert code == 0 and entry["status"] == "pass"
         assert [unit["status"] for unit in report["units"]] == ["pass"] * 3
@@ -201,6 +197,65 @@ def test_retry_runs_only_the_unfinished_decks_within_the_limit(
             "error",
             "error",
         ]
+
+
+def test_resume_collects_original_job_that_finished_after_refusal(
+    tmp_path, monkeypatch, capsys
+):
+    run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=True)
+    finished = run.original["d1"]
+    attempts = run.fleet.launcher.attempts[finished]
+    run.fleet.statuses[finished] = {"state": "done", "exit_code": "0"}
+    run.restore_capacity = True
+    code, envelope = run.run(retries=1, resume=True)
+
+    (entry,) = envelope["requests"]
+    report, manifest = run.member(entry)
+    assert code == 0 and report["passed"] == 3 and manifest["attempts"] == 2
+    assert [job for job, deck in run.launched().items() if deck == "d1"] == [finished]
+    assert run.fleet.launcher.attempts[finished] == attempts
+    assert run.cancelled == [run.original["d2"]]
+    assert finished in entry["job_ids"] and envelope["refused_codes"] == []
+
+
+def test_original_job_starting_during_withdrawal_stops_replacement(
+    tmp_path, monkeypatch, capsys
+):
+    run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=True)
+    queued = {run.original["d1"], run.original["d2"]}
+    cancel = run._cancel
+
+    def finish_sibling(job):
+        reply = cancel(job)
+        (sibling,) = queued - {job}
+        run.fleet.statuses[sibling] = {"state": "done", "exit_code": "0"}
+        return reply
+
+    monkeypatch.setattr(run, "_cancel", finish_sibling)
+    code, envelope = run.run(retries=1, resume=True)
+
+    (entry,) = envelope["requests"]
+    assert code == 1 and entry["error"]["code"] == "batch_cancel_failed"
+    (finished,) = queued - set(run.cancelled)
+    assert finished in entry["job_ids"] and len(run.withdrawals) == 1
+    assert set(run.fleet.specs) == set(run.original.values())
+
+
+def test_retry_replaces_withdrawn_jobs_when_no_result_was_retained(
+    tmp_path, monkeypatch, capsys
+):
+    run = _Resumed(tmp_path, monkeypatch, capsys, withdrawal=True)
+    run.refusals["d0"] = _NO_CAPACITY
+    run.restore_capacity = True
+    code, envelope = run.run(retries=1, resume=True)
+
+    (entry,) = envelope["requests"]
+    report, manifest = run.member(entry)
+    assert code == 0 and report["passed"] == 3 and manifest["attempts"] == 2
+    assert set(run.cancelled) == set(run.original.values())
+    assert len(entry["job_ids"]) == 3 and set(entry["job_ids"]).isdisjoint(
+        run.cancelled
+    )
 
 
 def test_text_mode_names_the_codes_of_an_entry_without_an_error(capsys):
