@@ -12885,6 +12885,7 @@ def test_parasitics_summary_block_shape(tmp_path):
         "unmodelled_overlaps",
         "unmodelled_overlap_by_layer_pair",  # issue #10570
         "mom_capacitor_metal",  # issue #11794
+        "conductors_without_capacitance_coefficient",  # issue #12312
     }
     # `integrity` (issue #2764): a healthy extraction trips nothing. The summary
     # carries the knob values the per-net checks ran with (echoed verbatim from
