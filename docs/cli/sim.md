@@ -4064,6 +4064,18 @@ the first place, every provisioner launch, sharded or not, runs with
 `AWS_METADATA_SERVICE_TIMEOUT=10` and `AWS_METADATA_SERVICE_NUM_ATTEMPTS=10`
 in its own environment unless the caller set them (see "Fleet sharding").
 
+An **empty role cache file** is named, and is never retried
+([#12289](https://github.com/2AMLogic/klayout-tools/issues/12289)). The AWS CLI
+keeps assumed-role credentials in `~/.aws/cli/cache/<key>.json`. If that file
+is empty (a full disk can truncate it), every command on the profile fails with
+only the key, and the CLI does not replace the file by itself. When a failed
+command prints a key whose file is empty, the error names
+`~/.aws/cli/cache/<key>.json`. Check free disk space, move that file aside (for
+example `mv ~/.aws/cli/cache/<key>.json ~/.aws/cli/cache/<key>.json.empty`) and
+run the command again with the same profile. `klt` leaves the file as it is.
+The code is `batch_launch_credentials` (`batch_collect_credentials` for a
+finished job's download); `--list-jobs` keeps `batch_fleet_status_unreadable`.
+
 If the fleet reports `done` and the download still fails, the error names the
 completed job. A credential failure at this stage has code
 `batch_collect_credentials`. Run `klt sim <request> --backend batch --attach
