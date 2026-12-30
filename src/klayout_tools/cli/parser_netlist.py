@@ -6,6 +6,7 @@ from typing import Any
 
 from .. import netlist, netlist_batch
 from . import netlist_cmd
+from .parsers.device_limits import add_device_limits_parser
 
 
 def add_netlist_parser(
@@ -15,7 +16,9 @@ def add_netlist_parser(
 ) -> None:
     """Register the ``netlist`` verb: xschem schematic -> SPICE netlist, the
     ``--check`` staleness gate over a committed netlist (issue #55), and
-    ``--render``, the schematic drawn to an SVG image (issue #11345)."""
+    ``--render``, the schematic drawn to an SVG image (issue #11345). Its
+    sibling ``device-limits``, which reads a netlist back, is registered
+    after it (issue #12236)."""
     netlist_parser = subparsers.add_parser(
         "netlist",
         help=(
@@ -306,3 +309,4 @@ def add_netlist_parser(
     )
     _add_format_arg(netlist_parser)
     netlist_cmd.register(netlist_parser)
+    add_device_limits_parser(subparsers, _add_format_arg)
