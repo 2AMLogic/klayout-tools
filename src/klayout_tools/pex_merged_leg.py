@@ -1,35 +1,31 @@
-"""Attach lumped parasitics to the KLayout runset netlist by geometric
-net correspondence (issue #6606).
+"""Attach lumped parasitics to the KLayout runset netlist by geometric net
+correspondence (issue #6606).
 
 :func:`merged_runset_extract` drives the whole route: the runset leg as the
-parasitic-free one runs it, a second curated extraction **with** parasitics,
-the join, the merge, and the report enrichment. ``klt pex`` runs it only for
-``--deck`` or ``--parasitics-file`` (a lone file also supplies the layers,
-issue #11236) under ``--engine klayout-runset``. The writer's
-``omitted_couplings`` and ``substrate_return`` correspondence records feed a
-declared run's ``digital_in_place.boundary_paths`` (issue #11089,
-:func:`klayout_tools.pex_boundary_paths.merged_boundary_paths`), so they
+parasitic-free one runs it, a second curated extraction **with** parasitics, the join,
+the merge, and the report enrichment. ``klt pex`` runs it only for ``--deck`` or
+``--parasitics-file`` (a lone file also supplies the layers, issue #11236) under
+``--engine klayout-runset``. The writer's ``omitted_couplings`` and ``substrate_return``
+correspondence records feed a declared run's ``digital_in_place.boundary_paths`` (issue
+#11089, :func:`klayout_tools.pex_boundary_paths.merged_boundary_paths`), so they
 describe the cards written here and nothing else.
+Under the runset engine, the merged route honours the critical-net selectors on the
+parasitic side (issue #11075). Selected lateral coupling pairs reach the matched hubs
+through the same correspondence as vertical pairs.
 
-Under the runset engine, the merged route honours the critical-net selectors
-on the parasitic side (issue #11075). Selected lateral coupling pairs reach
-the matched hubs through the same correspondence as vertical pairs.
-
-A matched net's series R is written as a star over its runset device
-terminals wherever the terminal join (:mod:`klayout_tools.pex_merged_terminals`)
-can map them -- each mapped terminal moves to its own leg node with the
-curated star's leg resistance back to the net, so extracted R sits in a
-signal path (issue #11528); interchangeable parallel units pair as a group and
-share its legs' R evenly (issue #11908). A net with no mappable terminal gets
-one of two forms (issue #12071): by default the older one, a lumped R from
-the node holding every terminal to the hub holding the capacitors -- no signal
-crosses it at DC, but in AC and transient analysis it screens the net's own
-capacitance -- or, under ``--unmapped-net-resistance unwritten``, no R at all,
-with the capacitors on the net's own node.
-``extraction.net_correspondence.series_resistance[]`` says, per matched
-net, which form was written and which terminals stayed on the hub and why;
-``shielding_resistance_nets[]`` names every net given the screening form with
-a capacitor behind the R, and the report warns about them.
+A matched net's series R is written as a star over its runset device terminals wherever
+the terminal join (:mod:`klayout_tools.pex_merged_terminals`) can map them -- each
+mapped terminal moves to its own leg node with the curated star's leg resistance back to
+the net, so extracted R sits in a signal path (issue #11528); interchangeable parallel
+units pair as a group and share its legs' R evenly (issue #11908). A net with no
+mappable terminal gets one of two forms (issue #12071): by default the older one, a
+lumped R from the node holding every terminal to the hub holding the capacitors -- no
+signal crosses it at DC, but in AC and transient analysis it screens the net's own
+capacitance -- or, under ``--unmapped-net-resistance unwritten``, no R at all, with the
+capacitors on the net's own node. ``extraction.net_correspondence.series_resistance[]``
+says, per matched net, which form was written and which terminals stayed on the hub and
+why; ``shielding_resistance_nets[]`` names every net given the screening form with a
+capacitor behind the R, and the report warns about them.
 """
 
 from __future__ import annotations
@@ -46,6 +42,7 @@ from .extract import run_extract
 from .extract_netlist_target import OutputPathError, resolve_netlist_target
 from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
+from .parasitics_temperature import netlist_temperature_note
 from .pex_errors import PexError
 from .pex_layer_roles import coincidence_warnings, format_layer
 from .pex_merged_cards import (
@@ -222,7 +219,8 @@ def merge_parasitics(
             renames,
             cards,
             global_node,
-            attachment_source(deck_name, coefficient_file),
+            attachment_source(deck_name, coefficient_file)
+            + netlist_temperature_note(parasitics, ", "),
             report_block,
             moves=moves,
             devices=devices,
@@ -424,6 +422,7 @@ def merged_runset_extract(
             critical_net_excludes=options.critical_net_excludes,
             no_netlist=True,
             parasitics_file=options.parasitics_file,
+            resistance_temperature=options.resistance_temperature,
         )
         report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
 
@@ -492,8 +491,9 @@ def merged_runset_extract(
                 else model
             )
         }
-        if "coefficient_file" in parasitics:
-            report["parasitics"]["coefficient_file"] = parasitics["coefficient_file"]
+        for key in ("coefficient_file", "resistance_temperature"):
+            if key in parasitics:
+                report["parasitics"][key] = parasitics[key]
         carry_critical_net_selectors(report, parasitics, curated["warnings"])
         report["netlist_sha256"] = sha256_file(str(staged))
         report["netlist_path"] = target

@@ -369,8 +369,7 @@ def _print_text(report: dict) -> None:
     # Issue #9443: run-level `warnings[]` qualify the status line, so they
     # print directly under it -- a `not_checked` over passing rows is
     # otherwise unexplained in the courtesy output.
-    for warning in report.get("warnings") or ():
-        print(f"warning: {escaped(warning)}")
+    _print_warnings(report)
     print(
         f"corners: {report['corner_count']}  "
         f"rows: {len(report['delta'])}  "
@@ -460,6 +459,11 @@ def _print_text(report: dict) -> None:
         )
 
 
+def _print_warnings(report: dict) -> None:
+    for warning in report.get("warnings") or ():
+        print(f"warning: {escaped(warning)}")
+
+
 def _print_dry_run_text(report: dict) -> None:
     """``klt pex --dry-run``'s text output (issue #5464): one summary line,
     then one line per ``not_checked`` code.
@@ -474,5 +478,6 @@ def _print_dry_run_text(report: dict) -> None:
         f"klt pex --dry-run: valid ({len(report['testbenches'])} testbench(es), "
         f"legs={'+'.join(legs) if legs else 'none'}, {units} unit(s) per leg)"
     )
+    _print_warnings(report)
     for code in report["not_checked"]:
         print(f"  not checked: {code}")
