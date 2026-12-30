@@ -259,7 +259,7 @@ def test_normalize_stacks_drops_only_uncalled_rail_stubs(tmp_path, pins, called,
         request,
         _opts(flatten_reference=True, supply_nets=["vssg"]),
         [],
-        expanded_subckts=frozenset({"TAP"}),
+        reference_subckts=frozenset({"TAP"}),
     )
 
     top = reference.circuit_by_name("TOP")

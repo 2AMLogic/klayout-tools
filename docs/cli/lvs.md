@@ -9726,20 +9726,23 @@ only the hierarchy around them:
   flags. A keep-list keeps these stubs whether or not it names them.
 - With `flatten_reference` alone, a stub the selected layout hierarchy calls is
   flattened unless a keep-list names it. The unflattened layout still has its
-  calls, so the run reports a mismatch. A stub the layout declares and never
-  calls is kept.
+  calls, so the run reports a mismatch. A signal stub the layout declares and
+  never calls is kept.
 - A feed-through stub is not kept automatically, even when the layout
   declares its name.
-- The reference also keeps a stub with a signal pin whose name the selected
-  layout hierarchy does not use, when the layout can describe calls: the cell
-  is missing from the layout. The layout can describe calls when it is a
-  `layout.netlist`, when the request sets `layout.abstract_cells`, or when it
-  holds at least one black box. A call from a circuit outside `layout.top` does
-  not count as a use.
+- For a `layout.netlist`, the reference keeps a signal stub when the selected
+  layout top and its descendants contain no call to that cell. Only calls
+  inside this hierarchy count. Selecting a top named `CELL` does not supply
+  an instance for a reference call to `CELL`.
+- For a `layout.file`, an absent signal stub is kept when its SPICE declaration
+  matches a case-sensitive `layout.abstract_cells` glob. For example,
+  `["sram_*"]` lets the comparison detect a missing `sram_bank` instance.
+  Other cell types can still be flattened and listed in `uncompared_cells`,
+  even if that glob selected other cell types in the same layout.
 - A stub with only rail pins (`VDD`, `VSS`, `VNW`, `VPW`, `GND` or an
   `options.supply_nets` entry), such as a fill or tap cell, is kept automatically
-  only when the layout instantiates a black box of that name. A user keep-list
-  can also name it explicitly.
+  only when the selected layout hierarchy instantiates a black box of that name
+  and both sides are flattened. A user keep-list can also name it explicitly.
 - A layout black box the reference lacks (a fill or tap cell listed in
   `layout.abstract_cells`, an antenna diode) is a mismatch. Declare and
   instantiate it in the reference, or do not abstract it.

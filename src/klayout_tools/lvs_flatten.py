@@ -10,6 +10,7 @@ import fnmatch
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+from .lvs_abstract_cells import layout_str_list
 from .lvs_composite_reference import is_composite
 from .netlist_normalize_scan import spice_name_key
 from .verilog_cell_models import POWER_PINS
@@ -82,13 +83,32 @@ def layout_keep(
     return {circuit.name for circuit in circuits if _is_black_box(circuit)} or None
 
 
-def layout_describes_calls(layout_spec: Mapping[str, Any]) -> bool:
-    """Whether this layout input can say which cells it calls (#12245).
+def _expected_spice_cells(
+    layout_spec: dict[str, Any], reference_subckts: Collection[str]
+) -> set[str] | None:
+    """Cell types whose absence the layout can establish, or None for all types.
 
-    A SPICE netlist and an ``abstract_cells`` extraction can, so a call they
-    lack is missing. A device-level ``layout.file`` extraction has no calls.
+    Extraction applies case-sensitive globs to cell names. Match the SPICE
+    declarations in their source spelling before KLayout folds their names.
     """
-    return "netlist" in layout_spec or bool(layout_spec.get("abstract_cells"))
+    if "netlist" in layout_spec:
+        return None
+    import klayout.db as kdb
+
+    patterns = layout_str_list(layout_spec, "abstract_cells")
+    reader = kdb.NetlistSpiceReaderDelegate()
+    selected = set()
+    for token in reference_subckts:
+        if token.startswith(("'", '"')):
+            # KLayout decodes a quoted header word before applying SPICE
+            # name escapes. Its native netlist syntax preserves the word's case.
+            declaration = kdb.Netlist()
+            declaration.from_s(f"circuit {token} (); end;")
+            token = declaration.top_circuit().name
+        name = reader.translate_net_name(token)
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+            selected.add(spice_name_key(name))
+    return selected
 
 
 def _holds_devices(netlist: Any, top: str | None) -> bool:
@@ -131,13 +151,12 @@ def flatten_reference(
     *,
     gate_level: bool,
     supply_nets: list[str],
-    expanded_subckts: frozenset[str],
-    layout_top: str | None,
-    layout_reachable: Collection[str],
+    reference_subckts: frozenset[str],
+    layout_spec: dict[str, Any],
+    layout_hierarchy: list[str],
     master_pin_orders: Mapping[str, list[str]] | None = None,
     composite: bool = False,
     layout_flattened: bool = False,
-    layout_calls: bool = False,
 ) -> dict[str, Any] | None:
     """Apply the same keep rule before comparison or after stack normalization."""
     from .lvs import _flatten_netlist_safely
@@ -148,21 +167,22 @@ def flatten_reference(
         keep = _automatic_keep(
             netlist,
             layout_netlist,
-            layout_top,
-            layout_reachable,
+            layout_spec.get("top"),
+            layout_hierarchy,
             supply_nets,
-            expanded_subckts,
+            frozenset(spice_name_key(name) for name in reference_subckts),
             master_pin_orders or {},
             composite,
         )
     elif not gate_level:
         stubs = _spice_stub_keep(
-            netlist, layout_netlist, layout_reachable, supply_nets, layout_calls
+            netlist,
+            layout_netlist,
+            set(layout_hierarchy[1:]),
+            supply_nets,
+            layout_flattened=layout_flattened,
+            expected_cells=_expected_spice_cells(layout_spec, reference_subckts),
         )
-        if not layout_flattened:
-            # An unflattened layout still has its calls, so the compare sees a
-            # stub flattened here. A cell it never calls would vanish unseen.
-            stubs = {s for s in stubs if spice_name_key(s) not in layout_reachable}
         # Resolve user globs against all circuits, including device-bearing wrappers.
         matches = _keep_matcher(keep)
         keep = {c.name for c in netlist.each_circuit() if matches(c.name)} | stubs
@@ -207,19 +227,17 @@ def _layout_stub_names(layout_netlist: Any) -> tuple[set[str], set[str]]:
 def _spice_stub_keep(
     reference_netlist: Any,
     layout_netlist: Any,
-    layout_reachable: Collection[str],
+    layout_callees: set[str],
     supply_nets: list[str],
-    layout_calls: bool = False,
+    *,
+    layout_flattened: bool,
+    expected_cells: set[str] | None,
 ) -> set[str]:
-    """SPICE stubs a reference flatten preserves (#12238, #12245).
+    """Preserve paired black boxes and calls missing from the selected layout.
 
-    A signal stub needs a matching layout declaration, a rail-only stub a
-    surviving instance. When the layout has black boxes, or its input
-    describes calls (``layout_calls``), keep an absent signal cell too.
-    ``layout_reachable`` holds the name keys of the compared layout hierarchy
-    before flattening, which tells it from a cell we inlined: a call outside
-    that hierarchy does not count. A feed-through is never kept, as its net
-    has to join its callers' nets.
+    The pre-flatten callees distinguish an inlined wrapper from an absent
+    cell. Only a layout flatten preserves a called stub automatically. An
+    absent rail-only cell or an unselected physical cell can flatten.
     """
     declared, instantiated = _layout_stub_names(layout_netlist)
     rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
@@ -228,14 +246,15 @@ def _spice_stub_keep(
         if not _is_pin_only(circuit) or _is_feed_through(circuit):
             continue
         name = spice_name_key(circuit.name)
-        signal = any(pin.name().upper() not in rails for pin in circuit.each_pin())
-        paired = name in (declared if signal else instantiated)
-        if paired or (
-            signal
-            and (instantiated or layout_calls)
-            and name not in layout_reachable
-            and _is_black_box(circuit)
-        ):
+        if name in layout_callees:
+            keep_stub = layout_flattened and name in instantiated
+        else:
+            signal = any(pin.name().upper() not in rails for pin in circuit.each_pin())
+            expected = expected_cells is None or name in expected_cells
+            keep_stub = signal and (
+                name in declared or (expected and any(circuit.each_ref()))
+            )
+        if keep_stub:
             keep.add(circuit.name)
     return keep
 

@@ -1408,7 +1408,7 @@ def _run_loaded_lvs(
             request,
             opts,
             flatten_warnings,
-            expanded_subckts=ref_stage.expanded_subckts,
+            reference_subckts=ref_stage.reference_subckts,
         )
         (
             layout_circuit,

@@ -34,7 +34,6 @@ from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import (
     flatten_reference,
     has_gate_level_reference,
-    layout_describes_calls,
     layout_keep,
     root_selected_circuit,
 )
@@ -65,7 +64,7 @@ class LayoutCircuitNames(NamedTuple):
     """Layout declarations and the subset used by the selected top before flattening."""
 
     declared: set[str]
-    reachable: set[str]
+    hierarchy: list[str]  # Selected root first, followed by its transitive callees.
 
 
 class _LayoutStage(NamedTuple):
@@ -355,7 +354,7 @@ def _resolve_layout_stage(
     # Verilog cells check only the hierarchy being compared (#11995).
     layout_circuit_names = LayoutCircuitNames(
         {circuit.name.upper() for circuit in layout_netlist.each_circuit()},
-        {spice_name_key(circuit.name) for circuit in reachable},
+        [spice_name_key(circuit.name) for circuit in reachable],
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # reference has been read, so the normalisation sees both sides' circuits
@@ -425,7 +424,7 @@ def _stack_normalise(
     opts: _LvsRunOptions,
     flatten_warnings: list[dict[str, Any]],
     *,
-    expanded_subckts: frozenset[str] = frozenset(),
+    reference_subckts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Issue #8191: with ``options.normalize_stacks`` both stages leave their
     optional flatten to here, so the reduction sees every circuit pair the
@@ -456,10 +455,10 @@ def _stack_normalise(
     )
     gate_level = reference_spec.get("form") == "gate-level-verilog"
     # Capture the compared hierarchy before layout flattening inlines it.
-    layout_reachable = {
+    layout_hierarchy = [
         spice_name_key(circuit.name)
         for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
-    }
+    ]
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
@@ -477,11 +476,10 @@ def _stack_normalise(
             layout_netlist,
             gate_level=gate_level,
             supply_nets=opts.supply_nets,
-            expanded_subckts=expanded_subckts,
-            layout_top=layout_top,
-            layout_reachable=layout_reachable,
+            reference_subckts=reference_subckts,
+            layout_spec=layout_spec,
+            layout_hierarchy=layout_hierarchy,
             layout_flattened=opts.flatten_layout,
-            layout_calls=layout_describes_calls(layout_spec),
         )
         if warning is not None:
             flatten_warnings.append(warning)

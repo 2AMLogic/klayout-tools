@@ -18,7 +18,6 @@ import pytest
 
 import test_lvs as base
 from klayout_tools.lvs import run_lvs
-from klayout_tools.lvs_flatten import layout_describes_calls
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -42,11 +41,13 @@ def _lvs(
     reference: str,
     options: dict[str, Any],
     form: str = "plain-element",
+    *,
+    layout_top: str = "top",
 ) -> dict[str, Any]:
     (tmp_path / "layout.spice").write_text(layout)
     (tmp_path / "reference.spice").write_text(reference)
     request: dict[str, Any] = {
-        "layout": {"netlist": str(tmp_path / "layout.spice"), "top": "top"},
+        "layout": {"netlist": str(tmp_path / "layout.spice"), "top": layout_top},
         "reference": {
             "netlist": str(tmp_path / "reference.spice"),
             "top": "top",
@@ -140,6 +141,46 @@ def test_a_cell_missing_from_a_layout_with_devices_is_a_mismatch(tmp_path, optio
     assert report["status"] == "mismatch", report["mismatches"]
 
 
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize("options", [_REFERENCE_ONLY, _BOTH], ids=["one", "both"])
+@pytest.mark.parametrize("body", ["", "R1 A Y 1000\n"], ids=["pin-only", "with-device"])
+def test_the_selected_layout_top_is_not_an_instance(tmp_path, form, options, body):
+    layout = f".subckt CELL A Y\n{body}.ends\n"
+    reference = (
+        ".subckt CELL A Y\n.ends\n"
+        f".subckt TOP A Y\n{body}X1 A Y CELL\nX2 A Y CELL\n.ends\n"
+    )
+
+    report = _lvs(tmp_path, layout, reference, options, form, layout_top="CELL")
+
+    assert report["status"] == "mismatch", report["mismatches"]
+    assert report["category_error_counts"].get("topology", 0) > 0
+
+
+@pytest.mark.parametrize("form", _FORMS)
+@pytest.mark.parametrize("options", [_REFERENCE_ONLY, _BOTH], ids=["one", "both"])
+def test_a_rail_only_call_outside_the_selected_layout_is_unverified(
+    tmp_path, form, options
+):
+    fill = ".subckt FILL VDD VSS\n.ends\n"
+    top = ".subckt TOP A Y VDD VSS\nR1 A Y 1000\n"
+    reference = fill + top + "XF VDD VSS FILL\n.ends\n"
+    unused = ".subckt UNUSED VDD VSS\nXF VDD VSS FILL\n.ends\n"
+
+    for outside in ("", unused):
+        report = _lvs(
+            tmp_path, fill + top + ".ends\n" + outside, reference, options, form
+        )
+
+        assert report["status"] == "match", report["mismatches"]
+        (warning,) = [
+            m
+            for m in _entries(report, "topology.flattened")
+            if m["side"] == "reference"
+        ]
+        assert warning["details"] == {"uncompared_cells": ["FILL"]}
+
+
 def test_a_removed_rail_only_cell_is_named_as_unverified(tmp_path):
     """A fill cell the layout never calls is still flattened away. The report
     says which calls it did not verify."""
@@ -181,10 +222,14 @@ def test_a_flatten_that_removes_no_cell_names_none(tmp_path):
 
 
 def _file_lvs(
-    tmp_path: Path, options: dict[str, Any], **layout_spec: Any
+    tmp_path: Path,
+    options: dict[str, Any],
+    *,
+    cell: str = "LEAF",
+    declaration: str | None = None,
+    **layout_spec: Any,
 ) -> dict[str, Any]:
-    """A poly wire labelled ``BUS`` and no placed ``LEAF``, against a
-    reference that calls ``LEAF`` once."""
+    """Compare a poly wire labelled ``BUS`` and no placements against one cell call."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("PROBE")
@@ -194,7 +239,8 @@ def _file_lvs(
     leaf.shapes(layout.layer(30, 0)).insert(kdb.Box(0, 0, 1000, 500))
     layout.write(str(tmp_path / "probe.gds"))
     (tmp_path / "reference.spice").write_text(
-        ".subckt LEAF WL\n.ends\n.subckt PROBE BUS\nX0 BUS LEAF\n.ends\n"
+        f".subckt {declaration or cell} WL\n.ends\n"
+        f".subckt PROBE BUS\nX0 BUS {cell}\n.ends\n"
     )
     request = {
         "layout": {
@@ -232,15 +278,20 @@ def test_an_abstracted_cell_with_no_instance_is_a_mismatch(tmp_path, options):
     assert report["status"] == "mismatch", report["mismatches"]
 
 
+@pytest.mark.parametrize("options", [_REFERENCE_ONLY, _BOTH], ids=["one", "both"])
 @pytest.mark.parametrize(
-    ("layout_spec", "expected"),
-    [
-        ({"netlist": "a.spice"}, True),
-        ({"file": "a.gds", "abstract_cells": ["LEAF"]}, True),
-        ({"file": "a.gds", "abstract_cells": []}, False),
-        ({"file": "a.gds"}, False),
-    ],
-    ids=["netlist", "abstracted", "nothing-abstracted", "device-level"],
+    "declaration", ["MissingLeaf", r'"Mi\163singLeaf"'], ids=["bare", "quoted"]
 )
-def test_which_layout_inputs_describe_calls(layout_spec, expected):
-    assert layout_describes_calls(layout_spec) is expected
+def test_a_selected_cell_type_absent_from_the_gds_is_a_mismatch(
+    tmp_path, options, declaration
+):
+    report = _file_lvs(
+        tmp_path,
+        options,
+        cell="MissingLeaf",
+        declaration=declaration,
+        abstract_cells="Missing*",
+    )
+
+    assert report["status"] == "mismatch", report["mismatches"]
+    assert report["category_error_counts"].get("topology", 0) > 0
