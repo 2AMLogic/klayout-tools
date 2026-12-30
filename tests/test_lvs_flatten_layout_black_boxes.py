@@ -246,10 +246,18 @@ def test_only_instantiated_black_boxes_are_kept():
         ({"form": "gate-level-verilog"}, True, True),
         ({"gate_level_verilog": ["a.v"]}, ["a*"], True),
         ({"form": "gate-level-verilog"}, False, False),
-        ({"form": "subckt-call"}, True, False),
-        ({}, True, False),
+        ({"form": "subckt-call"}, True, True),
+        ({}, True, True),
+        ({}, [], False),
     ],
-    ids=["gate-level", "composite", "reference-kept", "subckt-call", "default"],
+    ids=[
+        "gate-level",
+        "composite",
+        "reference-kept",
+        "subckt-call",
+        "default",
+        "empty-list",
+    ],
 )
 def test_which_requests_keep_the_black_boxes(reference_spec, flatten_reference, kept):
     netlist = kdb.Netlist()
