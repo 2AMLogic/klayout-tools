@@ -1319,10 +1319,8 @@ def _mos_array_layout(
 
     margin = well_enclosure_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
-    # `voltage_flavor` marker box (issue #1054, margin widened by #1577):
-    # independent of `well_box` -- see `_voltage_flavor_mark_margin_um`'s own
-    # docstring for why gf180mcu needs a bigger margin here than the well
-    # itself does.
+    # `voltage_flavor` marker box (#1054, widened by #1577), independent of
+    # `well_box`: see `_voltage_flavor_mark_margin_um` for gf180mcu's margin.
     mark_margin = voltage_flavor_mark_margin_um
     voltage_flavor_mark_box = (
         min_x0 - mark_margin,
@@ -1333,7 +1331,9 @@ def _mos_array_layout(
 
     well_tap = None
     if draw_well_tap:
-        well_tap = _mos_array_well_tap_layout(min_y0, max_x1, sd_implant_margin_um)
+        well_tap = _mos_array_well_tap_layout(
+            min_y0, max_x1, sd_implant_margin_um, mark_margin
+        )
         tap_box = well_tap["active"]
         tap_margin = max(margin, WELL_TAP_ENCLOSURE_MARGIN_UM)
         well_box = (
