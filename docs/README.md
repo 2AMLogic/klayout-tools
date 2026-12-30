@@ -176,6 +176,8 @@ docs/
   library/                # standing resource library: mined resources -> what changed here
     README.md
   schemas/               # published JSON Schemas
+    chip-die.schema.json
+    chip-request.schema.json
     em-site-export.schema.json
     io-library.schema.json
     layout-plan-request.schema.json

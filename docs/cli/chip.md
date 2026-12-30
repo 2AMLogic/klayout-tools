@@ -10,16 +10,18 @@ documents what has shipped.
 
 ```
 klt chip check <document> [--pdk <variant>] [--pdk-root <root>] [-o <dir>] [--format text|json]
+klt chip ring <request> [--pdk <variant>] [--pdk-root <root>] [-o <dir>] [--format text|json]
 ```
 
 | Stage | What it does | Status |
 | ----- | ------------ | ------ |
 | `check` | Validates an I/O library description against the LEF, Liberty and GDS of its source. Seconds; no DRC or LVS. | **shipped** (library part, issue #11567) |
 | `check` (request part) | Validates the request, the die file and the library against each other and against every block's stream and socket. | later phase |
-| `ring`, `interface`, `assemble`, `signoff`, `run` | See design note section 2. | later phases |
+| [`ring`](#klt-chip-ring) | Builds the pad ring from a die file and a request: GDS, DEF, Verilog and SPICE, with every side's rails verified on the written metal. | **shipped** (issue #11568) |
+| `interface`, `assemble`, `signoff`, `run` | See design note section 2. | later phases |
 
 A stage that has not shipped is not registered: `klt chip --help` lists only
-`check`.
+`check` and `ring`.
 
 ## `klt chip check`
 
@@ -189,6 +191,159 @@ cells with one bond landing at (7.5, 2)–(67.5, 62), centred (37.5, 32);
 `dvss` (their Liberty `drive_current` is 0); `dvdd` joining `DVDD` to `VDD`
 and `dvss` `DVSS` to `VSS`, both shown by metal and vias alone.
 
+## `klt chip ring`
+
+```
+klt chip ring <request> [--pdk <variant>] [--pdk-root <root>] [-o <dir>] [--format text|json]
+```
+
+Builds the pad ring of a chip from a
+[`klt.chip.request/1`](../schemas/chip-request.schema.json) document, the
+[`klt.chip.die/1`](../schemas/chip-die.schema.json) die file it names and the I/O
+library it names. Every slot coordinate comes from the die file: the stage
+places, it never decides where a pad goes.
+
+- `<request>` -- path to the request JSON. `die.path` and `io_library.path`
+  resolve against the request's directory; `io_library.path` may instead be the
+  name of a shipped description (`gf180mcu_fd_io`). A `content_hash` on either
+  is checked (`chip.input_hash_mismatch`).
+- `--pdk`, `--pdk-root` -- optional. CLI flags beat the request's `pdk` block,
+  which beats the library description's. A PDK is required: the rails are
+  checked on its conductor model.
+- `-o/--output <dir>` -- output directory, default `out`; created if absent. An
+  output that would overwrite a file the run read is refused, exit `1`.
+- `--format` -- `text` (default) or `json`.
+
+Headless. The request holds intent only: a key that would state die or slot
+geometry is `chip.request_geometry_not_allowed`, reported before any other file
+is opened.
+
+### What it does
+
+1. Selects block slots. Two selected slots that overlap, touch, or are closer
+   than `minimum_block_gap_um` (default 10) are `chip.block_overlap`, so
+   alternatives of one quadrant cannot both be selected.
+2. Gives every pad slot of the die a cell: a signal pad from `pads[]`, a supply
+   pad from `power_domains[].pads[]`, otherwise the library's `unused_cell`.
+3. Places the four corners and the pads at the die's slots, orienting each so
+   that its bond landing faces the die edge (a slot's `mirror` reflects the
+   cell in place).
+4. Breaks the rails between neighbouring pads of different supply domains. A
+   breaker goes immediately before the pad entering a domain, else immediately
+   after the pad leaving one. A domain with a second supply pad of a role is
+   split before it into groups, each needing its own power and ground pad.
+5. Fills every gap with fillers, widest first. The widths must add up to the
+   gap exactly; nothing is stretched or overlapped. A remainder is
+   `chip.ring_gap_not_decomposable`, naming the side, the two slots and the
+   width.
+6. Names the rail nets, writes the artifacts, and verifies the written metal
+   with `klt seam-check` (rail continuity along all four sides) and
+   `klt ring-check` (each rail every breaker keeps is one closed annulus; the
+   ground rails when the ring has no breaker).
+
+### Outputs
+
+Under the output directory, `<name>` being the request's `name`:
+
+| File | Content |
+| ---- | ------- |
+| `ring.json` | The result envelope, also printed by `--format json`. |
+| `<name>_padring.gds` | Top cell `<name>_padring`: one instance per corner, pad, filler and breaker. |
+| `<name>.def` | DEF 5.8, design `<name>`, 1000 units per micron: the die area, every instance `PLACED` under its slot name (`FILL_n`, `BRK_n` for the cells between slots), one pin per bond landing and per core terminal. |
+| `<name>_padring.v` | Structural Verilog, module `<name>_padring`, named connections. |
+| `<name>_padring.spice` | `.SUBCKT <name>_padring` with a pin-only stub per library cell. |
+
+Nothing but `ring.json` is written when the ring cannot be placed. A ring that
+is written and then fails `seam-check` or `ring-check` keeps its artifacts,
+listed in `outputs[]`, for inspection. `outputs[]` lists what *this* run wrote;
+files an earlier run left in the directory are not removed.
+
+### Net names
+
+A supply net is `<domain>_<rail>`, the rail being the one the supply pad feeds;
+rails a cell joins share it (with `gf180mcu_fd_io`, `VDD` in a domain `core` is
+`core_DVDD`). A rail segment no pad feeds is `FLOAT_<rail>__<n>`. A rail the
+breakers keep, common to several domains, takes the net those domains'
+`supplies[]` give it; domains that disagree are `chip.supply_net_conflict`. A
+second segment with the same name is suffixed `__2`. A signal pad's net is its
+`net` (default: the slot name), a core terminal's is `<slot>_<terminal>`, and a
+rail pin that a breaker cuts is `<instance>_<pin>_nc`.
+
+The request's `name`, block `id`s, domain names, `net` values and the die's
+slot names become DEF, Verilog and SPICE identifiers, so each must match
+`^[A-Za-z_][A-Za-z0-9_]*$`. Two nets differing only in case are
+`chip.net_name_collision`, because SPICE ignores case.
+
+### Findings
+
+| Finding code | Meaning |
+| ------------ | ------- |
+| `chip.request_geometry_not_allowed` | The request states die or slot geometry. |
+| `chip.input_hash_mismatch` | A declared `content_hash` differs from the file's. |
+| `chip.die_inconsistent` | A slot name used twice, a slot outside the outline, or a block slot naming an unknown or repeated pad slot. |
+| `chip.die_corners_missing` | The die does not give all four corner slots. |
+| `chip.die_pad_misaligned` | The pads of one side do not share an outer edge. |
+| `chip.die_pad_pitch` | Two neighbouring cells of a side overlap. |
+| `chip.slot_unknown`, `chip.block_unknown`, `chip.domain_unknown`, `chip.cell_unknown` | The request names something the die, the request or the library does not declare. |
+| `chip.block_overlap` | Two selected block slots are too close. |
+| `chip.pad_double_assigned` | A pad slot is assigned twice, or used by something other than the block whose slot owns it. |
+| `chip.io_type_unknown`, `chip.io_type_ambiguous` | No cell, or several and no `cell`, serve a signal pad's `io_type`. |
+| `chip.feed_role_mismatch` | A supply pad's cell does not feed the rail the request gives it. |
+| `chip.unused_cell_invalid` | Pad slots are unassigned and the library names no usable `unused_cell`. |
+| `chip.domain_missing_supply`, `chip.domain_missing_ground` | A domain, or one of its groups, lacks a power or ground pad. |
+| `chip.domain_not_contiguous` | A domain's pads interleave with another's around the ring. |
+| `chip.supply_net_conflict` | Domains name a common rail differently. |
+| `chip.breaker_missing` | A break is needed and the library has no breaker cell. |
+| `chip.ring_gap_not_decomposable` | A gap is not a sum of filler (and breaker) widths. |
+| `chip.net_name_collision` | Two nets or instances would share a name. |
+| `chip.ring_seam_discontinuity` | A rail is not continuous along a side of the written stream. |
+| `chip.ring_not_closed` | A kept rail is not one closed annulus in the written stream. |
+
+The loader's own [`klt chip check`](#what-the-loader-verifies) findings also
+apply: the library is verified before anything is placed.
+
+### Result envelope
+
+The stage envelope of `check` with `stage: "ring"`, `chip` the request's `name`,
+`inputs[]` roles `request`, `die`, `io_library` and the library's views, and
+`outputs[]` of `{kind: gds|def|verilog|spice, path, content_hash}`. Output paths
+are file names relative to the output directory. `stage_result` is `{}` when the
+ring could not be placed, else:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `pads[]` | array\<object\> | In ring order (counter-clockwise from the south-west corner): `slot`, `cell`, `orientation`, `origin_um`, `pad_center_um`, `core_terminals[]` `{name, layer, x, y}` in die coordinates, `net`, `io_type` (`null` for a supply or unused pad), `domain` (`null` outside every domain). |
+| `corners[]` | array\<object\> | `slot`, `cell`, `orientation`, `origin_um`. |
+| `fillers[]` | array\<object\> | `{cell, count}`. |
+| `breaks[]` | array\<object\> | `{after_slot, cell}`: the pad or corner slot preceding each breaker in ring order. |
+| `rail_segments[]` | array\<object\> | `{rail, from_slot, to_slot, domain, net}`: each unbroken run of a rail, in ring order. |
+| `def_path`, `gds_path`, `netlist_path` | string | File names; `netlist_path` is the SPICE netlist. |
+
+### Exit codes
+
+As [`check`](#exit-codes): `0` pass; `3` a `status: "fail"` envelope on stdout;
+`2` usage; `1` the stage could not reach a verdict (unreadable or invalid
+request or die file, a die coordinate off its `grid_um`, a missing file, no
+PDK, a library without a corner cell, `filler_policy` or LEF rail geometry, an
+unwritable output).
+
+### Worked example
+
+[`examples/chip/`](../../examples/chip/README.md) holds the Chipathon 2026
+2935 µm die and a five-pin request for its EH slot.
+
+```
+$ klt chip ring examples/chip/eh_ring.json -o out
+chip: eh_demo
+stage: ring
+status: pass
+ring: 88 pads, 4 corners, 274 fillers, 2 breaks
+wrote gds: eh_demo_padring.gds
+wrote def: eh_demo.def
+wrote verilog: eh_demo_padring.v
+wrote spice: eh_demo_padring.spice
+```
+
 ## Implementation
 
 `chip_cmd.py`'s `run_check` is a shell over `chip_check.py`'s
@@ -196,5 +351,12 @@ and `dvss` `DVSS` to `VSS`, both shown by metal and vias alone.
 loader resolves the source (`pdk.find_pdk`, `list_hard_macro_libraries`' view
 convention), reads each cell's LEF with `lef_header.py`'s `parse_lef_header`
 and `parse_lef_macro_pin_ports`, the Liberty corner with `liberty_parse.py`,
-and the GDS through `klayout.db`. It is also exposed over MCP automatically
-as `klt_chip_check`, as every `klt` verb is.
+and the GDS through `klayout.db`.
+
+`run_ring` is a shell over `chip_ring.py`: `chip_die` and `chip_request`
+validate the documents, `chip_assign` assigns cells, `chip_place` places them,
+`chip_rails` derives domains and nets, `chip_netlist` and `chip_def` write the
+netlists and DEF, and `chip_ring_gds` writes the stream and verifies it.
+
+Both stages are exposed over MCP automatically (`klt_chip_check`,
+`klt_chip_ring`), as every `klt` verb is.
