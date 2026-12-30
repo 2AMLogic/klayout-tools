@@ -170,6 +170,7 @@ from .gen_layer_params import (
     _esd_device_layer_params,
     _mos_array_layer_params,
     _resistor_strip_layer_params,
+    _ring_layer_params,
 )
 from .gen_layer_params import (
     CONTACT_GAP_SAFE_UM as CONTACT_GAP_SAFE_UM,
@@ -268,7 +269,6 @@ from .gen_pitch import _clamp_pitch_override
 from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
-    _guard_ring_layer_params,
     _ring_layout,
     _validate_device_ring_implant_gap,
     _validate_standalone_ring_implant_gap,
@@ -278,6 +278,7 @@ from .gen_spiral_inductor_spec import SPIRAL_INDUCTOR_SPEC
 from .gen_tap_pads import (  # noqa: F401 -- re-exported (gen_snap.py pattern)
     _optional_tap_pads,
     _tap_pad_layout,
+    _tap_side_paddings,
 )
 from .pdk import PdkNotFoundError, find_pdk
 
@@ -1098,6 +1099,7 @@ def _mos_array_layout(
     gate_contacts: str = "single",
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
     dummy_rows: int = 0,
+    tap_poly_space_um: float = 0.0,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
     with ``dummy`` extra unit-device columns flanking each side and
@@ -1151,27 +1153,12 @@ def _mos_array_layout(
     capacitor marker (:data:`_PDK_MOS_CAP_MARK_LAYERS`) covers all units with no margin,
     excluding the guard ring (``_mos_array_shapes._mos_cap_mark_box_um``, #6170).
 
-    ``interior_channel_um`` (issue #1531, Phase 1) reserves a navigable
-    routing channel *inside* the array's own grid: when greater than zero it
-    is added to both ``col_pitch``/``row_pitch`` on top of the fixed
-    :data:`MIN_SAME_LAYER_SPACING_UM` gap already between adjacent unit
-    devices, and every resulting inter-row/inter-column gap band (one per
-    adjacent row pair when ``rows > 1``, one per adjacent column pair when
-    ``cols > 1``) is reported back as a rectangle in
-    ``navigable_regions_um`` -- metal-free space wide enough for `klt
-    gen-compose` (a future phase, not this one) to route a ``waypoints_um``
-    backbone through to an interior unit device's pin, rather than treating
-    the array's whole footprint as one opaque obstacle (see the issue's "The
-    gap" section). ``0.0`` (the default) adds nothing to either pitch and
-    reports an empty ``navigable_regions_um`` list, so every existing caller
-    keeps byte-for-byte identical geometry -- the same regression-safety
-    convention this generator's other additive params (``add_guard_ring``,
-    ``gate_pad_clearance_um``) already established. Reserving the channel
-    here (rather than teaching `gen-compose` to peek inside an otherwise-
-    opaque block) keeps the generator responsible for its own routability
-    the same way it is already responsible for its own DRC cleanliness;
-    ``res_array``/``diff_pair`` are expected to grow the same parameter in a
-    later phase, not this one.
+    ``interior_channel_um`` (issue #1531, Phase 1; ``0.0`` by default = off)
+    widens both ``col_pitch``/``row_pitch`` by that much on top of
+    :data:`MIN_SAME_LAYER_SPACING_UM`, and reports every resulting
+    inter-row/inter-column gap band in ``navigable_regions_um``: metal-free
+    space a ``waypoints_um`` backbone can use to reach an interior unit
+    device's pin instead of treating the array as one opaque obstacle.
 
     ``pitch_x_um``/``pitch_y_um`` (issue #3299, Phase 1) override the base
     column/row pitch (otherwise unit extent plus
@@ -1214,7 +1201,10 @@ def _mos_array_layout(
     :func:`~klayout_tools.gen_tap_pads._tap_pad_um`, which the harness
     resolves to the PCell and the describe path passes the same way. The
     ring band's width by default, so a ring-less cell that draws no pads
-    and every ring-drawn cell are unchanged."""
+    and every ring-drawn cell are unchanged.
+
+    ``tap_poly_space_um`` (#12046; ``0.0`` = off) is the least unit Poly2 to
+    ring or tap-pad space, deepening a side only where the margins fall short."""
     unit = _mos_unit_layout(
         w_um,
         l_um,
@@ -1319,10 +1309,8 @@ def _mos_array_layout(
 
     margin = well_enclosure_um
     well_box = (min_x0 - margin, min_y0 - margin, max_x1 + margin, max_y1 + margin)
-    # `voltage_flavor` marker box (issue #1054, margin widened by #1577):
-    # independent of `well_box` -- see `_voltage_flavor_mark_margin_um`'s own
-    # docstring for why gf180mcu needs a bigger margin here than the well
-    # itself does.
+    # `voltage_flavor` marker box (#1054, widened by #1577), independent of
+    # `well_box`: see `_voltage_flavor_mark_margin_um` for gf180mcu's margin.
     mark_margin = voltage_flavor_mark_margin_um
     voltage_flavor_mark_box = (
         min_x0 - mark_margin,
@@ -1333,7 +1321,9 @@ def _mos_array_layout(
 
     well_tap = None
     if draw_well_tap:
-        well_tap = _mos_array_well_tap_layout(min_y0, max_x1, sd_implant_margin_um)
+        well_tap = _mos_array_well_tap_layout(
+            min_y0, max_x1, sd_implant_margin_um, mark_margin
+        )
         tap_box = well_tap["active"]
         tap_margin = max(margin, WELL_TAP_ENCLOSURE_MARGIN_UM)
         well_box = (
@@ -1343,15 +1333,19 @@ def _mos_array_layout(
             max(well_box[3], tap_box[3] + tap_margin),
         )
 
+    sides = _tap_side_paddings(
+        unit, well_box[1], well_box[3], ring_padding_um, tap_poly_space_um, all_cells
+    )
+
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
-        padding = ring_padding_um
+        padding, (below, above) = ring_padding_um, sides
         ring_w = GUARD_RING_DEFAULT_WIDTH_UM
         inner_x0 = well_box[0] - padding
-        inner_y0 = well_box[1] - padding
+        inner_y0 = well_box[1] - below
         inner_w = (well_box[2] - well_box[0]) + 2 * padding
-        inner_h = (well_box[3] - well_box[1]) + 2 * padding
+        inner_h = (well_box[3] - well_box[1]) + above + below
         ring = _ring_layout(
             inner_w,
             inner_h,
@@ -1364,7 +1358,12 @@ def _mos_array_layout(
         ring_offset = _snap_offset_um(inner_x0 - ring_w, inner_y0 - ring_w)
 
     tap_pads = _optional_tap_pads(
-        add_guard_ring, tap_reach_um, well_box, ring_padding_um, tap_pad_um
+        add_guard_ring,
+        tap_reach_um,
+        well_box,
+        ring_padding_um,
+        tap_pad_um,
+        sides,
     )
 
     return {
@@ -2223,34 +2222,33 @@ def _esd_device_layout(
     sd_implant_margin_um: float = 0.0,
     top_endcap_um: float = 0.0,
     voltage_flavor_mark_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
+    gate_pad_clearance_um: float = 0.0,
+    tap_poly_space_um: float = 0.0,
 ) -> dict[str, Any]:
-    """Grounded-gate multi-finger ESD MOS clamp (issue #569): a single
-    :func:`_mos_unit_layout` unit device with ``fingers`` gate stripes across
-    one shared diffusion strip -- the standard ggNMOS ESD-clamp layout idiom
-    -- optionally enclosed by an automatically-sized tap ring.
+    """Grounded-gate multi-finger ESD MOS clamp (issue #569): one
+    :func:`_mos_unit_layout` unit with ``fingers`` gate stripes across a shared
+    diffusion strip (the ggNMOS idiom), optionally enclosed by a sized tap ring.
 
-    Composes exactly the way :func:`_diff_pair_layout` composes families 1
-    and 3: it calls :func:`_mos_unit_layout` (the same unit-device helper
-    ``mos_array``/``diff_pair`` already use, here with its own ``fingers``
-    parameter doing double duty as the ESD device's own multi-finger count)
-    and :func:`_ring_layout` (the same ring helper ``guard_ring``/
-    ``diff_pair``/``bjt_array`` already use) directly -- no second, private
-    layout mechanism, and no sub-cell instantiation of ``_GuardRingPCell``
-    itself (``diff_pair`` doesn't either; see that class's own docstring).
+    Composes like :func:`_diff_pair_layout`: it calls :func:`_mos_unit_layout`
+    (the unit-device helper ``mos_array``/``diff_pair`` use, here with its
+    ``fingers`` doubling as the ESD device's own multi-finger count) and
+    :func:`_ring_layout` (the ring helper ``guard_ring``/``diff_pair``/
+    ``bjt_array`` use) directly -- no second, private layout mechanism, and no
+    sub-cell instantiation of ``_GuardRingPCell`` (``diff_pair`` doesn't
+    either; see that class's own docstring).
 
     ``contact_gate_offset_um``/``bottom_endcap_um``/``sd_implant_margin_um``
-    (issue #1577) are forwarded to :func:`_mos_unit_layout` unchanged -- see
-    that function's own docstring.
+    (issue #1577) go to :func:`_mos_unit_layout` unchanged; see its docstring.
 
-    ``voltage_flavor_mark_margin_um`` sizes the returned
-    ``voltage_flavor_mark_box_um`` -- the unit device's active footprint grown
-    by that margin, the same construction :func:`_mos_array_layout` uses for
-    its own ``voltage_flavor`` marker (issue #4299)."""
+    ``voltage_flavor_mark_margin_um`` sizes ``voltage_flavor_mark_box_um`` --
+    the unit's active footprint grown by that margin, as
+    :func:`_mos_array_layout` builds its ``voltage_flavor`` marker (#4299)."""
     unit = _mos_unit_layout(
         finger_width_um,
         l_um,
         fingers,
         gate_contact,
+        gate_pad_clearance_um=gate_pad_clearance_um,
         contact_gate_offset_um=contact_gate_offset_um,
         bottom_endcap_um=bottom_endcap_um,
         sd_implant_margin_um=sd_implant_margin_um,
@@ -2268,18 +2266,20 @@ def _esd_device_layout(
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
-        padding = ring_padding_um
-        ring_w = GUARD_RING_DEFAULT_WIDTH_UM
+        padding, ring_w = ring_padding_um, GUARD_RING_DEFAULT_WIDTH_UM
+        below, above = _tap_side_paddings(
+            unit, 0.0, unit["bbox_height_um"], padding, tap_poly_space_um
+        )
         ring = _ring_layout(
             unit["total_len_um"] + 2 * padding,
-            unit["bbox_height_um"] + 2 * padding,
+            unit["bbox_height_um"] + above + below,
             ring_w,
             GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
             ring_gap_side,
             ring_gap_um,
             ring_gap_offset_um,
         )
-        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + padding))
+        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + below))
 
     return {
         "unit": unit,
@@ -2893,9 +2893,9 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
     ``dbu_um`` (issue #1496) reports the database unit the output stream was
     actually written at -- the PDK's required **stream** dbu
     (:func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu`, #5721: 0.001
-    for gf180mcu, else its tech LEF ``DATABASE MICRONS``, else ``0.001``) --
-    so a caller can confirm two blocks agree for ``klt gen-compose`` without
-    a ``klt stats`` round-trip. Additive, no ``schema_version`` bump.
+    for gf180mcu, 0.00025 for asap7 (#12081), else its tech LEF ``DATABASE MICRONS``,
+    else ``0.001``) -- so a caller can confirm two blocks agree for ``klt gen-compose``
+    without a ``klt stats`` round-trip. Additive, no ``schema_version`` bump.
 
     ``navigable_regions`` (issue #1531, Phase 1) reports metal-free
     rectangles ``{"x0_um", "y0_um", "x1_um", "y1_um"}`` inside the emitted
@@ -3108,10 +3108,10 @@ def _produce(
 
     The output dbu comes from ``pdk_info`` via
     :func:`~klayout_tools.pdk_output_dbu.resolve_output_dbu` (#5721: the
-    family's required stream dbu, else the LEF dbu per #1496, else spec.dbu).
-
-    The third element is the sub-cell naming-scheme id (#5808) -- change it
-    with the naming (and CHANGELOG.md); ``None`` once flattened.
+    family's required stream dbu -- gf180mcu 0.001, asap7 0.00025 (#12081) --
+    else the LEF dbu per #1496, else spec.dbu). The third element is the
+    sub-cell naming-scheme id (#5808) -- change it with the naming (and
+    CHANGELOG.md); ``None`` once flattened.
     """
     import klayout.db as kdb
 
@@ -3305,7 +3305,7 @@ GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
         dbu=0.001,
         validate=_guard_ring_validate,
         describe=_guard_ring_describe,
-        layer_params=_guard_ring_layer_params,
+        layer_params=_ring_layer_params,
     ),
     "well_island": _GeneratorSpec(
         name="well_island",

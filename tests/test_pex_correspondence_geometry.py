@@ -27,6 +27,7 @@ def _join(
     anonymous=False,
     labels=False,
     source=None,
+    boundary=None,
 ):
     """Serialize a runset DB, then probe the independent sg13cmos5l extraction."""
     cell = layout.top_cell()
@@ -47,6 +48,9 @@ def _join(
         if join_first_metal:
             lvs.connect_global(region, "JOINED")
     lvs.extract_netlist()
+    if boundary is not None:
+        circuit = lvs.netlist().circuit_by_name(cell.name)
+        circuit.boundary = kdb.DPolygon(boundary.to_dtype(layout.dbu))
     lvs.write(db)
     saved = kdb.LayoutVsSchematic()
     saved.read(db)
@@ -228,6 +232,14 @@ def test_unprobeable_peer_withholds_the_shared_curated_network(tmp_path):
     )
 
 
+def _assert_coordinate_mismatch(corr):
+    assert corr["probe_count"] == 0
+    assert corr["matched"] == []
+    gaps = corr["incomplete_geometry"]
+    assert {g["reason"] for g in gaps} == {"coordinate_mismatch"}
+    assert sorted(g["runset_net"] for g in gaps) == corr["unmatched_runset_nets"]
+
+
 def test_saved_coordinates_must_agree_with_source_masks(tmp_path):
     source = _pads(["OTHER"])
     control = _join(tmp_path, source, labels=True)
@@ -241,11 +253,8 @@ def test_saved_coordinates_must_agree_with_source_masks(tmp_path):
     # circuit boundary alone would accept both coordinate frames.
     _draw(source, 233, kdb.Box(0, 0, 5000, 5000))
     corr = _join(tmp_path, runset, labels=True, source=source)
-    assert corr["matched"] == []
+    _assert_coordinate_mismatch(corr)
     assert corr["unmatched_runset_nets"] == ["BUS", "OTHER"]
-    assert {gap["reason"] for gap in corr["incomplete_geometry"]} == {
-        "coordinate_mismatch"
-    }
 
 
 # --------------------------------------------------------------------------- #

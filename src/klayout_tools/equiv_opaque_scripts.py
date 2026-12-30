@@ -9,8 +9,8 @@ from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_opaque_buffers import TAG_BUFFERS_LINE
-from .equiv_opaque_check import declaration_marker_lines
 from .equiv_opaque_interface import PROBE_MODULE, Interface, probe_source
+from .equiv_opaque_marker import declaration_marker_lines
 from .equiv_yosys import OPAQUE_CUT_READY, _port_rename_lines
 
 STORED = "equiv_opaque_cut_stored"
@@ -70,6 +70,9 @@ def expose_lines(
         *[f"select -assert-count 1 c:{name}" for name in names],
         "expose -evert " + " ".join(f"c:{name}" for name in names),
         "select -clear",
+        # Directional buffers have served their purpose in pin validation.
+        # Restore assignments before opt_clean can drop a buffer driven by Z.
+        "techmap -map +/simcells.v t:$_BUF_",
         "memory_map",
         "opt_clean",
         f"write_rtlil {yosys_path_token(stored_il)}",

@@ -5,7 +5,7 @@ keep resident. The free-text fields (``spice``/``expr``, ``crossings.signal``,
 ``step_resolution.signal``, the ``settled`` signals) are scanned for
 ``v(...)``/``i(...)`` tokens where they are declared, but every remaining
 measurement form names its signals in *structured* fields instead. This module
-collects those texts so ``sim._required_save_vectors`` can run the same token
+collects those texts so ``sim_save_lines.required_save_vectors`` can run the same token
 scan (:data:`SAVE_TOKEN_RE`) over them:
 
 * fields that hold expressions or selectors (``cycle_mean.signal``/``align``,
@@ -87,7 +87,7 @@ def _tian_texts(body: dict[str, Any], texts: list[str]) -> None:
 
 
 #: One collector per structured form, in the order the combined list reports
-#: its vectors -- ``_required_save_vectors`` de-duplicates in first-seen
+#: its vectors -- ``required_save_vectors`` de-duplicates in first-seen
 #: order, so this order is part of the generated ``save`` card's shape.
 _FORM_COLLECTORS: dict[str, _Collector] = {
     "cycle_mean": _cycle_mean_texts,

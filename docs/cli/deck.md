@@ -316,7 +316,7 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 182,
+      "enforced_rule_count": 188,
       "released": false,
       "release": null,
       "unmodeled_rules": ["CO.9", "MSLOT.1", "MT.2b", "MT30.1a"]

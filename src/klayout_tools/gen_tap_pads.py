@@ -7,6 +7,9 @@ Split out of :mod:`klayout_tools.gen` and :mod:`klayout_tools.gen_describe`
 ``gen._tap_pad_layout`` and the describe paths' imports keep working -- the
 :mod:`klayout_tools.gen_snap` pattern. This module imports nothing from
 ``gen``.
+
+It also holds gf180mcu's family-resolved ``PL.5a`` clearances (issue #12046),
+here as a leaf both the layer-params and describe paths can import.
 """
 
 from __future__ import annotations
@@ -37,6 +40,53 @@ def _tap_pad_um(family: str) -> float:
     """Return ``family``'s tap-pad side (see :data:`_PDK_TAP_PAD_UM`), or
     :data:`GUARD_RING_DEFAULT_WIDTH_UM` for a family that declares none."""
     return _PDK_TAP_PAD_UM.get(family, GUARD_RING_DEFAULT_WIDTH_UM)
+
+
+#: Least field-Poly2 to ring or tap-pad COMP space (um), per family: gf180mcu's
+#: ``PL.5a_MV`` (issue #12046; applied with or without ``Dualgate``).
+_PDK_TAP_POLY_SPACE_UM: dict[str, float] = {"gf180mcu": 0.3}
+#: ``esd_device``'s gate pad stand-off from its diffusion, so the pad is not
+#: field Poly2 abutting ``Comp`` (``PL.5a``, issue #12046).
+_PDK_ESD_GATE_PAD_CLEARANCE_UM: dict[str, float] = {"gf180mcu": 0.35}
+
+
+def _ring_clearance_params(family: str) -> dict[str, float]:
+    """``mos_array``/``diff_pair``'s family-resolved ``PL.5a`` clearance; 0.0 is
+    none."""
+    return {"tap_poly_space_um": _PDK_TAP_POLY_SPACE_UM.get(family, 0.0)}
+
+
+def _esd_clearance_params(family: str) -> dict[str, float]:
+    """``esd_device``'s: the ring clearance plus its gate pad stand-off."""
+    return {
+        **_ring_clearance_params(family),
+        "gate_pad_clearance_um": _PDK_ESD_GATE_PAD_CLEARANCE_UM.get(family, 0.0),
+    }
+
+
+def _tap_side_paddings(
+    unit: dict[str, Any],
+    box_y0: float,
+    box_y1: float,
+    padding_um: float,
+    poly_space_um: float,
+    cells: list[dict[str, Any]] | None = None,
+) -> tuple[float, float]:
+    """``(below, above)``: how far under ``box_y0`` and over ``box_y1`` the
+    ring or tap pads start. Each is ``padding_um``, or more where the Poly2 of
+    ``cells`` (copies of ``unit``; one at y = 0 if ``None``) would be closer
+    than ``poly_space_um``; a widened side lands outward on the pads' 0.01um
+    grid."""
+    if poly_space_um <= 0.0:
+        return padding_um, padding_um
+    ys = [y for box in unit["boxes_um"]["poly"] for y in (box[1], box[3])]
+    y0s = [c["y0_um"] for c in cells] if cells else [0.0]
+    low = min(y0s) + min(ys) - poly_space_um
+    high = max(y0s) + max(ys) + poly_space_um
+    return (
+        max(padding_um, box_y0 - math.floor(low / 0.01 + 1e-6) * 0.01),
+        max(padding_um, math.ceil(high / 0.01 - 1e-6) * 0.01 - box_y1),
+    )
 
 
 def _tap_pad_layout(
@@ -106,15 +156,19 @@ def _optional_tap_pads(
     inner_box_um: tuple[float, float, float, float],
     padding_um: float,
     pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
+    sides_um: tuple[float, float] | None = None,
 ) -> dict[str, Any] | None:
     """:func:`_tap_pad_layout` of ``pad_um``-square pads around ``inner_box_um``
     grown by ``padding_um`` (the box a ring would enclose), or ``None`` when a
-    ring is drawn or ``tap_reach_um`` is ``0.0`` -- see ``_mos_array_layout``."""
+    ring is drawn or ``tap_reach_um`` is ``0.0`` -- see ``_mos_array_layout``.
+    ``sides_um``, when given, is the ``(below, above)`` growth that replaces
+    ``padding_um`` there, as the ring's does (:func:`_tap_side_paddings`)."""
     if add_guard_ring or tap_reach_um <= 0.0:
         return None
     x0, y0, x1, y1 = inner_box_um
+    below, above = sides_um or (padding_um, padding_um)
     return _tap_pad_layout(
-        (x0 - padding_um, y0 - padding_um, x1 + padding_um, y1 + padding_um),
+        (x0 - padding_um, y0 - below, x1 + padding_um, y1 + above),
         pad_um,
         tap_reach_um,
     )

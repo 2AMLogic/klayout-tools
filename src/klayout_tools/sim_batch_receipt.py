@@ -313,15 +313,13 @@ def check_attach_receipt(
     submitted from, when the local submit receipt says so. No receipt, an
     unreadable one, or one for a different job id -> proceed, nothing verified.
     Settings a ``--batch-set`` flag writes may differ (issue #11816).
-
     Returns what the receipt vouched for; ``closure_verified`` is ``False``
-    whenever it records nothing this run can vouch for. A recorded closure
-    that differs in anything this host can read refuses as an edit, since
-    restoring files is the remedy. One that differs only in the nonces of the
-    includes the worker reads for itself (issue #11346; #8697 had refused
-    those) is collected, with them returned as ``unverified``. A receipt that
-    recorded an ``unresolved`` closure still refuses: that nonce can never be
-    satisfied."""
+    whenever it records nothing this run can vouch for. A recorded closure that
+    differs in anything this host can read refuses as an edit (restoring files
+    is the remedy). One differing only in the nonces of the includes the worker
+    reads for itself (issue #11346; #8697 had refused those) is collected, with
+    them returned as ``unverified``. A recorded ``unresolved`` closure still
+    refuses: that nonce can never be satisfied."""
     from . import sim_batch
     from .sim_batch_resume_receipt import _accepted_digests, attach_request_sha256
 

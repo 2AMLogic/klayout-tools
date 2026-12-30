@@ -46,6 +46,17 @@ instantiates it and asserts on its ports, and set `top` to the wrapper.
   -ignore_miss_func`, so flops and combinational cells are modelled from the
   liberty `ff`/`function` groups and cells without a function (clock gates)
   do not abort the read.
+- Yosys mis-reads `clear_preset_var*` on some flip-flops and latches (an
+  active-low set/reset flop ends up set with both controls released). Those
+  cells are rewritten to `klt_faithful_cells.lib`, staged like the other
+  inputs and read after `liberty`, replacing its definitions. This is the same
+  rewrite as [`klt equiv`](equiv.md#liberty-latches-with-clear-and-preset-issue-12155).
+  A design using a latch whose value is not `L` or `H`, or a flip-flop
+  declaring `X`, is refused (exit 1) with `klt_unsupported_liberty_latch` or
+  `_ff`, the cell and the Liberty file; its stub is staged as
+  `klt_unsupported_cells.il`. Yosys itself refuses a flip-flop declaring `N` or
+  `T`. `liberty` itself is not edited.
+  Earlier verdicts on designs using such cells should be re-run.
 - sources are read with `read_verilog -formal -sv`, then `prep -top <top>`.
 
 ## Modes

@@ -134,6 +134,7 @@ from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
 from .place_and_route_dont_touch import validate_dont_touch
 from .place_and_route_fences import fence_failure_context, final_group_reports
+from .place_and_route_gds_grid import view_rounding_warnings
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
 # `place_and_route_gds_merge.py` (issue #1820 split). `_merge_def_to_gds` is
@@ -881,7 +882,7 @@ def _run_single_corner(
         merge_options,
         post_route_sdf,
         multicycle,
-        post_route_sdf_time_unit,
+        post_route_sdf_options,
         timing_margins,
         route_pin_access,
         route_detailed,
@@ -922,7 +923,6 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the masters and netlist OpenROAD will load.
         netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
@@ -947,8 +947,8 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    # Announce layout risks before DRT-0218 or DPL-0701 can prevent a report.
     layer_floor = preflight_layer_floor(cell_library, library, corner_override)
-    # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
@@ -959,8 +959,10 @@ def _run_single_corner(
         cell_lef,
         tech_lef,
         corner_override,
-        netlist_path,
+        netlist.path,
         hdl_toplevel,
+        target_stage=target_stage,
+        timing_margins=timing_margins,
     )
 
     placement_routability: dict[str, Any] = {}
@@ -971,8 +973,7 @@ def _run_single_corner(
     resumed_stages: list[str] = []
     released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
-    # Issue #7411: deduplicated STA-1253/STA-1311 lines, for `warnings`.
-    liberty_warning_lines: list[str] = []
+    liberty_warning_lines: list[str] = []  # deduplicated STA-1253/STA-1311 (#7411)
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
     compose = _stage_script.script_composer(
@@ -1257,8 +1258,6 @@ def _run_single_corner(
     spef_sta: dict[str, Any] | None = None
     timing_models: list[dict[str, Any]] = []
     layer_map_info: dict[str, Any] | None = None
-    def_net_names_info: dict[str, Any] | None = None
-    min_area_repair_info: dict[str, Any] | None = None
     merge_info: dict[str, Any] = {}
     well_overlap_info: dict[str, Any] | None = None
     gds_dbu_um: float | None = None
@@ -1298,8 +1297,6 @@ def _run_single_corner(
             "path": merge_info["path"],
             "resolution": merge_info["resolution"],
         }
-        def_net_names_info = merge_info["def_net_names"]
-        min_area_repair_info = merge_info["min_area_repair"]
         # Extract SPEF from the merged GDS and read it in a fresh timing session.
         if post_route_spef:
             with explain_spef_layer_map(layer_map_info):
@@ -1325,9 +1322,9 @@ def _run_single_corner(
                     macros=macros,
                     pdk_info=pdk_info,
                     cell_lef=cell_lef,
-                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
+                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
                     write_sdf=post_route_sdf,
-                    sdf_time_unit=post_route_sdf_time_unit,
+                    **post_route_sdf_options._asdict(),
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
@@ -1407,6 +1404,7 @@ def _run_single_corner(
     warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages, request))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
+    warnings.extend(view_rounding_warnings(merge_info.get("gds_view_rounding")))
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     lib_model = views.run_corner_model(target_stage)
@@ -1463,7 +1461,7 @@ def _run_single_corner(
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage),
-        "applied": checks.applied_fields(),
+        "applied": checks.applied_fields(liberty_path, last_stage.get("corners")),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
         "lef_rule_coverage": lef_rule_coverage,  # issue #10982
@@ -1525,7 +1523,7 @@ def _run_single_corner(
         # undeclared LEF macro/pin, a pin centre not covered by drawn conductor) --
         # those keep the pre-#1488 fallback rather than failing the merge. `null`
         # unless `stage_reached` is `"route"`.
-        "def_net_names": def_net_names_info,
+        "def_net_names": merge_info.get("def_net_names"),
         # Additive field (issue #2139): what the DEF->GDS merge's own post-route
         # minimum-*area* repair pass did, so a caller can tell a routed GDS that
         # genuinely clears the PDK's own `*.area.*` rules from one that merely was
@@ -1535,7 +1533,7 @@ def _run_single_corner(
         # `"skipped"` pass is deliberately NOT reported as clean -- an unmeasured
         # layer and a measured-and-clean one are different answers. `null` unless
         # `stage_reached` is `"route"`, mirroring `layer_map`.
-        "min_area_repair": min_area_repair_info,
+        "min_area_repair": merge_info.get("min_area_repair"),
         # Additive field (issue #4495): what the DEF->GDS merge's ASAP7-only
         # `VIA_*` M1 landing-pad trim did. `status` is `"trimmed"`, `"clean"`
         # or `"skipped"` (with a `reason`; every non-ASAP7 PDK reports
@@ -1551,6 +1549,8 @@ def _run_single_corner(
         # Derived-map pin coverage on conductor; null before route (#5700).
         # Status/layers/reason are documented in docs/cli/place-and-route.md.
         "pin_conductor": merge_info.get("pin_conductor"),
+        # Library cells `gds_path` does not hold exactly (#12174); null before route.
+        "gds_view_rounding": merge_info.get("gds_view_rounding"),
         # Additive field (issue #10203): the physical-only cells' N-well inside each
         # `macros[]` footprint, measured on `gds_path`; null unless `"route"`.
         "physical_only_well_overlap": well_overlap_info,

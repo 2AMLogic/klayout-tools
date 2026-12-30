@@ -29,7 +29,7 @@ import json
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any
 
 from .equiv_transition_inversion import not_cell
 
@@ -40,10 +40,10 @@ MODULE = "equiv_transition"
 DUPLICATE_MODULE = "equiv_transition_duplicates"
 _CMP_PREFIX = "klt_cmp."
 
-#: One-bit edge-triggered flip-flops ``simplemap`` emits (``$dff``/``$dffe``/
-#: ``$dffsr``/``$dffsre``/``$adff``/``$adffe``/``$aldff``/``$aldffe``/``$sdff``/
-#: ``$sdffe``/``$sdffce``): the only state this proof models.
-FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF)")
+#: State this proof models: ``simplemap``'s one-bit flip-flops and a latch's
+#: stored value (issue #12095, ``equiv_transition_latch``), both "flip-flop" here.
+LATCH_TYPE = "$_DLATCH_"
+FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF|DLATCH_$)")
 
 _EQX_PARAMETERS = {
     "A_SIGNED": "0" * 32,
@@ -58,20 +58,23 @@ _EQX_PARAMETERS = {
 class Register:
     """One one-bit flip-flop: its cell name, type, Q bit id, the single bit
     (or constant) on every input port, and the stable ``(name, index)``
-    aliases of its Q net."""
+    aliases of its Q net. ``stated_as`` is the flip-flop's own name when
+    ``request.register_map`` pairs it, ``keys`` then being its mate's."""
 
     cell: str
     type: str
     q: int
     inputs: dict[str, Any]
     keys: frozenset[tuple[str, int]]
+    stated_as: str = ""
 
     @property
     def label(self) -> str:
-        """The first stable name, or the cell name when there is none."""
+        """``stated_as``, else the first stable name, else the cell name."""
 
         key = min(self.keys, default=None)
-        return self.cell if key is None else f"{key[0]}[{key[1]}]"
+        named = self.cell if key is None else f"{key[0]}[{key[1]}]"
+        return self.stated_as or named
 
 
 @dataclass(frozen=True)
@@ -156,20 +159,6 @@ class Comparison:
     wire: str
     left: Any
     right: Any
-
-
-class Plan(NamedTuple):
-    """What an established register map hands the proof: the gold and gate
-    modules, the ``(gold state bit, gate state bit, label)`` pairs, and
-    whether the pairs were matched through stable names with ``/`` read as
-    ``.`` (issue #11218), which the report then records. ``as_stored`` marks
-    a map made on the registers as stored (issue #11227)."""
-
-    gold: dict[str, Any]
-    gate: dict[str, Any]
-    pairs: list[tuple[StateBit, StateBit, str]]
-    separator_normalised: bool = False
-    as_stored: bool = False
 
 
 def _max_bit(module: dict[str, Any]) -> int:

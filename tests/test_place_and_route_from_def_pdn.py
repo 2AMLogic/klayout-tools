@@ -73,6 +73,9 @@ def test_cli_measures_the_pdn_from_the_def_and_ties_it_to_the_committed_gds(
     gds = report["from_def"]["gds"]
     assert gds["path"] == gds_path
     assert gds["content_hash"] == f"sha256:{_sha256(gds_path)}"
+    # The merge wrote the deck's 0.00025 um; the committed stream is at the
+    # LEF's 0.001. Master names and placements still correspond (#12081).
+    assert report["gds_dbu_um"] == pytest.approx(0.00025)
     assert gds["matches_def"] is True
     assert (gds["def_instances"], gds["gds_instances"]) == (4, 4)
     assert gds["def_only"] == gds["gds_only"] == []

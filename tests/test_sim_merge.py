@@ -293,6 +293,18 @@ def test_shards_with_different_limits_are_refused(tmp_path, shard_reports):
     _expect_refusal(_plan(tmp_path, drifted), paths, "inconsistent_shards", 10)
 
 
+@pytest.mark.parametrize("hot", [{"nm": {"vgs": 5.0}}, None], ids=["limits", "off"])
+def test_shards_with_different_terminal_voltage_checks_are_refused(
+    tmp_path, shard_reports, hot
+):
+    for shard, table in (("tt", {"nm": {"vgs": 1.0}}), ("ss", hot)):
+        for corner in shard_reports[shard]["corners"]:
+            if table is not None:
+                corner["terminal_voltage"] = {"limits": table}
+    paths = [_write(tmp_path, f"{k}.report", r) for k, r in shard_reports.items()]
+    _expect_refusal(_plan(tmp_path, shard_reports), paths, "inconsistent_shards", 10)
+
+
 def test_monte_carlo_report_is_not_mergeable(tmp_path, shard_reports):
     sampled = copy.deepcopy(shard_reports)
     sampled["tt"]["environment"]["monte_carlo"] = {"n": 2, "seed": 1}

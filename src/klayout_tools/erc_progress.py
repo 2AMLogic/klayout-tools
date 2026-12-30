@@ -30,6 +30,9 @@ Stages, in the order a narrated run prints them:
 - ``tie_extraction`` -- the separate tie graph, with its own
   ``l2n_extract_netlist`` call, and ``substrate_pass`` -- the substrate pass
   over that graph. Both appear only when the spec declares ``ties``.
+
+An ``--antenna-only`` run (issue #12120) opens none of ``net_findings``,
+``tie_extraction`` or ``substrate_pass``.
 """
 
 from __future__ import annotations

@@ -71,15 +71,19 @@ def print_best_effort(message: str, stream: TextIO | None = None) -> None:
     other writer.
 
     A file or a terminal is written through ``stream`` itself; a pipe or a
-    socket by :func:`_write_now`, which never waits for the reader."""
+    socket by :func:`_write_now`, which never waits for the reader. With no
+    stderr at all the line is dropped."""
     if stream is None:
         stream = sys.stderr
     try:
         reader = _reader_of(stream)
-        if reader is None:
-            print(message, file=stream, flush=True)
-        else:
+        if reader is not None:
             _write_now(stream, *reader, message)
+        elif stream is not None:
+            # The newline goes in the same write: `print` sends it on its own,
+            # and another writer's line can land in between (issue #12196).
+            stream.write(f"{message}\n")
+            stream.flush()
     except OSError as exc:
         silence(stream, restore=exc.errno != errno.EPIPE)
     except ValueError:

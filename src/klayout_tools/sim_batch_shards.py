@@ -16,6 +16,7 @@ from . import (
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
     sim_batch_shard_nonce,
+    sim_batch_unrun_signal,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
@@ -399,19 +400,21 @@ def hold_for_submitter(fleet: Any, index: int, job_id: str) -> None:
 
 def warn_unlaunched(manifest: Any, hosts: int) -> None:
     """Tell the caller about shards left submitted but never launched, and how
-    to launch them (issue #3896)."""
+    to launch them (issue #3896): ``--resume``, or a plain ``--attach`` of the
+    map when ``--resume`` refuses it (issue #12042)."""
     if manifest is None or not manifest.unlaunched():
         return
     print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched. For verifiable inputs, rerun with "
-        f"--resume and the same outdir to launch them (shard map: {manifest.path})"
+        "submitted but never launched. "
+        f"{sim_batch_unrun_signal.unlaunched_remedy(manifest.path)}"
     )
 
 
 def attach_batch_shards(
     *,
     manifest_path: str,
+    recovery_check: Callable[[], None] | None = None,
     config: sim_batch.BatchConfig,
     corner_points: list[sim_batch.CornerPoint],
     netlist_path: str,
@@ -480,6 +483,7 @@ def attach_batch_shards(
             shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
+            recovery_check=recovery_check,
             collect_partial=collect_partial,
             legacy_adoption=legacy,
             read_only=adopt_legacy_fingerprint and collect_partial,

@@ -13,7 +13,8 @@ a pair that is equivalent. This stage proves such a pair from the
    ``simplemap`` to a one-bit cell and ``check -assert`` both modules, then
    export them as Yosys JSON (:mod:`klayout_tools.equiv_transition_miter`
    explains why an alias is a shared bit id there).
-2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
+2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Registers are
+   paired as ``request.register_map`` states (issue #12115), and otherwise two
    correspond when a *stable* public name (no auto-generated ``_<n>_``
    hierarchy component) aliases both Q nets -- or, failing that, with every
    ``/`` of a name read as ``.`` (``u_c/q`` is ``u_c.q``, issue #11218), used
@@ -37,12 +38,13 @@ a pair that is equivalent. This stage proves such a pair from the
    (:mod:`klayout_tools.equiv_transition_inversion`), also only as a hint.
    What is not established, and anything else the map cannot handle, is
    unsupported and the existing fallback (stage 2) runs unchanged.
-3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
-   and assert case-equality of every primary output bit and every flip-flop
-   input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
-   them equal for *every* state and input. With matching types, equal inputs
-   preserve the correspondence at the next clock edge, so by induction the
-   designs are equivalent from every corresponding initial state -- the claim
+3. **Prove.** Remove every flip-flop or latch (:mod:`.equiv_transition_latch`),
+   make each pair's Q one shared input and assert case-equality of every output
+   bit and input bit (D, C, R, E) of each. ``sat -set-def-inputs
+   -prove-asserts`` then proves them equal for *every* state and input. With
+   matching types, equal inputs preserve the correspondence at the next clock
+   edge, so by induction the designs are equivalent from every corresponding
+   initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
    For a pair differing in reset value alone, gate's Q and D are complemented
    instead, so the same induction preserves ``gate == ~gold``.
@@ -58,8 +60,8 @@ hint: it rests on its own duplicate proof, which quantifies over the
 members' states independently. A found model (a state and input where some
 compared bit differs) is **not** a mismatch verdict -- it is
 reported as ``not_proven`` and the bounded stage-2 search decides as before.
-Unsupported state (latches, memories, formal cells), a timeout or a Yosys
-error all fall back the same way. The proof is two-valued like the rest of
+Unsupported state (set/reset latches, memories, formal cells), a timeout or a
+Yosys error all fall back the same way. The proof is two-valued like the rest of
 ``klt equiv``, except that ``x`` constants are modelled (``-set-def-inputs``
 implies undef modelling), so two sides that resolve an ``x`` differently do
 not prove.
@@ -82,8 +84,9 @@ from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
 from .equiv_transition_groups import progress, proof_summary, prove
 from .equiv_transition_inversion import SimulatedPairing
-from .equiv_transition_map import duplicate_groups, plan
-from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
+from .equiv_transition_latch import input_kind, model_latches
+from .equiv_transition_map import Plan, duplicate_groups, plan
+from .equiv_transition_miter import MODULE, Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
     _details,
@@ -258,8 +261,8 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    if reset:
-        return "unsupported", reset, budget.elapsed
+    if refusal := reset or model_latches(document):
+        return "unsupported", refusal, budget.elapsed
     return "planned", document, budget.elapsed
 
 
@@ -271,6 +274,7 @@ def _map(
     run_yosys: Callable[..., Any],
     budget: Budget,
     read_stored: Callable[[], _Outcome],
+    register_map: dict[str, str] | None = None,
 ) -> _Outcome:
     """Map the registers, proving duplicates where one stable name covers
     several flip-flops on a side (issue #11227): ``("planned", plan,
@@ -287,12 +291,15 @@ def _map(
     no duplicate to prove is last tried with registers paired by simulation."""
 
     sharing = Sharing()
+    stated: dict[str, Any] = {"register_map": register_map} if register_map else {}
     attempts: Counter[str] = Counter()
     stored = False
     while True:
-        mapped = plan(document, sharing)
+        mapped = plan(document, sharing, **stated)
         readings = (
-            duplicate_groups(document, sharing) if isinstance(mapped, str) else []
+            duplicate_groups(document, sharing, **stated)
+            if isinstance(mapped, str)
+            else []
         )
         if isinstance(mapped, str) and not readings:  # no duplicate proof left
             pairer = SimulatedPairing(
@@ -302,7 +309,7 @@ def _map(
                 run_yosys=run_yosys,
                 budget=budget,
             )
-            mapped = plan(document, sharing, pairer)
+            mapped = plan(document, sharing, pairer, **stated)
         problem = mapped if isinstance(mapped, str) else startup_problem(mapped)
         if problem is None and not isinstance(mapped, str):
             return "planned", mapped._replace(as_stored=stored), budget.elapsed
@@ -357,7 +364,7 @@ def _prove(
     failure is an outcome to fall back from. The proven message names the
     separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs, normalised, as_stored = mapped
+    gold, gate, pairs, normalised, as_stored, stated = mapped
     expired = budget.spent("mapping the registers")
     if expired:
         details = _details(pairs, None)
@@ -408,7 +415,7 @@ def _prove(
     status, violations, reason = verdict.status, verdict.violations, verdict.reason
     details |= progress(comparisons, verdict.proven)
     if status == "equivalent":
-        message = proven_message(pairs, details, normalised=normalised)
+        message = proven_message(pairs, details, normalised=normalised, stated=stated)
         return _outcome(
             "proven",
             elapsed,
@@ -418,7 +425,7 @@ def _prove(
         )
     reason = undefined_reason(violations) or reason
     if status == "inconclusive" and verdict.log_path:
-        reason = f"{reason}; {proof_summary(details)}"
+        reason = f"{reason}; {proof_summary(details, input_kind(pairs))}"
     return _fallback(status, reason or "", elapsed, paths, details, violations)
 
 
@@ -434,6 +441,7 @@ def run_transition_check(
     elaborated_path: str | None = None,
     stored_path: str | None = None,
     reset: dict[str, Any] | None = None,
+    register_map: dict[str, str] | None = None,
 ) -> TransitionOutcome:
     """Try the register-transition proof within its own wall-clock budget.
     When this check runs first, validate the requested reset against the
@@ -468,6 +476,7 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         read_stored=partial(analyze, stored=True),
+        register_map=register_map,
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)

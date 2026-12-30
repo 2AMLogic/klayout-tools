@@ -143,11 +143,12 @@ from .sim_batch_features import (
     collected_report_env,
     refusal_diagnostic,
 )
+from .sim_batch_fleet_rollups import comparison_blocks
 from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
 from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
-from .sim_batch_job_identity import submitting_sha256
+from .sim_batch_job_identity import JobIdentityFields, identified_job_id
 from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
@@ -411,7 +412,7 @@ from .sim_batch_never_launched import shard_never_launched
 
 
 @dataclass(frozen=True)
-class BatchConfig:
+class BatchConfig(JobIdentityFields):
     """Everything the submit/poll/collect calls need, fully resolved."""
 
     provision_script: str
@@ -477,10 +478,6 @@ class BatchConfig:
     #: Lower backoff ceiling (#11352). Keep new fields after existing positional
     #: arguments so a positional capacity_retries still sets the retry count.
     capacity_backoff_cap_s: float | None = None
-    #: The run's request digest, for each job's ``job.json`` metadata (#11675).
-    request_listing_sha256: str | None = field(
-        default_factory=submitting_sha256, compare=False
-    )
     launch_timeout_s: float = _BATCH_LAUNCH_TIMEOUT_S  #: Per paid launch (#11162).
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
@@ -1094,7 +1091,8 @@ def new_job_id() -> str:
     """A fresh job id. Constrained to ``[A-Za-z0-9._-]+`` because it becomes
     both an S3 prefix and an EC2 tag (``batch-fleet-provision.sh``'s
     ``cmd_launch`` refuses anything else)."""
-    return sim_batch_observer.planned_job_id(_batch_common.make_job_id("sim"))
+    fresh = identified_job_id(_batch_common.make_job_id("sim"))
+    return sim_batch_observer.planned_job_id(fresh)
 
 
 def _aws_argv(config: BatchConfig, *args: str) -> list[str]:
@@ -1449,14 +1447,10 @@ def attach_staged_model_comparison(
     stamp-based comparison unchanged."""
     if not isinstance(remote_environment, dict):
         return
-    entries = [remote_environment]
-    fleet = remote_environment.get("fleet")
-    if isinstance(fleet, list):
-        entries = [entry for entry in fleet if isinstance(entry, dict)]
     client_stamp = _client_pdk_stamp(request)
     models = (request or {}).get("models") or {}
     expected_variant = models.get("pdk")
-    for entry in entries:
+    for entry in comparison_blocks(remote_environment):
         worker_env = entry.get("worker_environment")
         if not isinstance(worker_env, dict):
             continue
@@ -1486,11 +1480,7 @@ def attach_engine_build_comparison(
     a batch ``environment.remote`` (single job or ``fleet[]``), in place."""
     if not isinstance(remote_environment, dict):
         return
-    entries = [remote_environment]
-    fleet = remote_environment.get("fleet")
-    if isinstance(fleet, list):
-        entries = [entry for entry in fleet if isinstance(entry, dict)]
-    for entry in entries:
+    for entry in comparison_blocks(remote_environment):
         worker_env = entry.get("worker_environment")
         if isinstance(worker_env, dict):
             worker_env["engine_build_comparison"] = _compare_engine_builds(
@@ -2341,6 +2331,7 @@ def _run_batch_job(
         runner=runner,
         unit_count=len(corner_points),
         shard=shard_position,
+        units_sha256=_units_digest(corner_points),
     )
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
@@ -2594,6 +2585,7 @@ def _run_batch(
     request_dir: str | None = None,
     attach_job_id: str | None = None,
     attach_evidence: AttachEvidence = DISPATCHED,
+    recovery_check: Callable[[], None] | None = None,
     collect_partial: bool = False,
     adopt_legacy_fingerprint: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
@@ -2602,26 +2594,18 @@ def _run_batch(
     explicit_points: list[CornerPoint] | None = None,
     capacity_wait_flag: float | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """The ``batch`` backend: submit the whole corner matrix to 2am's EDA
-    batch fleet as one job and collect its report back out of S3.
+    """Submit the matrix to 2am's EDA batch fleet and collect its report from S3.
 
-    The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key,
-    and needs no ``RunInstances`` authority: it writes an S3 job contract
-    and asks 2am's launch script to acquire diversified Spot capacity for
-    it.
+    The launch script provisions Spot capacity. The client needs no SSH key
+    or RunInstances authority. The worker runs ``klt sim`` with local-parallel.
+    The client checks the job ceiling before submission (#2833), polls up to
+    ``request.batch.poll_timeout_s`` and uses ``measurements_spec`` for unrun corners.
 
-    The request carries the analysis and models to the worker. On job failure,
-    ``measurements_spec`` shapes the unrun corners. The client's poll bound is
-    ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
-    enforced or reported as configured (issue #2833).
-
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
-    split reroute without a checkpoint (no ``--resume``): the split still writes its
-    shard map, so a stopped client leaves a record of which jobs were launched.
-    ``attach_job_id`` collects using the original request; only recovery of a
-    submitted, unlaunched shard needs the runner gates (#11251). ``capacity_wait_flag``
-    is ``--wait-for-capacity`` before the fold (#9729).
+    A split records launches in the shard map using the request's resume
+    fingerprint (``shard_fingerprint``) even without a checkpoint (#3896).
+    Attach uses the original request. Only a shard needing a launch runs
+    ``recovery_check`` and the runner gates (#11251). ``capacity_wait_flag`` is
+    the raw ``--wait-for-capacity`` (#9729).
     """
     from . import sim_batch_shards as shards
 
@@ -2640,6 +2624,7 @@ def _run_batch(
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
             manifest_path=attach_job_id,
+            recovery_check=recovery_check,
             config=config,
             corner_points=corner_points,
             netlist_path=netlist_path,
@@ -2867,6 +2852,7 @@ class _BatchFleetRun:
         measurements_spec: list[dict[str, Any]],
         request_dir: str | None,
         attach_only: bool = False,
+        recovery_check: Callable[[], None] | None = None,
         collect_partial: bool = False,
         captured_netlist: sim_staging.StagedNetlist | None = None,
         legacy_adoption: Any = None,
@@ -2892,10 +2878,13 @@ class _BatchFleetRun:
         self.started = time.monotonic()
         self.abort = threading.Event()
         self.version_refusal = FleetVersionRefusal()
-        self.recovery = RecoveryPreflight(request, self.config) if attach_only else None
+        self.recovery = (
+            RecoveryPreflight(request, self.config, recovery_check)
+            if attach_only
+            else None
+        )
         self.budget_spent = threading.Event()
-        #: Shards whose last attempt was refused for fleet capacity
-        #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
+        #: Shards refused for capacity on their last attempt (#5567).
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
         from .sim_batch_capacity_retry import CapacityRetryPasses
@@ -3169,9 +3158,9 @@ class _BatchFleetRun:
                 return _mark_resumed(result, True)
             job_id = None
         self.version_refusal.admit()
-        result = self._run_job(
-            shard_points, job_id or new_job_id(), attach=False, index=index
-        )
+        with self.config.noting_identity():
+            job_id = job_id or new_job_id()
+        result = self._run_job(shard_points, job_id, attach=False, index=index)
         _mark_collected(manifest, index, result)
         return _mark_resumed(result, False)
 
@@ -3233,6 +3222,7 @@ def _run_batch_fleet(
     shard_fingerprint: ShardFingerprint | None = None,
     resume: bool = False,
     attach_only: bool = False,
+    recovery_check: Callable[[], None] | None = None,
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
     job_ceiling: dict[str, Any] | None = None,
@@ -3354,6 +3344,7 @@ def _run_batch_fleet(
         measurements_spec=measurements_spec,
         request_dir=request_dir,
         attach_only=attach_only,
+        recovery_check=recovery_check,
         collect_partial=collect_partial,
         captured_netlist=staged,
         legacy_adoption=legacy_adoption,

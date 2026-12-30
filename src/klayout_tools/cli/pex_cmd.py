@@ -6,26 +6,23 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/pex.md`` for the full table):
     0 - every delta row passed
-    1 - failed to run at all (bad layout/testbench, unresolvable deck/PDK,
-        a missing, ambiguous, or implausible `.include` DUT reference
-        (issue #1255, Gap 1), disagreeing schematic references, an
-        extraction or simulation failure) -- returned by ``emit_error`` as
-        ``output.ERROR_EXIT_CODE``
+    1 - failed to run at all (bad layout/testbench, unresolvable deck/PDK, a missing,
+        ambiguous, or implausible `.include` DUT reference (issue #1255, Gap 1),
+        disagreeing schematic references, an extraction or simulation failure) --
+        returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
     3 - ran successfully, at least one delta row failed its measurement limit
-    4 - at least one delta row errored (schematic or extracted side did not
-        produce a trustworthy value, or, with ``--device-only-leg``, the
-        device-only leg did not -- ``device_only_status: "error"``, issue
-        #10787, while ``status`` still grades the two measured legs) --
-        including a schematic/extracted pin-list mismatch (a named
-        ``pin_count_mismatch`` block, issue #1030), a flat-schematic-DUT-vs-
-        `.SUBCKT`-wrapped-extraction mismatch (``flat_dut_mismatch``, issue
-        #1255, Gap 2) and a same-pins-different-order mismatch
-        (``pin_order_mismatch``, issue #2890), each reported here as that
-        block rather than by aborting with exit 1 -- or no row failed or
-        errored yet nothing can be called checked: no comparison ran, or the
-        two legs instantiate different device model sets (``status:
-        "not_checked"`` with a ``warnings[]`` entry beside
-        ``model_mismatch.kind: "model_set"``, issue #9443)
+    4 - at least one delta row errored (schematic or extracted side did not produce a
+        trustworthy value, or, with ``--device-only-leg``, the device-only leg did not
+        -- ``device_only_status: "error"``, issue #10787, while ``status`` still grades
+        the two measured legs) -- including a schematic/extracted pin-list mismatch (a
+        named ``pin_count_mismatch`` block, issue #1030), a flat-schematic-DUT-vs-
+        `.SUBCKT`-wrapped-extraction mismatch (``flat_dut_mismatch``, issue #1255, Gap
+        2) and a same-pins-different-order mismatch (``pin_order_mismatch``, issue
+        #2890), each reported here as that block rather than by aborting with exit 1 --
+        or no row failed or errored yet nothing can be called checked: no comparison
+        ran, or the two legs instantiate different device model sets (``status:
+        "not_checked"`` with a ``warnings[]`` entry beside ``model_mismatch.kind:
+        "model_set"``, issue #9443)
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent: docs/cli/sim.md.)
 """
@@ -41,6 +38,7 @@ from ..extract_progress_wrapper import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputLockError
 from ..output_lock_details import lock_details
+from ..parasitics_temperature import resistance_temperature_from_flags
 from ..pex import PexError, run_pex
 from ..pex_device_delta import (
     DEVICE_EQUIVALENCE_CODE,
@@ -48,6 +46,7 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
+from ..pex_merged_flags import check_attached_form, refuse_unmapped_net_resistance
 from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
@@ -106,6 +105,7 @@ _REQUEST_PATH_FIELDS = (
     "def_pins",
     # `--parasitics-file` (issue #11236): the coefficient file, likewise.
     "parasitics_file",
+    "resistance_tempco_file",
 )
 
 
@@ -118,10 +118,12 @@ def _submit_request(args: argparse.Namespace) -> dict:
     for key in ("timeout_s", "resistance_graph_max_net_seconds"):
         if request.get(key) is None:
             request.pop(key, None)
+    # Keep symlink/.. traversal intact when attach reopens the submitter's files.
+    cwd = os.getcwd()
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
-            request[key] = os.path.abspath(request[key])
-    request["testbenches"] = [os.path.abspath(t) for t in args.testbenches]
+            request[key] = os.path.join(cwd, request[key])
+    request["testbenches"] = [os.path.join(cwd, t) for t in args.testbenches]
     return request
 
 
@@ -202,6 +204,7 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    check_attached_form(args.unmapped_net_resistance, request, args.attach_manifest)
     recorded = request.get("top")
     submitted = [recorded] if isinstance(recorded, str) else recorded
     if args.top is not None and submitted is not None and args.top != submitted:
@@ -261,6 +264,14 @@ def run(args: argparse.Namespace) -> int:
                 "`--attach MANIFEST` may omit them)",
                 exit_code=EXIT_USAGE_ERROR,
             )
+        # Issue #12071: `--unmapped-net-resistance` is the merged runset
+        # route's own. Refused here, as `run_pex` refuses it, because
+        # `--def-pins` below reads a file and a dry run never reaches it.
+        refuse_unmapped_net_resistance(
+            args.unmapped_net_resistance,
+            merged=runset is not None
+            and pex_runset.has_parasitic_source(args.deck, args.parasitics_file),
+        )
         # `--deck-option`/`--pins` (issue #1558): parsed with the same shared
         # helpers `klt extract` uses (`cli/_parsing.py`), bound to this
         # command's own `PexError` so a malformed entry is this command's
@@ -400,6 +411,9 @@ def run(args: argparse.Namespace) -> int:
             # `--parasitics-file` (issue #11236): the JSON coefficient file
             # the extracted leg's R/C come from. `None` when never given.
             parasitics_file=args.parasitics_file,
+            resistance_temperature=resistance_temperature_from_flags(
+                args.resistance_temperature_c, args.resistance_tempco_file
+            ),
             **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact
@@ -448,6 +462,10 @@ def run(args: argparse.Namespace) -> int:
                 submit_request=_submit_request(args) if args.submit_only else None,
                 # `None` unless `--engine klayout-runset` (issue #6559).
                 runset=runset,
+                # `--unmapped-net-resistance` (issue #12071): the form a
+                # matched net nothing mapped takes, the merged runset route's
+                # own like `runset`; `None` when never given, its default.
+                unmapped_net_resistance=args.unmapped_net_resistance,
                 **shared_kwargs,
             )
     except PexError as exc:

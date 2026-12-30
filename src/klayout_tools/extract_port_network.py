@@ -240,7 +240,9 @@ def port_network_subcircuits(
     return results
 
 
-def deck_text(subcircuits: Sequence[Mapping[str, Any]]) -> str:
+def deck_text(
+    subcircuits: Sequence[Mapping[str, Any]], temperature_note: str = ""
+) -> str:
     """The deck: a comment header (its first line, which SPICE reads as the
     title), then every written subcircuit with its resistor cards."""
     lines = [
@@ -248,6 +250,8 @@ def deck_text(subcircuits: Sequence[Mapping[str, Any]]) -> str:
         "* one .SUBCKT per net; pins in --resistance-port declaration order",
         "* see docs/cli/extract.md, section: Declared-port resistor network export",
     ]
+    if temperature_note:
+        lines.append(temperature_note)
     for sub in subcircuits:
         lines.append(f".SUBCKT {sub['name']} {' '.join(sub['pins'])}")
         lines.extend(
@@ -264,6 +268,8 @@ def write_port_network_deck(
     ports: Sequence[ResistancePort],
     netlist: Any,
     warnings: list[str],
+    *,
+    temperature_note: str = "",
 ) -> dict[str, Any] | None:
     """Write the deck at ``path`` and return the report's
     ``resistance_subcircuit`` block, or ``None`` when the flag was not given.
@@ -299,7 +305,7 @@ def write_port_network_deck(
     create_output_directory(path)
     try:
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(deck_text(written))
+            handle.write(deck_text(written, temperature_note))
     except OSError as exc:
         raise OutputPathError(
             f"could not write the port network deck '{path}': {exc}", path, str(exc)

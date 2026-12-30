@@ -18,7 +18,7 @@ from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_owner import RECORD_KEY as OWNER_RECORD_KEY
 from .sim_batch_request_identity import SUBMITTED_TIMEOUT_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
-from .sim_batch_shard_nonce import CLOSURE_KEY
+from .sim_batch_shard_nonce import CLOSURE_KEY, WORKER_LIBRARIES_KEY
 from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
@@ -99,8 +99,10 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         SUBMITTED_TIMEOUT_KEY,
         "pdk_requirement",
         CLOSURE_KEY,
+        WORKER_LIBRARIES_KEY,
         DISPATCH_DIGEST_FIELD,
         ADOPTED_KEY,
+        sim_batch_init_lines.ADOPTED_KEY,
         OWNER_RECORD_KEY,
     )
     kept = {key: stored[key] for key in fields if key in stored}

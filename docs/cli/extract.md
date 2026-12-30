@@ -7,7 +7,7 @@ first-order lumped RC interconnect parasitics (see "Parasitic (RC)
 extraction" below).
 
 ```
-klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--load-solve <case.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
+klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--resistance-temperature-c <c> --resistance-tempco-file <tempco.json>] [--load-solve <case.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
 klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
@@ -123,7 +123,10 @@ two disagree, this document (and the code) win.
   carries `-- done/total instances` on its heartbeat and `finished` line
   (issue #10075), and while `--resistance-graph` is on a net the heartbeat
   ends with that net's name and terminal count, plus its node count once the
-  graph is built (issue #11175); `--no-progress` writes nothing. Unset (the
+  graph is built (issue #11175), and a `parasitics_compute` heartbeat names the
+  [phase](#phases-inside-parasitics_compute-issue-12168) running, with a
+  completed/total count where the phase has one (issue #12168);
+  `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -147,6 +150,10 @@ two disagree, this document (and the code) win.
   errors naming the key. The report's `parasitics.coefficient_file` names
   the file and its SHA-256, and `--check` verifies it. See "Parasitic
   coefficients from a file" below.
+- `--resistance-temperature-c` / `--resistance-tempco-file` — optional, unset
+  by default, given together; require `--parasitics`. Evaluate every parasitic
+  resistance at one temperature from caller-supplied per-layer coefficients
+  (issue #12122). See "Parasitic resistance at a temperature" below.
 - `--top-cell-pins` — optional, off by default. Promote **only** labels drawn
   directly in the top cell to top-level pins. Because extraction is flat
   (`begin_shapes_rec`), the default behaviour promotes *every* named net to a
@@ -394,7 +401,8 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   is how a batch run asks for a SPEF (`spef`, below). `--parasitics-file`
   (and the request field `parasitics_file`) is refused in both forms by
   name: the coefficient file would have to reach the executing host
-  (issue #11236).
+  (issue #11236). `--resistance-tempco-file` is refused the same way
+  (issue #12122).
   The batch backend refuses `pdk_root` because the runner uses its own PDK.
   It also refuses `subcircuit`, `subcircuit_output` and
   `resistance_subcircuit` because the runner does not return the extra decks.
@@ -470,6 +478,9 @@ shell line inside a driver script.
 }
 ```
 
+A request with `"engine": "openrcx"` has a field set of its own — see
+["OpenRCX engine"](#openrcx-engine-spef-from-a-routed-def-issue-12076).
+
 A parasitics run, scoped to two nets:
 
 ```json
@@ -500,6 +511,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `pdk` / `pdk_root` | string | `--pdk` / `--pdk-root` |
 | `parasitics` | bool | `--parasitics` |
 | `parasitics_file` | string | `--parasitics-file` (issue #11236); requires `parasitics`, except beside `deck` when the file declares `sub_metals` |
+| `resistance_temperature_c` / `resistance_tempco_file` | number / string | `--resistance-temperature-c` / `--resistance-tempco-file` (issue #12122); given together, require `parasitics` |
 | `mom_net` | string | `--mom-net` |
 | `spef` | string | `--spef` |
 | `report_parasitics` | string | `--report-parasitics` (issue #5816): `"full"` (the default) or `"slim"`; `"slim"` requires `spef` |
@@ -633,6 +645,10 @@ Everything in the rest of this document describes the default `klayout`
 engine unless it says otherwise. `--engine klayout` is the default, so every
 invocation and every report that predates the flag is unchanged by it: a
 curated-deck report carries no `engine` field at all.
+
+A third value, `"engine": "openrcx"`, exists only in a request document: it
+reads a routed DEF and writes SPEF. See
+["OpenRCX engine"](#openrcx-engine-spef-from-a-routed-def-issue-12076).
 
 ### `--engine klayout-runset` (issue #5481)
 
@@ -1241,6 +1257,171 @@ both pinning cases and their edge cases (`klayout_version: null`,
 [`../json-contract.md`](../json-contract.md) → "Pinning the KLayout engine
 version" for the shared contract.
 
+## OpenRCX engine: SPEF from a routed DEF (issue #12076)
+
+`"engine": "openrcx"` in a [request document](#request-document) takes a
+routed DEF, not a GDSII/OASIS stream, and writes one SPEF per interconnect
+corner by running OpenROAD's OpenRCX (`extract_parasitics`) with the PDK's own
+rules file. It needs `openroad` on `$PATH`. It writes no SPICE netlist.
+
+```json
+{
+  "schema": "klt.extract.request/1",
+  "engine": "openrcx",
+  "file": "build/top_routed.def",
+  "lefs": ["pdk/sky130_fd_sc_hd.lef", "macros/sram.lef"],
+  "corners": {
+    "min": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__min.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.min.spef_extractor"
+    },
+    "nom": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__nom.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.nom.spef_extractor"
+    },
+    "max": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__max.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.max.spef_extractor"
+    }
+  },
+  "output_dir": "build/spef"
+}
+```
+
+```bash
+klt extract rcx.json --format json
+```
+
+| Field | Type | Meaning |
+| ----- | ---- | ------- |
+| `engine` | string | `"openrcx"` — required to select this engine. |
+| `file` | string | The routed DEF (plain text). **Required.** |
+| `lefs` | array\<string\> | **Required**, non-empty: the standard-cell LEF(s) and any macro LEF the DEF instantiates, read after the corner's tech LEF. |
+| `corners` | object | **Required**: any non-empty subset of `min` / `nom` / `max`, each `{"tech_lef": ..., "rules": ...}`. |
+| `output_dir` | string \| omitted | Where the SPEFs, the generated Tcl and `openroad-logs/` go. Default `.klt/openrcx/` next to the request (the current directory for the stdin and inline forms). |
+| `merge_via_res` | boolean \| omitted | Default `true`. `false` adds `-no_merge_via_res` (LibreLane's `RCX_MERGE_VIA_WIRE_RES`). |
+
+`schema` and `_comment` are accepted as for every request document. Paths
+resolve like the other request fields ([Relative paths](#relative-paths)).
+No other request field and no input flag applies; either is an error.
+
+Each input is resolved through its links once, at the start of the run:
+OpenRCX reads that file, and the report's path and digest both name it. SPEF
+names still follow the DEF name the request gives.
+
+**Nothing is inferred from a corner name.** PDKs ship several rules files per
+corner (sky130: `.magic`, `.spef_extractor`, `.calibre`; gf180mcu also an
+unsuffixed one), and tech LEFs per corner, so the request names both. They
+live under `$PDK_ROOT/<pdk>/libs.tech/librelane/` and
+`$PDK_ROOT/<pdk>/libs.ref/<library>/techlef/`; the PDK's
+`libs.tech/librelane/config.tcl` says which rules flavour LibreLane selects.
+
+### Which parasitic model this is
+
+| | `klt extract --parasitics --spef` | `engine: "openrcx"` |
+| --- | --- | --- |
+| Input | GDSII/OASIS | routed DEF + LEFs |
+| R and C | klt's curated per-deck tables, or `--parasitics-file` | capacitance (ground and coupling) from the OpenRCX rules file; wire and via resistance from the tech LEF (`-lef_res`) |
+| Interconnect corners | one model per run | one tech LEF + rules file per corner |
+
+The two are separate estimates of the same wires and are not expected to agree
+number for number. Neither replaces the other. `klt place-and-route`'s
+`post_route_spef` still uses the first.
+
+Each corner runs in its own OpenROAD session: `read_lef` (tech LEF first),
+`read_def`, `define_process_corner -ext_model_index 0 X`, `extract_parasitics
+-ext_model_file <rules> -lef_res`, `write_spef` — LibreLane's `rcx.tcl`
+recipe. After `read_def` the session also prints the design name and net count
+from OpenROAD's database, which is where the report gets them.
+
+### Report
+
+```json
+{
+  "schema_version": 8,
+  "engine": "openrcx",
+  "engine_version": "26Q3-1510-g6cb3f2b704",
+  "design": "top",
+  "def": { "path": "build/top_routed.def", "scope": "repo", "sha256": "sha256:..." },
+  "lefs": [{ "path": null, "scope": "external", "sha256": "sha256:..." }],
+  "merge_via_res": true,
+  "def_net_count": 10,
+  "corners": {
+    "nom": {
+      "spef": { "path": "build/spef/top_routed.nom.spef", "scope": "repo", "sha256": "sha256:..." },
+      "rules": { "path": null, "scope": "external", "sha256": "sha256:..." },
+      "tech_lef": { "path": null, "scope": "external", "sha256": "sha256:..." },
+      "net_count": 10,
+      "engine_version": "26Q3-1510-g6cb3f2b704",
+      "engine_log": { "...": "as klt sta's engine_log" }
+    }
+  },
+  "warnings": [],
+  "provenance": {
+    "...": "the shared provenance block; input is the DEF",
+    "engine": { "name": "openroad", "version": "26Q3-1510-g6cb3f2b704" }
+  }
+}
+```
+
+- Files are named `<DEF file stem>.<corner>.spef` in `output_dir`, the stem
+  spelled as the DEF's own name (spaces and all).
+- `design` is the DEF's `DESIGN` name as OpenROAD read it.
+- Paths are the usual `{path, scope}` envelopes, never absolute. A SPEF whose
+  path is withheld (`scope: "external"`, for example outside any checkout)
+  also carries `request_dir_path`, relative to the request's directory, when
+  it lies below it.
+- Each corner's `engine_version` is the build its own run announced. When the
+  corners ran different builds, the top-level `engine_version` and
+  `provenance.engine.version` are `null` and `warnings` names each build.
+- `net_count` is the SPEF's complete `*D_NET` ... `*END` records;
+  `def_net_count` is the number of nets OpenROAD read from the DEF that are not
+  special, which is the `NETS` section less any net also in `SPECIALNETS`.
+- `warnings` carries OpenRCX's `[WARNING RCX-...]` lines, prefixed with the
+  corner (except the notice that `-ext_model_file` is deprecated, which is
+  `klt`'s own choice of option), and a line for each corner with fewer SPEF
+  nets than the DEF declares. **A partly routed DEF is not an error**: OpenRCX
+  leaves the unrouted nets out, so check this.
+- A SPEF's `sha256` identifies that file. It does not reproduce across runs,
+  because OpenRCX writes a `*DATE` header. The input digests do.
+
+### Feeding `klt sta`
+
+The SPEFs go into [`klt sta`](sta.md)'s `spef` unedited, one file as a string
+or several as the `min`/`nom`/`max` map:
+
+```json
+"spef": {
+  "min": "build/spef/top_routed.min.spef",
+  "nom": "build/spef/top_routed.nom.spef",
+  "max": "build/spef/top_routed.max.spef"
+}
+```
+
+### Errors and limits
+
+Each of these is exit 1 with the usual error envelope, never a report: a DEF,
+LEF or rules file that is missing or unreadable; an unknown corner key; an
+OpenRCX failure (including a crash on a rules file for the wrong PDK); a run
+that writes no SPEF, a SPEF with no nets (OpenRCX exits 0 on an unrouted
+DEF) or one with a cut-off net record; an input that changes while the run is
+using it; and an `output_dir` where a SPEF, script or metrics file would be
+written over one of the run's own inputs. SPEFs take their
+final names only when every requested corner succeeded, and all together, so
+a failed run leaves earlier SPEFs as they were. A run works in its own
+`.openrcx-*` directory under `output_dir` and removes it afterwards; it remains
+only if a replaced SPEF could not be put back (it is inside), or if the run was
+killed. A second run on a busy `output_dir` is refused with `error.code` `outdir_locked`.
+
+Each SPEF is replaced atomically: a reader that opens a name holding an earlier
+SPEF gets the whole old file or the whole new one. The corners are replaced one
+at a time, though, so a reader opening several while a run is publishing (or
+undoing a failed publication) can get corners from different runs. The output
+lock only keeps other extractions out. Where a consistent set matters, read
+after the run has exited, or give each run its own `output_dir`.
+
+`--backend batch` and `--check` do not support this engine; both refuse it.
+
 ## Deviation from the spike
 
 The spike's proposed invocation is flag-only (`klt extract <file> --deck
@@ -1746,6 +1927,45 @@ binding alone. On the generated block of `benchmarks/abstract-cells/README.md`
 both passes are a small, linear share of the run (measured there, 2026-12-27);
 the time after the count fills on a real block is attributable from these two
 stages and the enclosing `netlist_postprocess` one.
+
+#### Phases inside `parasitics_compute` (issue #12168)
+
+`parasitics_compute` is one `timing.stages` entry but several passes, and on a
+large routed block it can run for tens of minutes. Its heartbeat ends with the
+phase running and, where that phase walks a list known up front, how much of it
+is done:
+
+```
+klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels
+klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase unmodelled_overlaps
+```
+
+| Phase, in order | Count | What runs |
+| --- | --- | --- |
+| *(none named)* | — | Net selection and reading the drawn layers. |
+| `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
+| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
+| `shielded_landings` | — | Capacitor landing deductions. |
+| `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
+| `coupling_merge` | — | Measuring the deducted areas and merging the coupled pairs. |
+| `gate_reference_geometry` | `nets` | Geometry of the reference nets of the deck's gate-sidewall rows. |
+| `cross_layer_coupling` | — | Cross-layer and gate-sidewall coupling. |
+| `ground_entries` | `nets` | The per-net report rows, including `--resistance-graph` solves. |
+| `unmodelled_overlaps` | — | The [non-adjacent overlap](#non-adjacent-metal-overlap-issue-10570) diagnostic. |
+| `substrate_globals` | — | Tagging the nets a substrate tap joins. |
+
+A count is a fraction of **the current phase's work items**, not of the stage or
+of the extraction, and not of time: items differ in cost (a supply net is far
+more work than a two-pin stub, and a `net-levels` item costs more the more nets
+the level above holds, so the upper levels' items can finish many times faster
+than the first ones). It never carries into a later phase, and the stage's
+`finished` line states neither a phase nor a count. A phase with no work returns
+at once, so a heartbeat is unlikely ever to name it. Phases are stderr only:
+the response's `timing.stages`, the SPEF and every extracted value are
+unchanged. `klt place-and-route`'s `post_route_spef` extraction prints the same
+lines. A FinFET (`asap7`) deck has no separate `parasitics_compute` stage: the
+same phases follow its `device_extraction` heartbeat. Where the time goes on a routed SG13G2 block is measured in
+`docs/design/sg13g2-parasitics-compute-profile.md`.
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -4541,7 +4761,7 @@ issue #1231, sky130's `hvi` as of issue #1369), the binding gap this field
 exists to flag is closed, so `voltage_domain_warnings` no longer fires for
 MOS device geometry inside it at all — the registry entry itself is
 unaffected (gf180mcu's `Dualgate` entry stays registered for the DRC-rule
-residue `klt drc`'s own coverage still tracks — `DF.6`, `PL.5a`/`PL.5b`, not
+residue `klt drc`'s own coverage still tracks — e.g. `PL.1`'s 5V/6V width, not
 transcribed by that curated deck yet; sg13g2's `ThickGateOx` entry likewise
 stays registered for its own DRC-rule residue, e.g. the `Gat.a1`/`Gat.a2`
 channel-length-specific GatPoly widths; sky130's `hvi` entry stays
@@ -4720,7 +4940,7 @@ Under `--format json` the error envelope carries `error.code`
 | `error.code` | Raised for |
 | --- | --- |
 | `finfet_malformed_geometry` | A gate finger over active with no crossing fin. A fin clipped by the active edge. A fin that does not cross from source to drain. A channel without exactly two source/drain neighbours. A gate length outside the deck's declared set (ASAP7: 20 nm). Active under a gate with neither, or both, select implants. A PMOS channel not inside the well, or an NMOS channel inside it. A channel touching two VT markers. |
-| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. |
+| `finfet_dbu_mismatch` | A layout whose database unit differs from the deck's (0.00025 um). It is refused rather than rescaled, because a stream written at a different scale would extract wrong gate lengths and fin pitches. `klt place-and-route`, `klt gen` and `klt gen-compose` write asap7 streams at 0.00025 um by default (issue #12081), so the default route stream is not refused; a request that overrides `output_dbu_um` to another dbu is. |
 
 `error.message` lists each finding (up to 20) with its bounding box in
 micrometres.
@@ -7566,6 +7786,120 @@ report made without `--parasitics` replays the file alone); the other
 parasitics flags (`--critical-net` and so on) are still not replayed. A file
 recorded as outside the checkout has no path to replay and is an error.
 A run without the flag writes the same report and netlist as before.
+
+### Parasitic resistance at a temperature (`--resistance-temperature-c`, issue #12122)
+
+The curated tables and `--parasitics-file` give resistance at one temperature,
+while a corner simulation moves the device models. These two flags, given
+together, evaluate the interconnect at the simulated temperature too:
+
+```sh
+klt extract block.gds --deck gf180mcu --parasitics --resistance-graph \
+  --resistance-temperature-c 125 --resistance-tempco-file tempco.json \
+  -o block.125c.spice
+```
+
+`klt pex` takes the same two flags. Every sheet and per-cut resistance is
+re-priced **before** any geometry is solved:
+
+```
+R(T) = R_ref * (1 + tc1_per_c * dT + tc2_per_c2 * dT^2),  dT = T - T_ref
+```
+
+so the series sums, the `--resistance-graph` values and the reduced
+`--resistance-network` are all solved from the adjusted values, and the current
+split between parallel paths of different layers follows the temperature. One
+multiplier on a finished resistance cannot reproduce that.
+
+**Coefficient file.** A JSON object, read like a `--parasitics-file` (gzip
+accepted, a key written twice refused):
+
+```json
+{
+  "reference_temperature_c": 25,
+  "roles": {
+    "metals[0]": {"tc1_per_c": 0.003},
+    "metals[1]": {"tc1_per_c": 0.001},
+    "cuts[0]": {"tc1_per_c": 0.0008, "tc2_per_c2": 0.0000002}
+  }
+}
+```
+
+The numbers above are placeholders that show the shape, not process data.
+
+| Key | Unit | Meaning |
+|---|---|---|
+| `reference_temperature_c` | degrees C | **Required.** The temperature the run's sheet and cut resistances are stated at. It comes from the source of those resistances, which the curated tables do not record, so the file has to say |
+| `roles` | object | **Required**, non-empty. One entry per role |
+| `roles.<role>.tc1_per_c` | 1/degrees C | **Required.** Linear coefficient |
+| `roles.<role>.tc2_per_c2` | 1/(degrees C)^2 | Optional, default `0`. Quadratic coefficient |
+
+A role is spelled as its key path in a `--parasitics-file`: `poly`,
+`diffusion`, `metals[i]`, `sub_metals[i]`, `cuts[i]` (the via joining
+`metals[i]` to `metals[i+1]`), `poly_contact`,
+`diffusion_contacts.nfet_sd` and `diffusion_contacts.pfet_sd`. For `gf180mcu`,
+`metals[0]` is Metal1 and `cuts[0]` is Via1.
+
+**Range.** Both `applied` and `reference` temperature must lie from `-55` to
+`200` degrees C. The quadratic form is only as good as the range the caller's
+coefficients were fitted over, which the command cannot check.
+
+**No coefficient is built in.** Every value comes from the caller's file. The
+resistances they scale are the run's own: the curated table at the selected
+`parasitic_corner`, or the `--parasitics-file`.
+
+**Roles the file does not name** are held at their reference resistance, vias
+and contacts included. Nothing is inferred from a neighbouring layer. Each one
+is listed in `held_at_reference`, its `roles[]` row reads
+`"treatment": "held_at_reference"`, and a `warnings` entry names them all. A
+role the run's table does not model (`diffusion` on `gf180mcu`, say) is
+refused.
+
+**What changes.** Only resistance. Capacitance and device parameters are
+untouched, and at `T = T_ref` every factor is exactly 1, so resistances equal
+those of the same run without the flags at the same corner. Which resistances a
+number contains does not change either: the plain `nets[].resistance_ohm` star
+holds no via or contact resistance, so a cut coefficient moves only what counts
+cuts (the resistance graph, the reduced network, the `--load-solve` voltages,
+and the graph's selected resistance that `klt pex --resistance-graph` writes).
+
+**One temperature per netlist.** The written `R` cards carry no `tc1`/`tc2`, so
+a simulator's `.temp` does not move them. The netlist header states the
+temperature, the reference and the file's SHA-256. The standalone SPICE decks
+from `--subcircuit` and `--resistance-subcircuit` carry the same note. Extract
+once per temperature corner and simulate each netlist at its own temperature.
+
+**Not covered.** A resistance you supply directly is used as given:
+`--mom-rlc-resistance-ohm` and `--substrate-tie-ohms` are not re-priced. Nor is
+the `--substrate-spreading` estimate, which comes from the substrate's
+resistivity rather than from any conductor or cut role.
+
+**Refused**, with the exit code of any other extraction error unless noted:
+
+- one of the two flags without the other;
+- either flag without `--parasitics` (a usage error, exit `2`);
+- a temperature outside the range, or not finite;
+- a coefficient set that gives a zero, negative or non-finite scale factor;
+- a sheet resistance times its measured squares, or a sum of resistances,
+  that overflows. The error identifies the net where this occurred;
+- `--resistance-graph-r-cut`, which replaces the per-cut values the
+  coefficients apply to;
+- `--engine klayout-runset` without parasitics, and `--backend batch` on
+  `klt extract` (the file would have to reach the executing host).
+
+**Report and `--check`.** The run adds `parasitics.resistance_temperature`:
+
+| Field | Meaning |
+|---|---|
+| `reference_temperature_c`, `applied_temperature_c` | the two temperatures |
+| `equation` | the formula above, as a string |
+| `coefficient_file` | `{name, sha256, path}`; `path` is the usual `{path, scope}` envelope |
+| `roles[]` | per modelled role: `role`, `cut_name` (`null` for a conductor), `unit` (`"ohm/sq"` or `"ohm"`), `reference_resistance`, `resistance`, `tc1_per_c`, `tc2_per_c2` (both `null` when held), `treatment` |
+| `held_at_reference` | the roles with no coefficient |
+
+`--check` compares the coefficient file's SHA-256 (a changed file is
+`drifted`, a missing one `unverifiable`), and `--check --rerun` replays both
+flags.
 
 ### Engine: a first-order lumped reduction (not a wrapped PEX engine)
 
@@ -10432,6 +10766,11 @@ definitions changing.
 `coefficient_file` (`{name, path, sha256}`) is present only when
 `--parasitics-file` was given; it names the file whose tables produced every
 R and C in the block. See "Parasitic coefficients from a file" above.
+
+**Additive field, no `schema_version` bump (issue #12122):**
+`resistance_temperature` is present only when `--resistance-temperature-c` was
+given; every resistance in the block is then the value at that temperature. See
+"Parasitic resistance at a temperature" above.
 
 **Additive field, no `schema_version` bump (issue #798):** `mom_crosscheck`
 is new (`null` unless `--mom-net` was given). When `--mom-net` names a net,

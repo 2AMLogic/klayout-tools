@@ -225,8 +225,9 @@ Poly2", and "7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`,
 `DF.3a`, `DF.4d`; `CO.1`-`CO.4`, `CO.6`, `CO.7`) — so `klt drc --deck
 gf180mcu` reporting `status: "clean"` never exercised any of the six, and
 `mos_array`'s gf180mcu geometry was never actually margined against them.
-`DF.12` (`comp.coverage.1`, #3587) and `CO.7` (`contact.separation.poly2.1`,
-#11308) are checked by the curated deck now.
+`DF.12` (`comp.coverage.1`, #3587), `CO.7` (`contact.separation.poly2.1`,
+#11308) and `DF.6`/`PL.4`/`PL.5a`/`PL.5b` (the gate Poly2/COMP rules, #12046;
+see [`klt drc`](drc.md)) are checked by the curated deck now.
 
 **What #1577 changed.** `mos_array`'s (and, since they compose the same
 unit-device drawing, `diff_pair`'s/`esd_device`'s) gf180mcu geometry now
@@ -247,8 +248,8 @@ reproduction cited above), not re-derived from a live signoff-deck run —
 place). `klt drc --deck gf180mcu` — this repo's own curated, partial-subset
 deck — stays clean, which was already true before this fix; that check
 alone cannot confirm or deny signoff-deck cleanliness either way, since it
-transcribed none of the six rules at the time (it checks `DF.12` and `CO.7`
-now, and the generated devices clear both).
+transcribed none of the six rules at the time (it checks all six now, and the
+generated devices clear them).
 
 **What #1580 changed (guard/tap/collector-ring `Comp` coverage).** #1577's
 source/drain implant only covers each unit device's own drawn `active` body
@@ -698,21 +699,23 @@ not yet bound from above.
 > margined against the six-rule signoff gap" note in "PDK-family support"
 > above for exactly what changed and what remains unverified.
 
+On SG13G2 and SG13CMOS5L, each gate extends at least 0.18 µm past both
+channel edges across its full length (`Gat.c`). The bottom endcap increases
+the minimum row pitch by 0.18 µm for single-finger units. Use the reported
+port coordinates when routing the array. Both families use 0.16 µm square
+contacts and extend the HV ThickGateOx marker at least 0.27 µm past device
+active (`TGO.a`). For SG13G2 PFETs, the generator warns about `LU.a` in text
+and JSON. In the assembled layout, every portion of P+ active inside the NWell
+must be within 20 µm of a contacted nSD/NWell tie.
+
 A `rows` x `cols` grid of identical unit MOS-like devices (active/diffusion
 strip + poly gate(s) + contact + local-metal source/drain pads), with
 `dummy` extra unit-device columns flanking each side for etch/gradient
 matching, and `dummy_rows` extra rows below and above (see "Dummy ring, and
-dummies as LVS devices" below). On sky130 (issue #491), gf180mcu (issue #2599)
-and sg13g2 (issue #2590), each dummy unit's gate footprint is also covered by
-default by the curated
-`dummy` marker layer `klayout_tools.decks.sky130`/
-`klayout_tools.decks.gf180mcu`/`klayout_tools.decks.sg13g2` declares, so
-`klt extract`'s dummy-device suppression (see "Dummy devices:
-the `dummy` marker layer" in `docs/cli/extract.md`) drops it from the
-extracted netlist instead of reporting it as a spurious unmatched device
-under `klt lvs`. Those are all three families `mos_array` runs on
-(sg13cmos5l is deferred — see "PDK-family support" above), so every
-`mos_array` dummy is suppressed this way unless `dummy_marker` is `false`.
+dummies as LVS devices" below). On sky130, gf180mcu, SG13G2 and SG13CMOS5L, the
+generator covers each dummy gate with the curated deck's `dummy` marker by
+default. `klt extract` uses this marker to drop the dummy from the netlist.
+Set `dummy_marker` to `false` to include it in extraction.
 Dummy units report no ports by default, so their pads float and `klt extract`
 lists them under `dead_metal`; set `dummy_ports: true` (issue #2904) to report
 them as `D<k>_S`/`D<k>_D`/`D<k>_G` and tie them off through `klt gen-compose`.
@@ -972,14 +975,15 @@ for the unit-device implant and `drc_hints.notes` for a reported omission.
 **SG13CMOS5L PFET implant (issue #12103).** `mos_array` covers each PFET unit's
 active (including array dummies) with pSD (14/0), grown by 0.30 µm, or 0.40 µm
 with `voltage_flavor: "hv"`, and joins implant islands across gaps below
-0.31 µm. The gate ends on the active's edge, so these are the PDK's PFET-gate
+0.31 µm. The channel ends on the active's edge, so these are the PDK's PFET-gate
 enclosures `pSD.i`/`pSD.i1`, which only the PDK's maximal deck checks; both
 also clear `pSD.c`'s 0.18 µm. NWell encloses the active by at least 0.31 µm
-(0.62 µm for `hv`), and the `WELL_TAP` pad stays outside the pSD (moved
-0.03 µm further out for `hv`). `flavor="nfet"` draws no implant. A clean
-curated deck is not a PDK sign-off: the maximal deck reports other findings on
-this generator's output that the curated deck does not check (e.g. `Act.c`,
-`Gat.c`).
+(0.62 µm for `hv`), and the `WELL_TAP` pad stays outside the pSD. With `hv` it
+also stays 0.27 µm clear of ThickGateOx (`TGO.b`), 0.14 µm further out than
+the `lv` pad. `flavor="nfet"` draws no implant. A clean curated deck is not a
+PDK sign-off: the maximal deck reports other findings on this generator's
+output that the curated deck does not check (e.g. `Gat.a4` when `hv` is drawn
+with `l_um` below 0.40 µm).
 
 **Marker over the ring's well (issues #6025, #6458).** With `add_guard_ring` on a
 `flavor="pfet"` `mos_array` or `diff_pair` (`diff_pair`'s default is a ring), the
@@ -1189,7 +1193,7 @@ with their `.drc.json` reports checked in alongside).
 | `ring_gap_side` | string | `""`              | Cut one routing opening through the guard ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
 | `ring_gap_um`  | double | `0.0`              | Length of that opening along its side (µm). Required (`>= 0.4`) with `ring_gap_side`, `0` otherwise. On `ihp-sg13g2` (nfet) the *drawn* pSD opening — the requested gap snapped to the manufacturing grid on the PCell's own drawing grid, then inset by the tap-ring implant margin at each cut face — must additionally clear the deck's `psd.space.1` (0.31 µm). Near ~0.67 µm the outcome depends on where the cut faces snap (offset 0: `0.66` draws 0.300 µm and is rejected, `0.665` draws 0.310 µm and is accepted), so a request is rejected exactly when its drawn opening is below the rule, with the drawn opening and the rule named (issue #6790). On gf180mcu MOS arrays, the drawn guard-ring implant opening must clear 0.40 µm for both NFETs (`pplus.space.1`) and PFETs (`nplus.space.1`). Each side extends the implant 0.16 µm into the cut. With the default gf180mcuD geometry, a centered 0.715 µm west cut leaves 0.400 µm. A 0.0025 µm offset leaves 0.395 µm and fails the check (issue #6827). |
 | `ring_gap_offset_um` | double | `0.0`         | Slide the opening off its side's midpoint (µm) — e.g. onto the row of device ports a route needs to reach. |
-| `ring_padding_um` | double | `0.5`            | Padding between the array's own shared-footprint box (`well_box_um`) and the guard ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. |
+| `ring_padding_um` | double | `0.5`            | Padding between the array's own shared-footprint box (`well_box_um`) and the guard ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. On gf180mcu the top and bottom sides (and a ring-less array's top and bottom tap pads) move out where needed to keep ring or pad COMP at least `0.3` µm from the gate Poly2, counting the `well_box_um` margin already there (issue #12046). |
 | `interior_channel_um` | double | `0.0`         | Extra gap (µm) reserved between adjacent rows/columns, on top of the fixed inter-device spacing, so an interior unit device's pin has a navigable path to the array's edge (issue #1531). Must be `>= 0`. `0.0` (the default) is a strict no-op — byte-for-byte identical geometry to every request that predates this param. A positive value widens `row_pitch`/`col_pitch` by that amount and reports the resulting inter-row/inter-column gap bands in the response's `navigable_regions` field (`{"x0_um", "y0_um", "x1_um", "y1_um"}` rectangles). `klt gen-compose` (issue #1835) subtracts a block's own declared `navigable_regions` from its obstacle bbox before its own overlap check runs, so a `waypoints_um` backbone that stays inside the declared channel is no longer rejected as crossing its own block. |
 | `pitch_x_um`/`pitch_y_um` | double | `0.0`      | Override the column/row pitch (µm) between adjacent unit devices (issue #3299). Must be `>= 0`. `0.0` (the default) means no override — byte-for-byte identical geometry to every request that predates these params. The default pitch is already the legal minimum (unit extent + the fixed `0.4` µm same-layer spacing), so an override can only *widen* it: a value below that minimum is **clamped up** to it, never emitted as DRC-violating geometry. When either is set, `drc_hints.pitch` reports `col_pitch_um`/`row_pitch_um` (effective), `min_col_pitch_um`/`min_row_pitch_um` and `pitch_x_clamped`/`pitch_y_clamped`, and a clamp adds a `warnings` entry. Composes with `interior_channel_um`: the channel is added on top of the effective pitch. |
 | `share_sd` | boolean | `false` | Abut horizontally adjacent unit devices so each pair shares one contacted S/D segment (issue #3551, Phase 2 of #3299): column pitch drops from `unit extent + 0.4` µm to `unit extent − one contact region`, and unit *c*'s drain segment **is** unit *c+1*'s source segment (identical drawn coordinates). **This changes electrical topology** — each row extracts as a series chain with `cols + 1` S/D nets instead of `2 × cols`. `U<i>_D`/`U<i+1>_S` stay reported, at the same position; `drc_hints.shared_sd_nodes` lists each shared pair. Dummy columns stay isolated at the normal pitch. Requires `topology: "array"` and `fingers: 1`, and is exclusive with `pitch_x_um`/`interior_channel_um`; any other combination is rejected with `GenError`. `false` (the default) is byte-for-byte identical to every request that predates it. |
@@ -2768,8 +2772,8 @@ above for why, and the hand-drawn-recipe workaround.
 | `ring_gap_side`    | string | `""`    | Cut one routing opening through the guard ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
 | `ring_gap_um`      | double | `0.0`   | Length of that opening along its side (µm). Required (`>= 0.4`) with `ring_gap_side`, `0` otherwise. On `ihp-sg13g2` an NFET ring must leave a drawn pSD opening of at least 0.310 µm (`psd.space.1`). With default geometry a centered 0.665 µm west gap meets the rule. A 0.0025 µm offset moves the cut faces and leaves only 0.305 µm after snapping. |
 | `ring_gap_offset_um` | double | `0.0` | Slide the opening off its side's midpoint (µm) — e.g. onto the row of device ports a route needs to reach. |
-| `ring_padding_um`  | double | `0.5`   | Padding between the device core and the guard ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. Widening this grows the band between the outermost active edge and the ring — the only room available for a gate contact's routing stub (issue #484). |
-| `row_spacing_um`   | double | `0.4`   | Spacing between the two interleaved device rows (µm). Must be `>= 0`. Widening this grows the inter-row band both matched devices' gate contacts share (issue #484). |
+| `ring_padding_um`  | double | `0.5`   | Padding between the device core and the guard ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. On gf180mcu the ring (or ring-less tap pads) keeps at least `0.3` µm from the gate Poly2 above and below, which puts the bottom side at least `0.55` µm out (issue #12046). Widening this grows the band between the outermost active edge and the ring — the only room available for a gate contact's routing stub (issue #484). |
+| `row_spacing_um`   | double | `0.4`   | Spacing between the two interleaved device rows (µm). Must be `>= 0`. On GF180MCU, the row pitch grows as needed to meet the Poly2-to-Poly2 and Poly2-to-COMP spacing rules. Increasing this parameter provides more room to route both devices' gate contacts (issue #484). |
 | `pitch_x_um`       | double | `0.0`   | Override the inter-unit column pitch (µm) between adjacent sub-instances of a row (issue #5764). Must be `>= 0`. `0.0` (the default) means no override — byte-for-byte identical geometry to every request that predates this param. The default pitch is already the legal minimum (unit extent + the fixed `0.4` µm same-layer spacing), so an override can only *widen* it: a value below that minimum is **clamped up** to it, never emitted as DRC-violating geometry. When it is set, `drc_hints.pitch` reports `col_pitch_um` (effective), `min_col_pitch_um` and `pitch_x_clamped`, and a clamp adds a `warnings` entry. The override scales every column of *both* rows by the same step, so the legs' shared-x-column common-centroid property (above) is preserved. This is the room a [`gen-compose`](gen-compose.md) route needs for its own port stub plus via-drop landing pads when it wires two different nets to adjacent units of one row — on gf180mcu the default gap leaves ~0.19 µm where the deck demands 0.28 µm. |
 | `mirror`           | bool   | `false` | Label devices `M1`/`M2` (current mirror) instead of `Q1`/`Q2` (differential pair) — naming only. |
 | `flavor`           | string | `"nfet"`| Device flavor: `"nfet"` (no additional well drawn) or `"pfet"` (device pair enclosed in a well on PDK families that check one). Must be `"nfet"` or `"pfet"`. |
@@ -3055,6 +3059,16 @@ Two additional marker layers, neither DRC-checked by either curated deck:
   repo's curated deck; requesting it there is a documented no-op (via
   `drc_hints.notes`), not an error.
 
+**gf180mcu clearances (issue #12046).** The gate landing pad stands `0.35` µm
+off the diffusion, as `mos_array`'s and `diff_pair`'s does, and the tap ring
+keeps at least `0.3` µm from the gate Poly2 above and below the finger array,
+so its bottom side sits at least `0.55` µm out, past the `0.25` µm gate end cap
+(the rings of `diff_pair` and `mos_array`, and their tap pads when they draw no
+ring, follow the same `0.3` µm rule). Before, the pad abutted
+`Comp` and, inside `Dualgate`, the end cap sat `0.25` µm from the ring — both
+`PL.5a` violations. The default `l_um` is still below the foundry's 5V/6V gate
+length minimum (`PL.2_MV`, not in the curated deck).
+
 `finger_width_um`/`fingers` are validated against this generator's own
 hardcoded, engineering-derived bounds (not a literal transcribed DRM rule id
 — see `ESD_FINGER_WIDTH_MIN_UM`/`ESD_FINGER_WIDTH_MAX_UM`/
@@ -3076,7 +3090,7 @@ current-sharing an ESD pulse depends on avoiding.
 | `ring_gap_side`      | string | `""`    | Cut one routing opening through the tap ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
 | `ring_gap_um`        | double | `0.0`   | Length of that opening along its side (µm). Required (`>= 0.4`) with `ring_gap_side`, `0` otherwise. |
 | `ring_gap_offset_um` | double | `0.0`   | Slide the opening off its side's midpoint (µm). |
-| `ring_padding_um`    | double | `0.5`   | Padding between the finger array and the tap ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. |
+| `ring_padding_um`    | double | `0.5`   | Padding between the finger array and the tap ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. On gf180mcu the ring keeps at least `0.3` µm from the gate Poly2 above and below, which puts the bottom side at least `0.55` µm out (issue #12046). |
 | `gate_contact`       | bool   | `false` | Draw a contact + local-metal pad on the gate landing pad and report `M1_G` on the `metal` role instead of `poly` — see `mos_array`'s equivalent note above. |
 | `salicide_block`     | bool   | `false` | Draw the PDK's salicide-block layer over the finger array on families that curate one (gf180mcu only — see above). |
 | `voltage_flavor`     | string | `""`    | Thick-oxide / medium-voltage device-class marker, same values and semantics as `mos_array`'s. `"hvi"` on `sky130` draws `hvi.drawing` over the finger array so `klt extract` classifies the clamp as `sky130_fd_pr__nfet_g5v0d10v5`; `"medium_voltage"` on `gf180mcu` draws its `Dualgate` marker. An unrecognised value on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names (a family with no table falls back to `drc_hints.notes`). Echoed as `drc_hints.voltage_flavor`/`voltage_flavor_mark_present`. |
@@ -3652,6 +3666,16 @@ every GDS the gf180mcu install itself ships is at 0.001, and every
 generator's default `params` geometry sits on the 0.001µm grid, so the
 coarser write is exact by construction.
 
+The requirement can also run the other way. **asap7's packaged FinFET
+extraction deck measures gate length and fin pitch at `0.00025µm` and
+refuses any other dbu (`finfet_dbu_mismatch`)**, while the pinned
+`asap7_tech.lef` declares `DATABASE MICRONS 1000` (0.001µm). An install that
+ships that tech LEF therefore resolved its `klt gen` output at 0.001µm — a
+stream the deck could not read — until the family declared its required
+stream dbu (issue #12081); every asap7 stream, `klt gen`'s included, is now
+written at `0.00025µm`, the grid the `asap7_finfet` and `asap7_tap`
+generators already draw on.
+
 The stream dbu and the tech-LEF dbu answer **different questions**, and the
 toolkit keeps both:
 
@@ -3795,7 +3819,7 @@ family/variant split the resolver doesn't have. The response's
 | `cell_name` | string | Name of the top cell written into `gds_path`. |
 | `gds_path` | string | Resolved output path (echoes `options.output`, or the computed default). |
 | `pdk` | object | The resolved PDK reference, echoing `klt pdk find`'s own `variant`/`version` fields — see the request section's deviation note. |
-| `dbu_um` | number | Database unit (µm) the output stream was written at — the PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule), else resolved from the PDK's tech LEF (`DATABASE MICRONS`) — see "Output database unit (dbu)" above. Every block handed to [`klt gen-compose`](gen-compose.md) must agree on this value (or sit at an exactly-related dbu `gen-compose` can reconcile). |
+| `dbu_um` | number | Database unit (µm) the output stream was written at — the PDK's **required stream dbu** when its family declares one (issue #5721: gf180mcu's `0.001`, its native runset's exact-equality `DBU` rule; asap7's `0.00025`, its FinFET deck's grid, issue #12081), else resolved from the PDK's tech LEF (`DATABASE MICRONS`) — see "Output database unit (dbu)" above. Every block handed to [`klt gen-compose`](gen-compose.md) must agree on this value (or sit at an exactly-related dbu `gen-compose` can reconcile). |
 | `bbox_um` | object | Bounding box of the generated cell in micrometres — `_um` suffix per this repo's units-in-field-name convention (`dbu_um` in `klt layers`). |
 | `device_count` | integer | Number of unit instances placed (`resistor_strip`'s `num`). |
 | `ports` | array\<object\> | Named terminals for downstream connection — see below. |

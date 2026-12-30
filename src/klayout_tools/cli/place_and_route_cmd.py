@@ -362,6 +362,8 @@ def _run_from_def(args: argparse.Namespace) -> int:
         return emit_error("place-and-route", str(exc), args.format, code=exc.code)
 
     emit_success(report, args.format, print_from_def_text)
+    for warning in report["warnings"]:
+        print_diagnostic(format_warning_line(warning, None))
     return 0
 
 

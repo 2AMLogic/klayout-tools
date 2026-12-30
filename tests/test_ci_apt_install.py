@@ -591,9 +591,8 @@ _APT_STEP_NAMES = (
 # comment included -- and kept its pre-#2662 270s/5min budget after #2670
 # fixed `ci.yml`, because nothing checked the siblings.
 #
-# A step name may legitimately appear more than once in a file (each of
-# `design-agent-benchmark.yml`'s three jobs has its own `Install ngspice`);
-# every occurrence is asserted. Source: git grep -l ci-apt-install.sh .github/workflows
+# A step name may appear more than once in a file (`design-agent-benchmark.yml`
+# has one `Install ngspice` per job); every occurrence is asserted.
 _APT_WORKFLOWS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ci.yml", _APT_STEP_NAMES),
     ("design-agent-benchmark.yml", ("Install ngspice",)),
@@ -601,6 +600,7 @@ _APT_WORKFLOWS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kb-drift-canary.yml", ("Install ngspice",)),
     ("magic-oracle.yml", ("Install magic build dependencies",)),
     ("place-and-route-smoke.yml", ("Install Yosys build dependencies",)),
+    ("post-route-sta-live.yml", ("Install Yosys build dependencies",)),
 )
 
 # The steps whose payload earns the widened #1224/#2662 budget (an 11.2 MB

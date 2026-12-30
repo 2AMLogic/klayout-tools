@@ -20,13 +20,10 @@ the flip-flops are hidden from it instead:
 ``opt_merge`` (duplicate registers), and on its ``Q`` wire against ``clean``
 (unread registers), because ``dfflibmap`` drops the cell's attribute.
 
-Not hidden, because they are not registers of the design although ``proc``
-gives them a flip-flop: function and task arguments, locals and results
-(``nosync``), variables declared in a ``for`` header (``$fordecl_block$``), and
-the frontend's own temporaries, such as a memory write's address, data and
-enable (internal ``$`` names; a variable of an unnamed block is internally
-named too but can hold state, so it is hidden). Memory arrays are out of
-scope: their flip-flops appear only at ``memory_map``, inside ``synth``.
+This includes function and task variables marked ``nosync`` and variables
+declared in unnamed blocks and ``for`` headers. The frontend's private
+temporaries, such as a memory write's address, data and enable, are excluded.
+Memory arrays acquire their flip-flops later at ``memory_map``, inside ``synth``.
 """
 
 from __future__ import annotations
@@ -42,11 +39,9 @@ MEMORY_WARNING_CATEGORY = "preserve_state_memory"
 _FLIP_FLOPS = "$ff $dff $adff $aldff $dffsr".split()
 _LATCHES = "$dlatch $adlatch $dlatchsr".split()
 
-#: Selects the wires whose flip-flops are not registers of the design: internal
-#: names less unnamed-block variables, then ``for``-header and ``nosync`` ones.
-_TEMPORARY_WIRES = (
-    "w:$* w:$unnamed_block$* %d w:*$fordecl_block$* %u w:* a:nosync %i %u"
-)
+#: In a name glob, $* also matches public RTL identifiers starting with '$'.
+#: Subtract the literal RTLIL backslash prefix, then the two private RTL scopes.
+_TEMPORARY_WIRES = r"w:$* w:\\$* %d w:$unnamed_block$* %d w:$fordecl_block$* %d"
 
 #: ``(family, one alphabet per name-suffix letter, input ports)`` of every
 #: single-bit cell ``simplemap`` turns those into (``$_DFF_PP0_`` and so on).

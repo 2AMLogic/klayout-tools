@@ -26,6 +26,7 @@ def print_from_def_text(report: dict) -> None:
     print()
     print(f"gds_path: {report['gds_path']}")
     print(f"gds_dbu_um: {report['gds_dbu_um']}")
+    print(f"gds_view_rounding: {report['gds_view_rounding']['status']}")
     layer_map = report["layer_map"]
     print(f"layer_map: {layer_map['path']} ({layer_map['resolution']})")
     print()

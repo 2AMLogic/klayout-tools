@@ -1098,6 +1098,7 @@ def run_synthesize(
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
         state=abc.state,
+        flatten_command=abc.flatten_command(),
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1137,10 +1138,7 @@ def run_synthesize(
 
     # Publish a repo-relative, PDK-tokenized script and run its rehydrated copy.
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        state=engine_options.state,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1162,7 +1160,6 @@ def run_synthesize(
         parameters=parameters,
         defines=defines,
         stats_capture=stats_capture,
-        genlib_path=genlib_path,
     )
 
     try:
@@ -1188,12 +1185,16 @@ def run_synthesize(
         )
         return generic.with_partial_target(partial_report, liberty_path)
 
-    # Issues #1973, #4872, #5594: drop `signed` qualifiers and host source dirs
-    # (absolute and repo-relative); rewritten only if changed (mtime kept).
+    # Normalize before scanning or hashing the mapped netlist.
     netlist_text = _read_produced_netlist(netlist_path)
-    stripped = _strip_signed_qualifiers(netlist_text)
-    rewrite_netlist(
-        netlist_path, netlist_text, stripped, elab_sources, repo_root=repo_root
+    name_fields = rewrite_netlist(
+        netlist_path,
+        netlist_text,
+        _strip_signed_qualifiers(netlist_text),
+        elab_sources,
+        repo_root=repo_root,
+        request_dir=request_dir,
+        preserve_state=abc.preserve_state,
     )
 
     module_stats = _read_stats(
@@ -1258,6 +1259,7 @@ def run_synthesize(
         defines=defines,
         macro_inputs=tuple(macro_inputs),
         state=engine_options.state,
+        flatten_command=engine_options.flatten_command,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -1502,18 +1504,13 @@ def run_synthesize(
         "netlist_path": env_provenance.repo_relative_path(
             netlist_path, repo_root=out_root
         ),
-        # Issues #2452/#7277: the exact-file digest and its banner-normalised
-        # companion, both from the internal absolute path after final
-        # processing — see `_digest.netlist_digest_fields`.
+        # Exact-file and banner-normalized digests of the final netlist.
         **netlist_digest_fields(netlist_path),
+        **name_fields,
         "script_path": env_provenance.repo_relative_path(
             script_path, repo_root=out_root
         ),
-        # Issue #1870: the script Yosys was actually handed. Equal to
-        # `script_path` whenever no `$PDK_ROOT` token was written (a liberty
-        # outside the resolved install root), and the rehydrated
-        # `synth_<top>.run.ys` sibling otherwise -- so "what ran" is always
-        # nameable, and never has to be inferred from a filename convention.
+        # Yosys may run a rehydrated sibling of the published script (#1870).
         # Additive field, no `schema_version` bump (docs/json-contract.md).
         "run_script_path": env_provenance.repo_relative_path(
             executed_script_path, repo_root=out_root
@@ -2371,6 +2368,7 @@ def _write_script(
     stats_capture: AbcStatsCapture | None = None,
     state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
+    flatten_command: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2593,6 +2591,7 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        flatten_command=flatten_command,
         state=state,
     )
     frontend, tail = render(repo_root=repo_root)
@@ -3388,6 +3387,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
     {
         "run_id",
         "netlist_path",
+        "netlist_name_map",  # original identifiers may embed this run's sv2v path
         "stats_path",
         "script_path",
         "run_script_path",

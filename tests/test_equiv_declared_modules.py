@@ -147,6 +147,8 @@ def test_side_script_is_unchanged_without_declarations():
         "setattr -mod -unset whitebox =A:whitebox",
         "hierarchy -check -top t",
         "proc",
+        # Issue #10911: stops at a blackbox instance nothing declares.
+        "select -assert-none =* * %d %C * %i",
         "memory_map -rom-only",
         "opt_clean",
         # Issue #10919: cleared on modules and on cells before `flatten`.

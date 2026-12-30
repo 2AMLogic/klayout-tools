@@ -81,12 +81,13 @@ CATEGORY_DEVICE_PARAMETER_EXCLUDED = "device.parameter_excluded"
 #: not confirm the two sides name the device alike (see
 #: `lvs_device_class_pairs.device_class_pair_disclosures`).
 CATEGORY_DEVICE_CLASS_PAIRED = "device.class_paired"
-#: Issue #2461: a resistor/capacitor device class took part in this compare
-#: with one or more of its own declared parameters *never compared* -- KLayout's
-#: `DeviceClassResistor` compares only its primary `R` (`L`/`W`/`A`/`P` are
-#: secondary), and `DeviceClassCapacitor` only its primary `C` (`A`/`P` are
-#: secondary), so the whole geometric sizing of such a class sits outside every
-#: default compare. Nothing said so before this category existed: a reader of a
+#: Issue #2461: a resistor/capacitor/diode device class took part in this
+#: compare with one or more of its own declared parameters *never compared* --
+#: KLayout's `DeviceClassResistor` compares only its primary `R` (`L`/`W`/`A`/`P`
+#: are secondary), `DeviceClassCapacitor` only its primary `C` (`A`/`P` are
+#: secondary) and `DeviceClassDiode` (issue #12000) neither `A` nor `P`, so the
+#: whole geometric sizing of such a class sits outside every default compare.
+#: Nothing said so before this category existed: a reader of a
 #: `subckt-call` report saw only `device.placeholder_value` (the *value* half)
 #: and reasonably concluded the geometry had been compared and only the value
 #: had not. Emitted once per participating class per run, never per instance,
