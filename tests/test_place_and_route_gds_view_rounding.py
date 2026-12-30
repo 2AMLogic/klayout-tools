@@ -86,26 +86,34 @@ def _write_view(
     child_height: int,
     child_x: int,
     unused_master: bool = False,
+    dbu: float = _UNIT_UM,
+    child_name: str = _CHILD,
+    child_polygon: kdb.Polygon | None = None,
+    gate_right: int = 480,
+    coordinate_scale: int = 1,
 ) -> None:
-    """A 0.00025 um view: ``master`` draws a Gate bar and a pin, and places
-    ``GATEPIECE`` twice, one of them mirrored."""
+    """The master draws a Gate bar and a pin and places a child twice."""
     layout = kdb.Layout()
-    layout.dbu = _UNIT_UM
+    layout.dbu = dbu
     gate = layout.layer(*_GATE)
     cell = layout.create_cell(master)
-    cell.shapes(gate).insert(kdb.Box(400, 200, 480, gate_top))
+    cell.shapes(gate).insert(kdb.Box(400, 200, gate_right, gate_top))
     cell.shapes(layout.layer(*_M1)).insert(kdb.Box(0, 0, 400, 400))
-    child = layout.create_cell(_CHILD)
-    child.shapes(gate).insert(kdb.Box(0, 0, 80, child_height))
+    child = layout.create_cell(child_name)
+    child.shapes(gate).insert(
+        kdb.Box(0, 0, 80, child_height) if child_polygon is None else child_polygon
+    )
     for trans in (kdb.Trans(child_x, 2000), kdb.Trans(kdb.Trans.M0, 800, 4000)):
         cell.insert(kdb.CellInstArray(child.cell_index(), trans))
     if unused_master:
         spare = layout.create_cell("UNPLACED")
         spare.shapes(gate).insert(kdb.Box(0, 0, 3, 3))
+    if coordinate_scale != 1:
+        layout.transform(kdb.ICplxTrans(coordinate_scale))
     layout.write(str(path))
 
 
-def _write_def(path: Path, *, macro: bool = False) -> None:
+def _write_def(path: Path, *, macro: bool = False, die_size: int = 8000) -> None:
     """Two placements of the cell (N and FS) away from the origin, a routed M1
     segment and a via -- optionally a hard macro beside them."""
     placed = f"- u1 {_CELL} + PLACED ( 540 2700 ) N ;\n"
@@ -118,7 +126,7 @@ def _write_def(path: Path, *, macro: bool = False) -> None:
         'BUSBITCHARS "[]" ;\n'
         "DESIGN top ;\n"
         "UNITS DISTANCE MICRONS 1000 ;\n"
-        "DIEAREA ( 0 0 ) ( 8000 8000 ) ;\n"
+        f"DIEAREA ( 0 0 ) ( {die_size} {die_size} ) ;\n"
         f"COMPONENTS {3 if macro else 2} ;\n{placed}END COMPONENTS\n"
         "NETS 1 ;\n"
         "- n1 ( u1 A ) ( u2 A )\n"
@@ -150,7 +158,17 @@ def _write_library(variant: Path, **view: object) -> dict[str, Path]:
     return {"gds": gds}
 
 
-def _from_def(tmp_path, monkeypatch, capsys, request=None, *, macro=None, **view):
+def _from_def(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    request=None,
+    *,
+    macro=None,
+    die_size=8000,
+    expected_status=0,
+    **view,
+):
     """Run ``--from-def`` on a fresh install; returns the report, the source
     views and stderr."""
     _isolate_pdk(monkeypatch, tmp_path)
@@ -170,13 +188,14 @@ def _from_def(tmp_path, monkeypatch, capsys, request=None, *, macro=None, **view
             }
         ]
         views["macro"] = tmp_path / "mac.gds"
-    _write_def(tmp_path / "top.def", macro=macro is not None)
+    _write_def(tmp_path / "top.def", macro=macro is not None, die_size=die_size)
     request_path = _write_request(tmp_path / "request.json", body)
     args = ["place-and-route", request_path, "--from-def", str(tmp_path / "top.def")]
     status = main([*args, "--format", "json"])
     captured = capsys.readouterr()
-    assert status == 0, captured.err
-    return json.loads(captured.out), views, captured.err
+    assert status == expected_status, captured.err
+    report = json.loads(captured.out) if status == 0 else None
+    return report, views, captured.err
 
 
 def _read(path: str | Path) -> kdb.Layout:

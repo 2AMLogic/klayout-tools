@@ -1,12 +1,7 @@
-"""Merge DEF and cell GDS views, validate the result, and apply post-route repairs.
+"""Merge DEF and library GDS, validate the output hierarchy, and write GDS.
 
-KLayout reads each GDS view at a consistent DBU. The single-pin net pass
-runs on the merged hierarchy before the cell and DIEAREA checks. Metal and
-via repairs then operate on the validated geometry before writing the GDS.
-
-The merge and every repair run at the tech LEF's DBU, where those rules are
-measured; only the finished stream is rescaled onto the DBU it is written
-at (issue #11211).
+Repairs run on the tech LEF grid. A finer output grid can recover library
+geometry rounded by that grid (issue #12174).
 """
 
 from __future__ import annotations
@@ -31,9 +26,10 @@ from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
 from .place_and_route_gds_cells import _merge_gds_view, macro_gds_views
 from .place_and_route_gds_grid import (
-    copy_for_finer_output,
+    check_collapsed_library_cells,
     drawn_cell_names,
     draws_any,
+    prune_unused_library_cells,
     refine_cells_in_place,
     restore_exact_cells,
     view_rounding_report,
@@ -82,6 +78,34 @@ def _merge_library_views(
     for gds, provides, reserved in macro_gds_views(kdb, macros):
         merge_view(gds, "macro", provides=provides, reserved=reserved, sources=sources)
     return rounded
+
+
+def _merge_library_grids(
+    kdb: Any,
+    layout: Any,
+    top_name: str,
+    cell_gds: str,
+    macros: list[dict[str, Any]],
+    target_dbu: float,
+    dbu_step: int,
+) -> tuple[Any, Any, Any | None, frozenset[str], list[dict[str, Any]]]:
+    """Build the repair layout and, when needed, the finer output hierarchy."""
+    fine = layout.dup() if dbu_step > 1 else None
+    rounded = _merge_library_views(kdb, layout, cell_gds, macros)
+    repair = kdb.Layout()
+    repair.dbu = layout.dbu
+    top = repair.create_cell(top_name)
+    top.copy_tree(layout.cell(top_name))
+
+    if fine is None or not draws_any(repair, rounded):
+        return repair, top, None, frozenset(), rounded
+
+    fine_top = fine.cell(top_name)
+    refine_cells_in_place(fine, fine_top, dbu_step, target_dbu)
+    def_cells = drawn_cell_names(fine)
+    rounded = _merge_library_views(kdb, fine, cell_gds, macros)
+    prune_unused_library_cells(fine, fine_top)
+    return repair, top, fine, def_cells, rounded
 
 
 def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -219,53 +243,15 @@ def _merge_def_to_gds(
     output_dbu_um: float | None = None,
     via_pad_max_placements: int | None = None,
 ) -> dict[str, Any]:
-    """Merge the routed DEF with the resolved standard-cell GDS view into a
-    single GDS -- ported directly from ORFS's ``def2stream.py`` (survey
-    section 4) onto this repo's ``klayout.db`` package, in-process. Never
-    shells out to a ``klayout`` binary (matching ``klt drc``'s existing
-    in-process ``pya`` posture).
+    """Merge the routed DEF and library views to GDS with ``klayout.db``.
 
-    ``macros`` (issue #438) additionally merges each hard macro's own GDS
-    view (when its request entry declared one via ``gds``) alongside the
-    standard-cell GDS view -- once per distinct file, however many placements
-    declare it (issue #9682) -- keyed by the macro's own LEF ``MACRO`` name
-    (``macro["cell_name"]``, resolved once at request-validation time via
-    :func:`klayout_tools.lef_header.read_lef_header` -- the DEF reader
-    creates one cell per distinct macro reference, named after its LEF
-    ``MACRO``, exactly like a standard cell). A macro with no declared
-    ``gds`` is exempted from the "missing (unmatched) cell" check below
-    instead -- an abstract-only macro instance (this issue's own DEF-level
-    placement/obstruction verification does not need a real GDS view) is
-    expected to stay empty, not an error.
+    Each distinct hard macro GDS is merged once, keyed by its LEF master
+    name (issues #438 and #9682). Abstract-only macros without a GDS may
+    stay empty in the output hierarchy.
 
-    Returns ``{"path": <str | None>, "resolution": <str>, "def_net_names":
-    {...}, "min_area_repair": {...}}``. ``path``/``resolution`` describe the
-    :func:`~klayout_tools.pdk.resolve_klayout_layer_map` result actually
-    applied (or not) to this merge, so the caller can surface it in the
-    response envelope's ``layer_map`` field (issue #1029) -- a caller has no
-    other way to tell whether the merged GDS's routing shapes got a
-    guaranteed-matching layer/datatype assignment. ``def_net_names`` is
-    the single-pin stamping report (issue #1488), which the caller surfaces
-    as the sibling ``def_net_names`` response field.
-    ``min_area_repair`` is
-    :func:`~klayout_tools.place_and_route_min_area.repair_min_area`'s own
-    report (issue #2139) -- what the post-route minimum-area repair pass
-    drew, and what it could **not** repair safely -- surfaced as the sibling
-    ``min_area_repair`` response field for the same reason: a caller has no
-    other way to tell whether the merged GDS it just got back really clears
-    the PDK's own ``*.area.*`` rules. ``via_pad_trim`` is
-    :func:`~klayout_tools.place_and_route_via_pad.trim_via_pads`'s report
-    (issue #4495), surfaced as the sibling ``via_pad_trim`` response field.
-    ``power_stack_repair`` is
-    :func:`~klayout_tools.place_and_route_power_stack.repair_power_stack`'s
-    report (issue #6909), surfaced as the sibling ``power_stack_repair``
-    response field. ``m4_grid_repair`` is
-    :func:`~klayout_tools.place_and_route_m4_grid.repair_m4_grid`'s report
-    (issue #7817), surfaced as the sibling ``m4_grid_repair`` response field.
-    ``pin_conductor`` reports derived-map staging (issue #5700).
-    ``gds_view_rounding`` names any library cell the written stream does not
-    hold exactly (issue #12174,
-    :mod:`~klayout_tools.place_and_route_gds_grid`).
+    Returns the applied layer map (``path`` and ``resolution``), the effective
+    output DBU, and the single-pin stamping, pin conductor, repair and library
+    rounding reports that callers expose in the response envelope.
 
     ``output_dbu_um`` names the dbu the GDS is written at: the request's own
     value when given, else the family's declared stream dbu
@@ -323,11 +309,6 @@ def _merge_def_to_gds(
                 cell.clear()
 
     with post_route_pass("library_merge", note=_SILENT_UNTIL_IT_RETURNS):
-        def_only = copy_for_finer_output(
-            main_layout, output_dbu_um or required_stream_dbu(pdk_info)
-        )
-        rounded = _merge_library_views(kdb, main_layout, cell_gds, macros)
-
         # Issues #4482/#11211: resolve the output dbu before any further work
         # so a non-integer request fails fast with no output written. An
         # explicit `output_dbu_um` wins; without one, a family declaring a
@@ -340,20 +321,9 @@ def _merge_def_to_gds(
         ) or main_layout.dbu
         dbu_step = _output_dbu_step(main_layout.dbu, target_dbu)
 
-        top_only = kdb.Layout()
-        top_only.dbu = main_layout.dbu
-        top = top_only.create_cell(hdl_toplevel)
-        top.copy_tree(main_layout.cell(hdl_toplevel))
-
-        # Issue #12174: merge again on the finer output grid, which can hold
-        # what the LEF grid rounded; restored after the repairs.
-        exact, grid_um = None, main_layout.dbu
-        if dbu_step > 1 and draws_any(top_only, rounded):
-            exact, grid_um = def_only, target_dbu
-            exact_top = exact.cell(hdl_toplevel)
-            refine_cells_in_place(exact, exact_top, dbu_step, target_dbu)
-            def_cells = drawn_cell_names(exact)
-            rounded = _merge_library_views(kdb, exact, cell_gds, macros)
+        top_only, top, fine, def_cells, rounded = _merge_library_grids(
+            kdb, main_layout, hdl_toplevel, cell_gds, macros, target_dbu, dbu_step
+        )
 
     # Some invalid layouts fail before any pass needs the map. Cache the NET
     # result only for this merge so a later invocation sees a changed map.
@@ -379,9 +349,19 @@ def _merge_def_to_gds(
         )
 
     with post_route_pass("merge_checks"):
-        check_empty_and_orphan_cells(top_only, hdl_toplevel, macros)
+        # A definition can collapse on the repair grid and still be present
+        # in the hierarchy that will be written.
+        checked = fine if fine is not None else top_only
+        view_grid_um = checked.dbu
+        check_collapsed_library_cells(checked, rounded)
+        check_empty_and_orphan_cells(checked, hdl_toplevel, macros)
         die_area_um = check_die_area_bounds(
-            def_path, top_only, top, tech_lef_header, cell_lef, read_lef_header
+            def_path,
+            checked,
+            checked.cell(hdl_toplevel),
+            tech_lef_header,
+            cell_lef,
+            read_lef_header,
         )
 
     # Issue #2139: floor every routed-metal polygon against its own layer's
@@ -458,9 +438,9 @@ def _merge_def_to_gds(
     with post_route_pass("dbu_refine", note=_SILENT_UNTIL_IT_RETURNS):
         if dbu_step < 0:
             _coarsen_dbu(top_only, target_dbu)
-        elif exact is not None:
+        elif fine is not None:
             refine_cells_in_place(top_only, top, dbu_step, target_dbu)
-            restore_exact_cells(top_only, top, exact, def_cells)
+            restore_exact_cells(top_only, top, fine, def_cells)
         else:
             _refine_dbu(top_only, top, dbu_step, main_layout.dbu)
     with post_route_pass("gds_write", note=_SILENT_UNTIL_IT_RETURNS):
@@ -478,7 +458,7 @@ def _merge_def_to_gds(
         "via_pad_trim": via_pad_info,
         "pin_conductor": pin_conductor_info,
         "gds_view_rounding": view_rounding_report(
-            top_only, rounded, grid_um, main_layout.dbu
+            top_only, rounded, view_grid_um, main_layout.dbu
         ),
     }
 

@@ -15,12 +15,13 @@ plus a warning), never dropped silently.
 
 from __future__ import annotations
 
+from math import ceil
 from typing import Any
 
 from .gen_compose_dbu import (
     DbuReconcileError,
     assert_scale_fits,
-    exact_dbu_factor,
+    common_dbu_ratio,
     reconcile_block_dbu,
 )
 from .place_and_route_base import PlaceAndRouteError
@@ -30,15 +31,6 @@ from .place_and_route_gds_cells import _is_empty
 #: ``cell_count`` stays exact.
 _MAX_REPORTED_CELLS = 20
 _MAX_WARNED_CELLS = 5
-
-
-def copy_for_finer_output(layout: Any, target_dbu: float | None) -> Any | None:
-    """A copy of the DEF-only ``layout`` when the requested stream dbu is finer
-    than its own, the one case where a second library merge can preserve what
-    the first rounds; ``None`` otherwise."""
-    if target_dbu is None or target_dbu >= layout.dbu:
-        return None
-    return layout.dup()
 
 
 def draws_any(layout: Any, rounded: list[dict[str, Any]]) -> bool:
@@ -63,6 +55,26 @@ def drawn_cell_names(layout: Any) -> frozenset[str]:
     """The cells that already draw something: before the library merge, the
     DEF's own (top, vias, fill), which :func:`restore_exact_cells` leaves."""
     return frozenset(c.name for c in layout.each_cell() if not _is_empty(c))
+
+
+def check_collapsed_library_cells(layout: Any, rounded: list[dict[str, Any]]) -> None:
+    """Name definitions lost to grid conversion before checking for unmatched cells."""
+    for view in rounded:
+        for name in view["cells"]:
+            cell = layout.cell(name)
+            if cell is not None and cell.is_empty():
+                raise PlaceAndRouteError(
+                    f"cell '{name}' from GDS view '{view['gds']}' "
+                    f"(dbu {view['gds_dbu_um']} um) collapsed on the "
+                    f"{layout.dbu} um merge grid"
+                )
+
+
+def prune_unused_library_cells(layout: Any, top: Any) -> None:
+    """Keep the design's hierarchy, including children shared by other trees."""
+    for cell in layout.top_cells():
+        if cell.cell_index() != top.cell_index():
+            layout.prune_cell(cell.cell_index(), -1)
 
 
 def restore_exact_cells(
@@ -90,10 +102,24 @@ def restore_exact_cells(
             placed = target.insert(array)
             for key, value in (inst.properties() or {}).items():
                 placed.set_property(key, value)
-    # Never write a second top cell for a definition that lost its placements.
-    for cell in layout.top_cells():
-        if cell.cell_index() != top.cell_index():
-            layout.prune_cell(cell.cell_index(), -1)
+    prune_unused_library_cells(layout, top)
+
+
+def _preserving_output_dbu(
+    layout: Any, lef_dbu: float, view_dbu: float
+) -> float | None:
+    ratio = common_dbu_ratio(view_dbu, lef_dbu)
+    if ratio is None or ratio.numerator == 1:
+        return None
+    common_dbu = lef_dbu / ratio.numerator
+    try:
+        # A common grid is only useful when the design can fit on it.
+        factor = ceil(layout.dbu / common_dbu)
+        if factor > 1:
+            assert_scale_fits(layout, layout.top_cell(), factor)
+    except DbuReconcileError:
+        return None
+    return common_dbu
 
 
 def view_rounding_report(
@@ -108,16 +134,15 @@ def view_rounding_report(
         if not names:
             continue
         view_dbu = view["gds_dbu_um"]
-        preserving = None
-        if view_dbu < lef_dbu_um and exact_dbu_factor(view_dbu, lef_dbu_um):
-            preserving = view_dbu
         views.append(
             {
                 "gds": view["gds"],
                 "gds_dbu_um": view_dbu,
                 "cell_count": len(names),
                 "cells": names[:_MAX_REPORTED_CELLS],
-                "preserving_output_dbu_um": preserving,
+                "preserving_output_dbu_um": _preserving_output_dbu(
+                    layout, lef_dbu_um, view_dbu
+                ),
             }
         )
     status = "rounded" if views else "exact"
@@ -126,8 +151,10 @@ def view_rounding_report(
 
 def view_rounding_warnings(report: dict[str, Any] | None) -> list[str]:
     """One response warning per GDS view the merged stream rounded."""
+    if report is None:
+        return []
     warnings = []
-    for view in (report or {}).get("views", []):
+    for view in report["views"]:
         names = ", ".join(view["cells"][:_MAX_WARNED_CELLS])
         if view["cell_count"] > _MAX_WARNED_CELLS:
             names += ", ..."

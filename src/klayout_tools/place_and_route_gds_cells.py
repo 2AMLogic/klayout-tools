@@ -20,14 +20,16 @@ LEF-only macro, none does.
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
-from fractions import Fraction
+from collections.abc import Iterator
+from itertools import chain
 from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
-from .gen_compose_dbu import off_grid_cells
+from .gen_compose_dbu import common_dbu_ratio, dbu_matches, off_grid_cells
 from .place_and_route_base import PlaceAndRouteError
 
 
@@ -124,10 +126,10 @@ def _merge_gds_view(
     view_dbu = scratch.dbu
     off_grid: list[Any] = []
     if scratch.dbu != main_layout.dbu:
-        # Scaling is exact when every stored value is a multiple of this.
-        ratio = Fraction(main_layout.dbu / scratch.dbu).limit_denominator(10**6)
-        if rounded is not None and ratio.numerator > 1:
-            off_grid = off_grid_cells(scratch, ratio.numerator)
+        if rounded is not None:
+            off_grid = off_grid_view_cells(scratch, main_layout.dbu)
+        if provides is None and off_grid:
+            _check_def_collisions(main_layout, gds_path, off_grid)
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
     if provides is not None:
@@ -152,6 +154,75 @@ def _merge_gds_view(
         write_layout(scratch, scratch_path, PlaceAndRouteError)
         with native_stdout_to_stderr():
             main_layout.read(scratch_path, kdb.LoadLayoutOptions())
+
+
+def off_grid_view_cells(layout: Any, target_dbu: float) -> list[Any]:
+    """Cells whose stored geometry or label anchors move at ``target_dbu``.
+
+    A validated ratio permits native grid checks. For other DBU pairs, check
+    the scaled values directly, including values close to a grid point.
+    """
+    ratio = common_dbu_ratio(layout.dbu, target_dbu)
+    if ratio is not None:
+        return off_grid_cells(layout, ratio.numerator)
+
+    scale = layout.dbu / target_dbu
+
+    def moves(value: int) -> bool:
+        if not value:
+            return False
+        scaled = abs(value * scale)
+        return not math.isfinite(scaled) or not dbu_matches(scaled, round(scaled))
+
+    return [
+        cell
+        for cell in layout.each_cell()
+        if any(moves(value) for value in _cell_geometry_values(layout, cell))
+    ]
+
+
+def _cell_geometry_values(layout: Any, cell: Any) -> Iterator[int]:
+    import klayout.db as kdb
+
+    for inst in cell.each_inst():
+        for vector in (inst.trans.disp, inst.a, inst.b):
+            yield vector.x
+            yield vector.y
+    for index in layout.layer_indexes():
+        shapes = cell.shapes(index)
+        for polygon in kdb.Region(shapes).each():
+            holes = (polygon.each_point_hole(i) for i in range(polygon.holes()))
+            for point in chain(polygon.each_point_hull(), *holes):
+                yield point.x
+                yield point.y
+        for shape in shapes.each(kdb.Shapes.SPaths | kdb.Shapes.STexts):
+            if shape.is_path():
+                path = shape.path
+                yield path.width
+                yield path.bgn_ext
+                yield path.end_ext
+                for point in path.each_point():
+                    yield point.x
+                    yield point.y
+            else:
+                yield shape.text.x
+                yield shape.text.y
+
+
+def _check_def_collisions(layout: Any, gds_path: str, off_grid: list[Any]) -> None:
+    """Refuse to overlay rounded standard-cell geometry onto DEF geometry.
+
+    The two contributions would then share a definition, so the fine-grid
+    merge could not replace the library contribution without losing repairs.
+    Macro views resolve shared names separately before they are read.
+    """
+    for cell in off_grid:
+        existing = layout.cell(cell.name)
+        if existing is not None and not _is_empty(existing):
+            raise PlaceAndRouteError(
+                f"off-grid cell '{cell.name}' in GDS view '{gds_path}' collides "
+                f"with a cell drawn by the DEF on its {layout.dbu} um grid"
+            )
 
 
 def resolve_shared_cells(

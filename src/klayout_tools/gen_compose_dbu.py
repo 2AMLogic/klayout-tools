@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from fractions import Fraction
 from itertools import chain
 from typing import Any
 
@@ -430,13 +431,40 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
     return factor
 
 
+def common_dbu_ratio(source_dbu: float, target_dbu: float) -> Fraction | None:
+    """The ratio of two DBUs as multiples of a common, representable grid.
+
+    Prefer small factors to absorb noise from the stream's encoded units.
+    Every candidate must reproduce the input ratio at stream precision.
+    """
+    ratio = target_dbu / source_dbu
+    limit = int(MAX_DBU_FACTOR / max(1.0, ratio))
+    if not limit or not 0 < ratio:
+        return None
+    measured = Fraction(ratio)
+    candidates = (
+        measured.limit_denominator(min(10**6, limit)),
+        Fraction(str(target_dbu)) / Fraction(str(source_dbu)),
+        measured.limit_denominator(limit),
+    )
+    return next(
+        (
+            candidate
+            for candidate in candidates
+            if max(candidate.numerator, candidate.denominator) <= MAX_DBU_FACTOR
+            and dbu_matches(float(candidate), ratio)
+        ),
+        None,
+    )
+
+
 def off_grid_cells(layout: Any, spacing: int) -> list[Any]:
-    """The cells whose own stored geometry dividing by ``spacing`` database
-    units would round (issue #12174): a polygon or box vertex, a path point,
-    width or extension, a text anchor or an instance vector. A text's *size*
-    is presentation, not geometry, and is not measured."""
-    cells = (layout.cell(index) for index in range(layout.cells()))
-    return [cell for cell in cells if _draws_off_grid(layout, cell, spacing)]
+    """Cells with stored geometry or label anchors off the integer grid."""
+    if spacing == 1:
+        return []
+    return [
+        cell for cell in layout.each_cell() if _draws_off_grid(layout, cell, spacing)
+    ]
 
 
 def _draws_off_grid(layout: Any, cell: Any, spacing: int) -> bool:
