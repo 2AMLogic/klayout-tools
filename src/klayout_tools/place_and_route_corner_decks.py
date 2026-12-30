@@ -96,8 +96,7 @@ class RepairCorners:
 
     #: ``(corner name, liberty paths)``, the standard-cell deck first and then
     #: each macro's. ``pdk.corner`` leads: the first corner defined is
-    #: OpenSTA's default one, which the single-corner commands of a session
-    #: (power reporting, CTS characterisation) use.
+    #: OpenSTA's default one.
     decks: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
@@ -122,6 +121,15 @@ class RepairCorners:
                 for path in paths
             ),
         ]
+
+    def name_power_corner(self, stage: str, lines: list[str]) -> list[str]:
+        """``stage``'s finished script, its power report naming ``pdk.corner``:
+        with several corners loaded ``report_power_metric`` has no default and
+        fails the stage (``STA-0103``)."""
+        if len(self.decks) < 2 or stage not in REPAIR_STAGES:
+            return lines
+        flag = f" -corner {tcl_literal(self.decks[0][0])}"
+        return [ln + flag if ln == "report_power_metric" else ln for ln in lines]
 
     def input_paths(self, stage: str) -> list[str]:
         """The files ``--resume`` must hash for ``stage`` beyond the run's own."""

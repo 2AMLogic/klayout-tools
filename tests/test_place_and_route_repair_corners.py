@@ -188,8 +188,13 @@ def test_only_place_and_cts_load_every_corner(tmp_path, monkeypatch):
         assert _liberty_lines(lines) == expected, name
         assert lines[0].startswith("read_db ")
         assert lines[1:5] == expected
-        # Nothing but the Liberty load differs.
-        assert lines[5:] == before[name][2:], name
+        # Beyond the Liberty load only the power report differs: with several
+        # corners loaded it must name one (OpenSTA STA-0103), `pdk.corner`.
+        assert f"report_power_metric -corner {TT}" in lines, name
+        assert lines[5:] == [
+            f"{line} -corner {TT}" if line == "report_power_metric" else line
+            for line in before[name][2:]
+        ], name
     assert report["timing_repair"] == {
         **plain["timing_repair"],
         "corners": [TT, SS, FF],
@@ -204,6 +209,12 @@ def test_naming_pdk_corner_does_not_load_it_twice(tmp_path, monkeypatch):
     place = _scripts(tmp_path)["pnr_gcd_place.tcl"]
     assert _liberty_lines(place)[0] == f"define_corners {TT} {SS}"
     assert len(_liberty_lines(place)) == 3
+
+
+def test_one_repair_corner_leaves_the_power_report_unqualified(tmp_path, monkeypatch):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[TT]))
+    run_place_and_route(request_path)
+    assert "report_power_metric" in _scripts(tmp_path)["pnr_gcd_place.tcl"]
 
 
 def test_each_corner_reads_its_own_macro_liberty(tmp_path, monkeypatch):

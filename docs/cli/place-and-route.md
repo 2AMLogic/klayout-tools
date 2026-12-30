@@ -3435,7 +3435,8 @@ total negative slacks, violation counts and `fmax_mhz` are read in the
 multi-corner session, so they are the worst across the loaded corners, not
 `pdk.corner`'s. A violation repair could not fix stays counted there. The
 top-level fields copy the last completed stage, so this applies to them too
-when `target_stage` is `place` or `cts`.
+when `target_stage` is `place` or `cts`. `estimated_power_mw` does not change:
+with several corners loaded the power report names `pdk.corner`.
 
 | With | Behaviour |
 |---|---|
