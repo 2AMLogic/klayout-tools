@@ -1,10 +1,10 @@
 """Validation and normalisation of a runset engine's ``deck_vars``, shared by
 the ``"klayout-runset"`` engines (issue #7952).
 
-``klt lvs`` (``lvs_runset._parse_deck_vars``) and ``klt extract`` / ``klt pex``
-(``extract_runset_flags.parse_deck_vars``) each carried its own copy of the
-loop below and of the five ``-rd`` names the engine sets itself, while ``klt
-pdk decks`` reads the LVS copy to hide those names from a runset's listed
+``klt lvs`` (``lvs_runset_reference._parse_deck_vars``) and ``klt extract`` /
+``klt pex`` (``extract_runset_flags.parse_deck_vars``) each carried its own copy
+of the loop below and of the five ``-rd`` names the engine sets itself, while
+``klt pdk decks`` reads the LVS copy to hide those names from a runset's listed
 globals -- so a change to the reserved names had to be made twice for deck
 discovery and execution to stay in agreement.
 

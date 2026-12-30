@@ -433,11 +433,13 @@ def test_unreadable_text_yields_empty_lists_and_never_raises():
         "open_input_pins": [],
         "undriven_nets": [],
         "unchecked_cells": [],
+        "undriven_outputs": [],
     }
     assert _scan("module top( ; wire [ ; endmodule") == {
         "open_input_pins": [],
         "undriven_nets": [],
         "unchecked_cells": [],
+        "undriven_outputs": [],
     }
 
 

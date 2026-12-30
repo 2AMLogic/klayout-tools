@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +13,9 @@ from .synthesize_abc import (
     FastMode,
     generic_abc,
     record_mapping,
-    synth_flags,
     synth_lines,
 )
+from .synthesize_state import DEFAULT_STATE, StateOptions
 
 
 class SynthesizeError(Exception):
@@ -129,13 +129,23 @@ def write_mapping(
     run_frontend: list[str] | None = None,
     run_tail: list[str] | None = None,
     encfile_path: str | None = None,
-    memory_nordff: bool = False,
+    state: StateOptions = DEFAULT_STATE,
 ) -> str | StagedMapping:
     """Write the mapping scripts. ``encfile_path`` (issue #10176) is the
     absolute FSM encoding map path ``synth -encfile`` writes; it takes the
     same path form as every other embedded output path (repo-relative in the
-    commit form, absolute in the runnable one)."""
+    commit form, absolute in the runnable one). ``state.preserve_state``
+    requests no map and removes any already at that path (issue #12093)."""
     from .synthesize_script import _publish_script, _script_path_text
+
+    if state.preserve_state and encfile_path is not None:
+        try:
+            Path(encfile_path).unlink(missing_ok=True)
+        except OSError as exc:
+            raise SynthesizeError(
+                f"could not remove stale FSM encoding map '{encfile_path}': {exc}"
+            ) from exc
+        encfile_path = None
 
     def encfile(repo: str | None) -> str | None:
         if encfile_path is None:
@@ -143,12 +153,10 @@ def write_mapping(
         return _script_path_text(encfile_path, repo_root=repo)
 
     if timeout_s is None:
-        synth = synth_lines(top, fast, encfile(repo_root), memory_nordff=memory_nordff)
+        synth = synth_lines(top, fast, encfile(repo_root), **asdict(state))
         run_lines = None
         if run_frontend is not None:
-            run_synth = synth_lines(
-                top, fast, encfile(None), memory_nordff=memory_nordff
-            )
+            run_synth = synth_lines(top, fast, encfile(None), **asdict(state))
             run_lines = run_frontend + run_synth + (run_tail or [])
         return _publish_script(
             script_path,
@@ -176,8 +184,10 @@ def write_mapping(
         )
         pre = [
             *active_frontend,
-            f"synth -noabc -top {top}{synth_flags(memory_nordff)}{enc}",
+            f"synth -noabc -top {top}{state.synth_flags}{enc}",
             f"write_rtlil {before}",
+            # The checkpoint netlist and its counts name real cell types.
+            *state.restore_lines(),
             f"write_verilog -noattr {path_text(netlist, repo)}",
             f"tee -q -o {path_text(stats, repo)} stat -json -top {top}",
         ]
