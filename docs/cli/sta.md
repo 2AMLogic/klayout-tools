@@ -775,9 +775,11 @@ consume the same declaration.
   "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
     "violation_count": 0, "net_count": 0, "worst_excess": null, "worst_pin": null },
   "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 2, "worst_slack_ns": -0.07557, "worst_pin": "ff1/CLK" },
+    "violation_count": 2, "worst_slack_ns": -0.07557, "worst_pin": "ff1/CLK",
+    "min_slack_ns": -0.07557, "min_slack_pin": "ff1/CLK" },
   "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+    "min_slack_ns": 0.375, "min_slack_pin": "ff2/CLK" }
 }
 ```
 
@@ -798,6 +800,7 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
 "min_period": {
   "coverage": "checked", "limit_source": "liberty", "unit": "ns",
   "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+  "min_slack_ns": null, "min_slack_pin": null,
   "limit_census": {
     "count_unit": "pins", "population": 2,
     "limited_count": 0, "unlimited_count": 2,
@@ -821,21 +824,35 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
 - `limit_source` — always `"liberty"` today: `klt sta` has no limit-override
   constraints, so the limits are the loaded deck's own per-pin / per-cell
   values (which differ per corner).
-- `violation_count` — violating pins; `net_count` — distinct nets those pins
+- For `max_transition` and `max_capacitance`, `violation_count` counts
+  violating pins and `net_count` counts the distinct nets those pins
   sit on. `worst_excess` is `value - limit` (positive) of the worst violator,
   in `unit` (`ns` for transition, `pF` for capacitance); `worst_pin` is where.
 
-- `min_pulse_width` / `min_period` (issue #5241) — slack-reported rather than
-  excess-reported: they carry `worst_slack_ns` (negative for a violator; the
-  smallest slack across violators) instead of `worst_excess`/`net_count`.
-  Limits come from the liberty (`limit_source: "liberty"`); a liberty with no
-  such limits is `checked` with `violation_count: 0` (sky130 declares
-  pulse-width limits but no `min_period`) -- the class's `limit_census`
-  (below) is what tells that case from a clean one. If the report prints
-  violator rows `klt sta` cannot parse into a pin and slack, the class is
-  `"unsupported"` rather than a guessed count. `worst_pin` omits the
-  `(low)`/`(high)` edge qualifier OpenSTA prints. `coverage`'s null rules
-  apply: counts, slack and pin are `null` unless `"checked"`.
+- For `min_pulse_width` and `min_period`, `violation_count` counts only
+  rows OpenSTA marks `(VIOLATED)`. Two violating pulse-width edges on the
+  same pin count twice. The existing `worst_slack_ns` and `worst_pin` give
+  the smallest slack among violators and its pin. Both are `null` for a
+  passing design or when the violator report is unavailable.
+
+- **Minimum slack across all evaluated checks (issue #12129).** For each of
+  these two classes, `min_slack_ns` is the smallest slack OpenSTA reports in
+  nanoseconds, and `min_slack_pin` names the corresponding pin. Positive slack
+  gives the remaining margin above the Liberty limit, and negative slack
+  gives the worst shortfall. A check exactly at its limit reports numeric
+  zero. Slack uses the engine's five-decimal report precision.
+  Both pulse-width edges participate. Both pin fields omit the edge suffix.
+  Skipped checks and pins or edges without a limit contribute no slack.
+
+  The pair comes from the all-check report used for `limit_census` in the
+  same corner and request. Both fields are `null` when the engine evaluated
+  no checks (`limited_count: 0`) or the margin could not be read. A failed
+  census leaves its counts and the margin `null`. The separate violator
+  report determines `coverage`, `violation_count`, `worst_slack_ns` and
+  `worst_pin`. Each report can succeed independently. If a readable violator
+  has less slack than the all-check minimum, both margin fields are `null`
+  because the all-check report missed that shortfall. These two new fields
+  are additive in both DEF and netlist mode.
 
 - **Unreadable rows (issue #9589).** When a class is `"unsupported"` because
   some `(VIOLATED)` rows could not be parsed (not because OpenSTA rejected the
@@ -5023,9 +5040,11 @@ report includes:
   "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
     "violation_count": 2, "net_count": 2, "worst_excess": 0.4335, "worst_pin": "u_ctrl/u_drv/Y" },
   "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null },
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+    "min_slack_ns": null, "min_slack_pin": null },
   "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
-    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+    "min_slack_ns": null, "min_slack_pin": null }
 }
 ```
 
