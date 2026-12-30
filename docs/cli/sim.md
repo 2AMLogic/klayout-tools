@@ -7619,12 +7619,13 @@ directives say which staged files it names: a matching digest shows which
 bytes were staged beside the deck, not that the simulator opened them -- klt
 does not trace simulator file access.
 
-Four sibling fields sit on `environment.remote` itself (and on each `fleet[]`
-member), for a runner whose image has no readable `SOURCES` stamp. The first
-pair (issue #5321) attests the `models.lib`; the second (issue #5457) attests
-the per-section corner libraries, which carry the identity when there is no
-`models.lib` to attest:
+Each batch job reports model evidence on `environment.remote` or its
+`fleet[]` member. These fields also work with images that lack a readable
+`SOURCES` stamp.
 
+- `runner_model_library_closure` records the job's pre-dispatch hashes of
+  nested model files, including those in an installed PDK. See
+  [Model library dependency hashes](#model-library-dependency-hashes).
 - `runner_models_lib_sha256`: the `environment.models_lib_sha256` the runner's
   own `klt sim` reported, i.e. the model card the worker actually loaded;
   `null` when absent or malformed (older runner, error envelope), so
@@ -18852,6 +18853,66 @@ and flat or reversed slopes produce a null grid value. The affected corner
 carries a reason and the run is `inconclusive` (exit 4). A simulation error
 keeps its existing precedence. A passing item 5 citation can credit the tagged
 row as derived when this statistic is the request’s only bound.
+
+## Model library dependency hashes
+
+In a `local` or `local-parallel` ngspice corner report,
+`environment.model_library_closure` records which files the selected
+model libraries resolve to on the executing host. klt takes this observation
+before the probe or engine dispatch. It hashes raw bytes, including comments
+and line endings. The observation describes the files available at that time.
+It provides no runtime file-open trace.
+
+For example, one corner selecting `tt` from the default library could report
+
+```json
+"model_library_closure": [
+  [
+    {
+      "library": "models.lib",
+      "name": "root.lib",
+      "section": "tt",
+      "files": {
+        "devices/nfet.lib": "71b46cf77364b3055c5c06b5b475b25b042adf39fb07cbc4546865499b8b102c",
+        "../common/geometry.inc": "799ae7a98e89e8435dd094742ed664429be0bb1adbddcbd68bc01d2605fddf85"
+      }
+    }
+  ]
+]
+```
+
+Each inner array represents one distinct sequence of `.lib` cards, in deck
+order. A per-section override identifies its root as `corner_section_libs[N]`,
+using the zero-based position in **that host's** reported list. For each card,
+`files` maps dependency paths to SHA-256 digests. The base is the directory
+of the root library's real file. A resolved file outside that directory uses
+leading `../` components. The top-level file's digest is available separately
+in `models_lib_sha256` or `corner_section_libs[N].sha256`.
+
+ngspice reads inline `.include` and `.inc` cards throughout a library, even
+in another section. It then expands the selected section's file-bearing
+`.lib` cards. The scan follows that order and searches directories already
+visited by the deck, including those introduced by `models.param_file` and
+the netlist. A root with `"files": {}` had no dependencies. An empty outer
+array means the deck selected no library.
+
+A missing field or `null` means the closure is unknown. This includes
+unreadable files, cycles, ambiguous or unsupported syntax, resource limits,
+and local results reused from a checkpoint. The scan covers default ngspice
+search settings, numeric thread, precision and width flags, and simple
+`ngbehavior=hs` or `hsa` settings. A custom search path, an unrecognized
+init command, a per-corner netlist rewrite, or a working-directory file
+shadowing a dependency can prevent an observation. The walk is bounded to
+64 levels of nesting, 4,096 file reads and section expansions, and 256 MiB
+of expanded inputs per capture. Deck-list, SSH and Xyce runs have no closure
+observation.
+
+For a batch job, read `environment.remote.runner_model_library_closure`.
+For a split batch run, read that field on each `environment.remote.fleet[]`
+member. Each value comes from the corresponding worker's own report, including
+when model staging is off. An attach or resume with no retained worker
+observation has unknown evidence for that job. Model staging and its existing
+input comparison use their own evidence.
 
 ## Model library resolution (via `klt pdk`)
 

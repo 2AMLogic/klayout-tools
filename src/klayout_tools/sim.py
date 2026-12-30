@@ -120,6 +120,7 @@ from . import (
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
+    sim_model_closure,
     sim_model_warnings,
     sim_noise,
     sim_noise_mechanism,
@@ -2765,8 +2766,7 @@ def _run_sim_corners(
         if yielded_on_host and (osdi_preload or osdi_runner_environment)
         else (osdi_preload, osdi_runner_environment)
     )
-    # The final backend determines which OSDI files are local. Freeze all
-    # input digests together before the probe or any corner can run.
+    # The final backend determines which OSDI objects to hash here (#6508).
     model_digests = sim_env_report.ModelInputDigests.capture(
         models_lib, osdi_preload, corner_section_libs
     )
@@ -2802,6 +2802,16 @@ def _run_sim_corners(
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
     effective_threads = _effective_threads_per_worker(
         threads_per_worker, backend, max_workers, len(dispatch_points), engine
+    )
+    ngspice_init_env = sim_spiceinit.record(  # Issue #5648
+        ngspice_init_lines, effective_threads, engine, backend in OFFHOST_BACKENDS
+    )
+    model_library_closure = sim_model_closure.capture(
+        resolved,
+        backend,
+        dispatch_points,
+        ngspice_init_env,
+        fresh=not (dry_run or pre_completed),
     )
     # Two-pass fail-fast probe (issue #1694, opt-in via `fail_fast_probe`/
     # `options.fail_fast_probe`): run once per grid, before any real corner
@@ -2883,9 +2893,6 @@ def _run_sim_corners(
         models_lib=models_lib,
         corner_points=corner_points,
         osdi_preload=osdi_preload,
-    )
-    ngspice_init_env = sim_spiceinit.record(  # Issue #5648
-        ngspice_init_lines, effective_threads, engine, backend in OFFHOST_BACKENDS
     )
     local_engine_kwargs = (
         {
@@ -3309,20 +3316,13 @@ def _run_sim_corners(
         # Issue #3095: build identity of that binary (``null`` for xyce).
         "engine_build": engine_build,
         "ngspice_init": ngspice_init_env,
-        # Issue #1274: normalised like every other path field this response
-        # echoes -- the resolved library usually lives outside the repo (a
-        # PDK under the user's home directory), which reports
-        # `{"path": null, "scope": "external"}` rather than the absolute
-        # path. `models_lib_sha256` right below (plus `provenance.deck`)
-        # still pins exactly which library ran.
+        # The root digest identifies a library whose external path is redacted (#1274).
         "models_lib": env_provenance.repo_relative_path(
             models_lib, repo_root=repo_root
         ),
+        "model_library_closure": model_library_closure,
         "models_lib_sha256": model_digests.models_lib_sha256,
-        # Additive: `models_lib_sha256` is always hashed on the submitting
-        # host, so for an off-host backend it is the *client's* resolution,
-        # not necessarily what the runner loaded (see
-        # `environment.remote.runner_model_inputs`).
+        # The top-level digest describes the library resolved by the submitter.
         "models_lib_sha256_scope": (
             "client" if remote_environment is not None else "local"
         ),
