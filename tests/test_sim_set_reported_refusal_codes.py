@@ -14,6 +14,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_set
 from klayout_tools.cli import main
+from klayout_tools.sim_set_text import print_set_text
 from test_sim_batch import _CAP_REFUSAL, _status
 from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import write_request
@@ -115,7 +116,7 @@ def _assert_stopped_on_both_refusals(run: _Resumed, code: int, envelope: dict):
     """One attempt: exit 4, both codes, and the member keeps what it has."""
     (entry,) = envelope["requests"]
     assert code == entry["exit_code"] == 4 and entry["error"] is None
-    assert envelope["refused_codes"] == _BOTH
+    assert envelope["refused_codes"] == _BOTH and envelope["refused"] == 1
     assert entry["refused_codes"] == _BOTH
     assert "capacity_retries" not in entry
     report, manifest = run.member(entry)
@@ -200,3 +201,29 @@ def test_retry_runs_only_the_unfinished_decks_within_the_limit(
             "error",
             "error",
         ]
+
+
+def test_text_mode_names_the_codes_of_an_entry_without_an_error(capsys):
+    entry = {
+        "request": "a.json",
+        "status": "error",
+        "job_ids": [],
+        "error": None,
+        "refused_codes": _BOTH,
+    }
+
+    print_set_text(
+        {
+            "status": "error",
+            "request_count": 1,
+            "submitted": 0,
+            "refused": 1,
+            "max_in_flight": 1,
+            "requests": [entry],
+        }
+    )
+
+    assert (
+        "a.json  [error]  refused_codes=batch_concurrency_cap,batch_no_capacity\n"
+        in capsys.readouterr().out
+    )

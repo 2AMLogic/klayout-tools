@@ -35,6 +35,8 @@ def print_set_text(report: dict) -> None:
         if error:
             code, message = error["code"] or "error", error["message"]
             line += f"  {_escaped(code)}: {_escaped(message)}"
+        if refused := entry.get("refused_codes"):
+            line += f"  refused_codes={_escaped(','.join(refused))}"
         if entry.get("interrupted_retries"):
             line += f"  interrupted_retries={entry['interrupted_retries']}"
         if entry.get("capacity_retries"):

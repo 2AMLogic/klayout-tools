@@ -4821,7 +4821,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `refused_codes`. A refusal can also stay inside a report the member
   returned, as unit diagnostics (a split deck list reports it this way). That
   entry's `error` is `null`; it lists the codes in its own `refused_codes`,
-  which the aggregate `refused_codes` includes
+  which the aggregate `refused_codes` includes and `--format text` shows on the
+  entry's line
   ([#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
   `--capacity-retries N` (default `0`, off -- the set's own
   re-submit; a sharded corner member's in-request retry is on by default, next
