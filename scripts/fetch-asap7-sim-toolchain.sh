@@ -16,6 +16,10 @@
 #   2. Reuses the checksum-pinned OpenVAF-Reloaded compiler pin of
 #      `fetch-sg13g2-sim-toolchain.sh` (kept in step by hand: bump both
 #      together) and compiles `bsimcmg.va` to `pdks/asap7-sim/osdi/bsimcmg.osdi`.
+#      It passes `--target_cpu generic`: openvaf-r otherwise defaults to the
+#      build host's own CPU, and a module copied to a host without those
+#      extensions (e.g. AVX-512) loads, then aborts ngspice with
+#      `illegal instruction` when a device is evaluated.
 #   3. Preflights the ngspice on PATH against the OSDI ABI the compiler emits
 #      and *actually loads* the module (`pre_osdi` + `devhelp`), failing
 #      closed with a named missing capability -- never treating file
@@ -62,7 +66,9 @@ NGSPICE_MIN_MAJOR=44
 COMPILER_PREFIX="${OPENVAF_R_INSTALL_PREFIX:-$HOME/.cache/openvaf-r-${OPENVAF_R_TAG}}"
 COMPILER_BIN="${OPENVAF_R_BIN:-$COMPILER_PREFIX/bin/openvaf-r}"
 COMPILER_MARKER="$COMPILER_PREFIX/.installed-version"
-STAMP="${VA_MODELS_COMMIT}+${OPENVAF_R_TAG}"
+# What MARKER records. It names the CPU target too, so a marker without one
+# (a native-CPU build) is not a cache hit.
+STAMP="${VA_MODELS_COMMIT}+${OPENVAF_R_TAG}+target_cpu=generic"
 
 FORCE=0
 [[ "${1:-}" == "--force" ]] && FORCE=1
@@ -166,13 +172,17 @@ if [[ $FORCE -eq 1 || ! -f "$OSDI_FILE" || "$(cat "$MARKER" 2>/dev/null)" != "$S
     fetch_va_source
     fetch_compiler
     mkdir -p "$OSDI_DIR"
-    echo "Compiling BSIM-CMG ($VA_SUBDIR) with $COMPILER_BIN ..."
-    "$COMPILER_BIN" -o "$OSDI_FILE" "$VA_DIR/bsimcmg.va"
+    echo "Compiling BSIM-CMG ($VA_SUBDIR) for a generic CPU with $COMPILER_BIN ..."
+    # Invalidate first and stamp only after the load check, so a rebuild that
+    # fails either step is retried on the next run.
+    rm -f "$MARKER"
+    "$COMPILER_BIN" --target_cpu generic -o "$OSDI_FILE" "$VA_DIR/bsimcmg.va"
+    verify_osdi_load
     echo "$STAMP" >"$MARKER"
 else
     echo "bsimcmg.osdi already compiled for $STAMP (use --force to rebuild)"
+    verify_osdi_load
 fi
 
-verify_osdi_load
 echo "sha256 $(sha256_of "$OSDI_FILE")  $OSDI_FILE"
 echo "Done: $OSDI_FILE"
