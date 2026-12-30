@@ -65,18 +65,22 @@ Rollback restores each affected file in its original directory. It puts back the
 previous file itself, keeping its hard links and modification time. On a volume
 without hard links it restores a copy with the same bytes and times, and a file
 that already has another link is not replaced. Identical inputs give identical
-bytes. The stream
-carries no timestamp and the report contains no path or time.
+bytes. The stream carries no timestamp and the report contains no path or time.
+Once the result is delivered, a failure to remove a temporary backup leaves
+the publication successful. A warning on stderr names the file for cleanup.
 `--format text` prints a summary naming both paths.
 
 Concurrent runs on one host take turns publishing to a shared destination
 directory. Each output must name a distinct file, including through links and
 case aliases, and both must be distinct from the inputs, including an input that
-was moved during the run. Replacing an existing
-file requires write access to that file. On Linux filesystems with POSIX ACLs,
+was moved during the run. Replacing an existing file requires write access
+to that file. On Linux filesystems with POSIX ACLs,
 replacements and rollback copies keep each file's owner, group, mode and access
-ACL. If those permissions cannot be copied, the command returns `write_failed`
-before replacing either file. A byte-identical file is left in place.
+ACL. On macOS the staged file must have the same extended ACL as the original.
+On Windows its owner, group and discretionary ACL must match. These checks
+also apply to rollback copies. If access cannot be preserved or verified,
+the command returns `write_failed` before replacing either file. A
+byte-identical file is left in place.
 
 ### Report
 

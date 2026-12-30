@@ -10,17 +10,19 @@ for its volume and file ID."""
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import secrets
 import stat
 import sys
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import AbstractContextManager, ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from ._file_directory import FileDirectory
+from ._warn import warn
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,19 @@ def _unlink(name: str, directory: FileDirectory) -> None:
         pass
 
 
+def _clean_temporary(name: str, directory: FileDirectory) -> None:
+    """Housekeeping cannot undo a delivered result or mask a rollback error."""
+    try:
+        _unlink(name, directory)
+    except OSError as exc:
+        path = directory.path / name
+        with suppress(OSError, ValueError):  # stderr can also be unavailable
+            warn(
+                f"klt: warning: could not remove temporary file {str(path)!r}: "
+                f"{exc.strerror or exc}"
+            )
+
+
 def _temporary_name(directory: FileDirectory) -> str:
     return directory.member(f".klt-{secrets.token_hex(8)}.tmp")
 
@@ -120,10 +135,74 @@ def _posix_acl(fd: int) -> bytes | None:
         raise
 
 
+if sys.platform == "win32":
+
+    def _windows_access(fd: int) -> bytes:
+        """Read the file's self-relative security descriptor from its open handle."""
+        import msvcrt
+        from ctypes import wintypes
+
+        api = ctypes.WinDLL("advapi32", use_last_error=True)
+        get_security = api.GetKernelObjectSecurity
+        get_security.argtypes = (
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        )
+        handle = msvcrt.get_osfhandle(fd)
+        owner_group_dacl = 0x01 | 0x02 | 0x04
+        size = wintypes.DWORD()
+        if not get_security(handle, owner_group_dacl, None, 0, ctypes.byref(size)):
+            error = ctypes.get_last_error()
+            if error != 122:  # ERROR_INSUFFICIENT_BUFFER
+                raise ctypes.WinError(error)
+        descriptor = ctypes.create_string_buffer(size.value)
+        if not get_security(
+            handle, owner_group_dacl, descriptor, size.value, ctypes.byref(size)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return descriptor.raw
+
+
+def _macos_access(fd: int) -> bytes | None:
+    """Compare the extended ACL in binary form, including UUIDs and entry flags."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.acl_get_fd.restype = ctypes.c_void_p
+    pointer = libc.acl_get_fd(fd)
+    if not pointer:
+        error = ctypes.get_errno()
+        if error == errno.ENOENT:
+            return None
+        raise OSError(error, os.strerror(error))
+    acl = ctypes.c_void_p(pointer)
+    try:
+        libc.acl_size.restype = libc.acl_copy_ext.restype = ctypes.c_ssize_t
+        size = libc.acl_size(acl)
+        if size < 0:
+            raise OSError("could not size the file ACL")
+        data = ctypes.create_string_buffer(size)
+        if libc.acl_copy_ext(data, acl, ctypes.c_ssize_t(size)) < 0:
+            raise OSError("could not read the file ACL")
+        return data.raw
+    finally:
+        libc.acl_free(acl)
+
+
+def _native_acl(fd: int) -> bytes | None:
+    if sys.platform == "win32":
+        return _windows_access(fd)
+    if sys.platform == "darwin":
+        return _macos_access(fd)
+    return None
+
+
 @dataclass(frozen=True)
 class _FileAccess:
     status: os.stat_result
     acl: bytes | None
+    native_acl: bytes | None
 
     @classmethod
     def for_replacement(
@@ -143,14 +222,23 @@ class _FileAccess:
             ):
                 raise OSError("destination changed while staging")
             # Retain the timestamps from before reading the previous contents.
-            return cls(expected, _posix_acl(fd))
+            return cls(expected, _posix_acl(fd), _native_acl(fd))
         finally:
             os.close(fd)
+
+    def check_native_acl(self, fd: int) -> None:
+        # On Windows and macOS, an inherited grant can take effect even on
+        # a 0600 sibling. Check before writing any bytes and again after chmod.
+        if _native_acl(fd) != self.native_acl:
+            raise OSError("staged file has different access permissions")
 
     def apply(self, fd: int, name: str) -> None:
         mode = stat.S_IMODE(self.status.st_mode)
         if sys.platform == "win32":  # Windows FileDirectory members are absolute
             os.chmod(name, mode)
+            self.check_native_acl(fd)
+            if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+                raise OSError("filesystem could not preserve the file permissions")
             return
         owner = self.status.st_uid, self.status.st_gid
         staged = os.fstat(fd)
@@ -164,6 +252,7 @@ class _FileAccess:
             else:
                 os.setxattr(fd, _POSIX_ACL, self.acl)
         os.fchmod(fd, mode)
+        self.check_native_acl(fd)
         # Some filesystems can clear mode bits on a successful chmod.
         final = os.fstat(fd)
         if (
@@ -185,8 +274,10 @@ def _stage(
     fd = os.open(
         name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, permissions, dir_fd=directory.fd
     )
-    files.callback(_unlink, name, directory)
+    files.callback(_clean_temporary, name, directory)
     with os.fdopen(fd, "wb") as handle:
+        if access is not None:
+            access.check_native_acl(fd)
         handle.write(data)
         if access is not None:
             handle.flush()
@@ -241,7 +332,7 @@ def _keep(
             if status.st_nlink > 1:
                 raise
         else:
-            files.callback(_unlink, name, directory)
+            files.callback(_clean_temporary, name, directory)
             return name
     name = _stage(files, directory, previous, access)
     times = (status.st_atime_ns, status.st_mtime_ns)

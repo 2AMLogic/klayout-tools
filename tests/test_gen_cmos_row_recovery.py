@@ -10,8 +10,8 @@ import sys
 
 import pytest
 
-from cmos_row_cli_support import CORPUS, run_row, snapshot, write_params
-from klayout_tools import gen_cmos_row
+from cmos_row_cli_support import CORPUS, read_top, run_row, snapshot, write_params
+from klayout_tools import gen_cmos_row, signoff_publish
 from klayout_tools.cli import main
 
 OUTPUTS = ("row.gds", "row.row.json")
@@ -68,6 +68,37 @@ def test_an_input_moved_onto_a_destination_is_kept(
     assert (code, out.out) == (1, "")
     assert json.loads(out.err)["error"]["code"] == "invalid_params"
     assert snapshot(out_dir) == expected
+
+
+@pytest.mark.parametrize("busy", [1, 2])
+def test_busy_backups_after_delivery_only_warn(busy, tmp_path, capsys, monkeypatch):
+    out_dir, args = publish_nand2(tmp_path, capsys)
+    before = snapshot(out_dir)
+    other = write_params(tmp_path, "sky130", "inv")
+    unlink = os.unlink
+    leftovers = []
+
+    def busy_backup(name, **kwargs):
+        path = out_dir / name
+        if path.name.startswith(".klt-") and path.exists() and len(leftovers) < busy:
+            leftovers.append(path)
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        unlink(name, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", busy_backup)
+    code, out = run_row(capsys, "--params", other, *args)
+    assert code == 0, out.err
+    assert out.out == (out_dir / "row.row.json").read_text()
+    loaded, top = read_top(out_dir / "row.gds")
+    assert top.name == json.loads(out.out)["cell"] == "inv"
+    assert "write_failed" not in out.err
+    assert len(leftovers) == busy
+    published = {out_dir / name for name in OUTPUTS}
+    assert set(out_dir.iterdir()) == published | set(leftovers)
+    for path in leftovers:
+        assert str(path) in out.err
+        assert path.read_bytes() in before.values()
+    assert out.err.count("klt: warning:") == busy
 
 
 class _FullDisk(io.StringIO):
@@ -143,6 +174,56 @@ def fail_report_rename(monkeypatch):
         replace(source, destination, **kwargs)
 
     monkeypatch.setattr(os, "replace", full_disk)
+
+
+@pytest.mark.parametrize("copy_backup", [False, True])
+def test_different_inherited_access_refuses_the_pair(
+    copy_backup, tmp_path, capsys, monkeypatch
+):
+    out_dir, args = publish_nand2(tmp_path, capsys)
+    before = state(out_dir)
+    other = write_params(tmp_path, "sky130", "inv")
+    report = (out_dir / "row.row.json").stat()
+
+    def native_acl(fd):
+        # Only the report has a file-specific grant. The sibling files
+        # inherit the directory's permissions, as on Windows and macOS.
+        return b"explicit" if os.path.samestat(os.fstat(fd), report) else b"inherited"
+
+    monkeypatch.setattr(signoff_publish, "_native_acl", native_acl)
+    if copy_backup:
+        monkeypatch.setattr(os, "link", refuse_links)
+    code, out = run_row(capsys, "--params", other, *args)
+    assert (code, out.out) == (1, "")
+    assert json.loads(out.err)["error"]["code"] == "write_failed"
+    assert "row.row.json" in out.err
+    assert state(out_dir) == before
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="native ACLs")
+@pytest.mark.parametrize("name", OUTPUTS)
+def test_file_specific_grant_survives_a_refused_replacement(name, tmp_path, capsys):
+    out_dir, args = publish_nand2(tmp_path, capsys)
+    target = out_dir / name
+    with target.open("rb") as handle:
+        inherited = signoff_publish._native_acl(handle.fileno())
+    if sys.platform == "win32":
+        grant = ["icacls", target, "/grant", "*S-1-1-0:(R)"]
+    else:
+        grant = ["chmod", "+a", "everyone allow read", target]
+    subprocess.run(grant, check=True)
+    with target.open("rb") as handle:
+        acl = signoff_publish._native_acl(handle.fileno())
+    assert acl != inherited
+    before = state(out_dir)
+    other = write_params(tmp_path, "sky130", "inv")
+    code, out = run_row(capsys, "--params", other, *args)
+    assert (code, out.out) == (1, "")
+    assert json.loads(out.err)["error"]["code"] == "write_failed"
+    assert name in out.err
+    assert state(out_dir) == before
+    with target.open("rb") as handle:
+        assert signoff_publish._native_acl(handle.fileno()) == acl
 
 
 def set_named_group_acl(path, gid, attribute="system.posix_acl_access"):
