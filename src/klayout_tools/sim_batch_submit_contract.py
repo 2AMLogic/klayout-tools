@@ -59,17 +59,20 @@ def reconcile_launched(
     config: sim_batch.BatchConfig,
     runner: remote_transport.CommandRunner | None = None,
 ) -> None:
-    """Move to ``launched`` every ``pending`` or ``submitted`` row whose job has
-    evidence of a launch: an instance in the fleet's inventory, which it holds
-    before its first status, or a ``status.json``. A map whose later writes were
-    lost can still record such a state; uploading or launching from it would act
-    on a running job or pay for it twice. A job is unlaunched only when its
-    ``status.json`` is confirmed missing and the inventory accounts for every
-    instance without listing it. Anything else raises."""
+    """Move to ``launched`` every ``pending``, ``submitted`` or ``launching``
+    row whose job has evidence of a launch: an instance in the fleet's
+    inventory, which it holds before its first status, or a ``status.json``. A
+    map whose later writes were lost can still record such a state; uploading or
+    launching from a ``pending`` or ``submitted`` one would act on a running job
+    or pay for it twice. Such a job is unlaunched only when its ``status.json``
+    is confirmed missing and the inventory accounts for every instance without
+    listing it; anything else raises. A ``launching`` row without evidence,
+    readable or not, stays as it is: the retry never launches it again
+    (issue #12300)."""
     unsettled = {
         key: str(entry["job_id"])
         for key, entry in entries.items()
-        if entry.get("state") in ("pending", "submitted")
+        if entry.get("state") in ("pending", "submitted", "launching")
     }
     if not unsettled:
         return
@@ -78,10 +81,13 @@ def reconcile_launched(
     # two reads has published its status.
     listed = sim_batch_launch_record.listed_jobs(config, run)
     for key, job_id in unsettled.items():
+        unconfirmed = entries[key].get("state") == "launching"
         if listed is not None and job_id in listed:
             phase = "allocated"
-        elif sim_batch_launch_record.status_published(config, job_id, run):
+        elif _launch_published(config, job_id, run, required=not unconfirmed):
             phase = "launched"
+        elif unconfirmed:
+            continue
         elif listed is None or None in listed:
             raise sim_batch.BatchError(
                 f"cannot tell whether batch job {job_id} was launched, so it was "
@@ -97,6 +103,23 @@ def reconcile_launched(
             continue
         updated = sim_batch_shard_map.advance_entry(entries[key], phase)
         entries[key] = updated or entries[key]
+
+
+def _launch_published(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    *,
+    required: bool,
+) -> bool:
+    """Whether the job has a ``status.json``. A read that fails raises when the
+    answer is ``required``, and otherwise counts as no evidence."""
+    try:
+        return sim_batch_launch_record.status_published(config, job_id, run)
+    except sim_batch.BatchError:
+        if required:
+            raise
+        return False
 
 
 def _settings(document: dict[str, Any]) -> dict[str, Any]:

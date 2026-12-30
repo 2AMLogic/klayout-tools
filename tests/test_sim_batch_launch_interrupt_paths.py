@@ -199,7 +199,11 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
 ):
     paused = fleet.root / "paused_supervisor.py"
     paused.write_text(_PAUSED_SUPERVISOR.format(real=launch_process._SUPERVISOR))
-    swap = f"sim_batch_launch_process._SUPERVISOR = {str(paused)!r}"
+    # One shard at a time: the second is still queued when the signal arrives.
+    swap = (
+        f"sim_batch_launch_process._SUPERVISOR = {str(paused)!r}\n"
+        "import os; os.environ['KLT_BATCH_MAX_LAUNCHES'] = '1'"
+    )
     code = _CLIENT.replace("from klayout_tools.cli", f"{swap}\nfrom klayout_tools.cli")
     request = fleet.request(corners={"temperature_c": [-40, 125]}, remote={"hosts": 2})
     out_dir = fleet.root / "out"

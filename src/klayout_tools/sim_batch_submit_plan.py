@@ -21,16 +21,12 @@ from . import (
     sim_batch_transport,
     sim_staging,
 )
-from . import sim_batch_launch_process as launch_process
-from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
-from .sim_batch_refusal import attach_through
 from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
     _canonical_sha256,
-    corner_request_sha256,
     refuse_capped_submit,
     resolve_fingerprint,
     shard_map_mismatch,
@@ -40,6 +36,7 @@ from .sim_batch_submit_contract import (
     retain_submission,
     verify_uploaded_contracts,
 )
+from .sim_batch_submit_dispatch import dispatch_corner_shards
 from .sim_batch_verified_input import VerifiedBatchInput, share_identical_files
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
@@ -337,9 +334,10 @@ def submit_batch_shards(
     (issue #4620): the submit half of :func:`sim_batch._run_batch_fleet`. Each shard is
     recorded in the ``batch-shards.json`` shard map (with the request digest)
     as it advances, so ``--attach <map>`` can wait for and merge them later.
-    Returns the per-shard identities and the map's path. A failed submit or
-    launch raises :class:`BatchError`; shards already launched stay recorded
-    and keep running.
+    Returns the per-shard identities, in shard order, and the map's path, and
+    only once every shard is launched or collected. Otherwise raises
+    (:func:`~.sim_batch_submit_dispatch.dispatch_corner_shards`); shards already
+    launched stay recorded and keep running.
     """
     from .sim_batch_complete import discard_record
 
@@ -421,69 +419,15 @@ def submit_batch_shards(
             )
         discard_record(os.path.dirname(manifest.path))
         enable_error_report()  # also when every upload is already there
-        return _dispatch_shards(
-            config,
-            manifest,
-            shards,
-            unit_starts,
-            upload_copies,
-            corner_request_sha256(request),
-            runner,
-        ), manifest.path
-
-
-def _dispatch_shards(
-    config: sim_batch.BatchConfig,
-    manifest: sim_batch._ShardManifest,
-    shards: list[list[CornerPoint]],
-    unit_starts: list[int],
-    upload_copies: dict[int, tuple[BatchJobSpec, str]],
-    request_sha256: str,
-    runner: remote_transport.CommandRunner | None,
-) -> list[dict[str, Any]]:
-    """Dispatch a published plan with every new upload already staged locally."""
-    identities: list[dict[str, Any]] = []
-    with sim_batch_transport.scope_sharded_metadata_env():
-        for entry in manifest._merged_entries():
-            index = int(entry["index"])
-            job_id = str(entry["job_id"])
-            state = str(entry.get("state") or "launched")
-            identity: dict[str, Any] = {
-                "index": index,
-                "job_id": job_id,
-                "job_uri": sim_batch.job_uri(config, job_id),
-                "unit_start": unit_starts[index],
-                "unit_count": len(shards[index]),
-            }
-            if state == "pending":
-                if index in upload_copies:
-                    spec, root = upload_copies[index]
-                    sim_batch.submit_job(
-                        config,
-                        job_id,
-                        spec,
-                        runner=runner,
-                        staged_inputs_root=root,
-                        unit_count=identity["unit_count"],
-                        shard=(index, len(shards)),
-                        units_sha256=sim_batch._units_digest(shards[index]),
-                    )
-                manifest.mark(index, "submitted")
-                state = "submitted"
-            if state == "submitted":
-                with attach_through(manifest.path):
-                    launch_process.interruptible(sim_batch.launch_job)(
-                        config,
-                        job_id,
-                        runner=runner,
-                        on_phase=partial(manifest.mark, index),
-                    )
-                manifest.mark(index, "launched")
-            elif state == "launching":
-                print_diagnostic(
-                    f"klt sim: notice: shard {index} (job {job_id}) was being "
-                    "launched when an earlier submit stopped; not launching it "
-                    "again -- --attach will report it if it never started"
-                )
-            identities.append(identity)
-    return identities
+        dispatch_corner_shards(config, manifest, shards, upload_copies, runner)
+    identities = [
+        {
+            "index": int(entry["index"]),
+            "job_id": str(entry["job_id"]),
+            "job_uri": sim_batch.job_uri(config, str(entry["job_id"])),
+            "unit_start": unit_starts[int(entry["index"])],
+            "unit_count": len(shards[int(entry["index"])]),
+        }
+        for entry in manifest._merged_entries()
+    ]
+    return identities, manifest.path
