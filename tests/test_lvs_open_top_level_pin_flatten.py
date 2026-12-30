@@ -396,13 +396,17 @@ def _drive_the_deferred_flatten(tmp_path, options: dict):
 
 @pytest.mark.parametrize(
     "options",
-    [_FLATTENED_LAYOUT, {"flatten_layout": True, "flatten_reference": True}],
-    ids=["keep-list", "true"],
+    [
+        _FLATTENED_LAYOUT,
+        {"flatten_layout": True, "flatten_reference": True},
+        {"flatten_layout": True},
+    ],
+    ids=["keep-list", "true", "layout-only"],
 )
-def test_the_deferred_flatten_keeps_the_black_boxes_under_both_flags(tmp_path, options):
-    """Issue #12238 on the ``normalize_stacks`` path: with both flags the
-    deferred flattens keep `LEAF` on both sides, so `BUS` stays wired through
-    its instances and needs no #9246 snapshot."""
+def test_the_deferred_flatten_keeps_the_black_boxes(tmp_path, options):
+    """Issues #12238 and #12245 on the ``normalize_stacks`` path: the deferred
+    flattens keep `LEAF` on both sides, so `BUS` stays wired through its
+    instances and needs no #9246 snapshot."""
     layout_stage, netlists = _drive_the_deferred_flatten(tmp_path, options)
 
     assert layout_stage.subcircuit_wired_pins is None
@@ -420,13 +424,18 @@ def test_the_deferred_flatten_keeps_the_black_boxes_under_both_flags(tmp_path, o
     )
 
 
-def test_the_names_are_read_before_the_flatten_the_stage_defers(tmp_path):
+def test_the_names_are_read_before_the_flatten_the_stage_defers(
+    tmp_path, monkeypatch
+):
     """With ``options.normalize_stacks`` the layout flatten waits for
     ``_stack_normalise``, which runs once the stage has returned. The names
     are read before the stage returns -- as its other pre-flatten snapshots
-    are -- and the deferred flatten leaves `BUS` bare just the same. Only the
-    layout is flattened: with the reference flattened too, `LEAF` is kept
-    (#12238)."""
+    are -- and the deferred flatten leaves `BUS` bare just the same. A SPICE
+    request's flatten keeps `LEAF` (issues #12238, #12245), so the keep is
+    switched off here to have the layout flatten remove it."""
+    monkeypatch.setattr(
+        "klayout_tools.lvs_layout_stage.layout_keep", lambda *args: None
+    )
     layout_stage, netlists = _drive_the_deferred_flatten(
         tmp_path, {"flatten_layout": True}
     )

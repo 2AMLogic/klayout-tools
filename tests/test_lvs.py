@@ -24521,7 +24521,9 @@ X1 c b e sub stub
     )
 
     assert _unresolved_call_findings(report) == []
-    assert report["status"] == "match"
+    # Issue #12245: the layout netlist never calls `stub`, so the reference
+    # flatten keeps the instance and the compare reports it missing.
+    assert report["status"] == "mismatch"
 
 
 def test_unresolved_call_with_a_same_named_layout_circuit_is_not_reported(tmp_path):
@@ -24557,7 +24559,8 @@ X1 a b macro
     [
         (False, False, "match"),
         (True, True, "match"),
-        (True, False, "mismatch"),
+        # Issue #12245: the layout flatten keeps its black box, so it pairs.
+        (True, False, "match"),
         (False, True, "mismatch"),
     ],
     ids=["neither", "both", "layout-only", "reference-only"],

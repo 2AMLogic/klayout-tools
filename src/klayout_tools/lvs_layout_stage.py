@@ -34,6 +34,7 @@ from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import (
     flatten_reference,
     has_gate_level_reference,
+    layout_describes_calls,
     layout_keep,
     root_selected_circuit,
 )
@@ -480,6 +481,7 @@ def _stack_normalise(
             layout_top=layout_top,
             layout_reachable=layout_reachable,
             layout_flattened=opts.flatten_layout,
+            layout_calls=layout_describes_calls(layout_spec),
         )
         if warning is not None:
             flatten_warnings.append(warning)

@@ -16,7 +16,7 @@ from .lvs_composite_reference import appending, check_binding
 from .lvs_coverage import _implausible_dimensions
 from .lvs_crash_diagnostics import crash_stage
 from .lvs_finfet_power import ungraded_device_less_cells
-from .lvs_flatten import flatten_reference
+from .lvs_flatten import flatten_reference, layout_describes_calls
 from .lvs_gate_level_preparation import (
     _apply_gate_level_steps,
     _GateLevelPreparation,
@@ -381,6 +381,7 @@ def _read_reference_stage(
             master_pin_orders=binding.master_pin_orders if binding else None,
             composite=composite is not None,
             layout_flattened=opts.flatten_layout,
+            layout_calls=layout_describes_calls(layout_spec),
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)
