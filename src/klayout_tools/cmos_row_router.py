@@ -46,10 +46,11 @@ Model
   for metal fails a placement. A pad on the failing net or blocking another
   net can retry at another candidate satisfying its constraints. The
   node-expansion budget spans all placements, probes and negotiation rounds.
-* **Checked.** Every merged same-net shape on each metal, routed metal
-  together with the metal the geometry drew for that net, meets the rule's
-  minimum area. No route is returned while a wire, pad or cut of one net
-  is within the spacing rule of another net's.
+* **Checked.** Every merged same-net shape on each metal, routed metal and
+  port pads together with the metal the geometry drew for that net, meets the
+  rule's minimum width and area and encloses no hole under the minimum hole
+  area. No route is returned while a wire, pad or cut of one net is within
+  the spacing rule of another net's.
 * **Boundary ports.** Optional declarations reserve named access on the
   requested edge and X. A port on existing access uses that metal directly.
   Otherwise its inward-facing metal pad is another terminal of the net.

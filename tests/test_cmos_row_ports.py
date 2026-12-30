@@ -375,3 +375,67 @@ def test_ports_must_declare_distinct_nets_with_access():
     with pytest.raises(RowError) as exc:
         route_row(simple_row(), ports=["Missing"])
     assert exc.value.code == "infeasible_port" and "Missing" in str(exc.value)
+
+
+# Same-net metal that a new M1 pad or its connecting wire only clips: the
+# union pinches to a narrow neck, closes an undersized hole, or both.
+CORNER_METAL = [
+    ("sky130", [3065, 3000, 3800, 3405]),
+    ("gf180mcu", [3110, 3000, 3800, 3375]),
+    ("sky130", [2900, 3000, 3800, 3420]),  # the hole alone
+]
+
+
+def corner_row(pdk, metal):
+    m1 = METALS[pdk][0]
+    access = [{"net": "A", "layer": m1, "box_dbu": [3400, 3350, 3850, 3990]}]
+    obstacles = [{"net": "A", "layer": m1, "box_dbu": metal}]
+    doc = simple_row()
+    doc.update(
+        pdk=pdk,
+        access=access,
+        obstacles=obstacles,
+        cell="corner",
+        layers=STACKS[pdk],
+        labels=[],
+        shapes=[*access, *obstacles],
+    )
+    return doc
+
+
+@pytest.mark.parametrize("pdk,metal", CORNER_METAL)
+def test_pad_that_merges_into_illegal_metal_retries_another_candidate(
+    pdk, metal, tmp_path
+):
+    doc = corner_row(pdk, metal)
+    routing = route_row(
+        doc, ports=["A"], port_constraints={"A": {"edge": "top", "x_dbu": 3000}}
+    )
+    assert routing["ports"] == [
+        {
+            "name": "A",
+            "layer": METALS[pdk][1],
+            "edge": "top",
+            "x_dbu": 3000,
+            "y_dbu": 4000,
+        }
+    ]
+    check_gds(doc, routing, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "metal,defect", [(CORNER_METAL[0][1], "neck"), (CORNER_METAL[2][1], "hole of")]
+)
+def test_pad_that_only_merges_into_illegal_metal_is_infeasible(metal, defect):
+    doc = corner_row("sky130", metal)
+    m1, m2 = METALS["sky130"]
+    # Keep out all of M2 and the M1 detour below, leaving only the short join.
+    doc["obstacles"] += [
+        {"net": None, "layer": m2, "box_dbu": [0, 0, 6000, 4000]},
+        {"net": None, "layer": m1, "box_dbu": [0, 2400, 6000, 2600]},
+    ]
+    with pytest.raises(RowError, match=f"Port 'A'.*{defect}") as exc:
+        route_row(
+            doc, ports=["A"], port_constraints={"A": {"edge": "top", "x_dbu": 3000}}
+        )
+    assert exc.value.code == "infeasible_port"

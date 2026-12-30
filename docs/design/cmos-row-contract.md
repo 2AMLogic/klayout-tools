@@ -465,8 +465,8 @@ scale (`resolve_row_rules`); `build_row_grid` adds the geometry:
   that cannot represent the fixed cut raises `unsupported_scale`.
 - Via edges are the only M1–M2 links. Routing may join same-net metal. The
   router checks the resulting merged shape.
-- Minimum area (`m1.6`, `m2.6`), same-net merging and via arrays are cited or
-  named but left to the router. Access, obstacles and widths on any other layer
+- Minimum area (`m1.6`, `m2.6`), minimum hole area (`m1.7`, `m2.7`), same-net
+  merging and via arrays are cited or named but left to the router. Access, obstacles and widths on any other layer
   are `unsupported_layer`, never ignored.
 
 ## Routing
@@ -528,6 +528,11 @@ For M1 and M2 these purposes are 68/5 and 69/5 on sky130, and 34/10 and
   geometry drew for that net. Two cuts of one net keep the cut spacing from
   each other in the same way. The same check enforces each metal's minimum
   area (`m1.6` / `m2.6`, `M1.3` / `M2.3`, now resolved in `cmos_row_rules`).
+  It also measures the merged metal, port pads included, for a neck under the
+  minimum width (shapes that only overlap at a corner) and, on sky130, for an
+  enclosed hole under the minimum hole area (`m1.7` / `m2.7`). gf180mcu's
+  curated deck has no metal hole-area rule. A port pad that fails this check
+  retries another candidate.
 * **Negotiation.** Nets share the row by negotiated congestion
   (`cmos_row_negotiate`). Each net first routes alone, so two may draw metal
   that conflicts. While any wire, pad or cut of one net is within the spacing

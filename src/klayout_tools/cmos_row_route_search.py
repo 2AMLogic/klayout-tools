@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from itertools import combinations
 
 from .cmos_row import RowError
-from .cmos_row_clearance import Box, facing_gaps, union_area
+from .cmos_row_clearance import Box, facing_gaps, merged_defect, union_area
 from .cmos_row_grid import RowGridModel
 from .cmos_row_negotiate import NetFailure, NetProblem, NetRoute
 from .cmos_row_route_graph import Graph, Terminal, apart, components, draw, edge_boxes
@@ -229,7 +229,8 @@ def _check(
 ) -> None:
     """The net's metal on each layer, drawn and from the geometry, keeps the
     spacing rule wherever it does not merge, every merged shape meets the
-    minimum area, and its cuts keep their spacing."""
+    minimum width and area, encloses no undersized hole, and its cuts keep
+    their spacing."""
     for box in sorted(_crowded(model, drawn)):
         raise NetFailure(
             net,
@@ -256,6 +257,8 @@ def _check(
                     f"a routed {name} shape of {area} square DBU at "
                     f"{list(part[0])} is under the {layer.area} minimum area",
                 )
+        if defect := merged_defect(metal, layer.min_width, layer.hole_area):
+            raise NetFailure(net, f"the routed {name} metal has {defect}")
 
 
 def search_net(
