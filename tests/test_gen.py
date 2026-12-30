@@ -6732,9 +6732,7 @@ def test_sg13g2_pfet_guard_ring_nwell_encloses_ring_nplus_activ(
             "options": {"output": str(output)},
         }
     )
-    # The synthetic PDK install draws no nSD, so the deck's N+ Activ-derived
-    # `nwell.enclosing.nactiv.1` cannot fire here; assert the geometry directly:
-    # NWell must enclose the outermost Activ (the ring) by at least NW.e.
+    # Measure NW.e directly on the outermost Activ, the implicit N+ ring.
     activ = _layer_bbox(output, 1, 0)
     nwell = _layer_bbox(output, 31, 0)
     for edge, sign in (("left", 1), ("bottom", 1), ("right", -1), ("top", -1)):

@@ -153,6 +153,8 @@ def derived_layer_fields(
             stage_layers = getattr(derived, f"{stage}_layers")
             fields[f"{stage}_layers"] = [fmt(c) for c in stage_layers]
             fields[f"{stage}_sized_by_um"] = getattr(derived, f"{stage}_sized_by_um")
+    if derived.implicit_exclude:
+        fields["implicit_exclude"] = [fmt(s) for s in derived.implicit_exclude]
     if derived.subtract:
         fields["subtract"] = [fmt(s) for s in derived.subtract]
     if derived.outside_layers:
