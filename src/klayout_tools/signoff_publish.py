@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
+import sys
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
@@ -100,11 +101,15 @@ def _unlink(name: str, directory: FileDirectory) -> None:
         pass
 
 
+def _temporary_name(directory: FileDirectory) -> str:
+    return directory.member(f".klt-{secrets.token_hex(8)}.tmp")
+
+
 def _stage(
     files: ExitStack, directory: FileDirectory, data: bytes, mode: int | None
 ) -> str:
     """Create a temporary sibling; its cleanup still works if the directory moves."""
-    name = directory.member(f".klt-{secrets.token_hex(8)}.tmp")
+    name = _temporary_name(directory)
     permissions = 0o666 if mode is None else mode & 0o777
     fd = os.open(
         name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, permissions, dir_fd=directory.fd
@@ -117,7 +122,7 @@ def _stage(
     return name
 
 
-def _previous(target: PublicationTarget) -> tuple[bytes | None, int | None]:
+def _previous(target: PublicationTarget) -> tuple[bytes, os.stat_result] | None:
     directory = target.directory
     name = target.resolved.name
     try:
@@ -125,11 +130,50 @@ def _previous(target: PublicationTarget) -> tuple[bytes | None, int | None]:
             directory.member(name), dir_fd=directory.fd, follow_symlinks=False
         )
     except FileNotFoundError:
-        return None, None
+        return None
     if not stat.S_ISREG(status.st_mode):
         raise OSError("not a regular file")
     with open(name, "rb", opener=directory.opener) as handle:
-        return handle.read(), stat.S_IMODE(status.st_mode)
+        return handle.read(), status
+
+
+def _may_unlink(directory: FileDirectory, status: os.stat_result) -> bool:
+    """A sticky directory keeps another user's names, temporary ones included."""
+    if sys.platform == "win32" or not directory.status.st_mode & stat.S_ISVTX:
+        return True
+    return os.geteuid() in (0, status.st_uid, directory.status.st_uid)
+
+
+def _keep(
+    files: ExitStack,
+    target: PublicationTarget,
+    previous: bytes,
+    status: os.stat_result,
+) -> str:
+    """Give the live file a temporary second name, so that a rollback puts back
+    that very file, with its hard links, owner and modification time. Where it
+    cannot be linked, copy a file that has no other link and refuse one that has."""
+    directory = target.directory
+    if _may_unlink(directory, status):
+        name = _temporary_name(directory)
+        try:
+            os.link(
+                directory.member(target.resolved.name),
+                name,
+                src_dir_fd=directory.fd,
+                dst_dir_fd=directory.fd,
+                follow_symlinks=os.link not in os.supports_follow_symlinks,
+            )
+        except OSError:
+            if status.st_nlink > 1:
+                raise
+        else:
+            files.callback(_unlink, name, directory)
+            return name
+    name = _stage(files, directory, previous, stat.S_IMODE(status.st_mode))
+    times = (status.st_atime_ns, status.st_mtime_ns)
+    os.utime(name, ns=times, dir_fd=directory.fd)
+    return name
 
 
 def _stage_changes(
@@ -139,11 +183,13 @@ def _stage_changes(
     for target, data in artifacts:
         try:
             target.check()
-            previous, mode = _previous(target)
-            if previous == data:
-                continue
-            backup = None
-            if previous is not None:
+            existing = _previous(target)
+            backup = mode = None
+            if existing is not None:
+                previous, status = existing
+                if previous == data:
+                    continue
+                mode = stat.S_IMODE(status.st_mode)
                 # Test effective write access without truncating the live file.
                 flags = (
                     os.O_WRONLY
@@ -151,7 +197,7 @@ def _stage_changes(
                     | getattr(os, "O_NOFOLLOW", 0)
                 )
                 os.close(target.directory.opener(target.resolved.name, flags))
-                backup = _stage(files, target.directory, previous, mode)
+                backup = _keep(files, target, previous, status)
             fresh = _stage(files, target.directory, data, mode)
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror or str(exc), target.path) from exc
@@ -165,8 +211,10 @@ def publish_bound(
     *,
     guard: Callable[[], AbstractContextManager[None]] | None = None,
     check: Callable[[], None] | None = None,
+    deliver: Callable[[], None] | None = None,
 ) -> str | None:
-    """Lock and commit a bound set; use the same directory handles to restore it."""
+    """Lock and commit a bound set; use the same directory handles to restore it.
+    ``deliver`` runs once the set is in place, and its failure restores the set."""
     with ExitStack() as files:
         _lock_targets(files, (target for target, _ in artifacts))
         problem = None if refusal is None else refusal()
@@ -188,6 +236,8 @@ def publish_bound(
                 target.check()
             if check is not None:
                 check()
+            if deliver is not None:
+                deliver()
             rollback.pop_all()
     return None
 

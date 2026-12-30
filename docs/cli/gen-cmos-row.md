@@ -54,18 +54,25 @@ A successful run writes two files and prints the report:
 
 * the layout, with one top cell and a text label for each port at its
   reported point, on the label purpose of the reported metal;
-* the report, byte-identical to the `--format json` stdout.
+* the report, the same JSON text as the `--format json` stdout. The file is
+  UTF-8 with LF line endings, so the bytes match when stdout is written that way.
 
 The two are published together. A run that fails writes neither and leaves
-existing files at both paths as they were. If either destination directory
-moves after selection, the run fails. Rollback restores each affected file
-in its original directory. Identical inputs give identical bytes. The stream
+existing files at both paths as they were. That includes a result that cannot be
+written to stdout, such as on a full disk; a reader that closes the pipe is not
+a failure. If either destination directory moves after selection, the run fails.
+Rollback restores each affected file in its original directory. It puts back the
+previous file itself, keeping its hard links and modification time. On a volume
+without hard links it restores a copy with the same bytes and times, and a file
+that already has another link is not replaced. Identical inputs give identical
+bytes. The stream
 carries no timestamp and the report contains no path or time.
 `--format text` prints a summary naming both paths.
 
 Concurrent runs on one host take turns publishing to a shared destination
 directory. Each output must name a distinct file, including through links and
-case aliases, and both must be distinct from the inputs. Replacing an existing
+case aliases, and both must be distinct from the inputs, including an input that
+was moved during the run. Replacing an existing
 file requires write access to that file. A byte-identical file is left in place.
 
 ### Report
@@ -93,7 +100,7 @@ stderr, and `error.code` names it:
 | --- | --- |
 | `invalid_params` | Missing, unknown or mistyped params; no PDK; a bad output suffix; colliding paths; a cell name the output format cannot preserve. |
 | `unreadable_netlist` | The netlist cannot be read as UTF-8 text. |
-| `write_failed` | The layout or report path is invalid, its directory is missing, the file cannot be written, or what the path names changed during the run. |
+| `write_failed` | The layout or report path is invalid, its directory is missing, the file or stdout cannot be written, or what the path names changed during the run. |
 | `infeasible_port` | A port request has no legal access. The message names the port. |
 | `search_limit` | `max_nodes` ran out in the planner or router. |
 | `unroutable` | The router found no legal routing. |

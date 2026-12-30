@@ -9,6 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def pin_file(files: ExitStack, fd: int) -> tuple[int, int]:
+    """The identity of the file open on ``fd``. Outside Windows, hold it open on
+    ``files`` so that the volume cannot give that identity to another file."""
+    if sys.platform != "win32":
+        files.callback(os.close, os.dup(fd))
+    status = os.fstat(fd)
+    return status.st_dev, status.st_ino
+
+
 @dataclass(frozen=True)
 class FileDirectory:
     """A physical directory held open for the lifetime of an ExitStack."""

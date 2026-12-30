@@ -12,13 +12,14 @@ import json
 import os
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from ._file_directory import FileDirectory
+from ._file_directory import FileDirectory, pin_file
 from ._layout import load_layout, write_layout
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash_bytes
 from .cmos_row import RowError, RowInput, RowPlan, normalize_spice_row
@@ -26,6 +27,7 @@ from .cmos_row_geometry import complete_row_geometry
 from .cmos_row_plan import DEFAULT_MAX_NODES, plan_row
 from .cmos_row_router import route_row, routed_layout
 from .cmos_row_schedule import schedule_row
+from .gen_params import ParamsFile
 from .pdk_families import pdk_variant_family
 from .signoff_publish import bind_publication_targets, publish_bound
 
@@ -129,11 +131,12 @@ def _resolve_pdk(pdk: str | None) -> tuple[str, str | None]:
 
 
 def _normalize(
+    files: ExitStack,
     netlist: str,
     family: str,
     params: Mapping[str, Any],
     directory: FileDirectory | None,
-) -> tuple[RowInput, bytes]:
+) -> tuple[RowInput, bytes, tuple[int, int]]:
     try:
         # Not through Path, which drops a trailing "/" or "/." from the spelling.
         if directory is not None:
@@ -141,6 +144,7 @@ def _normalize(
         with open(
             netlist, "rb", opener=directory.opener if directory else None
         ) as handle:
+            identity = pin_file(files, handle.fileno())
             source = handle.read()
         row = normalize_spice_row(
             source,
@@ -158,7 +162,7 @@ def _normalize(
         raise RowError(
             "unreadable_netlist", f"could not read netlist '{netlist}': {exc}"
         ) from exc
-    return row, source
+    return row, source, identity
 
 
 def _output_paths(
@@ -211,11 +215,14 @@ def _file_identity(path: str) -> tuple[int, int] | str:
     return status.st_dev, status.st_ino
 
 
-def _destinations(output: str, report: str, inputs: tuple[str, ...]) -> tuple[str, str]:
-    """Keep the validated publish targets distinct from each other and the inputs."""
+def _destinations(
+    output: str, report: str, inputs: tuple[str, ...], read: set[tuple[int, int]]
+) -> tuple[str, str]:
+    """Keep the validated publish targets distinct from each other and the inputs:
+    the files the input paths name now, and the ``read`` files, wherever they are."""
     stream_target = _checked_destination(output)
     report_target = _checked_destination(report)
-    taken = {_file_identity(path) for path in inputs}
+    taken = read | {_file_identity(path) for path in inputs}
     written = {_file_identity(stream_target), _file_identity(report_target)}
     if len(written) != 2 or written & taken:
         raise RowError(
@@ -229,13 +236,14 @@ def _destinations(output: str, report: str, inputs: tuple[str, ...]) -> tuple[st
 def _check_destinations(
     paths: tuple[str, str],
     inputs: tuple[str, ...],
+    read: set[tuple[int, int]],
     targets: tuple[str, str],
     params_directory: FileDirectory | None,
 ) -> None:
     """Verify the caller's spellings while the publication directories are held."""
     if params_directory is not None:
         params_directory.check()
-    if _destinations(*paths, inputs) != targets:
+    if _destinations(*paths, inputs, read) != targets:
         raise RowError(
             "write_failed",
             f"output {paths[0]} or report {paths[1]} changed during generation",
@@ -317,15 +325,18 @@ def generate_row(
     cell_name: str | None = None,
     output: str | None = None,
     params_file: str | None = None,
-    params_directory: FileDirectory | None = None,
+    params_source: ParamsFile | None = None,
+    deliver: Callable[[RowOutputs], None] | None = None,
 ) -> RowOutputs:
     """Generate one row and publish its GDS and report.
 
     ``pdk`` is a family (``sky130``, ``gf180mcu``) or variant name;
     ``cell_name`` defaults to the subcircuit's name and ``output`` to
     ``<cell>.gds``. ``params_file`` anchors a relative ``params.netlist``.
-    The CLI supplies the directory handle used to open that params file.
-    Raise :class:`~klayout_tools.cmos_row.RowError` with a row stage's code, or
+    The CLI supplies ``params_source``, the origin of the params file it read,
+    and ``deliver``, which reports the result while it can still be undone: an
+    ``OSError`` from it restores both files. Raise
+    :class:`~klayout_tools.cmos_row.RowError` with a row stage's code, or
     ``invalid_params``, ``unreadable_netlist`` or ``write_failed``; a raise
     leaves every destination as it was.
     """
@@ -337,21 +348,26 @@ def generate_row(
     # Keep symlinks and ".." in the params directory for the filesystem to traverse.
     base = os.path.dirname(params_file) if params_file else ""
     netlist = os.path.join(base, params["netlist"])
-    name = params["netlist"] if params_directory else netlist
-    row, source = _normalize(name, family, params, params_directory)
-    cell = cell_name or row["cell"]
-    inputs: tuple[str, ...] = (netlist, params_file) if params_file else (netlist,)
-    if params_directory and params_file:
-        # Protect both the supplied names and the revision actually opened.
-        inputs += (
-            os.path.join(params_directory.path, params["netlist"]),
-            os.path.join(params_directory.path, os.path.basename(params_file)),
-        )
-    gds_path, report_path, suffix = _output_paths(params, output, cell)
-    paths = (gds_path, report_path)
-    try:
-        targets = _destinations(*paths, inputs)
-        with ExitStack() as files:
+    directory = params_source.directory if params_source else None
+    name = params["netlist"] if directory else netlist
+    with ExitStack() as files:
+        row, source, identity = _normalize(files, name, family, params, directory)
+        read = {identity}
+        cell = cell_name or row["cell"]
+        inputs: tuple[str, ...] = (netlist, params_file) if params_file else (netlist,)
+        if params_source and params_file:
+            read.add(params_source.identity)
+            # Protect both the supplied names and the revision actually opened.
+            inputs += (
+                os.path.join(params_source.directory.path, params["netlist"]),
+                os.path.join(
+                    params_source.directory.path, os.path.basename(params_file)
+                ),
+            )
+        gds_path, report_path, suffix = _output_paths(params, output, cell)
+        paths = (gds_path, report_path)
+        try:
+            targets = _destinations(*paths, inputs, read)
             layout_target, report_target = bind_publication_targets(files, targets)
             plan, geometry, routing = _build(row, variant, params, cell)
             stream = _stream(geometry, routing, suffix)
@@ -362,15 +378,18 @@ def generate_row(
             }
             report = row_report(plan, geometry, routing, provenance=provenance)
             document = json.dumps(report, indent=2) + "\n"
+            outputs = RowOutputs(report, gds_path, report_path)
             publish_bound(
                 [(layout_target, stream), (report_target, document.encode("utf-8"))],
-                check=lambda: _check_destinations(
-                    paths, inputs, targets, params_directory
+                check=partial(
+                    _check_destinations, paths, inputs, read, targets, directory
                 ),
+                deliver=partial(deliver, outputs) if deliver else None,
             )
-    except OSError as exc:
-        raise RowError(
-            "write_failed",
-            f"could not write {exc.filename or 'the outputs'}: {exc.strerror or exc}",
-        ) from exc
-    return RowOutputs(report, gds_path, report_path)
+        except OSError as exc:
+            raise RowError(
+                "write_failed",
+                f"could not write {exc.filename or 'the outputs'}: "
+                f"{exc.strerror or exc}",
+            ) from exc
+    return outputs

@@ -347,6 +347,9 @@ def test_a_failed_second_rename_restores_the_first_file(tmp_path, capsys, monkey
     gds = out_dir / "row.gds"
     first = write_params(tmp_path, "sky130", "nand2")
     assert run_row(capsys, "--params", first, "--pdk", "sky130", "-o", gds)[0] == 0
+    link = tmp_path / "link.gds"
+    link.hardlink_to(gds)
+    os.utime(gds, ns=(1_000_000_000, 1_000_000_000))
     before = snapshot(out_dir)
     other = write_params(tmp_path, "sky130", "nor2", "other.json")
     real = os.replace
@@ -363,6 +366,9 @@ def test_a_failed_second_rename_restores_the_first_file(tmp_path, capsys, monkey
     assert error["code"] == "write_failed"
     assert "No space left on device" in error["message"]
     assert snapshot(out_dir) == before
+    # The very file is back: other links still name it and it was not touched.
+    assert os.path.samefile(gds, link)
+    assert gds.stat().st_mtime_ns == 1_000_000_000
 
 
 def test_a_layout_that_cannot_be_rendered_publishes_nothing(

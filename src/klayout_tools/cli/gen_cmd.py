@@ -33,8 +33,11 @@ own usage errors stay plain text, per ``docs/json-contract.md``'s carve-out.
 
 import argparse
 import os
+import sys
 from contextlib import ExitStack
+from functools import partial
 
+from .._broken_pipe import silence
 from ..cmos_row import RowError
 from ..gen import (
     REQUEST_SCHEMA,
@@ -128,22 +131,31 @@ def _run_cmos_row(args: argparse.Namespace) -> int:
         )
     try:
         with ExitStack() as files:
-            params, directory = load_params_source(args.params, files)
-            outputs = generate_row(
+            params, source = load_params_source(args.params, files)
+            generate_row(
                 params,
                 pdk=args.pdk or os.environ.get("PDK"),
                 cell_name=args.cell_name,
                 output=args.output,
-                params_file=args.params if directory else None,
-                params_directory=directory,
+                params_file=args.params if source else None,
+                params_source=source,
+                deliver=partial(_deliver_row, args.format),
             )
     except GenError as exc:
         return emit_error("gen", str(exc), args.format, code="invalid_params")
     except RowError as exc:
         return emit_error("gen", str(exc), args.format, code=exc.code)
-
-    emit_success(outputs.report, args.format, lambda _: _print_row_text(outputs))
     return 0
+
+
+def _deliver_row(format: str, outputs: RowOutputs) -> None:
+    """Print the result while the publication can still be undone. As for every
+    verb, an absent stdout or a reader that has gone is not a failure."""
+    try:
+        emit_success(outputs.report, format, lambda _: _print_row_text(outputs))
+    except OSError as exc:
+        silence(sys.stdout, restore=True)  # else the exit flush fails again
+        raise OSError(exc.errno, exc.strerror, "<stdout>") from exc
 
 
 def _run_pdk_pcell(args: argparse.Namespace) -> int:
