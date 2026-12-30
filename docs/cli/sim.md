@@ -4194,7 +4194,9 @@ when the command goes on to submit.
 A collection replaces the completion record in the output directory, so a later
 `--resume` there reports the collected result. If the directory holds another
 request's shard map or submit receipt, those are left as they are and no record
-is written.
+is written. `--resume` of the reused request then has nothing to replay there:
+it is refused or runs the request again. Use a separate output directory to
+avoid that.
 
 `environment.batch_reuse` records `input_sha256` and `reused`. A reused report
 includes `not_established[]` with the worker facts outside the identity.
