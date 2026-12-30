@@ -980,6 +980,7 @@
         "klayout_tools.lvs_batch_attach",
         "klayout_tools.lvs_batch_echo",
         "klayout_tools.lvs_batch_job",
+        "klayout_tools.lvs_batch_reference",
         "klayout_tools.lvs_batch_report",
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_checkpoint",

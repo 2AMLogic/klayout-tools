@@ -4723,7 +4723,8 @@ library fields and the SPICE side's form) and `environment.reference_verilog`
 (one `{path, sha256, modules}` per file). `--check` re-hashes each Verilog file
 beside `reference.netlist`, and `--rerun` replays the whole reference. With
 `--backend batch` the Verilog files must be tracked files under the batch root,
-and `reference.netlist` must be self-contained (no `.include` / `.inc`).
+and `reference.netlist` must be self-contained (no `.include` / `.inc`, and no
+`.lib` that names a file).
 
 ## Power/ground connectivity (issue #1952)
 
@@ -6309,11 +6310,12 @@ reduced layout, both reports and the `--check --rerun` output.
 --backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
 `KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
 `batch-fleet.env` resolution and the same runner-version preflight. It is
-for the compare whose inline extraction outlives a session: a routed block
-abstracted against its gate-level netlist, the shape
+for the compare that outlives a session: a routed block abstracted against
+its gate-level netlist, the shape
 [`layout.abstract_cells`](#mixed-level-lvs-a-transistor-level-region-plus-black-box-cells-layoutabstract_cells-issue-2853)
 and ["Digital gate-level LVS"](#digital-gate-level-lvs-referenceform--gate-level-verilog-issue-1336)
-describe.
+describe, or a large flat device-level compare against a SPICE netlist
+(issue #12180). You choose it: there is no size threshold.
 
 ```bash
 klt lvs lvs.json --backend batch --format json -o lvs-report.json
@@ -6325,12 +6327,48 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   byte-identical to a run before this flag existed.
 - **The shape it carries.** The inline-extraction `layout.file` form — with
   or without `layout.abstract_cells`, `layout.abstract_cell_lef` and
-  `layout.abstract_cell_pins` — against a `reference.form:
-  "gate-level-verilog"` reference, on engine `"klayout"`. `layout.netlist`,
-  `engine: "netgen"` / `"klayout-runset"` (with `--deck-file` /
-  `--deck-var`), and every other `reference.form` are refused before any S3
-  write, naming the field: their compare is short, or writes its own
-  scratch files. Run those with `--backend local`.
+  `layout.abstract_cell_pins` — on engine `"klayout"` (the default), against
+  one of the reference shapes below. `layout.netlist`, `engine: "netgen"` /
+  `"klayout-runset"` (with `--deck-file` / `--deck-var`) and an unknown
+  `reference.form` are refused before any S3 write, naming the field. Run
+  those with `--backend local`. Every shape needs `layout.file`,
+  `layout.deck`, `layout.top`, `reference.netlist` and `reference.top`.
+
+  | Reference | `reference.form` | Pin-order source (`reference.library` or `reference.pin_order_files`) |
+  | --- | --- | --- |
+  | Standalone SPICE | `"plain-element"` (or omitted), `"subckt-call"` | Not needed. A local run ignores both fields, so neither they nor the files they name are uploaded. |
+  | Gate-level Verilog | `"gate-level-verilog"` | Required. |
+  | [Composite](#composite-reference-a-spice-top-plus-gate-level-verilog-referencegate_level_verilog-issue-11156) (SPICE top plus `reference.gate_level_verilog`) | `"plain-element"` (or omitted), `"subckt-call"` | Required. |
+
+- **Standalone SPICE.** No Verilog, pin-order library or PDK selection is
+  needed. `subckt-call` is converted on the runner with the request's
+  `reference.deck` / `reference.device_map`, and the collected report's
+  `reference_conversion` records them.
+
+  ```json
+  {
+    "layout": {"file": "layout/dac.gds", "deck": "sky130", "top": "dac"},
+    "reference": {
+      "netlist": "netlist/dac.spice",
+      "top": "dac",
+      "form": "subckt-call",
+      "deck": "sky130"
+    }
+  }
+  ```
+
+  ```bash
+  klt lvs lvs-dac.json --backend batch --wait-for-capacity 600 --format json -o lvs-report.json
+  klt lvs --check lvs-report.json --format json   # re-hashes the stream and netlist
+  ```
+
+- **A SPICE netlist must be self-contained.** The collected report pins the
+  files the request names, not an include closure, so a SPICE
+  `reference.netlist` (standalone or composite) that reads another file is
+  refused before any S3 write, naming the card: any `.include` / `.inc`, and
+  any `.lib` other than a `.lib <section>` opening. This holds whether the
+  other file is tracked or not. Inline it (or flatten the netlist) to use
+  batch, or run `--backend local`, which records the closure.
 - **One compare per job.** `--check` (with or without `--rerun`), `--layout`
   and `--reference` run on this host; with an explicit `--backend batch`,
   `--check` is refused (exit `1`).
@@ -6341,8 +6379,8 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   input path made root-relative, executed on the runner as
   `klt lvs request.json` with `KLT_LVS_BACKEND=local` (no recursion).
   `layout.file`, `layout.def_pins`, `layout.abstract_cell_lef`,
-  `reference.netlist` and `reference.pin_order_files` must be tracked files
-  under the root, so the runner has them where the request says. So must
+  `reference.netlist` and (where one is read) `reference.pin_order_files` must
+  be tracked files under the root, so the runner has them where the request says. So must
   every file a pin-order library pulls in through `.include` / `.inc`
   (resolved as a local run resolves them, nested ones too): one that is
   untracked, outside the root or left out by `--batch-exclude` is refused
@@ -6374,11 +6412,12 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   its own PDK install; name `reference.pdk` to pick its variant) and
   `options.keep_extracted` (its netlist would be written under the runner's
   scratch tree, and the report binds the original stream, so no intermediate
-  SPICE is needed). `reference.library` needs `reference.pdk` on the batch
+  SPICE is needed). For a shape that reads pin orders,
+  `reference.library` needs `reference.pdk` on the batch
   path — it selects the runner image's PDK variant, whose own install
   resolves the library — while a pin-order library tracked in the checkout
   goes through `reference.pin_order_files` and needs no PDK at all.
-  Supply at least one of those pin-order sources. Batch also checks the
+  Those shapes need at least one of the two pin-order sources. Batch also checks the
   engine-specific options before upload and rejects `options.runset_timeout_s`,
   `options.klayout_binary` and `options.abstract_cell_name_binding`. A field
   the collected report would not echo as requested is refused too, since the
@@ -6409,7 +6448,9 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `environment.layout_sha256`, `environment.reference_sha256` and the
   `sha256` of every staged pin-order source, and each staged include of a
   pin-order library must appear in that source's `includes` with its staged
-  digest. Each requested PDK library must have a named source record with a
+  digest. A SPICE reference's `environment.reference_netlist_closure` must be
+  the netlist alone, and it is renamed to your checkout's path with the other
+  envelopes. Each requested PDK library must have a named source record with a
   `$PDK_ROOT/` file path and SHA-256 digest, including when the request also
   supplies tracked pin-order files. `provenance.deck` must name the requested
   `layout.deck` and carry a `content_hash` that `--check` can verify, so a

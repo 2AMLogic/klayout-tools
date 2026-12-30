@@ -13,12 +13,13 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
 1. **What is uploaded.** One ``tree.tar.gz`` of the git-tracked files under
    the layout's repository (``--batch-root`` to narrow), plus a generated
    ``request.json`` -- the caller's request document, field for field, with
-   every input path made root-relative. The first route carries the shape
-   the issue reported: the inline-extraction ``layout.file`` form (with or
-   without ``layout.abstract_cells``) against a
-   ``reference.form: "gate-level-verilog"`` reference, on the ``klayout``
-   engine. ``layout.netlist``, the other engines and the other reference
-   forms are refused before any S3 write, as are ``reference.pdk_root`` and
+   every input path made root-relative. The route carries the
+   inline-extraction ``layout.file`` form (with or without
+   ``layout.abstract_cells``) on the ``klayout`` engine, against a SPICE,
+   gate-level Verilog or composite reference
+   (:mod:`klayout_tools.lvs_batch_reference`). ``layout.netlist``, the other
+   engines and unknown reference forms are refused before any S3 write, as
+   are ``reference.pdk_root`` and
    ``options.keep_extracted`` (a host path and a host-side output), and
    whatever the local request parser refuses -- it runs on this host first,
    so an unsupported option never costs an upload or a worker

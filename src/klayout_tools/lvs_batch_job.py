@@ -23,9 +23,15 @@ from .lvs import _requested_pin_order_libraries, _resolve_reference_pin_order_fi
 from .lvs_abstract_cells import layout_str_list
 from .lvs_base import LvsError
 from .lvs_batch_echo import expected_echo, unbound_fields
+from .lvs_batch_reference import (
+    PIN_ORDER_FIELDS,
+    SUPPORTED_REFERENCE_FORMS,
+    reads_pin_orders,
+    refuse_included_netlist,
+)
 from .lvs_composite_reference import FIELD as VERILOG_FIELD
 from .lvs_composite_reference import check_request_shape, is_composite, verilog_files
-from .lvs_netgen_includes import include_targets, library_includes
+from .lvs_netgen_includes import library_includes
 from .lvs_replay import _validate_omit_net_correspondence
 from .lvs_run_options import _parse_lvs_run_options
 
@@ -40,11 +46,10 @@ BATCH_REQUEST_FILENAME = "request.json"
 BATCH_JOB_TOOL = "klayout"
 
 #: The request shape the route carries (issue #10076): the inline-extraction
-#: layout form against a gate-level Verilog reference -- alone, or behind a
-#: SPICE top in a composite reference (issue #11156) -- on the KLayout
-#: comparer. Every other shape is refused before submission.
+#: layout form on the KLayout comparer, against any reference shape of
+#: :mod:`klayout_tools.lvs_batch_reference`. Every other shape is refused
+#: before submission.
 SUPPORTED_ENGINE = "klayout"
-SUPPORTED_REFERENCE_FORM = "gate-level-verilog"
 
 #: Scalar file fields sent to the runner relative to the batch root.
 INPUT_FILE_FIELDS = (
@@ -140,12 +145,10 @@ def _check_shape(request: dict[str, Any]) -> None:
     if reference.get("netlist") is None:
         raise LvsBatchError("request.reference.netlist is required")
     form = reference.get("form", "plain-element")
-    if form != SUPPORTED_REFERENCE_FORM and not is_composite(reference):
+    if form not in SUPPORTED_REFERENCE_FORMS and not is_composite(reference):
         raise LvsBatchError(
-            f"reference.form '{form}' cannot apply to --backend batch: the "
-            f"route carries '{SUPPORTED_REFERENCE_FORM}' only (the routed "
-            "block compared against its gate-level netlist), or a SPICE "
-            f"netlist with reference.{VERILOG_FIELD} -- use --backend local"
+            f"reference.form '{form}' cannot apply to --backend batch: the route "
+            f"carries {', '.join(map(repr, SUPPORTED_REFERENCE_FORMS))}"
         )
     options = request.get("options")
     if options is not None and not isinstance(options, dict):
@@ -162,7 +165,8 @@ def _check_shape(request: dict[str, Any]) -> None:
             "Omit the listed fields or use --backend local"
         )
     _refuse_unbound(request)
-    if reference.get("library") and not reference.get("pdk"):
+    needs_pdk = reads_pin_orders(reference) and reference.get("library")
+    if needs_pdk and not reference.get("pdk"):
         raise LvsBatchError(
             "reference.library needs reference.pdk on --backend batch: it "
             "selects the runner image's PDK variant, whose own install "
@@ -257,7 +261,9 @@ def runner_request_of(request: dict[str, Any]) -> dict[str, Any]:
     """The caller's request as the runner receives it: every input path made
     root-relative by :func:`rewrite_paths`, caller-side fields
     (:data:`CALLER_SIDE_FIELDS`) dropped. Both staging and attach omit the
-    explicit false compaction default, which older runners would refuse."""
+    explicit false compaction default, which older runners would refuse, and
+    the pin-order fields of a reference that reads none, as a local run
+    ignores them."""
     try:
         omit = _validate_omit_net_correspondence(
             request.get("omit_net_correspondence", False)
@@ -271,6 +277,10 @@ def runner_request_of(request: dict[str, Any]) -> dict[str, Any]:
     }
     if not omit:
         runner_request.pop("omit_net_correspondence", None)
+    reference = runner_request.get("reference")
+    if isinstance(reference, dict) and not reads_pin_orders(reference):
+        for key in PIN_ORDER_FIELDS:
+            reference.pop(key, None)
     return runner_request
 
 
@@ -305,36 +315,27 @@ def rewrite_paths(
             inputs.path(path, f"request.reference.{VERILOG_FIELD}")
             for path in verilog_files(request["reference"], inputs.base_dir)
         ]
-    files = _resolve_reference_pin_order_files(request["reference"], inputs.base_dir)
-    rels = [inputs.path(path, "request.reference.pin_order_files") for path in files]
-    if rels:
-        runner_request["reference"]["pin_order_files"] = rels
-    return spellings
-
-
-def _refuse_included_composite(root: str, netlist: str) -> None:
-    """A composite reference's SPICE netlist must be self-contained (issue
-    #11156): the collected report pins the files listed in the request, not
-    an ``.include`` closure."""
-    with open(os.path.join(root, netlist), "rb") as handle:
-        included = include_targets(handle.read())
-    if included:
-        raise LvsBatchError(
-            "--backend batch carries a self-contained composite "
-            f"reference.netlist; {netlist} includes {', '.join(included)} -- "
-            "inline them or use --backend local"
+    if reads_pin_orders(request["reference"]):
+        files = _resolve_reference_pin_order_files(
+            request["reference"], inputs.base_dir
         )
+        rels = [
+            inputs.path(path, "request.reference.pin_order_files") for path in files
+        ]
+        if rels:
+            runner_request["reference"]["pin_order_files"] = rels
+    return spellings
 
 
 def _stage_inputs(
     request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
 ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-    """:func:`rewrite_paths`, the composite netlist's self-contained check
-    and each pin-order library's include closure, as read from the tree
+    """:func:`rewrite_paths`, the SPICE netlist's self-contained check and
+    each pin-order library's include closure, as read from the tree
     ``inputs`` is rooted at."""
     spellings = rewrite_paths(request, runner_request, inputs)
-    if is_composite(request["reference"]):
-        _refuse_included_composite(inputs.root, runner_request["reference"]["netlist"])
+    netlist = runner_request["reference"]["netlist"]
+    refuse_included_netlist(inputs.root, netlist, request["reference"], LvsBatchError)
     rels = runner_request["reference"].get("pin_order_files") or ()
     return spellings, {rel: inputs.closure(rel) for rel in rels}
 
@@ -403,6 +404,9 @@ def pinned_inputs(
     (:func:`klayout_tools.lvs_batch_echo.expected_echo`)."""
     reference = runner_request["reference"]
     files = list(reference.get("pin_order_files") or ())
+    libraries = []
+    if reads_pin_orders(reference):
+        libraries = _requested_pin_order_libraries(reference.get("library"), files)
     return {
         "request_echo": echo,
         "layout": runner_request["layout"]["file"],
@@ -410,7 +414,7 @@ def pinned_inputs(
         "reference": reference["netlist"],
         "verilog": list(reference.get(VERILOG_FIELD) or ()),
         "pin_order_files": files,
-        "libraries": _requested_pin_order_libraries(reference.get("library"), files),
+        "libraries": libraries,
         "pin_order_includes": {
             library: tuple(members) for library, members in (includes or {}).items()
         },
@@ -479,7 +483,6 @@ __all__ = [
     "LvsBatchError",
     "REFUSED_FIELDS",
     "SUPPORTED_ENGINE",
-    "SUPPORTED_REFERENCE_FORM",
     "Staged",
     "build_job_spec",
     "build_tarball",

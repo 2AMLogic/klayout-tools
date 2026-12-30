@@ -152,6 +152,27 @@ def _include_problems(
     return problems
 
 
+def _closure_problems(
+    report: dict[str, Any], pinned: dict[str, Any], staged: dict[str, str]
+) -> list[str]:
+    """A SPICE reference's recorded include closure, against the netlist
+    alone: staging refuses a netlist that reads another file."""
+    closure = get_path(report, ("environment", "reference_netlist_closure"))
+    if closure is None:
+        return []
+    if (
+        isinstance(closure, list)
+        and len(closure) == 1
+        and isinstance(closure[0], dict)
+        and closure[0].get("sha256") == staged[pinned["reference"]]
+    ):
+        return []
+    return [
+        "environment.reference_netlist_closure is not the staged "
+        f"{pinned['reference']} alone"
+    ]
+
+
 def _input_problems(
     report: dict[str, Any], pinned: dict[str, Any], staged: dict[str, str]
 ) -> list[str]:
@@ -346,6 +367,7 @@ def verify_staged_inputs(
     staged. Each needs a recorded path and digest for ``--check``."""
     problems = [
         *_input_problems(report, pinned, staged),
+        *_closure_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
         *staged_composite_problems(report, pinned, staged),
         *_request_problems(report, pinned, root),
@@ -386,6 +408,23 @@ def _restore_layout_paths(
     return restored
 
 
+def _bind_closure_to_caller(
+    bound: dict[str, Any], reference: str, repo_root: str | None
+) -> None:
+    """Name the caller's netlist in the one-entry include closure
+    (:func:`_closure_problems`) of a SPICE reference."""
+    environment = bound.get("environment")
+    if not isinstance(environment, dict):
+        return
+    closure = environment.get("reference_netlist_closure")
+    if closure:
+        entry = env_provenance.repo_relative_path(reference, repo_root=repo_root)
+        bound["environment"] = {
+            **environment,
+            "reference_netlist_closure": [{**closure[0], **entry}],
+        }
+
+
 def bind_to_caller(
     report: dict[str, Any],
     *,
@@ -421,7 +460,8 @@ def bind_to_caller(
                 conversion["pin_order_files"], None, repo_root
             ),
         }
-    bind_composite_to_caller(bound, reference, repo_root)
+    _bind_closure_to_caller(bound, reference, repo_root)
+    bind_composite_to_caller(bound, repo_root)
     provenance = report.get("provenance")
     if isinstance(provenance, dict) and isinstance(
         provenance.get("pin_order_sources"), list
