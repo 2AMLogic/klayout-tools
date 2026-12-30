@@ -1090,6 +1090,7 @@
         "klayout_tools.lvs_reference_parse_hint",
         "klayout_tools.lvs_reference_replay",
         "klayout_tools.lvs_reference_stage",
+        "klayout_tools.lvs_reference_warning",
         "klayout_tools.lvs_report",
         "klayout_tools.lvs_replay",
         "klayout_tools.lvs_run_options",

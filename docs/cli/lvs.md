@@ -11383,6 +11383,19 @@ mode" below). The pin-order digests of a `gate-level-verilog` report have
 their own override and waiver, `--pin-order-file` and
 `--skip-external-pin-order` (issue #9886, "Cheap mode" below).
 
+When Git ignores `reference.netlist` in the checkout used by a standard
+LVS report, text mode warns before inline extraction. The report stores
+`reference` as `{"path": null, "scope": "external"}` and records
+`environment.reference_sha256`. Keep the reference netlist and supply its
+path when checking the report, for example
+`klt lvs --check design.lvs.json --reference scratch/ref.spice`. With
+`--format json`, the warning goes to stderr when a report is emitted. An
+application error produces only the JSON error document on stderr.
+
+Git is asked again when the report is built. A reference that becomes ignored
+during the run is warned about then, and under `--format json` the warning
+always agrees with the saved `reference`.
+
 ### Cheap mode (default)
 
 Reconciles all three hashes an LVS report can carry (unlike `klt drc`'s
