@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 from typing import Any, NamedTuple
 
+from . import sdf_export as _sdf_export
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
@@ -67,7 +68,6 @@ from .place_and_route_request import (
 from .place_and_route_script import _antenna_diode_absent
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
-from .sdf_time_unit import validate_unit as _validate_sdf_unit
 
 # All top-level keys accepted by the local and batch paths (#4230). Lives
 # with the request-level checks that enforce the contract and is re-exported
@@ -107,6 +107,7 @@ _ALLOWED_REQUEST_KEYS = (
     "post_route_spef",
     "post_route_sdf",
     "post_route_sdf_time_unit",
+    "post_route_sdf_preset_clear_arcs",
     "portable_paths",
     "output_dbu_um",
     "via_pad_max_placements",
@@ -181,7 +182,7 @@ class _RequestLevelChecks(NamedTuple):
     merge_options: dict[str, Any]
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
-    post_route_sdf_time_unit: str | None
+    post_route_sdf_options: _sdf_export.SdfExportOptions
     timing_margins: TimingRepairMargins
     route_pin_access: PinAccessSettings
     route_detailed: DetailedRouteSettings
@@ -391,12 +392,9 @@ def _validate_request_level(
     post_route_sdf = _validate_post_route_sdf(
         request.get("post_route_sdf"), post_route_spef=post_route_spef
     )
-    # Issue #8332: the delivered SDF's time unit; omitted keeps the Liberty unit.
-    post_route_sdf_time_unit = _validate_sdf_unit(
-        request.get("post_route_sdf_time_unit"),
-        "request.post_route_sdf",
-        post_route_sdf,
-        PlaceAndRouteError,
+    # Issues #8332/#12089: the delivered SDF's time unit and set/reset arcs.
+    post_route_sdf_options = _sdf_export.validate_options(
+        request, "request.post_route_sdf", post_route_sdf, PlaceAndRouteError
     )
     if post_route_spef:
         _require_extract_deck_for_cell_library(cell_library, library)
@@ -442,7 +440,7 @@ def _validate_request_level(
         merge_options=merge_options,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
-        post_route_sdf_time_unit=post_route_sdf_time_unit,
+        post_route_sdf_options=post_route_sdf_options,
         timing_margins=timing_margins,
         route_pin_access=route_pin_access,
         route_detailed=route_detailed,
