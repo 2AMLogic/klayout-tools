@@ -19,8 +19,9 @@ measurably change the runtime on this fixture.
 | `V0.M1.EN.1` | [`3003399e3`](https://github.com/2AMLogic/klayout-tools/commit/3003399e3) | 19.7 |
 | `V2.M3.EN.2` | [`3003399e3`](https://github.com/2AMLogic/klayout-tools/commit/3003399e3) | 2.0 |
 
-Their 132 s is the difference between the old deck (41 s in the deck) and the
-current one (175 s). The time is in `Region#enclosing(via, d, projection)`
+The 263 rules present in all three decks take 40.7 s, 40.4 s and 42.0 s. The
+nine rules added since the old deck take 133.2 s in `978720e3` and 132.5 s in
+`6368c0a0`, all but a second or so of it in the four above. The time is in `Region#enclosing(via, d, projection)`
 called on a whole merged metal layer in flat mode: `V1.M1.EN.1` makes two such
 calls (36.0 s and 34.4 s), and the helper the three end-cap rules share makes
 one each (13.4 s for V0 by M1, 28.3 s for V1 by M2).
@@ -135,8 +136,8 @@ Seconds per rule, for every rule that took at least 2 s in any run:
 | every other rule together | 27.2 | 28.0 | 28.7 |
 | **total in the deck** | **40.7** | **173.5** | **174.5** |
 
-The last row but one is the control for host load: the rules all three decks
-share agree to within 6%.
+The host was shared and its load moved between runs. The control for that is
+the 263 rules all three decks have: 40.7 s, 40.4 s and 42.0 s.
 
 ## Following a live run
 

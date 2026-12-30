@@ -6010,9 +6010,9 @@ both left and right ends at least 5 nm. The shipped-cell regression
 needed no new deviation.
 
 **Runtime.** `V1.M1.EN.1` and these three end-cap rules are the costliest in
-the deck on a large flat routed block: together 132 s of 175 s on a
-1.05-million-shape slice, in flat and (as they are evaluated flat) in
-hierarchical mode. Size `--timeout-s` accordingly; see the
+the deck on a large flat routed block: together 132 s of 175 s in a flat run
+on a 1.05-million-shape slice. A hierarchical run evaluates them flat too.
+Size `--timeout-s` accordingly; see the
 [runtime profile](../design/asap7-drc-runtime-profile.md) (issue #12297).
 
 ### Not implemented
