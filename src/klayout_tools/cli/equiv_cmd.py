@@ -150,6 +150,8 @@ def _print_text(report: dict) -> None:
     print(f"gate: top={report['gate']['top']}  sources={report['gate']['sources']}")
     if report.get("port_map"):
         print(f"port_map: {report['port_map']}")
+    if report.get("register_map"):
+        print(f"register_map: {report['register_map']}")
     if report.get("fsm_encoding") is not None:
         print(f"fsm_encoding: {report['fsm_encoding']}")
     if report.get("reset") is not None:

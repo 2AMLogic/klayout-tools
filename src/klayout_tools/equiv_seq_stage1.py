@@ -30,6 +30,7 @@ from .equiv_stage import (
     write_stage_record,
 )
 from .equiv_transition import TransitionOutcome, run_transition_check
+from .equiv_transition_register_map import with_register_map_echo
 from .equiv_yosys import _run_yosys_subprocess, _YosysRunResult
 
 #: `equiv_make`'s own degenerate-case line: zero `$equiv` cells were even
@@ -208,6 +209,7 @@ class _SequentialReportContext:
     stored_path: str | None = None
     stage1_completed: bool = True
     reset: dict[str, Any] | None = None
+    register_map: dict[str, str] | None = None
 
     # A non-proven check tried before stage 1; later stages reuse its evidence.
     early_transition: TransitionOutcome | None = None
@@ -229,6 +231,7 @@ class _SequentialReportContext:
             elaborated_path=self.elaborated_path,
             stored_path=self.stored_path,
             reset=reset,
+            register_map=self.register_map,
         )
         return transition, round(elapsed_s + transition.elapsed_s, 3)
 
@@ -339,7 +342,8 @@ class _SequentialReportContext:
             at = [key for key, _ in items].index("port_map") + 1
             items.insert(at, ("fsm_encoding", self.fsm_encoding.path))
             items.append(("reset_check", reset.block if reset is not None else None))
-        return with_reset_echo(dict(items), self.reset)
+        echoed = with_register_map_echo(dict(items), self.register_map)
+        return with_reset_echo(echoed, self.reset)
 
 
 def _finish_stage1(
