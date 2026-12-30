@@ -52,7 +52,7 @@ def _device_implant(
 
         margin = 0.18  # sg13g2: pSD.c
         if family == "sg13cmos5l":
-            # The gate ends on the active's edge, so this is also the gate
+            # The channel ends on the active's edge, so this is also the gate
             # enclosure: pSD.i / pSD.i1 (ThickGateOx), both in the PDK's
             # maximal deck only, and both stricter than pSD.c (#12103).
             margin = 0.40 if voltage_flavor == "hv" else 0.30
