@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import klayout.db as kdb
 import pytest
 
 import test_lvs as base
-from klayout_tools.lvs import run_lvs
+from klayout_tools.lvs import _reachable_circuits, run_lvs
 from klayout_tools.lvs_flatten import _spice_stub_keep, layout_keep
+from klayout_tools.lvs_layout_stage import _stack_normalise
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -187,6 +189,57 @@ def test_a_flattened_wrapper_and_a_missing_cell_have_distinct_spice_names(tmp_pa
     assert report["category_error_counts"].get("topology", 0) > 0
 
 
+@pytest.mark.parametrize("keep", [True, ["NOMATCH"]], ids=["automatic", "keep-list"])
+@pytest.mark.parametrize("form", _FORMS)
+def test_an_uncalled_layout_caller_cannot_hide_a_missing_cell(tmp_path, form, keep):
+    """``OTHER`` is called only outside ``top``, so the layout flatten removes
+    it. That is not a cell the selected hierarchy inlined."""
+    layout = _CELL + _OTHER + _top(_X1)
+    reference = _CELL + _OTHER + _top(_X1, "X2 in out OTHER")
+    unused = ".subckt UNUSED a b\nXo a b OTHER\n.ends\n"
+    options = {"flatten_layout": True, "flatten_reference": keep}
+
+    for text in (layout, layout + unused):
+        report = _lvs(tmp_path, text, reference, options, form)
+
+        assert report["status"] == "mismatch", report["mismatches"]
+        assert report["category_error_counts"].get("topology", 0) > 0
+
+
+def test_an_uncalled_layout_caller_cannot_hide_a_cell_from_the_deferred_flatten(
+    tmp_path,
+):
+    """``options.normalize_stacks`` flattens in ``_stack_normalise`` instead."""
+    unused = ".subckt UNUSED a b\nXo a b OTHER\n.ends\n"
+    layout = _netlist(_CELL + _OTHER + _top(_X1) + unused, tmp_path, "layout.spice")
+    reference = _netlist(
+        _CELL + _OTHER + _top(_X1, "X2 in out OTHER"), tmp_path, "reference.spice"
+    )
+    opts = SimpleNamespace(
+        normalize_stacks=True, finfet_layout=False, supply_nets=[], **_BOTH
+    )
+    request = {"layout": {"top": "top"}, "reference": {"top": "top"}}
+
+    _stack_normalise((layout, reference), request, opts, [])
+
+    top = reference.circuit_by_name("TOP")
+    assert sum(1 for _ in top.each_subcircuit()) == 2
+
+
+@pytest.mark.parametrize("form", _FORMS)
+def test_an_uncalled_feed_through_declaration_keeps_nothing(tmp_path, form):
+    """The reference's ``LINK`` joins the two nets it is wired to when inlined,
+    whether or not the layout file also declares it."""
+    link = ".subckt LINK A A\n.ends\n"
+    layout = ".subckt top in out\nR1 in out 1000\n.ends\n"
+    reference = link + ".subckt top in out\nXF in n LINK\nR1 n out 1000\n.ends\n"
+
+    for text in (layout, link + layout):
+        report = _lvs(tmp_path, text, reference, _BOTH, form)
+
+        assert report["status"] == "match", report["mismatches"]
+
+
 def test_a_glob_character_in_a_cell_name_is_literal(tmp_path):
     """A kept name is matched as written, not as an ``fnmatch`` pattern."""
     text = ".subckt CELL[1] A Y\n.ends\n" + _top("X1 in mid CELL[1]")
@@ -257,7 +310,7 @@ def test_which_rail_only_stubs_are_kept(tmp_path, layout, keep):
         tmp_path,
         "reference.spice",
     )
-    names = {circuit.name for circuit in layout_netlist.each_circuit()}
+    names = {c.name for c in _reachable_circuits(layout_netlist, "top", "layout")}
 
     result = _spice_stub_keep(reference, layout_netlist, names, [])
 
@@ -270,7 +323,7 @@ def test_a_declared_supply_net_counts_as_a_rail(tmp_path):
     stub = ".subckt TAP VPB VNB\n.ends\n"
     layout = _netlist(stub + _top(), tmp_path, "layout.spice")
     reference = _netlist(stub + _top("X1 VPB VNB TAP"), tmp_path, "reference.spice")
-    names = {"TAP", "TOP"}
+    names = {"TOP"}
 
     assert _spice_stub_keep(reference, layout, names, []) == {"TAP"}
     assert _spice_stub_keep(reference, layout, names, ["VPB", "VNB"]) == set()

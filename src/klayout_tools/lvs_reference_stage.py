@@ -237,8 +237,7 @@ def _read_reference_stage(
     unresolved_subckt_call_findings = _lvs._unresolved_reference_subckt_calls(
         reference_netlist,
         # Composite stubs are defined, just not in `reference.netlist`.
-        {name.upper() for name in layout_circuit_names.declared}
-        | (composite.defined if composite else set()),
+        layout_circuit_names.declared | (composite.defined if composite else set()),
         form=reference_form,
         top=reference_spec.get("top"),
         reference_path=reference_netlist_path,
@@ -381,9 +380,7 @@ def _read_reference_stage(
             layout_reachable=layout_circuit_names.reachable,
             master_pin_orders=binding.master_pin_orders if binding else None,
             composite=composite is not None,
-            spice_layout_names=layout_circuit_names.declared
-            if opts.flatten_layout
-            else None,
+            layout_flattened=opts.flatten_layout,
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)

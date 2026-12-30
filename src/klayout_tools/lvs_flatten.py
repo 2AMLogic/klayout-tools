@@ -34,13 +34,18 @@ def _is_pin_only(circuit: Any) -> bool:
     )
 
 
+def _is_feed_through(circuit: Any) -> bool:
+    """Whether one net joins two of the circuit's pins."""
+    return any(net.pin_count() > 1 for net in circuit.each_net())
+
+
 def _is_black_box(circuit: Any) -> bool:
     """An instantiated pin-only cell with an interface and no feed-through nets."""
     return (
         _is_pin_only(circuit)
         and any(True for _ in circuit.each_ref())
         and any(True for _ in circuit.each_pin())
-        and all(net.pin_count() <= 1 for net in circuit.each_net())
+        and not _is_feed_through(circuit)
     )
 
 
@@ -102,7 +107,7 @@ def _stands_for_a_cell(
     return (
         any(circuit.each_ref())
         and any(pin.upper() not in supplies for pin in pins)
-        and all(net.pin_count() <= 1 for net in circuit.each_net())
+        and not _is_feed_through(circuit)
     )
 
 
@@ -119,7 +124,7 @@ def flatten_reference(
     layout_reachable: Collection[str],
     master_pin_orders: Mapping[str, list[str]] | None = None,
     composite: bool = False,
-    spice_layout_names: Collection[str] | None = None,
+    layout_flattened: bool = False,
 ) -> dict[str, Any] | None:
     """Apply the same keep rule before comparison or after stack normalization."""
     from .lvs import _flatten_netlist_safely
@@ -137,12 +142,12 @@ def flatten_reference(
             master_pin_orders or {},
             composite,
         )
-    elif not gate_level and spice_layout_names is not None:
+    elif not gate_level and layout_flattened:
         # Resolve user globs against all circuits, including device-bearing wrappers.
         matches = _keep_matcher(keep)
         keep = {
             c.name for c in netlist.each_circuit() if matches(c.name)
-        } | _spice_stub_keep(netlist, layout_netlist, spice_layout_names, supply_nets)
+        } | _spice_stub_keep(netlist, layout_netlist, layout_reachable, supply_nets)
     return _flatten_netlist_safely(netlist, "reference", keep=keep, top=top)
 
 
@@ -162,27 +167,32 @@ def _layout_stub_names(layout_netlist: Any) -> tuple[set[str], set[str]]:
 def _spice_stub_keep(
     reference_netlist: Any,
     layout_netlist: Any,
-    layout_names: Collection[str],
+    layout_reachable: Collection[str],
     supply_nets: list[str],
 ) -> set[str]:
     """SPICE stubs to preserve when both sides flatten (#12238).
 
     A signal stub needs a matching layout declaration, a rail-only stub a
     surviving instance. With black boxes in the layout, keep an absent signal
-    cell too. The pre-flatten names distinguish it from a cell we inlined.
+    cell too. ``layout_reachable`` holds the name keys of the compared layout
+    hierarchy before flattening, which tells it from a cell we inlined: a call
+    outside that hierarchy does not count. A feed-through is never kept, as
+    its net has to join its callers' nets.
     """
     declared, instantiated = _layout_stub_names(layout_netlist)
-    before = {spice_name_key(name) for name in layout_names}
     rails = RAIL_PIN_NAMES | {name.upper() for name in supply_nets}
     keep = set()
     for circuit in reference_netlist.each_circuit():
-        if not _is_pin_only(circuit):
+        if not _is_pin_only(circuit) or _is_feed_through(circuit):
             continue
         name = spice_name_key(circuit.name)
         signal = any(pin.name().upper() not in rails for pin in circuit.each_pin())
         paired = name in (declared if signal else instantiated)
         if paired or (
-            signal and instantiated and name not in before and _is_black_box(circuit)
+            signal
+            and instantiated
+            and name not in layout_reachable
+            and _is_black_box(circuit)
         ):
             keep.add(circuit.name)
     return keep

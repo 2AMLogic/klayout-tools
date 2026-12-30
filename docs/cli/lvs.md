@@ -9673,9 +9673,12 @@ only the hierarchy around them:
   extra or miswired instance gives `status: "mismatch"` with `topology` (or
   `pin.open`) errors, as without the two flags. A keep-list keeps these stubs
   whether or not it names them.
+- A feed-through stub is not kept automatically, even when the layout
+  declares its name.
 - When the layout holds at least one black box, the reference also keeps a
-  stub with a signal pin whose name the layout has nowhere: that cell is
-  missing from the layout.
+  stub with a signal pin whose name the selected layout hierarchy does not use:
+  that cell is missing from the layout. A call from a circuit outside
+  `layout.top` does not count as a use.
 - A stub with only rail pins (`VDD`, `VSS`, `VNW`, `VPW`, `GND` or an
   `options.supply_nets` entry), such as a fill or tap cell, is kept automatically
   only when the layout instantiates a black box of that name. A user keep-list

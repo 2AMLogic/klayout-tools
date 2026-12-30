@@ -63,8 +63,8 @@ if TYPE_CHECKING:
 class LayoutCircuitNames(NamedTuple):
     """Layout declarations and the subset used by the selected top before flattening."""
 
-    declared: set[str]  # Original names of all declarations.
-    reachable: set[str]  # KLayout SPICE name keys within the selected hierarchy.
+    declared: set[str]
+    reachable: set[str]
 
 
 class _LayoutStage(NamedTuple):
@@ -353,7 +353,7 @@ def _resolve_layout_stage(
     # Unresolved SPICE calls check all layout declarations (#2952). Missing
     # Verilog cells check only the hierarchy being compared (#11995).
     layout_circuit_names = LayoutCircuitNames(
-        {circuit.name for circuit in layout_netlist.each_circuit()},
+        {circuit.name.upper() for circuit in layout_netlist.each_circuit()},
         {spice_name_key(circuit.name) for circuit in reachable},
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
@@ -454,19 +454,14 @@ def _stack_normalise(
         else []
     )
     gate_level = reference_spec.get("form") == "gate-level-verilog"
-    layout_reachable: set[str] = set()
-    if opts.flatten_reference is True and gate_level:
-        # Capture the compared hierarchy before layout flattening inlines it.
-        layout_reachable = {
-            spice_name_key(circuit.name)
-            for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
-        }
-    spice_layout_names = None
+    # Capture the compared hierarchy before layout flattening inlines it.
+    layout_reachable = {
+        spice_name_key(circuit.name)
+        for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
+    }
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
-        if opts.flatten_reference and not has_gate_level_reference(reference_spec):
-            spice_layout_names = {c.name for c in layout_netlist.each_circuit()}
         keep = layout_keep(
             layout_netlist, reference_spec, opts.flatten_reference, layout_top
         )
@@ -484,7 +479,7 @@ def _stack_normalise(
             expanded_subckts=expanded_subckts,
             layout_top=layout_top,
             layout_reachable=layout_reachable,
-            spice_layout_names=spice_layout_names,
+            layout_flattened=opts.flatten_layout,
         )
         if warning is not None:
             flatten_warnings.append(warning)
