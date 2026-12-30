@@ -7663,7 +7663,9 @@ temperature, the reference and the file's SHA-256. Extract once per temperature
 corner and simulate each netlist at its own temperature.
 
 **Not covered.** A resistance you supply directly is used as given:
-`--mom-rlc-resistance-ohm` and `--substrate-tie-ohms` are not re-priced.
+`--mom-rlc-resistance-ohm` and `--substrate-tie-ohms` are not re-priced. Nor is
+the `--substrate-spreading` estimate, which comes from the substrate's
+resistivity rather than from any conductor or cut role.
 
 **Refused**, with the exit code of any other extraction error unless noted:
 
