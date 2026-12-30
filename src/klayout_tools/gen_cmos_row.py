@@ -202,12 +202,21 @@ def _checked_destination(path: str) -> str:
         raise RowError("write_failed", f"could not write {path!r}: {exc}") from exc
 
 
+def _file_identity(path: str) -> tuple[int, int] | str:
+    """Use the filesystem's identity as soon as an entry exists."""
+    try:
+        status = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return os.path.realpath(path)
+    return status.st_dev, status.st_ino
+
+
 def _destinations(output: str, report: str, inputs: tuple[str, ...]) -> tuple[str, str]:
     """Keep the validated publish targets distinct from each other and the inputs."""
     stream_target = _checked_destination(output)
     report_target = _checked_destination(report)
-    taken = {os.path.realpath(path) for path in inputs}
-    written = {stream_target, report_target}
+    taken = {_file_identity(path) for path in inputs}
+    written = {_file_identity(stream_target), _file_identity(report_target)}
     if len(written) != 2 or written & taken:
         raise RowError(
             "invalid_params",
@@ -340,8 +349,8 @@ def generate_row(
         )
     gds_path, report_path, suffix = _output_paths(params, output, cell)
     paths = (gds_path, report_path)
-    targets = _destinations(*paths, inputs)
     try:
+        targets = _destinations(*paths, inputs)
         with ExitStack() as files:
             layout_target, report_target = bind_publication_targets(files, targets)
             plan, geometry, routing = _build(row, variant, params, cell)

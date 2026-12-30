@@ -4,9 +4,9 @@ A record-format attestation is two artifacts. Writing them one after the
 other would let a failure on the second leave the first renewed, and an
 older envelope that names it would then pass ``--check``. Two publishers
 sharing a destination directory take turns, so what survives is one
-publisher's set, never one file from each. The lock is ``flock(2)`` on the
-directory itself (no lock file); where ``fcntl`` is unavailable (Windows)
-publication is not serialized."""
+publisher's set, never one file from each. POSIX publishers lock the directory
+with ``flock(2)``. Windows publishers on the same host take a named mutex
+for its volume and file ID."""
 
 from __future__ import annotations
 
@@ -19,11 +19,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._file_directory import FileDirectory
-
-try:  # pragma: no cover - exercised implicitly per platform
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -61,17 +56,18 @@ def bind_publication_targets(
 ) -> list[PublicationTarget]:
     """Hold the parents of checked canonical paths before doing any work.
     Ordinary signoff publication resolves links and creates missing parents."""
-    directories: dict[Path, FileDirectory] = {}
+    directories: dict[str, FileDirectory] = {}
     targets = []
     for path in paths:
         try:
             resolved = Path(path if exact else os.path.realpath(path))
             parent = resolved.parent
-            if parent not in directories:
+            key = str(parent)  # Preserve distinct paths on case-sensitive volumes.
+            if key not in directories:
                 if not exact:
                     parent.mkdir(parents=True, exist_ok=True)
-                directories[parent] = FileDirectory.bind(files, parent, for_lock=True)
-            target = PublicationTarget(path, resolved, directories[parent])
+                directories[key] = FileDirectory.bind(files, parent, for_lock=True)
+            target = PublicationTarget(path, resolved, directories[key])
             target.check()
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
@@ -79,9 +75,7 @@ def bind_publication_targets(
     return targets
 
 
-def _lock_targets(targets: Iterable[PublicationTarget]) -> None:
-    if fcntl is None:  # pragma: no cover - Windows
-        return
+def _lock_targets(files: ExitStack, targets: Iterable[PublicationTarget]) -> None:
     directories: dict[tuple[int, int], PublicationTarget] = {}
     for target in targets:
         status = target.directory.status
@@ -89,15 +83,14 @@ def _lock_targets(targets: Iterable[PublicationTarget]) -> None:
     for key in sorted(directories):
         target = directories[key]
         try:
-            assert target.directory.fd is not None
-            fcntl.flock(target.directory.fd, fcntl.LOCK_EX)
+            target.directory.lock_writer(files)
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror or str(exc), target.path) from exc
 
 
 def lock_publication_directories(files: ExitStack, paths: Iterable[str]) -> None:
     """Hold each destination directory lock once, in inode order, until close."""
-    _lock_targets(bind_publication_targets(files, paths, exact=False))
+    _lock_targets(files, bind_publication_targets(files, paths, exact=False))
 
 
 def _unlink(name: str, directory: FileDirectory) -> None:
@@ -112,7 +105,10 @@ def _stage(
 ) -> str:
     """Create a temporary sibling; its cleanup still works if the directory moves."""
     name = directory.member(f".klt-{secrets.token_hex(8)}.tmp")
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=directory.fd)
+    permissions = 0o666 if mode is None else mode & 0o777
+    fd = os.open(
+        name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, permissions, dir_fd=directory.fd
+    )
     files.callback(_unlink, name, directory)
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
@@ -146,12 +142,17 @@ def _stage_changes(
             previous, mode = _previous(target)
             if previous == data:
                 continue
+            backup = None
+            if previous is not None:
+                # Test effective write access without truncating the live file.
+                flags = (
+                    os.O_WRONLY
+                    | getattr(os, "O_NONBLOCK", 0)
+                    | getattr(os, "O_NOFOLLOW", 0)
+                )
+                os.close(target.directory.opener(target.resolved.name, flags))
+                backup = _stage(files, target.directory, previous, mode)
             fresh = _stage(files, target.directory, data, mode)
-            backup = (
-                None
-                if previous is None
-                else _stage(files, target.directory, previous, mode)
-            )
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror or str(exc), target.path) from exc
         staged.append((target, fresh, backup))
@@ -166,18 +167,20 @@ def publish_bound(
     check: Callable[[], None] | None = None,
 ) -> str | None:
     """Lock and commit a bound set; use the same directory handles to restore it."""
-    _lock_targets(target for target, _ in artifacts)
-    problem = None if refusal is None else refusal()
-    if problem is not None:
-        return problem
     with ExitStack() as files:
+        _lock_targets(files, (target for target, _ in artifacts))
+        problem = None if refusal is None else refusal()
+        if problem is not None:
+            return problem
         staged = _stage_changes(files, artifacts)
         if guard is not None:
             files.enter_context(guard())
-        if check is not None:
-            check()
         with ExitStack() as rollback:
             for target, fresh, backup in staged:
+                if check is not None:
+                    # Creating a previously absent file can make another
+                    # spelling resolve to it. Check before the next rename.
+                    check()
                 target.check()
                 target.replace(fresh)
                 rollback.callback(target.restore, backup)

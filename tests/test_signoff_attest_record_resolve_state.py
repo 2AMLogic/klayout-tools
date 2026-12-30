@@ -92,12 +92,12 @@ def test_merge_identity_is_checked_again_at_publication(
     original = signoff_publish._lock_targets
     restored = []
 
-    def abort_before_lock(targets):
+    def abort_before_lock(files, targets):
         assert git(repo, "merge", "--abort").returncode == 0
         if replacement:
             merge_conflicting(repo, replacement)
         restored.extend(_bytes(repo))
-        original(targets)
+        original(files, targets)
 
     monkeypatch.setattr(signoff_publish, "_lock_targets", abort_before_lock)
 

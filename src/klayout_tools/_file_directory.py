@@ -60,3 +60,33 @@ class FileDirectory:
             raise OSError(
                 None, "directory changed after it was checked", str(self.path)
             )
+
+    def lock_writer(self, files: ExitStack) -> None:
+        """Serialize publication through every spelling of this directory."""
+        if sys.platform == "win32":  # pragma: no cover - native Windows mutex
+            import _winapi
+            import ctypes
+            from ctypes import wintypes
+
+            # _winapi only exposes CreateMutexW and ReleaseMutex on Python 3.13+.
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            create = kernel.CreateMutexW
+            create.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+            create.restype = wintypes.HANDLE
+            release = kernel.ReleaseMutex
+            release.argtypes = (wintypes.HANDLE,)
+            release.restype = wintypes.BOOL
+            name = rf"Global\klt-publish-{self.status.st_dev:x}-{self.status.st_ino:x}"
+            handle = create(None, False, name)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            files.callback(_winapi.CloseHandle, handle)
+            # WaitForSingleObject raises on failure. A signaled or abandoned
+            # mutex now belongs to this thread until the publication finishes.
+            _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
+            files.callback(release, handle)
+        else:
+            import fcntl
+
+            assert self.fd is not None
+            fcntl.flock(self.fd, fcntl.LOCK_EX)

@@ -63,6 +63,11 @@ in its original directory. Identical inputs give identical bytes. The stream
 carries no timestamp and the report contains no path or time.
 `--format text` prints a summary naming both paths.
 
+Concurrent runs on one host take turns publishing to a shared destination
+directory. Each output must name a distinct file, including through links and
+case aliases, and both must be distinct from the inputs. Replacing an existing
+file requires write access to that file. A byte-identical file is left in place.
+
 ### Report
 
 | Field | Meaning |
