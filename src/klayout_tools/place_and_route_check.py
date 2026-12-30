@@ -29,6 +29,7 @@ from .place_and_route_corner_decks import (
     repair_deck_hashes,
     requested_repair_corners,
 )
+from .place_and_route_macro_lib import liberty_identity
 from .place_and_route_macro_views import check_entries as macro_view_checks
 from .place_and_route_request import _validate_target_stage
 
@@ -76,7 +77,9 @@ def _place_and_route_provenance_hashes(
         if reaches_repair_stage(target_stage):
             extras = repair_corner_names(names, nominal)[1:]
             repair_decks = repair_deck_hashes(extras, cell_library, pdk_info)
-    return content_hash(netlist_path), content_hash(liberty_path), repair_decks
+    # A repair run reports its nominal deck with the files that deck includes.
+    deck_hash = liberty_identity(liberty_path) if names else content_hash(liberty_path)
+    return content_hash(netlist_path), deck_hash, repair_decks
 
 
 def _repair_deck_checks(

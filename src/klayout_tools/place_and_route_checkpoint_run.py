@@ -102,9 +102,11 @@ class RouteStage:
         previous_hash: str | None,
         request: dict[str, Any],
         files: list[str | None],
+        identities: dict[str, str | None] | None = None,
     ) -> dict[str, Any] | None:
         """At ``stage``'s hash time, for the stage's ``previous_hash``,
-        ``request`` and input ``files``: the checkpoint a resumed route stage
+        ``request`` and input ``files`` (with the stage hash's ``identities``):
+        the checkpoint a resumed route stage
         reads (refused here unless it is this request's own), else ``None``.
         ``checks`` is the validated request, whose cell library, library and
         repair count give the stage's last pass. The caller keeps hashing
@@ -116,7 +118,10 @@ class RouteStage:
             checks.cell_library, checks.library, checks.max_antenna_repair_iterations
         )
         self._binding = binding_hash(
-            previous_hash=previous_hash, request=request, input_files=files
+            previous_hash=previous_hash,
+            request=request,
+            input_files=files,
+            identities=identities,
         )
         if self.route_checkpoint is None:
             return None

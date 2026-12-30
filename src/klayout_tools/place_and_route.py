@@ -996,17 +996,19 @@ def _run_single_corner(
             macros,
             floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
         )
+        ids = repair_corners.stage_digests(stage, [liberty_path, *macro_liberty_paths])
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
             request=request,
             script_lines=lines,
             input_files=files,
+            identities=ids,
         )
         stage_artifacts = _resume.stage_artifacts(
             hdl_toplevel, stage, next_checkpoint, metrics_path, groups
         ) + views.stage_artifacts(stage)
-        resumed = route_stage.prepare(stage, checks, previous_hash, request, files)
+        resumed = route_stage.prepare(stage, checks, previous_hash, request, files, ids)
         if resumed is not None:
             lines = compose(stage, clocks, resumed["odb_path"], route_checkpoint)
         write_script(
@@ -1577,11 +1579,9 @@ def _run_single_corner(
         # and `status`/exit codes are unchanged unless its `require_connected_supplies`
         # opt-in (issue #10923) fails the floorplan stage.
         "warnings": warnings,
-        "provenance": {
-            **provenance,
-            **bindings,
-            **repair_corners.provenance_fields(target_stage),
-        },
+        "provenance": repair_corners.stamp_provenance(
+            {**provenance, **bindings}, target_stage
+        ),
     }
     _resume.annotate_response(response, resume, resumed_stages, route_checkpoint)
     return _finish_response(

@@ -58,6 +58,7 @@ from .place_and_route_corner_decks import (
     repair_deck_hashes,
     requested_repair_corners,
 )
+from .place_and_route_macro_lib import liberty_identity
 from .place_and_route_request import _validate_target_stage
 
 
@@ -117,6 +118,24 @@ def _local_repair_deck_hashes(
     extras = [name for name in names if name != pdk.get("corner")]
     hashes = repair_deck_hashes(extras, cell_library, info)
     return {name: digest for name, digest in hashes.items() if digest is not None}
+
+
+def _local_nominal_hash(
+    unit: dict[str, Any], variant: str | None, root: str | None
+) -> str | None:
+    """This host's digest of the nominal deck, in the form the run reports it:
+    a repair-corner run covers the files the deck includes."""
+    pdk = unit["pdk"]
+    library, corner = pdk["cell_library"], pdk.get("corner")
+    if requested_repair_corners(pdk) is None:
+        return _par_batch._local_deck_hash(library, corner, variant, pdk_root=root)
+    try:
+        path, _corner, _info = _par_batch._resolve_liberty(
+            library, corner, variant=variant, root=root
+        )
+    except PlaceAndRouteError:
+        return None
+    return liberty_identity(path)
 
 
 def _reported_nominal_corner(report: dict[str, Any], cell_library: str) -> str:
@@ -183,13 +202,10 @@ def unit_deck_hashes(
 ) -> tuple[str | None, dict[str, str]]:
     """Resolve only the deck hashes a submit manifest has not already recorded."""
     saved = manifest or {}
-    pdk = unit["pdk"]
     nominal = (
         saved["deck_content_hash"]
         if "deck_content_hash" in saved
-        else _par_batch._local_deck_hash(
-            pdk["cell_library"], pdk.get("corner"), variant, pdk_root=root
-        )
+        else _local_nominal_hash(unit, variant, root)
     )
     repair = (
         saved["repair_deck_hashes"]

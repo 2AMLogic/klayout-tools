@@ -17,16 +17,19 @@ module loads neither, so both may load it.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import macros as macro_spec
-from ._digest import content_hash
 from ._tcl import tcl_literal
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
-from .place_and_route_macro_lib import RequiredMacroCell, check_output_transition_tables
+from .place_and_route_macro_lib import (
+    RequiredMacroCell,
+    check_output_transition_tables,
+    liberty_identity,
+)
 
 if TYPE_CHECKING:
     from .place_and_route_request_checks import _RequestLevelChecks
@@ -149,7 +152,7 @@ def repair_deck_hashes(
     for name in names:
         try:
             path = repair_stdcell_decks([name], cell_library, pdk_info)[name]
-            hashes[name] = content_hash(path)
+            hashes[name] = liberty_identity(path)
         except (PlaceAndRouteError, OSError):
             hashes[name] = None
     return hashes
@@ -164,8 +167,9 @@ class RepairCorners:
     #: each macro's. ``pdk.corner`` leads: the first corner defined is
     #: OpenSTA's default one.
     decks: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    #: ``(liberty path, content hash)`` for every deck, taken once before the
-    #: first stage: what the repair stages must read and the report records.
+    #: ``(liberty path, :func:`liberty_identity`)`` for every deck, taken once
+    #: before the first stage: what the stages must read, what ``--resume`` keys
+    #: on and what the report records.
     digests: tuple[tuple[str, str | None], ...] = ()
 
     @property
@@ -214,13 +218,34 @@ class RepairCorners:
             return []
         return [path for _, paths in self.decks for path in paths]
 
+    def pinned(self, stage: str) -> dict[str, str | None]:
+        """The run's first digests of the decks ``stage`` reads: every deck for
+        a repair stage, else only ``pdk.corner``'s. Empty without repair."""
+        if not self.decks:
+            return {}
+        read = self.decks if stage in REPAIR_STAGES else self.decks[:1]
+        digests = dict(self.digests)
+        return {path: digests[path] for _, paths in read for path in paths}
+
+    def stage_digests(
+        self, stage: str, liberty_paths: list[str]
+    ) -> dict[str, str | None]:
+        """The identity ``--resume`` keys ``stage`` on for each Liberty input. A
+        pinned deck is not read again, so a cache hit cannot rest on other bytes
+        than the report names."""
+        digests = self.pinned(stage)
+        for path in [*liberty_paths, *self.input_paths(stage)]:
+            if path not in digests:
+                # An unreadable file is the stage hash's own error to raise.
+                with suppress(OSError):
+                    digests[path] = liberty_identity(path)
+        return digests
+
     def require_unchanged(self, stage: str) -> None:
-        """Fail ``stage``, if it repairs timing, when a deck no longer holds
-        the bytes it held before the first stage."""
-        if stage not in REPAIR_STAGES:
-            return
-        for path, digest in self.digests:
-            if content_hash(path) != digest:
+        """Fail ``stage`` when a deck it reads no longer holds the bytes it held
+        before the first stage."""
+        for path, digest in self.pinned(stage).items():
+            if liberty_identity(path) != digest:
                 raise PlaceAndRouteError(
                     f"{_FIELD}: Liberty deck '{path}' changed during the run "
                     f"(detected at the {stage} stage), so the report could not "
@@ -242,16 +267,23 @@ class RepairCorners:
             return {}
         return {"corners": self.names if reaches_repair_stage(target_stage) else None}
 
-    def provenance_fields(self, target_stage: str) -> dict[str, dict[str, str | None]]:
-        """The digests of the extra standard-cell decks the completed repair
-        stages read. Never re-hashed here: a file replaced after its last use
-        must show up in ``--check`` as drift."""
-        if len(self.decks) < 2 or not reaches_repair_stage(target_stage):
-            return {}
+    def stamp_provenance(
+        self, provenance: dict[str, Any], target_stage: str
+    ) -> dict[str, Any]:
+        """``provenance`` naming the standard-cell decks the completed stages
+        read: ``deck.content_hash`` and, past the first repair,
+        ``repair_decks``. Never re-hashed here: a file replaced after its last
+        use must show up in ``--check`` as drift."""
+        if not self.decks:
+            return provenance
         digests = dict(self.digests)
-        return {
-            "repair_decks": {name: digests[paths[0]] for name, paths in self.decks[1:]}
-        }
+        deck = {**provenance["deck"], "content_hash": digests[self.decks[0][1][0]]}
+        stamped = {**provenance, "deck": deck}
+        if len(self.decks) > 1 and reaches_repair_stage(target_stage):
+            stamped["repair_decks"] = {
+                name: digests[paths[0]] for name, paths in self.decks[1:]
+            }
+        return stamped
 
 
 NO_REPAIR_CORNERS = RepairCorners()
@@ -285,7 +317,9 @@ def resolve_repair_corners(
         for name in ordered
     )
     paths = dict.fromkeys(path for _, deck in loaded for path in deck)
-    return RepairCorners(loaded, tuple((path, content_hash(path)) for path in paths))
+    return RepairCorners(
+        loaded, tuple((path, liberty_identity(path)) for path in paths)
+    )
 
 
 def resolve_run_decks(

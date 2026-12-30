@@ -914,6 +914,7 @@ antenna-repair keys (`max_antenna_repair_iterations`,
 them, and the `route` stage's own script names them, so that stage's record
 still follows them), the stage's generated Tcl script text, and the content
 hashes of the netlist, tech/cell LEF, liberty, and any macro LEF/liberty.
+A liberty file's hash also covers the files it reads through `include_file`.
 For the `floorplan` stage of a
 `def`-method floorplan it also covers the DEF at `floorplan.def_path`
 (issue #10279): the request and the Tcl name only its pathname, so without
@@ -3491,11 +3492,17 @@ them when `target_stage` is `place` or `cts`. Power still uses `pdk.corner`.
   model. Each selected file must declare the bound macro cell, including
   when a `"default"` entry supplies it. A macro with only power, ground or
   no-connect pins can omit `lib`.
-- **Leave the repair decks in place while the run is in progress.** Their
-  digests are taken once, before the first stage, and checked around every
-  `place` and `cts` engine run. A deck that no longer matches fails the run.
-  `provenance.repair_decks` records those first digests, so a file replaced
-  after `cts` shows up as drift in `--check`.
+- **Leave the decks in place while the run is in progress.** Their digests are
+  taken once, before the first stage, and checked around each engine run that
+  reads them: every loaded deck for `place` and `cts`, `pdk.corner`'s and its
+  macro models for `floorplan` and `route`. A deck that no longer matches fails
+  the run. `--resume` keys its stages on those same digests, and
+  `provenance.deck` and `provenance.repair_decks` record them, so a file
+  replaced after its last use shows up as drift in `--check`.
+- **A deck's digest covers its `include_file` files.** For a deck with none it
+  is the file's own SHA-256. Otherwise it is one SHA-256 over the file and each
+  included file, resolved from the directory `klt` runs in; so run `--check`
+  and `--resume` from the same directory.
 - **The response records the corners** as `timing_repair.corners`,
   `pdk.corner` first. It is `null` when the run stopped before `place`, and
   absent when the field was omitted, in which case the generated Tcl and the

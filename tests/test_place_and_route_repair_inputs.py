@@ -13,6 +13,7 @@ import pytest
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route
 from klayout_tools import place_and_route_macro_lib as macro_lib
+from klayout_tools import place_and_route_resume as resume_module
 from klayout_tools._provenance import content_hash
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
@@ -24,6 +25,10 @@ from test_place_and_route import (
     _write_macro_lef,
     _write_macro_lib,
 )
+from test_place_and_route_batch import fake  # noqa: F401
+from test_place_and_route_batch_async import _submit
+from test_place_and_route_batch_single import _single
+from test_place_and_route_corners import CORNERS
 from test_place_and_route_corners import _setup as _setup_rebuild
 from test_place_and_route_repair_corners import (
     CLOCK,
@@ -184,3 +189,153 @@ def test_included_output_arcs_are_checked_without_repair_corners(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     with pytest.raises(PlaceAndRouteError, match="rise_transition missing"):
         macro_lib.check_output_transition_tables(["analog.lib"])
+
+
+# -- included files are part of a standard-cell deck ------------------------- #
+
+
+def _include_fragment(tmp_path, corner: str) -> Path:
+    """Make ``corner``'s deck read a fragment; return the fragment."""
+    fragment = tmp_path / f"{corner}.inc"
+    fragment.write_text("/* delay 2 */\n")
+    deck = Path(_lib(tmp_path, corner))
+    deck.write_text(deck.read_text() + f"include_file({fragment});\n")
+    return fragment
+
+
+@pytest.mark.parametrize(
+    ("corner", "repair", "rerun_from"),
+    [
+        (TT, True, "floorplan"),
+        (SS, True, "place"),
+        (TT, False, "floorplan"),
+    ],
+)
+def test_resume_reruns_from_the_first_stage_that_reads_an_edited_fragment(
+    tmp_path, monkeypatch, corner, repair, rerun_from
+):
+    pdk = _pdk(repair_corners=[SS]) if repair else _pdk()
+    request_path = _env(tmp_path, monkeypatch, pdk=pdk)
+    fragment = _include_fragment(tmp_path, corner)
+    run_place_and_route(request_path)
+    stages = list(place_and_route.STAGE_ORDER)
+
+    ran = _record_stage_runs(monkeypatch)
+    run_place_and_route(request_path, resume=True)
+    assert ran == []
+
+    fragment.write_text("/* delay 8 */\n")
+    run_place_and_route(request_path, resume=True)
+    assert ran == stages[stages.index(rerun_from) :]
+
+
+@pytest.mark.parametrize(
+    ("corner", "field"),
+    [
+        (TT, "provenance.deck.content_hash"),
+        (SS, f"provenance.repair_decks[{SS}]"),
+    ],
+)
+def test_check_reports_an_edited_fragment_as_drift(
+    tmp_path, monkeypatch, corner, field
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    fragment = _include_fragment(tmp_path, corner)
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(run_place_and_route(request_path)))
+    check = check_place_and_route_report
+    assert check(str(report_path), request_path)["status"] == "match"
+
+    fragment.write_text("/* delay 8 */\n")
+
+    result = check(str(report_path), request_path)
+    assert [c["field"] for c in result["checks"] if not c["match"]] == [field]
+
+
+def test_liberty_identity_follows_only_what_the_engine_reads(tmp_path):
+    deck = tmp_path / "deck.lib"
+    assert macro_lib.liberty_identity(str(deck)) is None
+    deck.write_text("library (a) { /* include_file(x.inc); */ }")
+    assert macro_lib.liberty_identity(str(deck)) == content_hash(str(deck))
+
+    fragment = tmp_path / "x.inc"
+    deck.write_text(f"library (a) {{ include_file({fragment}); }}")
+    unopened = macro_lib.liberty_identity(str(deck))
+    fragment.write_text("cell (b) {}")
+    opened = macro_lib.liberty_identity(str(deck))
+
+    assert len({content_hash(str(deck)), unopened, opened}) == 3
+
+
+# -- a cache hit names the bytes it was keyed on ----------------------------- #
+
+
+def _swap_after_floorplan_lookup(monkeypatch, deck: Path, content: str) -> None:
+    inner = resume_module.reuse_or_invalidate
+
+    def swapping(output_dir, hdl_toplevel, stage, *args, **kwargs):
+        record = inner(output_dir, hdl_toplevel, stage, *args, **kwargs)
+        if stage == "floorplan":
+            deck.write_text(content)
+        return record
+
+    monkeypatch.setattr(resume_module, "reuse_or_invalidate", swapping)
+
+
+def test_resume_cannot_reuse_a_checkpoint_of_other_bytes_than_it_reports(
+    tmp_path, monkeypatch
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    deck = Path(_lib(tmp_path, SS))
+    deck_a = deck.read_text()
+    run_place_and_route(request_path)
+    deck.write_text(deck_a + "/* deck B */\n")
+    ran = _record_stage_runs(monkeypatch)
+    _swap_after_floorplan_lookup(monkeypatch, deck, deck_a)
+
+    with pytest.raises(PlaceAndRouteError, match=f"{SS}.*changed during the run"):
+        run_place_and_route(request_path, resume=True)
+    assert ran == []
+
+
+def test_resume_keys_a_cache_hit_on_the_digests_it_reports(tmp_path, monkeypatch):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    deck = Path(_lib(tmp_path, SS))
+    used = content_hash(str(deck))
+    run_place_and_route(request_path)
+    ran = _record_stage_runs(monkeypatch)
+    _swap_after_floorplan_lookup(monkeypatch, deck, "/* replaced */\n")
+
+    report = run_place_and_route(request_path, resume=True)
+
+    assert ran == []
+    assert report["provenance"]["repair_decks"] == {SS: used}
+
+
+# -- batch ------------------------------------------------------------------- #
+
+
+def test_submit_records_the_identity_the_runner_will_report(
+    fake,  # noqa: F811
+    tmp_path,
+):
+    nominal, slow = CORNERS
+    request_path = _single(
+        fake,
+        pdk={"corner": nominal, "repair_corners": [slow]},
+        target_stage="place",
+        constraints={"clock_port": "clk", "clock_period_ns": 2},
+    )
+    decks = {}
+    for corner in (nominal, slow):
+        deck = next((tmp_path / "install").rglob(f"sky130_fd_sc_hd__{corner}.lib"))
+        fragment = tmp_path / f"{corner}.inc"
+        fragment.write_text("/* delay 2 */\n")
+        deck.write_text(deck.read_text() + f"include_file({fragment});\n")
+        decks[corner] = macro_lib.liberty_identity(str(deck))
+        assert decks[corner] != content_hash(str(deck))
+
+    manifest = json.loads(Path(_submit(request_path)["manifest_path"]).read_text())
+
+    assert manifest["deck_content_hash"] == decks[nominal]
+    assert manifest["repair_deck_hashes"] == {slow: decks[slow]}
