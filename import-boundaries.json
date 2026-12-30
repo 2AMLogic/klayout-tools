@@ -79,9 +79,19 @@
     },
     "chip": {
       "kind": "verb",
-      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins/keeps; `io_library_shapes` reads LEF pin geometry without losing polygon outlines; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope -- plus CLI adapter.",
+      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins/keeps; `io_library_shapes` reads LEF pin geometry without losing polygon outlines; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope. The `ring` stage (issue #11568): `chip_ring` orchestrates; `chip_model` holds the exact nanometre and orientation arithmetic; `chip_die` and `chip_request` validate the two documents; `chip_assign` selects slots and assigns pads; `chip_place` places corners, pads, fillers and breakers; `chip_rails` derives supply domains and rail nets; `chip_netlist` and `chip_def` write the netlists and DEF; `chip_ring_gds` writes the stream and runs `klt seam-check` and `klt ring-check` on it -- plus CLI adapter.",
       "modules": [
+        "klayout_tools.chip_assign",
         "klayout_tools.chip_check",
+        "klayout_tools.chip_def",
+        "klayout_tools.chip_die",
+        "klayout_tools.chip_model",
+        "klayout_tools.chip_netlist",
+        "klayout_tools.chip_place",
+        "klayout_tools.chip_rails",
+        "klayout_tools.chip_request",
+        "klayout_tools.chip_ring",
+        "klayout_tools.chip_ring_gds",
         "klayout_tools.cli.chip_cmd",
         "klayout_tools.cli.parsers.chip",
         "klayout_tools.io_library",
@@ -2657,6 +2667,16 @@
       "consumer": "chip",
       "exporter": "env_provenance",
       "reason": "`klt chip check` echoes every file it read as env_provenance's committable {path, scope} shape, so a PDK under a home directory never leaks into the envelope (issue #11567)."
+    },
+    {
+      "consumer": "chip",
+      "exporter": "ring_check",
+      "reason": "`klt chip ring` proves the assembled power rails are one closed annulus with `klt ring-check` itself, as docs/design/chip-assembly.md section 3.3 requires, instead of a second connectivity check (issue #11568)."
+    },
+    {
+      "consumer": "chip",
+      "exporter": "seam_check",
+      "reason": "`klt chip ring` proves every side's rails are continuous with `klt seam-check` itself, as docs/design/chip-assembly.md section 3.3 requires, instead of a second seam rule (issue #11568)."
     },
     {
       "consumer": "characterize",

@@ -1,0 +1,35 @@
+{
+  "schema": "klt.chip.request/1",
+  "name": "eh_demo",
+  "die": {"path": "dies/chipathon2026_2935.json"},
+  "io_library": {"path": "gf180mcu_fd_io"},
+  "power_domains": [
+    {
+      "name": "core",
+      "supplies": [
+        {"rail": "DVDD", "net": "vdd"},
+        {"rail": "DVSS", "net": "vss"},
+        {"rail": "VDD", "net": "vdd", "fed_by": "DVDD"},
+        {"rail": "VSS", "net": "vss", "fed_by": "DVSS"}
+      ],
+      "pads": [
+        {"slot": "W12", "cell": "gf180mcu_fd_io__dvdd", "rail": "DVDD"},
+        {"slot": "W13", "cell": "gf180mcu_fd_io__dvss", "rail": "DVSS"}
+      ]
+    }
+  ],
+  "blocks": [
+    {"id": "demo", "slot": "EH", "domain": "core", "supplies": {"vdd": "vdd", "vss": "vss"}}
+  ],
+  "pads": [
+    {
+      "slot": "W14", "io_type": "signal_in", "cell": "gf180mcu_fd_io__in_c", "net": "clk",
+      "connects": {"block": "demo", "pin": "clk"}
+    },
+    {
+      "slot": "W15", "io_type": "signal_out", "cell": "gf180mcu_fd_io__bi_t", "net": "dout",
+      "connects": {"block": "demo", "pin": "dout"}
+    },
+    {"slot": "W16", "io_type": "analog", "net": "vref", "connects": {"block": "demo", "pin": "vref"}}
+  ]
+}
