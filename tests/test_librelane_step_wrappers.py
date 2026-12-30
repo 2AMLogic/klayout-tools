@@ -78,11 +78,6 @@ _YOSYS_CASES = (
     "005-extra_excluded_cells",
 )
 
-#: The ``place_pins`` failure on a DEF whose signal pins are already placed
-#: (#8293): the live ``openroad.globalplacement`` replay is an ``xfail``
-#: citing it until the ``place`` stage can skip IO placement.
-PLACE_PINS_ISSUE = "#8293"
-
 #: The stubbed-OpenROAD tests patch ``subprocess.run`` wholesale; keep
 #: provenance's git probes on the real runner (as ``test_place_and_route`` does).
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
