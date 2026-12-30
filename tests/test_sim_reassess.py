@@ -288,7 +288,11 @@ def test_a_timeout_still_blocks_the_opt_in(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "code, log",
-    [("singular_matrix", STEPPING_LOG), ("measurement_not_reached", PLAIN_LOG)],
+    [
+        ("singular_matrix", STEPPING_LOG),
+        ("measurement_not_reached", PLAIN_LOG),
+        ("transient_op_recovery", STEPPING_LOG),
+    ],
 )
 def test_fail_on_diagnostic_is_honoured(tmp_path, monkeypatch, code, log):
     stub_engine(monkeypatch, log)

@@ -91,7 +91,7 @@ endmodule
     )
 
 
-def test_specify_block_and_drive_strength_are_stepped_over():
+def test_specify_block_drive_strength_and_net_delay_are_stepped_over():
     text = """\
 module top(a, y);
   input a;
@@ -100,7 +100,8 @@ module top(a, y);
     (a => y) = (1, 1);
   endspecify
   wire (strong0, strong1) n = a;
-  assign (strong0, strong1) y = ~n;
+  wire #1.5 delayed = n;
+  assign (strong0, strong1) y = ~delayed;
 endmodule
 """
 
@@ -163,6 +164,85 @@ endmodule
 
 
 @pytest.mark.parametrize(
+    "primitive",
+    [
+        "not (y, alias_bit);",
+        "not u0(y, alias_bit);",
+        "not #1 (y, alias_bit);",
+        "not #(1, 2) u0(y, alias_bit);",
+        "not (strong1, pull0) u0(y, alias_bit);",
+        "not u0[1:0] (y, alias_bit);",
+        "not u0(y, a), u1(z, alias_bit);",
+        "not (y, a), (z, alias_bit);",
+        "and (y, a, a, a, a, a, a, a, a, alias_bit);",
+        "nmos (y, alias_bit, a);",
+        "cmos c0(y, a, alias_bit, a);",
+        "tranif1 (y, z, alias_bit);",
+    ],
+)
+def test_every_primitive_spelling_loads_its_inputs(primitive):
+    text = f"""\
+module top(input a, output y, output z);
+  wire floating;
+  wire alias_bit = floating;
+  {primitive}
+endmodule
+"""
+    scan = _scan(text)
+
+    assert [(f["net"], f["line"]) for f in scan["undriven_nets"]] == [("floating", 3)]
+    assert scan["open_input_pins"] == []
+    assert scan["unchecked_cells"] == []
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        "(* keep = 1 *) output y",
+        "input a, (* keep, depth = 2*4 *) (* top *) output y",
+    ],
+)
+def test_an_attribute_before_a_port_keeps_its_direction(ports):
+    text = f"""\
+module top({ports});
+  wire floating;
+  assign y = floating;
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])
+
+
+def test_the_event_wildcard_is_not_an_attribute():
+    text = """\
+module top(input a, output reg y, output z);
+  always @(*) begin y = a; end
+  nand2 u (.A1(a), .ZN(z));
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([("top", "u", "A2")], [], [])
+
+
+@pytest.mark.parametrize(
+    "declaration, header",
+    [("genvar i, j;", "i=0"), ("", "genvar i=0")],
+)
+@pytest.mark.parametrize("source", ["a[i]", "i[0] ? a[i] : 1'b0"])
+def test_a_genvar_is_a_constant_not_an_undriven_net(declaration, header, source):
+    text = f"""\
+module top(input [3:0] a, output [3:0] y);
+  {declaration}
+  generate for ({header}; i<4; i=i+1) begin : g
+    assign y[i] = {source};
+  end endgenerate
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [], [])
+
+
+@pytest.mark.parametrize(
     "literal",
     [
         "8'b 00111111",
@@ -208,3 +288,166 @@ endmodule
 """
 
     assert [f["net"] for f in _scan(text)["undriven_nets"]] == ["open"]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "assignment", "read", "expected"),
+    [
+        ("wire [3:0] x;", "assign w[1:0] = x;", "w[1]", [1]),
+        ("wire [1:0] x;", "assign w = x;", "w[3]", []),
+        ("wire signed [1:0] x;", "assign w = (x);", "w[3]", [1]),
+        ("wire signed [1:0] x;", "assign w = x[1:0];", "w[3]", []),
+        ("wire [0:3] x;", "assign w[1+:2] = x[1+:2];", "w[1]", [2]),
+        ("wire [3:0] x;", "assign {w[0], w[3]} = x[2-:2];", "w[3]", [1]),
+    ],
+)
+def test_live_bit_through_sized_wiring(declaration, assignment, read, expected):
+    text = f"""\
+module top(output y);
+  {declaration}
+  wire [3:0] w;
+  {assignment}
+  assign y = {read};
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "x", expected)] if expected else [], [])
+
+
+def test_unresolved_target_width_retains_sources_only_for_a_live_target():
+    text = """\
+module top #(parameter N = 2) (input a, output y);
+  wire [N-1:0] w;
+  wire [1:0] x;
+  assign w = x;
+  assign y = a;
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(text.replace("y = a", "y = w[1]"))) == (
+        [],
+        [("top", "x", [0, 1])],
+        [],
+    )
+
+
+def test_static_selects_on_parameterized_packed_vectors_keep_bit_alignment():
+    text = """\
+module top #(parameter N = 2) (input a, output y);
+  wire [N-1:0] w;
+  wire floating;
+  assign w[1:0] = {floating, a};
+  assign y = w[0];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(text.replace("y = w[0]", "y = w[1]"))) == (
+        [],
+        [("top", "floating", [])],
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        "assign y = d[sel];",
+        "assign y = d[sel +: 1];",
+        "assign y = d[indices[sel]];",
+        "inv u (.I(d[sel]), .O(y));",
+        "inv u (y, d[sel]);",
+    ],
+)
+def test_live_select_reads_its_index(load):
+    text = f"""\
+module top(input [1:0] d, indices, output y);
+  wire floating;
+  wire sel = floating;
+  {load}
+endmodule
+"""
+    scan = _scan(text)
+    assert _kinds(scan) == ([], [("top", "floating", [])], [])
+    assert scan["undriven_nets"][0]["line"] == 3
+
+
+def test_unused_select_leaves_its_index_unused():
+    text = """\
+module top(input [1:0] d, indices);
+  wire floating;
+  wire sel = floating;
+  wire unused = d[indices[sel]];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+
+
+def test_live_select_distinguishes_escaped_names_from_numeric_indices():
+    text = """\
+module top(input [1:0] d, output y);
+  wire floating;
+  wire \\1 = floating;
+  assign y = d[\\1 ];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])
+
+
+def test_parameter_selects_and_positional_constants_are_connected():
+    text = """\
+module top #(parameter OFFSET = 1) (input [1:0] d, output a, b, c);
+  localparam INDEX = 0;
+  inv g1 (a, d[$clog2(OFFSET) + INDEX]);
+  inv g2 (b, 1'b0);
+  inv g3 (c, );
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([("top", "g3", "I")], [], [])
+
+
+@pytest.mark.parametrize(
+    "declaration", ["wire [1:0] words [0:1];", "wire [0:1][1:0] words;"]
+)
+def test_live_word_select_uses_the_whole_word_dependency(declaration):
+    text = f"""\
+module top(output y);
+  wire floating, unused;
+  {declaration}
+  assign words[0] = {{floating, 1'b0}};
+  assign words[1] = {{unused, 1'b0}};
+  assign y = words[0][1];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])
+
+
+def test_variable_word_select_checks_every_possible_word():
+    text = """\
+module top(input a, b, sel, output y);
+  wire [1:0] words [0:1];
+  assign words[0] = {1'b0, a};
+  assign words[1] = {1'b0, b};
+  assign y = words[sel][0];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    without_second_word = text.replace("assign words[1] = {1'b0, b};", "")
+    assert _kinds(_scan(without_second_word)) == ([], [("top", "words", [1])], [])
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        "(output integer y);",
+        "(output integer other, y);",
+        "(y); output integer y;",
+        "(y); output y; integer y;",
+    ],
+)
+def test_integer_ports_retain_their_upper_bits(ports):
+    text = f"""\
+module top{ports}
+  wire truncated, floating;
+  assign y = {{truncated, floating, 31'b0}};
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])

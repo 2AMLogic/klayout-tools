@@ -34,6 +34,7 @@ from .equiv_opaque_ports import (
     signed_ports,
 )
 from .equiv_opaque_sources import VERILOG_ATTRIBUTE
+from .equiv_rtlil_names import resolve_names
 
 #: The one-cell module the planning pass derives the macro under.
 PROBE_MODULE = "__klt_opaque_probe"
@@ -87,11 +88,18 @@ def probe_source(*cells: tuple[str, ...]) -> str:
 
 
 class DesignDump:
-    """The JSON and indexed RTLIL of one planning or parameter-probe snapshot."""
+    """The JSON and indexed RTLIL of one planning or parameter-probe snapshot.
 
-    def __init__(self, paths: tuple[str, str], label: str) -> None:
+    ``two_state`` (issue #12039) is the request's assumption that no cut macro
+    output is ever ``z`` or ``x``, so no released-value path needs checking.
+    """
+
+    def __init__(
+        self, paths: tuple[str, str], label: str, *, two_state: bool = False
+    ) -> None:
         json_path, self._rtlil_path = paths
         self.label = label
+        self.two_state = two_state
         self.modules = load_modules(json_path, label)
         self._cells: dict[str, dict[str, list[str]]] = {}
 
@@ -101,7 +109,7 @@ class DesignDump:
 
     @cached_property
     def _rtlil(self) -> dict[str, list[str]]:
-        text = _load_text(self._rtlil_path, self.label)
+        text = resolve_names(_load_text(self._rtlil_path, self.label))
         return {
             name: body.splitlines()
             for name, body in re.findall(
@@ -176,7 +184,12 @@ def read_side(dump: DesignDump, top: str, instance: str) -> Interface:
     _refuse_wider(instance, label, module, declared, _widths(connections))
     check_drivers(top_module, instance, ports, connections, label)
     opaque = dump.opaque
-    feedback = check_released(top_module, instance, ports, opaque, label)
+    # Only a released output makes feedback something to refuse or match.
+    feedback = (
+        {}
+        if dump.two_state
+        else check_released(top_module, instance, ports, opaque, label)
+    )
     top_ports = top_module.get("ports", {})
     outputs = {
         name: port["bits"]

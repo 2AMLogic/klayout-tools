@@ -255,7 +255,9 @@ directory itself, or a named subdirectory of it). When present it wins over
   `lib/<cell_library>__<corner>.lib` convention; unmapped libraries keep the
   convention. With several mapped corners, pass the corner explicitly.
 - `liberty.<cell_library>.<corner>` may also be a **list** of `.lib` files (a
-  library split into cell-group files). klt compares their headers field by
+  library split into cell-group files; to publish such a merge as a file of
+  your own, use [`klt liberty merge`](liberty.md#klt-liberty-merge), which
+  needs no descriptor). klt compares their headers field by
   field: the `library (<name>)` name, lexical comments, and the free-text
   `date`, `revision` and `comment` attributes are ignored; every other header
   field must match exactly, and a difference (units, operating conditions,
