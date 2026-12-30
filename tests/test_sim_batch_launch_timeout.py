@@ -279,7 +279,9 @@ def test_resume_keeps_submitted_shard_after_unconfirmed_launch(tmp_path, monkeyp
     runner.calls.clear()
     # Missing before launch, and still missing when the timed-out launch is checked.
     for _ in range(2):
-        runner.queue(f"{job}/status.json", fake_completed(returncode=1))
+        runner.queue(
+            f"{job}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+        )
     runner.queue("--apply", timed_out())
     runner.queue("status --json", fake_completed(json.dumps(inventory())))
 
