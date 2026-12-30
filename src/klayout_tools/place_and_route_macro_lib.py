@@ -50,19 +50,13 @@ from dataclasses import dataclass
 
 from ._digest import content_hash, content_hash_bytes
 from ._jsongz import READ_ERRORS, open_text
+from ._liberty_includes import INCLUDE_STATEMENT, file_include_names
 from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
 
 #: The groups whose member ``pin`` groups carry arcs of their own and take
 #: the group's ``direction`` when they state none.
 _MEMBER_HOSTS = frozenset({"bus", "bundle"})
-
-#: An ``include_file (name);`` statement; comments and strings match first so
-#: that one written inside either is left alone.
-_INCLUDE = re.compile(
-    r'(?s:/\*.*?\*/)|"(?:[^"\\\n]|\\[\s\S])*"'
-    r"|(?<![\w.])include_file[ \t]*\((?P<name>[^)\n]*)\)[ \t]*;?"
-)
 
 #: A bit range inside a group name, ``[31:0]`` however the file spaces it.
 _BIT_RANGE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
@@ -107,7 +101,7 @@ def _effective_text(path: str) -> str:
     Like OpenSTA, a name is taken literally, is relative to the working
     directory (which the engine inherits), may not itself include another file,
     and contributes nothing when it cannot be opened (the engine only warns;
-    :func:`unopened_includes` names those)."""
+    :func:`captured_identity` names those)."""
 
     def expand(match: re.Match[str]) -> str:
         if match["name"] is None:
@@ -119,7 +113,7 @@ def _effective_text(path: str) -> str:
             return " "
         with handle:
             included = handle.read()
-        if any(found["name"] is not None for found in _INCLUDE.finditer(included)):
+        if any(m["name"] is not None for m in INCLUDE_STATEMENT.finditer(included)):
             raise LibertyParseError(
                 f"included file '{name}' has its own include_file, which the "
                 "engine does not support"
@@ -128,18 +122,7 @@ def _effective_text(path: str) -> str:
 
     with open_text(path, errors="replace") as handle:
         text = handle.read()
-    return _INCLUDE.sub(expand, text)
-
-
-def _include_names(text: str) -> list[str]:
-    """The files ``text``'s ``include_file`` statements name, in order."""
-    if "include_file" not in text:
-        return []  # spares a large deck the scan
-    return [
-        match["name"].lstrip(" ")
-        for match in _INCLUDE.finditer(text)
-        if match["name"] is not None  # not inside a comment or a string
-    ]
+    return INCLUDE_STATEMENT.sub(expand, text)
 
 
 def _included_hash(name: str) -> str:
@@ -158,29 +141,25 @@ def liberty_identity(path: str) -> str | None:
 
     Included names resolve as :func:`_effective_text` resolves them; they do not
     enter the digest, so hosts with the same bytes agree."""
+    return captured_identity(path)[0]
+
+
+def captured_identity(path: str) -> tuple[str | None, list[str]]:
+    """:func:`liberty_identity` of ``path``, and the ``include_file`` names
+    that could not be opened while it was taken: one read per file, so an
+    include reported as opened is one whose bytes are in the digest."""
     own = content_hash(path)
     if own is None:
-        return None
+        return None, []
     try:
-        with open_text(path, errors="replace") as handle:
-            text = handle.read()
+        names = file_include_names(path)
     except READ_ERRORS:
-        return own  # left to the engine; the bytes still identify it
-    included = [_included_hash(name) for name in _include_names(text)]
-    if not included:
-        return own
-    return content_hash_bytes("\0".join([own, *included]).encode())
-
-
-def unopened_includes(path: str) -> list[str]:
-    """The ``include_file`` names of the Liberty at ``path`` that cannot be
-    opened from the working directory; the engine drops what each one held."""
-    try:
-        with open_text(path, errors="replace") as handle:
-            text = handle.read()
-    except READ_ERRORS:
-        return []  # left to the engine
-    return [name for name in _include_names(text) if _included_hash(name) == "-"]
+        return own, []  # left to the engine; the bytes still identify it
+    if not names:
+        return own, []
+    included = [_included_hash(name) for name in names]
+    missing = [n for n, digest in zip(names, included, strict=True) if digest == "-"]
+    return content_hash_bytes("\0".join([own, *included]).encode()), missing
 
 
 def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None:

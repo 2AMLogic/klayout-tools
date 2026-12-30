@@ -1681,6 +1681,7 @@
         "klayout_tools._home_path",
         "klayout_tools._json_pointer",
         "klayout_tools._jsongz",
+        "klayout_tools._liberty_includes",
         "klayout_tools._jsonnum",
         "klayout_tools._klayout_version_floor",
         "klayout_tools._layer_spec",

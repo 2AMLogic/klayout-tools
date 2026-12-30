@@ -1,0 +1,1 @@
+- **The OpenROAD Docker wrapper is handed a Liberty file's `include_file` fragments** (#12204). A fragment outside the wrapper's directory mounts was invisible to the engine, which only warns (`STA-0025`) and times the design without it. `klt` now lists each fragment in `KLT_OPENROAD_INPUT_FILES` beside the `read_liberty` file that includes it.

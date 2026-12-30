@@ -215,6 +215,31 @@ def test_script_input_files_skip_commands_the_invocation_writes_beside(
     assert mounts.script_input_files(str(script)) == ()
 
 
+def test_script_input_files_name_what_each_read_liberty_deck_includes(
+    tmp_path, monkeypatch
+):
+    views, route = tmp_path / "views", tmp_path / "route"
+    views.mkdir()
+    route.mkdir()
+    fragment, other = views / "arcs.inc", views / "other.inc"
+    deck = views / "slow.lib"
+    deck.write_text(
+        "library (a) { /* include_file(commented.inc); */\n"
+        f"include_file(../views/arcs.inc);\n include_file({other});\n}}\n"
+    )
+    monkeypatch.chdir(route)  # where the engine resolves a relative name
+    script = route / "stage.tcl"
+    script.write_text(f"read_liberty -corner slow {tcl_literal(str(deck))}\n")
+
+    assert mounts.script_input_files(str(script)) == (
+        str(deck),
+        str(fragment),
+        str(other),
+    )
+    script.write_text(f"read_lef {tcl_literal(str(deck))}\n")
+    assert mounts.script_input_files(str(script)) == (str(deck),)
+
+
 def test_script_input_files_of_an_unreadable_script(tmp_path):
     assert mounts.script_input_files(str(tmp_path / "absent.tcl")) == ()
     binary = tmp_path / "binary.tcl"

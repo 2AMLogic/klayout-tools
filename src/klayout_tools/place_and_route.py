@@ -1293,54 +1293,55 @@ def _run_single_corner(
             "path": merge_info["path"],
             "resolution": merge_info["resolution"],
         }
-        # Extract SPEF from the merged GDS and read it in a fresh timing session.
-        if post_route_spef:
-            with explain_spef_layer_map(layer_map_info):
-                spef_sta = _post_route_spef_metrics(
-                    threads=threads,
-                    engine_logs=engine_logs,
-                    output_dir=output_dir,
-                    hdl_toplevel=hdl_toplevel,
-                    gds_path=gds_path,
-                    def_path=def_path,
-                    cell_library=cell_library,
-                    library=library,
-                    liberty_path=liberty_path,
-                    macro_liberty_paths=macro_liberty_paths,
-                    clocks=clocks,
-                    max_transition_ns=max_transition_ns,
-                    max_capacitance_pf=max_capacitance_pf,
-                    max_fanout=max_fanout,
-                    input_delay_ns=input_delay_ns,
-                    output_delay_ns=output_delay_ns,
-                    multicycle=multicycle,
-                    checkpoint_in=checkpoint_path,
-                    macros=macros,
-                    pdk_info=pdk_info,
-                    cell_lef=cell_lef,
-                    # Issues #1002/#8332/#12089: that session's `write_sdf`.
-                    write_sdf=post_route_sdf,
-                    **post_route_sdf_options._asdict(),
-                    trailing_lines=views.spef_lines(),
-                    repo_root=out_root,
-                )
-        # Issue #11290: a Liberty timing model per swept corner, from the routed
-        # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
-        assert checkpoint_path is not None and io_spec is not None  # at "route"
-        timing_models = _macro_models.write_timing_models(
-            views,
-            checkpoint_in=checkpoint_path,
-            spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
-            macros=macros,
-            clocks=clocks,
-            io_spec=io_spec,
-            library=library,
-            run_corner={"name": corner, "path": liberty_path},
-            threads=threads,
-            engine_logs=engine_logs,
-            repo_root=out_root,
-        )
-        repair_corners.require_post_route(corners if views.requested else [], macros)
+        model_corners = corners if views.requested else []
+        with repair_corners.post_route_sessions(model_corners, macros):
+            # Extract SPEF from the merged GDS and read it in a fresh timing session.
+            if post_route_spef:
+                with explain_spef_layer_map(layer_map_info):
+                    spef_sta = _post_route_spef_metrics(
+                        threads=threads,
+                        engine_logs=engine_logs,
+                        output_dir=output_dir,
+                        hdl_toplevel=hdl_toplevel,
+                        gds_path=gds_path,
+                        def_path=def_path,
+                        cell_library=cell_library,
+                        library=library,
+                        liberty_path=liberty_path,
+                        macro_liberty_paths=macro_liberty_paths,
+                        clocks=clocks,
+                        max_transition_ns=max_transition_ns,
+                        max_capacitance_pf=max_capacitance_pf,
+                        max_fanout=max_fanout,
+                        input_delay_ns=input_delay_ns,
+                        output_delay_ns=output_delay_ns,
+                        multicycle=multicycle,
+                        checkpoint_in=checkpoint_path,
+                        macros=macros,
+                        pdk_info=pdk_info,
+                        cell_lef=cell_lef,
+                        # Issues #1002/#8332/#12089: that session's `write_sdf`.
+                        write_sdf=post_route_sdf,
+                        **post_route_sdf_options._asdict(),
+                        trailing_lines=views.spef_lines(),
+                        repo_root=out_root,
+                    )
+            # Issue #11290: a Liberty timing model per swept corner, from the routed
+            # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
+            assert checkpoint_path is not None and io_spec is not None  # at "route"
+            timing_models = _macro_models.write_timing_models(
+                views,
+                checkpoint_in=checkpoint_path,
+                spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
+                macros=macros,
+                clocks=clocks,
+                io_spec=io_spec,
+                library=library,
+                run_corner={"name": corner, "path": liberty_path},
+                threads=threads,
+                engine_logs=engine_logs,
+                repo_root=out_root,
+            )
     else:
         def_path = None
 

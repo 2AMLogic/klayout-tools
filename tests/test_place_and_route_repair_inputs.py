@@ -413,3 +413,86 @@ def test_submit_records_the_identity_the_runner_will_report(
 
     assert manifest["deck_content_hash"] == decks[nominal]
     assert manifest["repair_deck_hashes"] == {slow: decks[slow]}
+
+
+# -- a fragment the engine does not get -------------------------------------- #
+
+
+def test_a_fragment_removed_while_its_identity_is_taken_fails_before_any_stage(
+    tmp_path, monkeypatch
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    fragment = _include_fragment(tmp_path, SS)
+    inner = macro_lib.file_include_names
+
+    def removing(path):
+        names = inner(path)  # the deck is read; its fragment is not hashed yet
+        if str(fragment) in names:
+            fragment.unlink()
+        return names
+
+    monkeypatch.setattr(macro_lib, "file_include_names", removing)
+    ran = _record_stage_runs(monkeypatch)
+    with pytest.raises(PlaceAndRouteError, match=f"cannot be.*corner '{SS}'"):
+        run_place_and_route(request_path)
+    assert not fragment.exists()
+    assert ran == []
+
+
+def _warn_at_script(monkeypatch, suffix: str) -> None:
+    """Make the engine run of ``*{suffix}.tcl`` report a missing include."""
+    inner = place_and_route.subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        completed = inner(cmd, **kwargs)
+        if os.path.basename(cmd[-1]).endswith(f"{suffix}.tcl"):
+            completed.stdout = (completed.stdout or "") + (
+                "[WARNING STA-0025] slow.lib line 2, cannot open include file "
+                "../views/arcs.inc .\n"
+            )
+        return completed
+
+    patch_openroad_run(monkeypatch, fake_run)
+
+
+@pytest.mark.parametrize(
+    ("script", "stage"),
+    [
+        ("_floorplan", "floorplan"),
+        ("_place", "place"),
+        ("_cts", "cts"),
+        ("_route", "route"),
+        ("_route_corners", "route"),
+    ],
+)
+def test_an_include_the_engine_misses_fails_before_the_stage_commits(
+    tmp_path, monkeypatch, script, stage
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
+    _warn_at_script(monkeypatch, script)
+    with pytest.raises(PlaceAndRouteError, match="'../views/arcs.inc' at") as error:
+        run_place_and_route(request_path)
+    assert "openroad invocation" in str(error.value)
+
+    _stub_openroad_success(monkeypatch)  # drops the warning
+    ran = _record_stage_runs(monkeypatch)
+    run_place_and_route(request_path, resume=True)
+    stages = list(place_and_route.STAGE_ORDER)
+    assert ran == stages[stages.index(stage) :]
+
+
+def test_an_include_a_post_route_session_misses_fails_the_run(tmp_path, monkeypatch):
+    request_path = _env(
+        tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]), post_route_spef=True
+    )
+    _warn_at_script(monkeypatch, "_route_spef")
+    with pytest.raises(PlaceAndRouteError, match="post-route timing sessions"):
+        run_place_and_route(request_path)
+
+
+def test_a_missed_include_is_left_to_the_engine_without_repair_corners(
+    tmp_path, monkeypatch
+):
+    request_path = _env(tmp_path, monkeypatch, pdk=_pdk())
+    _warn_at_script(monkeypatch, "_place")
+    assert run_place_and_route(request_path)["stage_reached"] == "route"

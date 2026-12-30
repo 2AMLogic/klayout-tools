@@ -17,19 +17,22 @@ module loads neither, so both may load it.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import macros as macro_spec
+from ._liberty_includes import engine_unopened_includes
+from ._openroad_engine import checked_output
 from ._tcl import tcl_literal
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
 from .place_and_route_macro_lib import (
     RequiredMacroCell,
+    captured_identity,
     check_output_transition_tables,
     liberty_identity,
-    unopened_includes,
 )
 
 if TYPE_CHECKING:
@@ -255,12 +258,21 @@ class RepairCorners:
                     "what was read -- leave the decks in place and run again"
                 )
 
+    def _opening_includes(self, reader: str) -> AbstractContextManager[None]:
+        """Fail a repair run whose engine, run for ``reader``, reports an
+        include it could not open: that session timed without what it held."""
+        if not self.decks:
+            return nullcontext()
+        return checked_output(partial(_require_opened_includes, reader))
+
     @contextmanager
     def _unchanged(self, paths: Iterable[str], reader: str) -> Iterator[None]:
-        """:meth:`require_unchanged` before and after ``reader``'s engine runs."""
+        """:meth:`require_unchanged` before and after ``reader``'s engine runs,
+        none of which may miss an include."""
         paths = list(paths)
         self.require_unchanged(paths, reader)
-        yield
+        with self._opening_includes(reader):
+            yield
         self.require_unchanged(paths, reader)
 
     def unchanged_decks(self, stage: str) -> AbstractContextManager[None]:
@@ -275,17 +287,20 @@ class RepairCorners:
         paths = _sweep_deck_paths(corners, macros) if self.decks else []
         return self._unchanged(paths, "the post-route corner sweep")
 
-    def require_post_route(
+    @contextmanager
+    def post_route_sessions(
         self,
         model_corners: list[dict[str, str]],
         macros: list[dict[str, Any]] | None,
-    ) -> None:
-        """Check, after the post-route timing sessions, what they read:
+    ) -> Iterator[None]:
+        """Guard the post-route timing sessions, then check what they read:
         ``pdk.corner``'s decks and those of each corner given a timing model."""
+        reader = "the post-route timing sessions"
+        with self._opening_includes(reader):
+            yield
         if self.decks:
             self.require_unchanged(
-                [*self.decks[0][1], *_sweep_deck_paths(model_corners, macros)],
-                "the post-route timing sessions",
+                [*self.decks[0][1], *_sweep_deck_paths(model_corners, macros)], reader
             )
 
     def response_fields(self, target_stage: str) -> dict[str, list[str] | None]:
@@ -328,21 +343,35 @@ def _sweep_deck_paths(
     ]
 
 
-def _require_readable_includes(
+def _require_opened_includes(reader: str, stdout: str, stderr: str) -> None:
+    if missing := engine_unopened_includes(stdout, stderr):
+        raise PlaceAndRouteError(
+            f"{_FIELD}: the engine could not open include_file '{missing[0]}' "
+            f"at {reader}, so it timed without what that file held -- keep the "
+            "file readable by the engine and run again"
+        )
+
+
+def _capture_digests(
     loaded: tuple[tuple[str, tuple[str, ...]], ...],
     required_cells: dict[str, list[RequiredMacroCell]],
-) -> None:
-    """Every ``include_file`` of a repair deck must open: the engine only warns
-    about one that does not, and times the design without what it held."""
+) -> tuple[tuple[str, str | None], ...]:
+    """The identity of every repair deck. Each ``include_file`` must open in the
+    read that takes it: the engine only warns about one that does not, and an
+    identity taken without the file would match itself for the rest of the
+    run."""
+    digests: dict[str, str | None] = {}
     for corner, paths in loaded:
         for path in paths:
-            if missing := unopened_includes(path):
+            digests[path], missing = captured_identity(path)
+            if missing:
                 models = required_cells.get(path)
                 reader = models[0].description if models else f"corner '{corner}'"
                 raise PlaceAndRouteError(
                     f"{_FIELD}: include_file '{missing[0]}' cannot be opened from "
                     f"the working directory, in Liberty '{path}' for {reader}"
                 )
+    return tuple(digests.items())
 
 
 def resolve_repair_corners(
@@ -373,11 +402,7 @@ def resolve_repair_corners(
         )
         for name in ordered
     )
-    _require_readable_includes(loaded, required_cells)
-    paths = dict.fromkeys(path for _, deck in loaded for path in deck)
-    return RepairCorners(
-        loaded, tuple((path, liberty_identity(path)) for path in paths)
-    )
+    return RepairCorners(loaded, _capture_digests(loaded, required_cells))
 
 
 def resolve_run_decks(

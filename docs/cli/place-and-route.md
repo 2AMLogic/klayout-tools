@@ -238,6 +238,8 @@ wrapper can bind the file at each uncovered path along the link chain.
 `klt` lists the files named by the generated Tcl's `read_lef`, `read_liberty`,
 `read_verilog`, `read_def` and `read_spef` commands. This includes the
 selected corner's macro Liberty and the scalar or per-corner `klt sta` SPEF.
+It also lists the `include_file` fragments of each `read_liberty` file,
+resolved from the directory `klt` runs in, as the engine resolves them.
 The wrapper reads these paths from `KLT_OPENROAD_INPUT_FILES`, one absolute
 path per line, with literal `%` encoded as `%25` and newlines as `%0A`.
 Direct wrapper callers can use the same format. Rename an uncovered file
@@ -3494,7 +3496,9 @@ them when `target_stage` is `place` or `cts`. Power still uses `pdk.corner`.
   no-connect pins can omit `lib`.
 - **Every `include_file` of a loaded deck must open** from the directory `klt`
   runs in, or the request fails before any stage runs. OpenROAD only warns
-  about a missing one and times the design without what it held.
+  about a missing one and times the design without what it held, so a run whose
+  engine reports one (`STA-0025`) in a timing session, the post-route sweep
+  included, also fails, before that stage is checkpointed.
 - **Leave the decks in place while the run is in progress.** Their digests are
   taken once, before the first stage, and checked around each engine run that
   reads them: every loaded deck for `place` and `cts`, `pdk.corner`'s and its
