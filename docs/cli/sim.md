@@ -129,7 +129,10 @@ this document (and the code) win.
   only, rejected with `--batch-set`). Applied before the `batch` pre-submit
   job-ceiling assessment (`timeout_s` x units + 120 s vs. `max_job_seconds`),
   so lowering it legitimately silences the warning; the warning still fires
-  whenever the bound truly exceeds the ceiling. No JSON field changes.
+  whenever the bound truly exceeds the ceiling. No report field changes.
+  Repeat the flag on an `--attach` of that `batch` job or shard map; a refusal
+  for leaving it off names the value (see "Waiting, job id, and re-attaching"
+  below).
 - `--resume` — resume from a matching on-disk checkpoint, skipping corners a
   prior interrupted run of this same request already completed, overriding
   the request's own `options.resume` when given. On a sharded `batch` run,
@@ -2270,10 +2273,11 @@ and runner skew from the null-safe `job_ids` / `runner_compatibility`
 roll-ups, which omit the lost shards. The affected corners still report
 `lost_shard` and
 the exit code stays 4; the fields only let an unattended caller tell
-"incomplete, rerun with `--resume` and the same outdir" from a real failure
+"incomplete, finish it from the same outdir" from a real failure
 ([#4856](https://github.com/2AMLogic/klayout-tools/issues/4856)). Unattended
 callers should set `batch.capacity_wait_s` to wait out refusals before falling
-back to `--resume`.
+back to the command
+[that finishes the run](#incomplete-run-recovery-action).
 
 **Lost and interrupted shards are resumable too.** When a batch run ends with
 any corner that never ran (`lost_shard`, `batch_launch_credentials`,
@@ -2283,7 +2287,8 @@ state to resume from (the shard map, else the `--resume` checkpoint),
 `environment.remote` additionally carries `unrun_units` (count) and
 `resumable: true`, with `shard_map` naming the retained file (repo-relative
 when it lies inside a git repo, absolute otherwise), and stderr names
-the `--resume` rerun once. Each affected shard is a `null` entry in
+the rerun once
+([which command](#incomplete-run-recovery-action)). Each affected shard is a `null` entry in
 `environment.remote.fleet[]` at its own index, as for unlaunched shards above.
 Absent when every unit ran. `unrun_units` counts
 every corner that never ran; `unlaunched_shards` (above) counts only shards that
@@ -2315,6 +2320,45 @@ it counts budget and orphan skips only, never a fail-fast-probe abort. With
 neither a retained checkpoint nor a shard map -- an unsharded run without
 `--resume` -- the report carries none of these fields and no hint, exactly
 as for a lost shard.
+
+<a id="incomplete-run-recovery-action"></a>
+**Which command finishes an incomplete sharded run**
+([#12042](https://github.com/2AMLogic/klayout-tools/issues/12042)). `--resume`
+refuses the shard map of a deck the worker partly reads for itself: a
+worker-read `.include` ([rule](#resume-worker-read-include-shard-map)) or a
+worker-resolved `.lib` ([rule](#resume-worker-resolved-lib)). When such a run
+has lost shards, unlaunched and unfinished ones included,
+`environment.remote` also carries `recovery_action: "attach_shard_map"`. The
+field has no other value and is otherwise absent. Rerun the same request with
+the same `-o`, choosing by it:
+
+| `resumable` | `recovery_action` | Command that finishes the run |
+| --- | --- | --- |
+| `true` | `"attach_shard_map"` | `--attach <shard_map>` (plain), in place of `--resume` |
+| `true` | absent | `--resume` |
+
+`resumable` and the counts keep their meaning in both rows. A repo-relative
+`shard_map` is relative to the repository root, so resolve it (or run from the
+root) before passing it to `--attach`. The stderr hint names the same command,
+with the map's absolute path.
+
+- The plain attach launches the shards the map records as `submitted` under
+  their recorded job ids, waits for running ones and collects finished ones.
+  Worker-read `.include` entries are reported under
+  `netlist_closure_unverified`.
+- It never replaces a job. Units still `lost_shard` after an attach, with no
+  `unlaunched_shards` and no job still running, stay lost however often it is
+  repeated: run them from a request narrowed to them.
+- `--attach` ignores `--wait-for-capacity`, with a note in `diagnostics[]`. A
+  `batch.capacity_wait_s` in the request still applies to the launches.
+- `--attach <shard_map> --collect-partial` is collection only: it launches
+  nothing and waits for nothing.
+- A run whose only outstanding units were skipped by the worker (below) has no
+  `recovery_action`, because an attach collects the same skips. `--resume` runs
+  them for a verifiable deck. For a worker-read one it is refused, and they
+  need a request narrowed to them.
+- A shard map written by an earlier klt does not list worker-resolved `.lib`
+  files, so a report from such a map carries no `recovery_action` for them.
 
 **What `--resume` does with a retained shard map**
 ([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
@@ -3253,8 +3297,9 @@ shards above (when no shard returned a remote block there is no `fleet`; see
 [Reading the job records](#batch-job-records)). The exit code is `4`
 (incomplete). With every shard `done` the report equals a plain `--attach`;
 with none done every unit is lost. The map is changed only by collected state,
-so a later plain `--attach` (or `--resume`) still finishes the remaining
-shards. Without `--attach <shard map>` the flag is refused
+so a later plain `--attach` still finishes the remaining shards, as does
+`--resume` unless the report carries
+[`recovery_action`](#incomplete-run-recovery-action). Without `--attach <shard map>` the flag is refused
 (`error.code: "collect_partial_requires_attach"`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
@@ -3944,6 +3989,19 @@ into the request each member submits, so a member's job attaches in its own
 directory with the unchanged request file and no flags. A receipt without
 `attach_request_sha256` (written by an earlier `klt`) needs the original flags
 repeated ([#11816](https://github.com/2AMLogic/klayout-tools/issues/11816)).
+`--timeout-s` is not among them, so repeat it on the attach. A receipt or
+submit-only shard map records the submitted
+`options.timeout_s` as `submitted_timeout_s`, and a `resume_fingerprint_mismatch`
+against a request with another value says which `--timeout-s` to pass. An
+integer value, or a float at or below zero, can only be restored in the request
+file, since the flag is read as a float and must be positive. A record without
+the field keeps the plain refusal
+([#11882](https://github.com/2AMLogic/klayout-tools/issues/11882)).
+The refusal itself launches nothing, but the attach it advises is an ordinary
+one: on a shard map left by an interrupted submit, a plain `--attach` launches
+the shard still recorded as `submitted`, if it never started, under its recorded
+job id. The message then says so; `--attach --collect-partial` launches
+nothing.
 New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
@@ -4602,6 +4660,7 @@ fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
 `request_sha256`, `attach_request_sha256` (corner receipts only; see
 [Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)),
+`submitted_timeout_s` (corner receipts whose request set `options.timeout_s`),
 `units_request_sha256` (the same digest without the fields
 that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `batch.job_ceiling_check`;
@@ -6472,7 +6531,10 @@ A shard map or checkpoint written for a Monte Carlo request before #8390 no
 longer matches, so it cannot be resumed once: re-run without `--resume`, or
 recover it explicitly with
 `--adopt-legacy-fingerprint` ("Adopting a pre-#8390 Monte Carlo shard map").
-Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
+Non-Monte Carlo fingerprints did not change. A map that still matches but
+cannot show which init lines its jobs ran is refused too, and kept; the same
+flag adopts it ("Adopting a shard map of unknown init lines").
+Without `--resume` an existing map is ignored and
 overwritten. When the sweep finishes with no unrun corner, the map is replaced
 by a completion record (below); a sharded `--attach` keeps its map (by its
 path or by one shard's job id, [#10913](https://github.com/2AMLogic/klayout-tools/issues/10913);
@@ -10097,11 +10159,13 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `--resume`, and for a shard map also `--attach` and `--submit-only`, refuse it
   with `resume_fingerprint_mismatch` before any result is reused or job
   submitted, and leave the file as written. This includes requests that never
-  declared init lines: a blocking run's shard map records no digest, so finish
-  outstanding blocking batch runs before upgrading. For an older map, keep it
-  and use `--attach <job id>` for each shard, or submit again in another
-  output directory. New maps and records carry
-  `fingerprint_keys_ngspice_init` and need no digest for this.
+  declared init lines: a blocking run's shard map records no digest. For an
+  older map, keep it: finish it with the client that wrote it, one from before
+  #11270 (`0.10.14.dev1098` or earlier), adopt it with `--resume
+  --adopt-legacy-fingerprint` ("Adopting a shard map of unknown init lines"),
+  use `--attach <job id>` for each shard, or submit again in another output
+  directory. New maps and records carry `fingerprint_keys_ngspice_init` and
+  need no digest for this.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested
@@ -10146,7 +10210,8 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
     `resume_fingerprint_mismatch` before any S3 read or write, naming the
     library. Delete the file or drop `--resume` to run every unit again;
     `--attach <batch-shards.json> --collect-partial` still reports the jobs
-    that finished;
+    that finished, and a plain `--attach <batch-shards.json>` finishes an
+    incomplete run ([which command](#incomplete-run-recovery-action));
   - does not reuse the corners in a `checkpoint.json`, and says so on stderr;
   - refuses an unsharded request whose `batch-receipt.json` names an earlier
     job, with `resume_fingerprint_mismatch`. The error names the library and
@@ -10336,7 +10401,8 @@ request's resume fingerprint moved when the drawn seeds were keyed in, so a
 that client's nor any later one, and `--resume`, `--batch-set --resume` and
 `--attach <map>` refuse with `resume_fingerprint_mismatch` although the
 request did not change. `--adopt-legacy-fingerprint` is the explicit way back
-for exactly that format, on sharded `batch` work only:
+for that format, on sharded `batch` work only (it also adopts a map of unknown
+init lines, described after this one):
 
 - `klt sim <request> --resume --adopt-legacy-fingerprint` (also a
   `--batch-set` member) validates the whole map, rewrites it and the
@@ -10346,7 +10412,9 @@ for exactly that format, on sharded `batch` work only:
   submitted. Every check `--resume` makes on what it would reuse runs before
   the first write (the map, the resolved fleet location, a library only the
   worker reads, a completion record), so a refused resume leaves both files as
-  they were. The next `--resume` needs no flag.
+  they were. The map is written before the checkpoint; a run stopped between
+  the two is completed by the next `--resume`. The next `--resume` needs no
+  flag.
 - `klt sim <request> --attach <batch-shards.json> --collect-partial
   --adopt-legacy-fingerprint` reports the finished shards without writing
   anything: the map and checkpoint are left byte for byte. The flag on a map
@@ -10424,6 +10492,70 @@ deck with includes is refused the same way. Completion records
 (`batch-complete.json`) of a finished pre-#8390 run are not adopted: the run
 is finished, so nothing is stranded.
 
+### Adopting a shard map of unknown init lines (`--adopt-legacy-fingerprint`, [#11960](https://github.com/2AMLogic/klayout-tools/issues/11960))
+
+A blocking sharded run's `batch-shards.json` written before
+[#11270](https://github.com/2AMLogic/klayout-tools/issues/11270) records no
+request digest, so nothing shows which `options.ngspice_init` lines its jobs
+ran. That is so even for a request that declares none: somebody may have
+removed the lines across the upgrade. `--resume` therefore refuses the map,
+before any upload or submission, and leaves it as written.
+
+`klt sim <request> --resume --adopt-legacy-fingerprint` (also a `--batch-set`
+member) is your assertion that those jobs ran without declared init lines. It
+applies only when all of these hold:
+
+- the map's `fingerprint` is the one this request computes now, so the
+  netlist, include closure, model library, units, seeds and settings match;
+- the map records no `request_sha256` and no `dispatch_request_sha256` (a
+  mismatched digest stays refused);
+- the request declares no `options.ngspice_init`.
+
+Every check `--resume` makes on what it would reuse runs before the first
+write. The map is written first, recording the adoption
+(`adopted_unkeyed_ngspice_init`: the adopted `job_ids` and the verdicts below),
+then the checkpoint. A run stopped between the two is completed by the next
+`--resume`, which applies the recorded verdicts to the checkpoint. Finished
+shards and checkpointed units are reused, and only outstanding units are
+submitted. The next `--resume` needs no flag. A checkpoint that records
+this request's `request_sha256` is reused by the ordinary rule above: its units
+do not rest on your assertion and are not listed below.
+
+The assertion is checked against what each adopted job's worker reported about
+its init file (`worker_environment.ngspice_init`). A unit whose job read
+request-declared lines (`source: "request"`) is not reused: it runs again (a
+job still running at the resume is judged when collected, and its units run on
+the next `--resume`). This covers checkpointed units too. One whose checkpoint
+recorded no worker evidence has its job's outputs read again; if those are
+gone, it is kept on your assertion. `--attach` of an adopted map, or of one of
+its job ids, applies the same rule. Each such run reports:
+
+```json
+{
+  "unkeyed_ngspice_init": {
+    "established_by": "user_assertion",
+    "worker_verified_units": ["default/novdd/27C/mc0", "…"],
+    "asserted_units": ["default/novdd/27C/mc5", "…"],
+    "unverified_units": [
+      {"corner_id": "default/novdd/27C/mc10", "reason": "worker evidence shows the job ran request-declared options.ngspice_init lines, which this request does not declare"}
+    ]
+  }
+}
+```
+
+The block sits under `environment.remote` and is kept in the completion
+record. `worker_verified_units` had a job report naming an init file no request
+line produced (`thread_pin`, `home` or `none`). `asserted_units` had no usable
+report, for example a checkpoint an older client wrote for a job whose outputs
+are gone: they rest on your assertion alone. `established_by` is
+`worker_evidence` only when every reused unit is in the first list, else
+`user_assertion`. `unverified_units` lists
+each unit set aside, with its `reason`.
+
+`--attach <shard map> --collect-partial --adopt-legacy-fingerprint` does not
+adopt such a map. To read one without resuming it, use `--attach <job id>` per
+shard.
+
 **Migration boundaries.** A consumer pinning a client across a long campaign
 can tell from these which retained state survives an upgrade:
 
@@ -10431,10 +10563,11 @@ can tell from these which retained state survives an upgrade:
 | --- | --- | --- |
 | [#8390](https://github.com/2AMLogic/klayout-tools/issues/8390), drawn Monte Carlo seeds keyed | `0.9.3.dev6706+gfc4d84906829` → `0.9.3.dev6710+g6150fcccafe6` | Maps and checkpoints of Monte Carlo requests; recoverable with `--adopt-legacy-fingerprint` |
 | [#8395](https://github.com/2AMLogic/klayout-tools/issues/8395), netlist `.include` closure keyed | `0.9.3.dev6836+ga3b741ff0a3e` → `0.9.3.dev6847+gd54a8815ebc9` | Maps and checkpoints of decks with includes; not recoverable, re-run |
-| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Maps and checkpoints of requests that declare init lines; an older one is used only while its `request_sha256` names the request |
+| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Maps and checkpoints of requests that declare init lines; an older one is used only while its `request_sha256` names the request. Also a blocking run's shard map of **any** request, which records no digest: recoverable with `--adopt-legacy-fingerprint` when the request declares no lines |
 
 A non-Monte Carlo deck without includes or init lines kept its fingerprint
-across all three.
+across all three. That alone does not make a blocking run's map from before
+#11270 usable: it needs the adoption above.
 
 ## Timeout-budget hint
 

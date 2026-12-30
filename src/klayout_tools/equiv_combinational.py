@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from ._provenance import yosys_version
@@ -20,7 +21,7 @@ from .equiv_errors import EquivError
 from .equiv_gold_x import GOLD_X_OUTPUTS_FIELD, IGNORE_GOLD_X_FIELD
 from .equiv_gold_x_scan import scan_gold_x_outputs
 from .equiv_opaque import opaque_cell_diagnostic
-from .equiv_opaque_check import opaque_check
+from .equiv_opaque_check import guard_stop, opaque_check
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
@@ -70,6 +71,7 @@ def run_combinational(
     """Check for declared macros (#10887), then write the ``miter -equiv`` /
     ``sat -prove-asserts`` script, run it with ``run_yosys_fn``, classify the
     result, replay a counterexample with ``confirm_fn``, and build the report.
+    A script stopped at an instance nothing declares ends as that check (#10911).
     ``ignore_gold_x`` (#11742) relaxes
     the proof and the replay on gold ``x`` bits, and runs a second Yosys pass
     to name the gold outputs that can be ``x``."""
@@ -84,7 +86,8 @@ def run_combinational(
 
     inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     run_yosys = inputs.snapshot.runner(run_yosys_fn)
-    stop = opaque_check(
+    check = partial(
+        opaque_check,
         inputs.gold,
         inputs.gate,
         output_dir,
@@ -93,6 +96,7 @@ def run_combinational(
         private_root=inputs.snapshot.root,
         run_yosys=run_yosys,
     )
+    stop = check()
     elapsed_s = stop.elapsed_s
     run: _YosysRunResult | None = None
     if not stop.diagnostics:
@@ -109,6 +113,8 @@ def run_combinational(
         run = run_yosys(script_path, effective_timeout_s, yosys_binary)
         _write_yosys_log(log_path, run)
         elapsed_s = round(elapsed_s + run.elapsed_s, 3)
+        if guarded := guard_stop(run, check, elapsed_s):
+            stop, run, elapsed_s = guarded, None, guarded.elapsed_s
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
     # actually invoked above, so a `request.yosys_binary`/`$KLT_YOSYS_BINARY`

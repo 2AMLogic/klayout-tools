@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_legacy_fingerprint, sim_batch_owner, sim_batch_pdk
+from . import sim_batch_owner, sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
 from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
@@ -313,6 +313,9 @@ def open_shard_manifest(
         # The map keeps the key its fingerprint was keyed with, so a later
         # attach can re-key itself under the same nonces (issue #11581).
         location[sim_batch_shard_map.CLOSURE_KEY] = list(run.closure or ())
+    if run is not None and run.worker_libraries:
+        key = sim_batch_shard_nonce.WORKER_LIBRARIES_KEY
+        location[key] = list(run.worker_libraries)
     manifest = _ShardManifest.open(
         artifacts_dir,
         fingerprint,
@@ -372,7 +375,9 @@ def _merged_jobs(
         return dispatched
     if dispatched is None:
         return harvested
-    block = sim_batch_legacy_fingerprint.merged_block(harvested, dispatched)
+    from . import sim_batch_init_lines  # deferred: it imports sim_batch
+
+    block = sim_batch_init_lines.merged_block(harvested, dispatched)
     if not job_records(harvested):  # an adoption's provenance alone (#11555)
         return {**dispatched, **block}
     if isinstance(dispatched.get("fleet"), list):

@@ -19,6 +19,7 @@ import pytest
 
 from klayout_tools import equiv, equiv_sequential
 from klayout_tools.equiv import run_equiv
+from klayout_tools.equiv_yosys import INSTANCE_GUARD
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
@@ -123,7 +124,8 @@ def test_engine_scripts_elaborate_and_lower_each_side_in_order(tmp_path):
         assert len(proc_idxs) == 2
         for i in proc_idxs:
             assert lines[i - 1] == "hierarchy -check -top top"
-            assert lines[i + 1] == "memory_map"
+            assert lines[i + 1] == INSTANCE_GUARD  # issue #10911
+            assert lines[i + 2] == "memory_map"
 
     comb_path = str(tmp_path / "comb.ys")
     equiv._write_script(
@@ -143,8 +145,9 @@ def test_engine_scripts_elaborate_and_lower_each_side_in_order(tmp_path):
         # `proc` too, so a `-defer`red module-qualified override is materialized
         # before it is lowered. Issue #11164: only ROMs are mapped here.
         assert comb_lines[i - 1] == "hierarchy -check -top top"
-        assert comb_lines[i + 1] == "memory_map -rom-only"
-        assert comb_lines[i + 2] == "opt_clean"
+        assert comb_lines[i + 1] == INSTANCE_GUARD
+        assert comb_lines[i + 2] == "memory_map -rom-only"
+        assert comb_lines[i + 3] == "opt_clean"
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")

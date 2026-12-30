@@ -1423,8 +1423,8 @@ def run_sim(
       refused on any other form.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
-    - ``adopt_legacy_fingerprint`` adopts a pre-#8390 Monte Carlo shard map on
-      resume or partial attach. See "Adopting a pre-#8390 Monte Carlo shard map".
+    - ``adopt_legacy_fingerprint``: adopt an older client's corner-request shard
+      map: pre-#8390 Monte Carlo, or (resume only) pre-#11270 unknown init lines.
     - ``retry_errored`` re-runs each errored batch unit once on resume (#11689).
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
