@@ -2220,6 +2220,13 @@ canonical JSON (sorted object keys, `,`/`:` separators, ASCII escapes):
 - So `_comment` edits, whitespace and object key order do not move it. Array
   order and every other change (including `1` rewritten as `1.0`) do.
 
+`klt erc` takes both hashes from the one read of the file whose declarations it
+grades, and `klt signoff` does the same for the revision it verifies, so a save
+during either cannot pair one revision's verdict with another's hash.
+`_comment` values are opaque to `klt signoff` too: a number there that
+overflows (`1e400`) or is nonstandard (`NaN`) is ignored, while one anywhere
+else still makes the spec unreadable.
+
 It is `null` only for a document nested too deeply to walk, and absent from
 reports written before issue #12244. `klt signoff` item 11 accepts the spec
 on disk when **either** hash matches; `klt erc --check` (cheap mode) compares

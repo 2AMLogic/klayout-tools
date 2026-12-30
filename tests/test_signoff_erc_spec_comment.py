@@ -13,9 +13,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 
 import pytest
 
+import klayout_tools.erc
 from klayout_tools.erc import (
     ErcError,
     rerun_erc_report,
@@ -28,6 +30,7 @@ from klayout_tools.erc_spec import _SPEC_KEYS
 from klayout_tools.erc_spec_digest import canonical_spec_hash
 from klayout_tools.erc_supply_domain import RAIL_BINDING_KEY
 from klayout_tools.signoff import build_tier_report
+from klayout_tools.signoff_power_delivery import _erc_supply_spec
 from test_erc_tie_anchor import _layout, _spec
 from test_signoff import (
     LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE,
@@ -172,6 +175,98 @@ def test_item_11_is_stale_after_a_semantic_edit(tmp_path, edit):
 
     graded = _grade(parts)
     assert (graded["status"], graded["reason"]) == ("unmet", "stale_evidence")
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "NaN", "Infinity"])
+def test_a_non_finite_number_in_an_annotation_stays_opaque(tmp_path, number):
+    spec = _supply_spec()
+    parts, _ = _run(tmp_path, spec)
+    graded = _grade(parts)
+    assert graded["status"] == "met"
+
+    text = json.dumps(_annotated(spec, "N")).replace('"N"', f'{{"units": {number}}}')
+    (tmp_path / "supply.json").write_text(text)
+
+    assert validate_erc_spec(str(tmp_path / "supply.json"))["status"] == "valid"
+    assert _grade(parts) == graded
+
+
+def test_a_non_finite_annotation_present_during_the_run_grades_met(tmp_path):
+    spec = _annotated(_supply_spec(), {"units": float("inf")})
+    parts, _ = _run(tmp_path, spec)
+
+    assert _grade(parts)["status"] == "met"
+
+
+def test_a_non_finite_number_outside_an_annotation_is_still_rejected(tmp_path):
+    spec = _supply_spec()
+    parts, _ = _run(tmp_path, spec)
+    spec["nets"][0]["units"] = float("inf")
+    (tmp_path / "supply.json").write_text(json.dumps(spec))
+
+    assert _grade(parts)["reason"] == "supply_spec_incomplete"
+
+
+def _without_supplies() -> dict:
+    spec = _supply_spec()
+    for net in spec["nets"]:
+        net["kind"] = "signal"
+    return spec
+
+
+def test_both_hashes_pin_the_spec_erc_graded_not_a_later_save(tmp_path, monkeypatch):
+    """A semantic edit saved while ERC is analysing the layout."""
+    load_layout = klayout_tools.erc.load_layout
+
+    def save_then_load(*args):
+        (tmp_path / "supply.json").write_text(json.dumps(_without_supplies()))
+        return load_layout(*args)
+
+    monkeypatch.setattr(klayout_tools.erc, "load_layout", save_then_load)
+
+    parts, report = _run(tmp_path, _supply_spec())
+
+    graded_bytes = json.dumps(_supply_spec()).encode()
+    assert report["provenance"]["spec"] == {
+        "content_hash": f"sha256:{hashlib.sha256(graded_bytes).hexdigest()}",
+        CANONICAL: canonical_spec_hash(_supply_spec()),
+    }
+    assert _grade(parts)["reason"] == "stale_evidence"
+
+
+@pytest.mark.parametrize(
+    ("first", "replacement", "reason"),
+    [
+        (_supply_spec, _without_supplies, None),
+        (_without_supplies, _supply_spec, "stale_evidence"),
+    ],
+    ids=["cited-then-edited", "edited-then-restored"],
+)
+def test_signoff_verifies_the_revision_it_parsed(
+    tmp_path, monkeypatch, first, replacement, reason
+):
+    """The spec is replaced between signoff parsing it and checking its hash:
+    the hash must still describe the parsed revision."""
+    _, report = _run(tmp_path, _supply_spec())
+    spec_path = tmp_path / "supply.json"
+    spec_path.write_text(json.dumps(first()))
+    pending = tmp_path / "next.json"
+    pending.write_text(json.dumps(replacement()))
+    loads = json.loads
+
+    def loads_then_replace(*args, **kwargs):
+        document = loads(*args, **kwargs)
+        if pending.exists():
+            os.replace(pending, spec_path)
+        return document
+
+    monkeypatch.setattr(json, "loads", loads_then_replace)
+
+    facts, actual = _erc_supply_spec({"envelope": report, "spec": {}})
+
+    assert not pending.exists()
+    assert actual == reason
+    assert facts is None or facts["supply_nets"] == ["VPWR", "VGND"]
 
 
 @pytest.mark.parametrize(

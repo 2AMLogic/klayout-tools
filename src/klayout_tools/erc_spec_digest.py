@@ -41,13 +41,17 @@ _SPEC_OBJECTS: tuple[tuple[str, ...], ...] = (
 _ANNOTATIONS = frozenset((*path, ANNOTATION_KEY) for path in _SPEC_OBJECTS)
 
 
+def strip_annotations(document: Any) -> Any:
+    """``document`` without its ``_comment`` annotations."""
+    return strip_path_patterns(document, _ANNOTATIONS)
+
+
 def canonical_spec_hash(document: Any) -> str | None:
     """``sha256:`` digest of the parsed spec ``document`` without its
     ``_comment`` annotations, as canonical JSON: whitespace and object key
     order do not move it, array order and every other key or value do.
     ``None`` for a document nested too deeply to walk."""
     try:
-        stripped = strip_path_patterns(document, _ANNOTATIONS)
-        return f"sha256:{canonical_json_sha256(stripped)}"
+        return f"sha256:{canonical_json_sha256(strip_annotations(document))}"
     except RecursionError:
         return None

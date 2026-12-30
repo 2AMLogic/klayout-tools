@@ -23,6 +23,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from ._digest import content_hash_bytes
 from ._layer_spec import parse_layer_datatype_strict
 from ._text import inline_excerpt
 
@@ -119,18 +120,22 @@ def resolve_tool_binary(
 
 def _read_json_file(
     path: str, *, noun: str, missing: str, error_cls: type[Exception]
-) -> Any:
-    """The checks, UTF-8 ``json.load`` and error wrapping shared by
+) -> tuple[Any, str]:
+    """The checks, UTF-8 JSON decode and error wrapping shared by
     :func:`load_request_json` and :func:`load_spec_json`. ``noun`` names the
-    file in the read/parse messages; ``missing`` prefixes the missing-file one."""
+    file in the read/parse messages; ``missing`` prefixes the missing-file one.
+
+    Returns ``(document, digest)``: the file is read **once**, so the
+    ``sha256:`` digest is over the exact bytes parsed."""
     if not os.path.exists(path):
         raise error_cls(f"{missing}: {path}")
     if os.path.isdir(path):
         raise error_cls(f"not a file: {path}")
 
     try:
-        with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        return json.loads(raw.decode("utf-8")), content_hash_bytes(raw)
     except (OSError, UnicodeDecodeError) as exc:
         raise error_cls(f"could not read {noun} '{path}': {exc}") from exc
     except (ValueError, RecursionError) as exc:
@@ -151,7 +156,7 @@ def load_request_json(request_path: str, error_cls: type[Exception]) -> Any:
     """
     return _read_json_file(
         request_path, noun="request", missing="file not found", error_cls=error_cls
-    )
+    )[0]
 
 
 def load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any]:
@@ -164,12 +169,20 @@ def load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any]
     object" itself -- all three callers need that exact check, folded in
     here rather than left to each caller.
     """
-    spec = _read_json_file(
+    return load_spec_json_with_digest(spec_path, error_cls)[0]
+
+
+def load_spec_json_with_digest(
+    spec_path: str, error_cls: type[Exception]
+) -> tuple[dict[str, Any], str]:
+    """:func:`load_spec_json` plus the ``sha256:`` digest of the bytes it
+    parsed, for a caller that pins the spec in its report (issue #12244)."""
+    spec, digest = _read_json_file(
         spec_path, noun="spec", missing="spec file not found", error_cls=error_cls
     )
     if not isinstance(spec, dict):
         raise error_cls(f"spec '{spec_path}' must be a JSON object")
-    return spec
+    return spec, digest
 
 
 ANNOTATION_KEY = "_comment"

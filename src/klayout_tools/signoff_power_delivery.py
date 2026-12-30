@@ -47,7 +47,7 @@ from typing import Any, cast
 from . import signoff_power_delivery_routed_def as _routed_def
 from ._jsonnum import is_finite_number, is_int
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
-from .signoff_base import SignoffError, _read_json_source
+from .signoff_base import SignoffError
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_erc import _erc_envelope_refusal
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
@@ -56,7 +56,10 @@ from .signoff_power_delivery_route import (
     _require_route_for_drc,
     _strap_layers,
 )
-from .signoff_power_delivery_spec_hash import _erc_supply_spec_hash_reason
+from .signoff_power_delivery_spec_hash import (
+    _erc_supply_spec_hash_reason,
+    _read_erc_supply_spec,
+)
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
@@ -352,13 +355,11 @@ def _erc_supply_spec_document(
     """
     read_reason: str | None = None
     for candidate in _erc_supply_spec_candidates(spec_path, spec):
-        try:
-            document = _read_json_source(candidate, "erc spec")
-        except SignoffError:
+        read = _read_erc_supply_spec(candidate)
+        if read is None:
             continue
-        if not isinstance(document, dict):
-            continue
-        hash_reason = _erc_supply_spec_hash_reason(envelope, candidate, document)
+        document, actual_hash = read
+        hash_reason = _erc_supply_spec_hash_reason(envelope, actual_hash, document)
         if hash_reason is None:
             return document, None
         if read_reason is None:
