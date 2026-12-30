@@ -1233,6 +1233,21 @@ that failure with its own code, `klayout_crashed` (issue #11340) — see
 [Engine crash: `klayout_crashed` and the deck's thread
 count](#engine-crash-klayout_crashed-and-the-decks-thread-count).
 
+**A timeout names how far the deck got (issue #12297).** A killed run leaves
+no report, so a deck can say where it is: one stdout line
+`klt-drc-progress: <name>`, printed **before** the work it names and flushed
+(`$stdout.flush` — KLayout buffers `puts`, and a killed process loses the
+buffer). When `--timeout-s` expires, the error message ends with
+`; last reached in the deck: <name>` in both formats, and the JSON envelope
+carries the name as `error.last_progress`. This works with and without
+`--keep-deck-artifacts`. A run stopped before the first line, or a deck that
+prints none, reports the plain timeout with no name. Under `--backend batch`
+the client quotes the runner's message, so the name is in `error.message`
+only, and needs a runner image that has this feature. The packaged ASAP7 deck
+prints a line for each DRM table and for each costly rule; any `--deck-file`
+deck may print its own. The lines are left out of `deck_output`; the raw
+`deck-stdout.log` keeps them.
+
 **A partially-executed deck is never reported as clean (issue #1941).** The
 report file's *presence* is not a completion signal either: a PDK-native
 deck typically calls `report(...)` near the top and appends rules as they
@@ -2075,8 +2090,9 @@ real open_pdks install never pays for the extra probe.
 - **Deck stdout as additive evidence (issue #6613).** Every `--engine
   klayout` run that produced a report carries the deck's own captured
   stdout in the additive top-level `deck_output` field:
-  `{"stdout": "<text>", "truncated": <bool>, "line_count": <int>}`. A
-  PDK-native deck logs real execution evidence klt otherwise discarded on
+  `{"stdout": "<text>", "truncated": <bool>, "line_count": <int>}`. The
+  `klt-drc-progress:` lines (issue #12297) are not part of it, nor of its
+  `line_count`. A PDK-native deck logs real execution evidence klt otherwise discarded on
   success (gf180mcu's density deck logs each computed coverage ratio;
   several decks end with a `DRC RESULT: ...` summary line). The log is
   bounded: past 500 lines only the tail is stored, `truncated: true` is
@@ -5992,6 +6008,12 @@ others have a pair with both ends at least 5 nm (7,369 on left / right,
 1,042 on top / bottom); of 389 V1, 25 meet it only as `5 & 0` and 364 have
 both left and right ends at least 5 nm. The shipped-cell regression
 needed no new deviation.
+
+**Runtime.** `V1.M1.EN.1` and these three end-cap rules are the costliest in
+the deck on a large flat routed block: together 132 s of 175 s on a
+1.05-million-shape slice, in flat and (as they are evaluated flat) in
+hierarchical mode. Size `--timeout-s` accordingly; see the
+[runtime profile](../design/asap7-drc-runtime-profile.md) (issue #12297).
 
 ### Not implemented
 
