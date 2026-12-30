@@ -2585,6 +2585,13 @@ strip lies on that net's metal and has a single possible metal role, the
 existing metal probes establish its coverage. A strip on a different
 cluster, an overhang or an ambiguous metal role still leaves a gap.
 
+**Inductor conductors** (issue #12242). The IHP runset takes a winding metal's
+conductor as that metal minus the `IND` marker, so an unnamed layer may also
+identify a metal by reproducing the complete islands of what the marker of one
+of the `--deck`'s inductor entries leaves. The pins on winding metal inside the
+marker are the inductor's terminals, not routing: they are not probed and
+leave no gap.
+
 <a id="a-source-layer-that-repeats-a-conductor-issue-11907"></a>
 **A source layer that repeats a conductor** (issue #11907). A runset often
 saves a conductor on an unnamed layer (`m0 = m0 & m0`, or any other derived

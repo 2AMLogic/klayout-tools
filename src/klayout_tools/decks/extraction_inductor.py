@@ -39,7 +39,9 @@ class InductorDevice:
     conductor in their own right -- external routing reaches a terminal by
     touching its pin on ``port_metal``, or for a port tied to one
     ``windings`` layer on that layer as well, and a net label there names the
-    terminal's net.
+    terminal's net. ``pins_join_every_winding`` widens that to every
+    ``windings`` layer, for a PDK whose LVS deck connects the pin layer to all
+    of them.
 
     Recognition follows the PDK's own LVS rule (IHP-Open-PDK
     ``ind_derivations.lvs``, see ``provenance``): a ``marker`` polygon
@@ -83,6 +85,7 @@ class InductorDevice:
     port_a_metal: tuple[int, int] | None = None
     port_b_metal: tuple[int, int] | None = None
     centre_tap_metal: tuple[int, int] | None = None
+    pins_join_every_winding: bool = False
 
     @property
     def terminals(self) -> tuple[str, ...]:
