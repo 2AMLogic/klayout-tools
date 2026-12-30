@@ -2,8 +2,9 @@
 
 Issue [#12297](https://github.com/2AMLogic/klayout-tools/issues/12297): a
 large routed stream that an older `decks/asap7.drc` finished in 1,379 s did
-not finish in 6,000 s with the current one. This note records where the extra
-time goes, measured on 2026-12-30.
+not finish in 6,000 s with the deck profiled on 2026-12-30. Optimizing four
+via enclosure rules subsequently reduced median wall time on the tracked
+routed slice by 61.8%. See the [paired measurements](#via-enclosure-optimization).
 
 ## Verdict
 
@@ -138,6 +139,102 @@ Seconds per rule, for every rule that took at least 2 s in any run:
 
 The host was shared and its load moved between runs. The control for that is
 the 263 rules all three decks have: 40.7 s, 40.4 s and 42.0 s.
+
+## Via enclosure optimization
+
+Three alternating runs of each deck gave the following elapsed times on
+the flat routed slice. All six reports contained the same 272 categories
+and the same multiset of 8,341 markers, including cell locations and
+multiplicities.
+
+| Rule | Control runs (s) | Optimized runs (s) | Median control → optimized (s) | Reduction | Markers per report |
+| --- | --- | --- | ---: | ---: | ---: |
+| `V1.M1.EN.1` | 78.207, 77.814, 73.495 | 8.766, 8.415, 9.345 | 77.814 → 8.766 | 88.7% | 7,831 |
+| `V1.M2.EN.2` | 38.310, 36.827, 36.470 | 5.276, 5.194, 5.444 | 36.827 → 5.276 | 85.7% | 0 |
+| `V0.M1.EN.1` | 20.829, 20.514, 18.908 | 6.339, 6.035, 6.331 | 20.514 → 6.331 | 69.1% | 0 |
+| `V2.M3.EN.2` | 2.627, 2.062, 2.019 | 0.994, 0.981, 1.095 | 2.062 → 0.994 | 51.8% | 0 |
+| Full deck | 184.955, 181.596, 173.103 | 69.451, 67.026, 69.305 | 181.596 → 69.305 | 61.8% | 8,341 |
+
+On Manhattan inputs, a rectangular via passes each of these four rules when
+metal covers the rectangle extended by 5 nm at both ends of either axis.
+The deck skips that via only if its 5 nm window touches exactly one merged
+cut. A second cut in the window can shield a projected enclosure measurement,
+even when that second cut has sufficient metal. All remaining cuts go through
+the existing checks with their original input geometry. A layer pair with
+diagonal input edges goes directly to the existing checks.
+
+The filter runs immediately after each rule's native progress message. Its
+full cost is in that rule's time. Both distances in `V1.M1.EN.1` use the
+same candidates. On the flat slice, 8,860 of 108,803 V1 cuts reach the M1
+check and 162 reach the M2 check. For V0 by M1, 2,955 of 82,414 merged cuts
+remain. The filter confirms sufficient M3 enclosure for all 17,372 V2 cuts.
+
+### Reproducing the comparison
+
+The control is the deck landed by PR #12302 at `ea1d71b0ea06`. Both decks ran
+on the [flattened fixture](#fixture) with KLayout 0.30.12 on one shared
+16-vCPU Xeon Platinum 8488C host with 30 GiB RAM. Each run used flat mode,
+one thread and the [timing wrapper](#method). The outer Bash timer includes
+KLayout startup and report writing.
+
+| Input | SHA-256 |
+| --- | --- |
+| Control deck | `2163f867119ff03c94a0f8e9bb5826f922ba399d576b641ee90422a0341b10ea` |
+| Optimized deck | `1234cc082f9dc9cf7fb5a75924b4b91bd4608d7a66a8a9e0108a1e4b4aaea82b` |
+| Flattened GDS | `d06c0724fa248af89c0b1a6a041fcf079cf9972c3955844d187de0213257a405` |
+
+Run this Bash loop from the repository root with `wrap.drc` and
+`slice_flat.gds` from the sections above.
+
+```bash
+git show ea1d71b0ea06:src/klayout_tools/decks/asap7.drc > base.drc
+cp src/klayout_tools/decks/asap7.drc candidate.drc
+TIMEFORMAT='%3R'
+for n in 1 2 3; do
+  for deck in base candidate; do
+    run="$deck-$n"
+    { time timeout --kill-after=5s 1800s klayout -b -r wrap.drc \
+        -rd deck="$PWD/$deck.drc" -rd execution_mode=flat \
+        -rd input="$PWD/slice_flat.gds" -rd report="$PWD/$run.lyrdb" \
+        -rd bench_events="$PWD/$run.events" > "$run.log" 2>&1; } 2> "$run.wall"
+    awk -F '\t' '$1 == "RULE" { printf "%s %.3f\n", $3, $2 - prev; prev = $2 }' \
+      "$run.events" > "$run.rules"
+  done
+done
+```
+
+Compare the full marker values in physical units (µm) in the flat reports.
+The fixture has one cell, so the reported cell and coordinates also give
+the top-cell location. Weighting each entry by its stored multiplicity
+preserves repeated markers.
+
+```python
+from collections import Counter
+from xml.etree import ElementTree as ET
+
+
+def read_report(path):
+    root = ET.parse(path)
+    assert root.findtext("top-cell") == "slice"
+    assert [c.text for c in root.findall("./cells/cell/name")] == ["slice"]
+    assert not root.findall("./cells/cell/references/*")
+    categories = {c.text for c in root.findall("./categories/category/name")}
+    markers = Counter()
+    for item in root.findall("./items/item"):
+        key = (
+            item.findtext("category"),
+            item.findtext("cell"),
+            tuple(v.text for v in item.findall("values/value")),
+        )
+        markers[key] += int(item.findtext("multiplicity"))
+    return categories, markers
+
+
+control = read_report("base-1.lyrdb")
+for n in (1, 2, 3):
+    for deck in ("base", "candidate"):
+        assert read_report(f"{deck}-{n}.lyrdb") == control
+```
 
 ## Following a live run
 

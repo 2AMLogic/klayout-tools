@@ -279,6 +279,24 @@ def two_side_enclosure_violation(via, metal, d)
   short_h & short_v
 end
 
+# An isolated rectangular cut passes all four asymmetric enclosure rules if
+# the metal covers it plus 5 nm at both ends of either axis. On Manhattan
+# inputs only parallel edges contribute to the projected check.
+def via_enclosure_candidates(via, metal)
+  return via unless [via, metal].all? { |layer| layer.dup.raw.non_rectilinear.is_empty? }
+
+  cuts = via.merged
+  rectangles = cuts.rectangles
+  # A nearby cut can shield an edge of its neighbour. Count merged cuts
+  # in each rectangle's own (unmerged) window to keep both in the check.
+  windows = rectangles.extents(5.nm).raw.interacting(cuts, 1, 1)
+  isolated = rectangles.interacting(windows)
+  clear_x = isolated.extents(5.nm, 0).raw.inside(metal)
+  clear_y = isolated.extents(0, 5.nm).raw.inside(metal)
+  # Keep the original input pieces of every remaining cut.
+  via.dup.raw.not_interacting(clear_x + clear_y).clean
+end
+
 # V1.M1.EN.1 requires one complete side to clear 5 nm and its opposite
 # to clear 2 nm. Edge fragments from two notches on the same side still
 # have the same direction, so they cannot stand in for opposite sides.
@@ -296,6 +314,8 @@ end
 # the metal covers, so a via edge outside the metal is found separately, as
 # an edge part neither inside the metal nor on its boundary.
 def missing_end_cap_violation(via, metal)
+  via = via_enclosure_candidates(via, metal)
+  return via if via.is_empty?
   landing = via.interacting(metal)
   uncovered = landing.edges - inside_or_on(landing.edges, metal)
   short_5 = metal.enclosing(via, 5.nm, projection).second_edges
@@ -788,10 +808,11 @@ end
 # and V3 -- note 2 states V3.M3.EN.1 by reference to V2.M2.EN.1 -- and 11 nm
 # by M4 for V3). V1 by M1 has different minimums on the two sides.
 klt_progress("V1.M1.EN.1")
-v1_short_2 = f_m1.enclosing(f_v1, 2.nm, projection).second_edges
-v1_short_5 = f_m1.enclosing(f_v1, 5.nm, projection).second_edges
-(insufficient_enclosure_axis(f_v1, v1_short_2, v1_short_5, 0) &
- insufficient_enclosure_axis(f_v1, v1_short_2, v1_short_5, 90))
+v1_candidates = via_enclosure_candidates(f_v1, f_m1)
+v1_short_2 = f_m1.enclosing(v1_candidates, 2.nm, projection).second_edges
+v1_short_5 = f_m1.enclosing(v1_candidates, 5.nm, projection).second_edges
+(insufficient_enclosure_axis(v1_candidates, v1_short_2, v1_short_5, 0) &
+ insufficient_enclosure_axis(v1_candidates, v1_short_2, v1_short_5, 90))
   .output("V1.M1.EN.1", "Table 3.13.1: M1 enclosure of V1 on opposite sides at least 5 nm and 2 nm")
 klt_progress("V2.M2.EN.1")
 two_side_enclosure_violation(v2, m2, 5.nm)
