@@ -1,5 +1,4 @@
-"""Issue #12252: a bus bit inside a concatenated vector input, and how to
-finish the #11977 scalar-wire rewrite for one.
+"""Issues #12252 and #12254: Icarus timing at concatenated vector inputs.
 
 Icarus 13.0 cannot annotate an `INTERCONNECT` onto `k.a[0]` of
 `.a({s, nb[0]})`. klt does not refuse that shape early; the post-run
@@ -37,7 +36,7 @@ endmodule
 """
 
 # `d1.Y -> k.a[1]` takes 0.2 ns and `d0.Y -> k.a[0]` 0.3 ns after `in` rises
-# at 5 ns, so `k.a` reads `10` at 5.25 ns and `11` at 5.35 ns.
+# at 5 ns. Sample before either arrival, between them, and after both.
 _BENCH = """\
 `timescale 1ns/1ps
 module tb;
@@ -45,7 +44,8 @@ module tb;
   top u (.in(in));
   initial begin
     #5 in = 1;
-    #0.25 $display("SAMPLE %b", u.k.a);
+    #0.05 $display("SAMPLE %b", u.k.a);
+    #0.20 $display("SAMPLE %b", u.k.a);
     #0.1 $display("SAMPLE %b", u.k.a);
     $display("DONE");
     $finish;
@@ -61,16 +61,17 @@ _SDF = """\
  ))))
 """
 
-_BOTH_DELAYED = ["SAMPLE 10", "SAMPLE 11"]
-_LOW_BIT_UNDELAYED = ["SAMPLE 11", "SAMPLE 11"]
+_BOTH_DELAYED = ["SAMPLE 00", "SAMPLE 10", "SAMPLE 11"]
 
 
-def _top(wires: str, d0_output: str, port: str, extra: str = "") -> str:
+def _top(
+    wires: str, d0_output: str, port: str, extra: str = "", *, d1_output: str = "s"
+) -> str:
     return f"""\
 module top(in);
   input in;
   {wires}
-  drv d1(.A(in), .Y(s));
+  drv d1(.A(in), .Y({d1_output}));
   drv d0(.A(in), .Y({d0_output}));
   vec k(.a({port}));
 {extra}endmodule
@@ -82,12 +83,33 @@ _ALL_SCALAR = _top("wire s, s0;", "s0", "{s, s0}")
 _REWRITE_WIRES = "wire [1:0] nb; wire s, s0;"
 
 
-def _run(tmp_path: Path, netlist: str) -> tuple[dict, list[str]]:
+_ASSIGN_BIT = _top(_REWRITE_WIRES, "s0", "{s, s0}", "  assign nb[0] = s0;\n")
+_ASSIGN_OUTPUT = _ALL_SCALAR.replace("top(in);", "top(in, o);\n  output o;").replace(
+    "endmodule", "  assign o = s0;\nendmodule"
+)
+_BUS_BITS = _top("wire [1:0] nb;", "nb[0]", "{nb[1], nb[0]}", d1_output="nb[1]")
+_TWO_READERS = _top("wire s, s0;", "s0", "{s, s0}", "  vec j(.a({s, s0}));\n")
+_TWO_PORT_SDF = _SDF.replace(
+    " ))))",
+    "  (INTERCONNECT d1.Y j.a[1] (0.2:0.2:0.2))\n"
+    "  (INTERCONNECT d0.Y j.a[0] (0.3:0.3:0.3))\n ))))",
+)
+_SCALAR_LOADS = _ASSIGN_BIT.replace(
+    "vec k(.a({s, s0}));", "drv k1(.A(s), .Y()); drv k0(.A(s0), .Y());"
+)
+
+
+def _run(
+    tmp_path: Path,
+    netlist: str,
+    sdf: str = _SDF,
+    receiver: str = "u.k.a",
+) -> tuple[dict, list[str]]:
     """Run the verb with a native Verilog bench; return ``environment.sdf``
     and the port samples."""
     (tmp_path / "dut.v").write_text(_CELLS + netlist, encoding="utf-8")
-    (tmp_path / "tb.v").write_text(_BENCH, encoding="utf-8")
-    (tmp_path / "route.sdf").write_text(_SDF, encoding="utf-8")
+    (tmp_path / "tb.v").write_text(_BENCH.replace("u.k.a", receiver), encoding="utf-8")
+    (tmp_path / "route.sdf").write_text(sdf, encoding="utf-8")
     request = tmp_path / "request.json"
     request.write_text(
         json.dumps(
@@ -129,17 +151,34 @@ def test_mixed_concatenation_passes_preflight_and_fails_the_gate(tmp_path):
 
 @SKIP_NO_ICARUS
 @pytest.mark.parametrize(
-    "netlist",
+    ("netlist", "route", "receiver"),
     [
-        pytest.param(_ALL_SCALAR, id="all-scalar"),
+        pytest.param(_ALL_SCALAR, _SDF, "u.k.a", id="all-scalar"),
+        pytest.param(
+            _BUS_BITS.replace("{nb[1], nb[0]}", "nb"), _SDF, "u.k.a", id="whole-bus"
+        ),
+        pytest.param(
+            _BUS_BITS.replace("{nb[1], nb[0]}", "nb[1:0]"),
+            _SDF,
+            "u.k.a",
+            id="part-select",
+        ),
+        pytest.param(
+            _SCALAR_LOADS,
+            _SDF.replace("k.a[1]", "k1.A").replace("k.a[0]", "k0.A"),
+            "{u.k1.A, u.k0.A}",
+            id="scalar-loads-with-assign",
+        ),
         pytest.param(
             _top(_REWRITE_WIRES, "s0", "{s, s0}", "  drv nb0(.A(s0), .Y(nb[0]));\n"),
+            _SDF,
+            "u.k.a",
             id="bus-driven-by-a-buffer-cell",
         ),
     ],
 )
-def test_advised_rewrite_delivers_both_delays(tmp_path, netlist):
-    sdf, samples = _run(tmp_path, netlist)
+def test_annotatable_wiring_delivers_both_delays(tmp_path, netlist, route, receiver):
+    sdf, samples = _run(tmp_path, netlist, route, receiver)
 
     assert sdf["annotated"] is True
     assert samples == _BOTH_DELAYED
@@ -153,30 +192,101 @@ def test_moving_only_the_driver_still_fails(tmp_path):
         _run(tmp_path, netlist)
 
 
-@SKIP_NO_ICARUS
-def test_assigning_the_bus_back_silently_loses_the_delay(tmp_path):
-    """Why the advice forbids the ``assign``: the run passes and reports the
-    SDF annotated, yet `k.a[0]` switches undelayed. A known false pass
-    (#12254), not wanted behaviour: whatever fixes it updates this test and
-    the advice."""
-    netlist = _top(_REWRITE_WIRES, "s0", "{s, s0}", "  assign nb[0] = s0;\n")
+_UNSAFE = [
+    pytest.param(_ASSIGN_BIT, _SDF, "u.k.a", ["d0.Y → k.a[0]"], id="assign-bus-bit"),
+    pytest.param(_ASSIGN_OUTPUT, _SDF, "u.k.a", ["d0.Y → k.a[0]"], id="assign-output"),
+    pytest.param(
+        _BUS_BITS, _SDF, "u.k.a", ["d1.Y → k.a[1]", "d0.Y → k.a[0]"], id="bus-bits"
+    ),
+    pytest.param(
+        _TWO_READERS,
+        _TWO_PORT_SDF,
+        "{u.k.a, u.j.a}",
+        [f"d{i}.Y → {inst}.a[{i}]" for inst in ("k", "j") for i in (1, 0)],
+        id="two-vector-readers",
+    ),
+]
 
-    sdf, samples = _run(tmp_path, netlist)
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(("netlist", "route", "receiver", "arcs"), _UNSAFE)
+def test_refuse_silent_timing_errors(tmp_path, netlist, route, receiver, arcs):
+    with pytest.raises(
+        FunctionalVerificationError, match="before the build"
+    ) as excinfo:
+        _run(tmp_path, netlist, route, receiver)
+
+    assert f"{len(arcs)} non-zero INTERCONNECT arc" in str(excinfo.value)
+    for arc in arcs:
+        assert arc in str(excinfo.value)
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(("netlist", "route", "receiver", "arcs"), _UNSAFE)
+def test_zero_delays_still_annotate(tmp_path, netlist, route, receiver, arcs):
+    route = route.replace("0.2", "0").replace("0.3", "0")
+    sdf, samples = _run(tmp_path, netlist, route, receiver)
 
     assert sdf["annotated"] is True
-    assert samples == _LOW_BIT_UNDELAYED
+    assert sdf["dropped"] == {}
+    assert samples == ["SAMPLE 1111" if netlist == _TWO_READERS else "SAMPLE 11"] * 3
+
+
+@SKIP_NO_ICARUS
+def test_only_the_assign_read_operand_has_zero_delay(tmp_path):
+    sdf, samples = _run(tmp_path, _ASSIGN_BIT, _SDF.replace("0.3", "0"))
+
+    assert sdf["annotated"] is True
+    assert samples == ["SAMPLE 01", "SAMPLE 11", "SAMPLE 11"]
+
+
+def _preflight(tmp_path, source, route, top="top", scope=None):
+    dut = tmp_path / "dut.v"
+    dut.write_text(source, encoding="utf-8")
+    sdf = tmp_path / "route.sdf"
+    sdf.write_text(route, encoding="utf-8")
+    fvib._reject_sdf_internal_bus_delays(str(sdf), [str(dut)], top, scope)
+
+
+def test_declared_indices_and_escaped_instance_under_annotation_scope(tmp_path):
+    cells = _CELLS.replace("input [1:0] a;", "input wire [2:3] a;")
+    dut = _ASSIGN_BIT.replace("top(in);\n  input in;", "top(input in);").replace(
+        "vec k(", r"vec \k[1] ("
+    )
+    source = cells + dut + "module wrapper; top u(); endmodule"
+    route = r"""(DELAYFILE (DIVIDER /)
+      (CELL (CELLTYPE "top") (INSTANCE) (DELAY (ABSOLUTE
+        (INTERCONNECT d1/Y k\[1\]/a[2] (1))
+        ( interconnect d0/Y /* low wire */ k\[1\]/a[3] (0:0:0.3))
+        (INTERCONNECT d0/Y k\[1\]/a\[3\] (1))
+        (INTERCONNECT d0/Y other/k\[1\]/a[3] (1))
+      ))))"""
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        _preflight(tmp_path, source, route, top="wrapper", scope="u")
+
+    assert "1 non-zero INTERCONNECT arc" in str(excinfo.value)
+    assert r"d0/Y → k\[1\]/a[3]" in str(excinfo.value)
+
+
+def test_second_output_concatenation_is_not_an_input_reader(tmp_path):
+    source = (
+        _CELLS
+        + "module bus_driver(output [1:0] a); endmodule\n"
+        + _TWO_READERS.replace("vec j(", "bus_driver j(")
+    )
+    _preflight(tmp_path, source, _SDF)
+
+
+def test_ambiguous_cell_declaration_does_not_supply_a_bit_mapping(tmp_path):
+    source = _CELLS + "module vec(input [0:1] a); endmodule\n" + _ASSIGN_BIT
+    _preflight(tmp_path, source, _SDF)
 
 
 def test_refusal_explains_the_concatenated_port_rewrite(tmp_path):
     netlist = _top("wire [1:0] nb; wire s;", "nb[0]", "{s, s}", "  vec j(.a(nb[0]));\n")
-    (tmp_path / "dut.v").write_text(_CELLS + netlist, encoding="utf-8")
-    sdf = tmp_path / "route.sdf"
-    sdf.write_text(_SDF.replace("k.a[0]", "j.a"), encoding="utf-8")
-
     with pytest.raises(FunctionalVerificationError) as excinfo:
-        fvib._reject_sdf_internal_bus_delays(
-            str(sdf), [str(tmp_path / "dut.v")], "top", None
-        )
+        _preflight(tmp_path, _CELLS + netlist, _SDF.replace("k.a[0]", "j.a"))
 
     message = str(excinfo.value)
     assert "move all operands from that bus" in message

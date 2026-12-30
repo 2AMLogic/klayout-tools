@@ -682,6 +682,7 @@
         "klayout_tools.functional_verification_sdf_cond_wrapper",
         "klayout_tools.functional_verification_sdf_diagnostics",
         "klayout_tools.functional_verification_sdf_internal_bus",
+        "klayout_tools.functional_verification_sdf_input_concat",
         "klayout_tools.functional_verification_sdf_input_race",
         "klayout_tools.functional_verification_sdf_instance",
         "klayout_tools.functional_verification_sdf_module_index",
