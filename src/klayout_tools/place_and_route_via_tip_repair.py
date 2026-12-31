@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections import Counter
 from itertools import permutations
 
-from .place_and_route_via_index import FixedContacts, TipMetal, merged_grid
+from .place_and_route_via_index import (
+    FixedContacts,
+    TipMetal,
+    merged_grid,
+    via_cell_indices,
+)
 from .place_and_route_via_tip import (
     _SHORT_MAX_NM,
     _TIP_RULES,
@@ -29,12 +34,12 @@ _RETRACT_REACH_NM = 36.0
 _M1_MIN_AREA_NM2 = 504.0
 
 
-def _landing_edges(kdb, top, metal, cut):
+def _landing_edges(kdb, top, metal, cut, via_indices):
     """Index complete sides of rectangular VIA_* pads enclosing a V1 cut."""
     edges = {}
     for inst in top.each_inst():
         via = inst.cell
-        if not via.name.startswith("VIA_") or via.shapes(cut).is_empty():
+        if inst.cell_index not in via_indices or via.shapes(cut).is_empty():
             continue
         cuts = kdb.Region(via.shapes(cut))
         for pad in kdb.Region(via.shapes(metal)).merged().each():
@@ -274,7 +279,7 @@ def _wire_pair(kdb, pair, landings, pad_sides):
     return not _on_pad_side(kdb, wire, pad_sides)
 
 
-def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None, lef_step=1):
+def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indices):
     """``(pad pairs, pad-wire pairs, cut edges)`` repaired."""
     # The merge supplies routing layers only. Require a physical ASAP7 V1
     # layer and respect an explicit cut mapping when the caller supplies one.
@@ -305,13 +310,14 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None, lef_step=1):
     )
     if all(pairs.is_empty() for pairs, _ in queue):
         return 0, 0, 0
-    landings = _landing_edges(kdb, top, metal_index, cut_index)
+    indices = via_cell_indices(layout, top, via_indices)
+    landings = _landing_edges(kdb, top, metal_index, cut_index, indices)
     if not landings:
         return 0, 0, 0
     # Even an ineligible landing (e.g. nested, V0-only or multi-cut) is via
     # metal and cannot supply the routed-wire face of a mixed repair.
     pad_sides = kdb.Shapes()
-    pad_sides.insert(_placed_pads(kdb, layout, top, metal_index).edges())
+    pad_sides.insert(_placed_pads(kdb, top, metal_index, indices).edges())
     protected = _protected_contacts(kdb, layout, top, cut_index)
     partial_sides = _partial_landing_sides(kdb, landings)
     # Keep the full merged conductor polygons available for later boundary checks.
@@ -342,7 +348,15 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None, lef_step=1):
 
 
 def repair_m1_landing_pairs(
-    kdb, layout, top, lef_to_gds, *, report=None, refused=None, lef_step=1
+    kdb,
+    layout,
+    top,
+    lef_to_gds,
+    *,
+    report=None,
+    refused=None,
+    lef_step=1,
+    via_indices=None,
 ) -> int:
     """Return the pad–pad count; ``report`` takes the separate pad–wire and
     pad-cut edge counts.
@@ -351,7 +365,7 @@ def repair_m1_landing_pairs(
     :func:`repair_m1_landing_wire_tips`.
     """
     pads, wires, cut_edges = _repair_m1_pairs(
-        kdb, layout, top, lef_to_gds, refused, lef_step
+        kdb, layout, top, lef_to_gds, refused, lef_step, via_indices
     )
     if report is not None:
         report["m1_landing_pad_wire_pairs_extended"] = wires

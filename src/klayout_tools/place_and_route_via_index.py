@@ -11,6 +11,7 @@ placed-cell metal).
 from __future__ import annotations
 
 from itertools import product
+from typing import Any
 
 #: Bin edge of the finest grid level, about one ASAP7 standard-cell height.
 _BIN_NM = 250.0
@@ -19,6 +20,18 @@ _STEP = 8
 #: The most bins an entry may cover along one axis. Each axis takes the finest
 #: level that keeps to it.
 _SPAN = 8
+
+
+def via_cell_indices(layout: Any, top: Any, routed: set[int] | None) -> set[int]:
+    """The DEF reader supplies the exact set during a merge. Standalone
+    geometry callers without a DEF use KLayout's via naming convention."""
+    if routed is not None:
+        return routed
+    return {
+        cell.cell_index()
+        for cell in layout.each_cell()
+        if cell.cell_index() != top.cell_index() and cell.name.startswith("VIA_")
+    }
 
 
 class ShapeGrid:

@@ -33,7 +33,12 @@ def _draw(path, master, width):
 
 
 @pytest.fixture
-def external(tmp_path, monkeypatch):
+def buffer_master():
+    return "VIA_BUF"
+
+
+@pytest.fixture
+def external(tmp_path, monkeypatch, buffer_master):
     request, routed = map(Path, _build_env(tmp_path, monkeypatch))
     install = tmp_path / "install/asap7/libs.ref" / _CELL
     (install / "lef" / f"{_CELL}.lef").unlink()
@@ -46,20 +51,21 @@ def external(tmp_path, monkeypatch):
     lib.mkdir()
     # Names are independent of the file names and may resemble DEF via cells.
     _draw(lib / "first.gds", "INV", 203)
-    _draw(lib / "second.gds", "VIA_BUF", 601)
+    _draw(lib / "second.gds", buffer_master, 601)
     (lib / "first-alias.gds").symlink_to(lib / "first.gds")
     cells = lib / "cells.lef"
     _write_cell_lef(cells, "INV")
     header, macros = cells.read_text().split("MACRO ", 1)
     inv = "MACRO " + macros.removesuffix("END LIBRARY\n")
-    cells.write_text(header + inv + inv.replace("INV", "VIA_BUF") + "END LIBRARY\n")
+    cells.write_text(header + inv + inv.replace("INV", buffer_master) + "END LIBRARY\n")
 
     routed.write_text(
         routed.read_text()
         .replace(_CELL, "INV")
         .replace("COMPONENTS 1 ;", "COMPONENTS 2 ;")
         .replace(
-            "END COMPONENTS", "- u_buf VIA_BUF + FIXED ( 2000 100 ) N ;\nEND COMPONENTS"
+            "END COMPONENTS",
+            f"- u_buf {buffer_master} + FIXED ( 2000 100 ) N ;\nEND COMPONENTS",
         )
     )
     fields = json.loads(request.read_text())
@@ -111,6 +117,68 @@ def test_external_cells_preserve_drawings_placement_and_routing(
 
     assert _run_cli(*external, "--format", "text") == 0
     assert f"master_gds[VIA_BUF]: {lib / 'second.gds'}" in capsys.readouterr().out
+
+
+def test_via_pad_repair_preserves_external_component_metal(external, tmp_path, capsys):
+    path = tmp_path / "views/second.gds"
+    view = kdb.Layout()
+    view.read(str(path))
+    master = view.cell("VIA_BUF")
+    # A 100 × 40 nm M1 shape enclosing a 10 × 10 nm V1 cut.
+    metal = kdb.Box(0, 0, 400, 160)
+    master.shapes(view.layer(19, 0)).insert(metal)
+    master.shapes(view.layer(21, 0)).insert(kdb.Box(180, 60, 220, 100))
+    view.write(str(path))
+
+    # An actual routed via with the same M1 and V1 dimensions is trimmable.
+    routed = Path(external[1])
+    routed.write_text(
+        routed.read_text()
+        .replace(
+            "COMPONENTS 2",
+            """VIAS 1 ;
+- route12 + RECT M1 ( -50 -20 ) ( 50 20 )
+          + RECT V1 ( -5 -5 ) ( 5 5 )
+          + RECT M2 ( -10 -10 ) ( 10 10 ) ;
+END VIAS
+COMPONENTS 2""",
+        )
+        .replace("( 800 1220 ) ;", "( 800 1220 ) NEW M2 ( 3000 2000 ) route12 ;")
+    )
+    report = _run_cli_json(capsys, *external)
+    merged = kdb.Layout()
+    merged.read(report["gds_path"])
+    assert merged.dbu == pytest.approx(view.dbu)
+    actual = kdb.Region(merged.cell("VIA_BUF").shapes(merged.layer(19, 0)))
+    assert (actual ^ kdb.Region(metal)).is_empty()
+    via_pad = kdb.Region(merged.cell("VIA_route12").shapes(merged.layer(19, 0)))
+    assert (via_pad ^ kdb.Region(kdb.Box(-40, -40, 40, 40))).is_empty()
+    assert report["via_pad_trim"]["cells_touched"] == 1
+
+
+@pytest.mark.parametrize("buffer_master", ["VIA_BUF", "BUF_DEF_FILL"])
+def test_comparison_counts_components_with_routing_names(
+    external, buffer_master, tmp_path, capsys
+):
+    report = _run_cli_json(capsys, *external)
+    layout = kdb.Layout()
+    layout.read(report["gds_path"])
+    top = layout.top_cell()
+    # A separately produced GDS need not have DEF instance-name properties.
+    for inst in top.each_inst():
+        inst.clear_properties()
+    committed = str(tmp_path / "committed.gds")
+    layout.write(committed)
+    complete = _run_cli_json(capsys, *external, "--gds", committed)["from_def"]["gds"]
+    assert complete["matches_def"]
+    assert complete["def_instances"] == complete["gds_instances"] == 2
+
+    next(inst for inst in top.each_inst() if inst.cell.name == buffer_master).delete()
+    layout.write(committed)
+    missing = _run_cli_json(capsys, *external, "--gds", committed)["from_def"]["gds"]
+    assert not missing["matches_def"]
+    assert (missing["def_instances"], missing["gds_instances"]) == (2, 1)
+    assert missing["def_only"] == [f"{buffer_master} r0 (8000, 400)"]
 
 
 def test_declared_macro_and_external_cell_report_their_own_views(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .place_and_route_via_index import FixedContacts, merged_grid
+from .place_and_route_via_index import FixedContacts, merged_grid, via_cell_indices
 from .place_and_route_via_tip import _nm_to_dbu_ceil
 from .place_and_route_via_tip_repair import (
     _m1_spacing_clear,
@@ -12,12 +12,12 @@ from .place_and_route_via_tip_repair import (
 )
 
 
-def _placed_landings(kdb, top, metal_index, cut_index):
+def _placed_landings(kdb, top, metal_index, cut_index, via_indices):
     """A single rectangular V1 fully covered by one rectangular via-master pad."""
     masters = {}
     for inst in top.each_inst():
         via = inst.cell
-        if not via.name.startswith("VIA_"):
+        if inst.cell_index not in via_indices:
             continue
         if via.cell_index() not in masters:
             cuts = kdb.Region(via.shapes(cut_index)).merged()
@@ -103,7 +103,7 @@ def _extension(kdb, cut, pad, source, candidates, metal, dbu, protected, created
 
 
 def repair_m1_v1_enclosures(
-    kdb, layout, top, lef_to_gds, *, created_only=False
+    kdb, layout, top, lef_to_gds, *, created_only=False, via_indices=None
 ) -> tuple[int, int, list[tuple]]:
     """Add only top-cell M1, preserving the shared masters and non-target cuts.
 
@@ -135,7 +135,8 @@ def repair_m1_v1_enclosures(
 
     metal = merged_grid(kdb.Region(top.begin_shapes_rec(metal_index)), dbu)
     repaired = 0
-    pending = list(_placed_landings(kdb, top, metal_index, cut_index))
+    indices = via_cell_indices(layout, top, via_indices)
+    pending = list(_placed_landings(kdb, top, metal_index, cut_index, indices))
     while True:
         refused, spacing = [], []
         progress = False

@@ -330,9 +330,7 @@ def _merge_def_to_gds(
         raise PlaceAndRouteError(
             f"DEF '{def_path}' does not define top cell '{hdl_toplevel}'"
         )
-    placed = clear_lef_abstracts(
-        main_layout, top_cell, external=isinstance(cell_gds, list)
-    )
+    placed, routed_vias = clear_lef_abstracts(main_layout, top_cell)
 
     with post_route_pass("library_merge", note=_SILENT_UNTIL_IT_RETURNS):
         target_dbu = (
@@ -350,7 +348,7 @@ def _merge_def_to_gds(
             macros,
             target_dbu,
             dbu_step,
-            placed,
+            placed if isinstance(cell_gds, list) else frozenset(),
         )
 
     # Some invalid layouts fail before any pass needs the map. Cache the NET
@@ -453,6 +451,7 @@ def _merge_def_to_gds(
             variant=pdk_info["variant"],
             lef_to_gds=net_layers(),
             def_path=def_path,
+            via_indices={top_only.cell(name).cell_index() for name in routed_vias},
             max_placements=via_pad_max_placements,
             lef_step=lef_step,
         )

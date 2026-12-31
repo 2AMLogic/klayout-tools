@@ -83,23 +83,30 @@ def _reserved_cells_drawn(kdb: Any, gds_path: str, reserved: frozenset[str]) -> 
     return sum(1 for cell in cells if cell is not None and not _is_empty(cell))
 
 
-def clear_lef_abstracts(layout: Any, top: Any, *, external: bool) -> frozenset[str]:
-    """Keep DEF vias and fill. A named component is a placed master even if
-    its name resembles one of the reader's synthetic routing cells."""
-    placed: frozenset[str] = frozenset()
-    if external:
-        placed = frozenset(
-            inst.cell.name
-            for inst in top.each_inst()
-            if inst.property(_DEF_INSTANCE_NAME_PROPERTY_ID)
-        )
+def clear_lef_abstracts(layout: Any, top: Any) -> tuple[frozenset[str], frozenset[str]]:
+    """Replace component abstracts while preserving DEF via and fill hierarchies.
+
+    Return the names of the placed masters and routed vias before library
+    cells enter the layout. Layout copies can change their cell indices.
+    """
+    placed: set[str] = set()
+    routing: set[int] = set()
+    for inst in top.each_inst():
+        if inst.property(_DEF_INSTANCE_NAME_PROPERTY_ID):
+            placed.add(inst.cell.name)
+        else:
+            routing.add(inst.cell_index)
+    for index in tuple(routing):
+        routing.update(layout.cell(index).called_cells())
+
+    vias = set()
     for cell in layout.each_cell():
-        routing = cell.name.startswith("VIA_") or cell.name.endswith("_DEF_FILL")
-        if cell.cell_index() != top.cell_index() and (
-            cell.name in placed or not routing
-        ):
+        if cell.cell_index() in routing:
+            if cell.name.startswith("VIA_"):
+                vias.add(cell.name)
+        elif cell.cell_index() != top.cell_index():
             cell.clear()
-    return placed
+    return frozenset(placed), frozenset(vias)
 
 
 @dataclass

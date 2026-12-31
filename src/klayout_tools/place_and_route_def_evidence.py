@@ -69,6 +69,7 @@ from .place_and_route_def_syntax import def_statement_lines
 from .place_and_route_power_audit import EVIDENCE_DEF, audit_power_delivery
 from .place_and_route_power_request import _validate_power_net_names
 from .place_and_route_request import _validate_library
+from .place_and_route_single_pin_nets import _DEF_INSTANCE_NAME_PROPERTY_ID
 
 #: How many unmatched placements each side of a non-corresponding pair names.
 _EXAMPLE_LIMIT = 5
@@ -87,14 +88,6 @@ _NON_GRID_SECTIONS = re.compile(
     r"^[ \t]*(NETS|PINS|BLOCKAGES)[ \t]+\d+[ \t]*;.*?^[ \t]*END[ \t]+\1\b",
     re.M | re.S,
 )
-
-
-def _is_component_cell(name: str) -> bool:
-    """Whether a child cell is a placed component rather than routing: the
-    DEF reader synthesizes ``VIA_*`` and ``*_DEF_FILL`` cells for vias and
-    DEF fill, which the merge's own orphan-cell handling exempts the same
-    way -- they are not part of the placement a committed GDS must agree on."""
-    return not name.startswith("VIA_") and not name.endswith("_DEF_FILL")
 
 
 def _special_records(text: str) -> dict[str, str]:
@@ -328,7 +321,12 @@ def def_gds_correspondence(
     committed_top = _top_cell(committed, committed_gds, hdl_toplevel)
     tolerance = max(merged.dbu, committed.dbu)
     def_instances = _placement_multiset(merged, merged.cell(hdl_toplevel), tolerance)
-    gds_instances = _placement_multiset(committed, committed_top, tolerance)
+    gds_instances = _placement_multiset(
+        committed,
+        committed_top,
+        tolerance,
+        def_masters={name for name, *_ in def_instances},
+    )
     missing: set[str] = set()
     verified: list[str] = []
     straps: dict[str, dict[str, Any]] = {}
@@ -435,11 +433,20 @@ def _orientation(transform: Any) -> str:
     ]
 
 
-def _placement_multiset(layout: Any, top: Any, tolerance: float) -> Counter[_Placement]:
+def _placement_multiset(
+    layout: Any, top: Any, tolerance: float, *, def_masters: set[str] | None = None
+) -> Counter[_Placement]:
+    """Read named COMPONENTS from our merge. On a caller's GDS the instance
+    properties may be absent, so match DEF masters before skipping via/fill."""
     placements: Counter[_Placement] = Counter()
     for instance in top.each_inst():
         name = instance.cell.name
-        if not _is_component_cell(name):
+        if def_masters is None:
+            if not instance.property(_DEF_INSTANCE_NAME_PROPERTY_ID):
+                continue
+        elif name not in def_masters and (
+            name.startswith("VIA_") or name.endswith("_DEF_FILL")
+        ):
             continue
         for transform in instance.cell_inst.each_cplx_trans():
             placements[
