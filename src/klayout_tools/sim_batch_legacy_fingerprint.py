@@ -1,41 +1,17 @@
-"""A retained shard map and checkpoint written before #8390 keyed the Monte
-Carlo drawn seeds (issue #11555).
+"""Adopt a sharded Monte Carlo campaign written before #8390 keyed drawn seeds.
 
-That change moved the resume fingerprint of every Monte Carlo request, so a
-campaign collected across sessions by an older client could be neither
-resumed nor attached on a current one: the refusal was the one a genuinely
-changed request gets, and the only recoveries re-billed every finished draw.
-The fingerprint is also unrecorded in those artifacts -- no scheme -- so a
-newer client could not say whether the client or an input had changed.
+A map is recognised only when its fingerprint matches this request under the
+pre-#8390 scheme. This checks the netlist, model library, measurements and
+corner ids. Includes cannot be verified under that scheme.
 
-This module is the explicit way back, ``--adopt-legacy-fingerprint``:
+A submit-only map must name the request by digest. For a digestless blocking
+map with declared init lines, the user can assert the lines and unkeyed
+settings (:mod:`sim_batch_init_lines`). Either way, each reused corner must
+have a single worker row carrying the expected seeds. Client-synthesized
+rows carry the requested seeds too and cannot prove a draw.
 
-- **Recognised, not assumed.** A map is pre-#8390 only when its stored
-  fingerprint is *this* request's hash recomputed as a client before #8390
-  did (:data:`~.sim_checkpoint_file.LEGACY_FINGERPRINT_SCHEME`: the same
-  netlist, model library, analysis, measurements and corner ids, with no
-  seeds, include closure or init lines keyed). So an edited netlist or model
-  library is refused exactly as before.
-- **Evidence the hash cannot give.** That scheme did not key the seeds, so the
-  drawn schedule is established only by a ``request_sha256`` on the map naming
-  this request (a ``--submit-only`` records one; a blocking run does not),
-  which also satisfies the init-line rule (#11270). The deck's include closure
-  must be empty: that scheme did not key it, and nothing retained can show
-  which bytes its shards ran (#8395). A missing piece is named in the refusal.
-- **Worker evidence, per unit.** Under an adopted map every collected corner
-  must carry the seeds this request draws for it, in the one row the report
-  files under that corner id. A client-synthesized row (never ran, or withheld
-  by the PDK gate) carries the expected seeds too, so it is no evidence of a
-  run; a unit without matching evidence runs again (:func:`verified_result`).
-- **Durable.** ``--resume`` rewrites the map and checkpoint under the current
-  fingerprint and scheme (:mod:`sim_batch_legacy_resume`), recording the
-  adoption (:data:`ADOPTED_KEY`), so the next ``--resume`` needs no flag. Every
-  later collection from that map verifies worker evidence too, and reports it.
-  ``--attach <map> --collect-partial`` never writes: it reports the verified
-  units and lists the rest under ``environment.remote.legacy_fingerprint``.
-
-Scope: sharded ``batch`` work in that one legacy format, which records no
-scheme. A map that records any scheme is never adopted.
+:mod:`sim_batch_legacy_resume` records the adoption for later collections.
+A digest-backed map can also be inspected with a read-only partial attach.
 """
 
 from __future__ import annotations
@@ -210,30 +186,40 @@ def is_legacy(document: dict[str, Any], current: ShardFingerprint | None) -> boo
 def require_provenance(
     action: str, path: str, document: dict[str, Any], request: dict[str, Any]
 ) -> None:
-    """Refuse a legacy map unless what it retains establishes the seeds its
-    units drew: a request digest naming this request. A blocking run's map
-    has none, and nothing else can stand in for it, so the flag cannot help
-    there either."""
+    """Verify the recorded request of a digest-backed legacy adoption."""
     from . import sim_batch, sim_batch_init_lines, sim_batch_shards
+    from .sim_batch_shard_map import DISPATCH_DIGEST_FIELD
 
     code = sim_batch.BATCH_SHARD_MANIFEST_CODE
-    recorded = document.get("request_sha256")
-    if recorded is None:
+    if DISPATCH_DIGEST_FIELD in document and document[DISPATCH_DIGEST_FIELD] != (
+        sim_batch_shards.dispatched_request_sha256(request)
+    ):
+        raise SimError(
+            f"{action}: shard map {path} records a different {DISPATCH_DIGEST_FIELD}. "
+            f"{FLAG} requires the request the shards were submitted from.",
+            code=code,
+        )
+    if document.get("request_sha256") is None:
         raise SimError(
             f"{action}: shard map {path} was written under {LEGACY_SCHEME} and "
-            "records no request digest (a blocking run's map), so the Monte "
-            "Carlo seeds its units drew cannot be established; "
+            "records no request digest (a blocking run's map); "
             f"{FLAG} cannot verify it -- collect a shard on its own with "
             "`--attach <job id>`, or run the request again without --resume "
             "in another -o directory",
             code=code,
         )
-    if (mismatch := sim_batch_shards.shard_map_mismatch(document, request)) is not None:
+    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
+    if mismatch is not None:
+        opt_in = (
+            f"{FLAG} cannot override this digest; "
+            if (request.get("options") or {}).get("ngspice_init")
+            else ""
+        )
         raise SimError(
             f"{action}: shard map {path} was written under {LEGACY_SCHEME} and "
             f"was submitted from a different request ({mismatch}), so the "
-            "Monte Carlo seed schedule cannot be established; pass the request "
-            "the shards were submitted from",
+            f"Monte Carlo seed schedule cannot be established; {opt_in}"
+            "pass the request the shards were submitted from",
             code=code,
         )
     sim_batch_init_lines.refuse_map(action, path, document, request)
@@ -248,6 +234,17 @@ def require_resolvable_circuit(
     from . import sim_batch
     from .sim_batch_shard_fingerprint import RunFingerprint
 
+    if (
+        action == "--resume"
+        and isinstance(current, RunFingerprint)
+        and current.worker_libraries
+    ):
+        raise SimError(
+            f"{action}: {FLAG} cannot verify the netlist .lib dependencies used by "
+            f"the worker ({', '.join(current.worker_libraries)}) for shard map {path}. "
+            "Keep the map and collect individual shards with `--attach <job id>`.",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
     closure = current.closure if isinstance(current, RunFingerprint) else None
     if closure is not None and not closure:
         return
@@ -260,8 +257,8 @@ def require_resolvable_circuit(
             if closure
             else "this run holds no include closure to compare"
         )
-        + "; collect a shard on its own with `--attach <job id>`, or run the "
-        "request again without --resume in another -o directory",
+        + f"; {FLAG} cannot adopt it. Collect a shard with `--attach <job id>`, "
+        "or run the request again without --resume in another -o directory",
         code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
     )
 
@@ -395,11 +392,16 @@ def recorded_adoption(document: dict[str, Any], path: str, fingerprint: str) -> 
 def manifest_adoption(manifest: Any) -> Any:
     """The adoption recorded in the map ``manifest`` retains, if any: what a
     dispatch or attach that reads an adopted map verifies its jobs through."""
+    from .sim_batch_init_lines import InitAdoption
+
     if manifest is None:
         return None
-    return recorded_adoption(
+    adoption = recorded_adoption(
         manifest._location, manifest.path, str(manifest._fingerprint)
     )
+    if isinstance(adoption, InitAdoption):
+        adoption.persist = manifest.flush
+    return adoption
 
 
 def verified_entry(
@@ -469,10 +471,11 @@ def verified_attach(
     artifacts_dir: str,
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
+    request: dict[str, Any],
 ) -> _ShardResult:
     """``--attach <job id>`` beside an adopted map: that job may be one the
     adoption retained, so its corners get the same check as a harvest's."""
-    from . import sim_batch
+    from . import sim_batch, sim_batch_init_lines
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     document = read_map(path)
@@ -481,6 +484,12 @@ def verified_attach(
     adoption = recorded_adoption(document, path, str(document["fingerprint"]))
     if adoption is None:
         return result
+    if adoption.covers(result[2]):
+        sim_batch_init_lines.require_asserted_request(
+            "--attach: shard map " + path,
+            document.get(sim_batch_init_lines.ADOPTED_KEY),
+            request,
+        )
     corners, engine_version, environment = verified_result(
         result, points, measurements_spec, adoption
     )

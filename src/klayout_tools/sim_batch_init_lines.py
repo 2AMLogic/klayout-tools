@@ -10,8 +10,10 @@ refused before a result is reused or a job is submitted.
 A blocking run's shard map has neither, even for a request that never declared
 a line. ``--resume --adopt-legacy-fingerprint`` is the way back for it (issue
 #11960, :func:`adoptable`): the user asserts that its jobs ran without
-declared lines, the map and report record that (:class:`InitAdoption`), and a
-job whose worker evidence says otherwise is not reused.
+declared lines. For a recognised pre-#8390 Monte Carlo map with declared
+lines (#11973), the assertion covers the lines and other unkeyed settings.
+Every reused draw still needs matching worker seeds. The map and report
+record the assertion and the per-unit verdicts (:class:`InitAdoption`).
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ from collections.abc import Callable, Iterable
 from typing import Any, NoReturn
 
 from . import sim_batch, sim_batch_legacy_fingerprint
-from .sim_checkpoint_file import INIT_KEYED
+from .sim_batch_request_identity import resume_request_sha256
+from .sim_checkpoint_file import FINGERPRINT_SCHEME_KEY, INIT_KEYED
 from .sim_errors import SimError
 
 #: Added to new shard maps and completion records, never to a legacy rewrite.
@@ -40,6 +43,23 @@ REQUEST_LINES = (
 )
 #: ``reason`` of a unit the collected report does not file exactly once.
 NO_ROW = "the job's report has no single row for this unit"
+OTHER_LINES = "the worker's init file differs from this request's options.ngspice_init"
+PRE_8390 = "pre_8390"
+
+
+def require_asserted_request(what: str, entry: Any, request: dict[str, Any]) -> None:
+    """A later run may only reuse results under the original assertion."""
+    if not isinstance(entry, dict) or PRE_8390 not in entry:
+        return
+    assertion = entry[PRE_8390]
+    if not isinstance(assertion, dict) or assertion.get(
+        "asserted_request_sha256"
+    ) != resume_request_sha256(request):
+        raise SimError(
+            f"{what} was adopted with {sim_batch_legacy_fingerprint.FLAG} for a "
+            "different request; use the request whose settings were asserted",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
 
 
 def _refuse(what: str, then: str) -> NoReturn:
@@ -54,6 +74,11 @@ def refuse_record(path: str, document: dict[str, Any], request: dict[str, Any]) 
     """A completion record, before ``--resume`` replays it."""
     from . import sim_batch_shards  # deferred: it imports this module
 
+    remote = document.get("remote")
+    if isinstance(remote, dict):
+        require_asserted_request(
+            f"--resume: completion record {path}", remote.get(REPORT_KEY), request
+        )
     if document.get(INIT_KEYED) is True or document.get(
         "request_sha256"
     ) == sim_batch_shards.resume_request_sha256(request):
@@ -64,11 +89,8 @@ def refuse_record(path: str, document: dict[str, Any], request: dict[str, Any]) 
     )
 
 
-def adoptable(document: dict[str, Any], request: dict[str, Any]) -> bool:
-    """Whether ``--adopt-legacy-fingerprint`` may adopt a shard map whose
-    fingerprint already matches: it records neither the marker nor any request
-    digest (a mismatched one stays refused), and the request declares no init
-    lines."""
+def _unknown_init(document: dict[str, Any]) -> bool:
+    """A blocking map with neither the marker, an adoption nor a digest."""
     from . import sim_batch_shard_map
 
     return not (
@@ -76,7 +98,34 @@ def adoptable(document: dict[str, Any], request: dict[str, Any]) -> bool:
         or isinstance(document.get(ADOPTED_KEY), dict)
         or "request_sha256" in document
         or sim_batch_shard_map.DISPATCH_DIGEST_FIELD in document
-        or (request.get("options") or {}).get("ngspice_init")
+    )
+
+
+def adoptable(document: dict[str, Any], request: dict[str, Any]) -> bool:
+    """The assertion for a matching current fingerprint requires no declared lines."""
+    return _unknown_init(document) and not (request.get("options") or {}).get(
+        "ngspice_init"
+    )
+
+
+def legacy_candidate(document: dict[str, Any], request: dict[str, Any]) -> bool:
+    """Digestless map with declared lines. Admission also checks the legacy hash."""
+    return (
+        _unknown_init(document)
+        and FINGERPRINT_SCHEME_KEY not in document
+        and INIT_KEYED not in document
+        and sim_batch_legacy_fingerprint.ADOPTED_KEY not in document
+        and bool((request.get("options") or {}).get("ngspice_init"))
+    )
+
+
+def refuse_legacy_blocking(action: str, path: str) -> NoReturn:
+    _refuse(
+        f"{action}: shard map {path}",
+        "for a matching pre-#8390 Monte Carlo map, use --resume "
+        f"{sim_batch_legacy_fingerprint.FLAG} to assert the declared init lines "
+        "and other unkeyed request settings. Each reused unit must have matching "
+        "worker seeds. Keep the map. To inspect one shard, use `--attach <job id>`.",
     )
 
 
@@ -105,13 +154,17 @@ def refuse_map(
     """Check the loaded map before collecting or retaining its jobs."""
     from . import sim_batch_shard_fingerprint, sim_batch_shards
 
-    if document.get(INIT_KEYED) is True or isinstance(document.get(ADOPTED_KEY), dict):
+    entry = document.get(ADOPTED_KEY)
+    require_asserted_request(f"{action}: shard map {path}", entry, request)
+    if document.get(INIT_KEYED) is True or isinstance(entry, dict):
         return
     if (
         sim_batch_shards.shard_map_mismatch(document, request, require_digest=True)
         is None
     ):
         return
+    if legacy_candidate(document, request):
+        refuse_legacy_blocking(action, path)
     if action == "--attach":
         then = sim_batch_shard_fingerprint.kept_map_route(document)
     elif action == "--submit-only":
@@ -138,14 +191,36 @@ class InitAdoption:
         self._unobserved: set[str] = set()
         #: Forgets checkpointed results of units set aside; set by a harvest.
         self.discard: Callable[[list[str]], None] | None = None
+        #: Dispatch stamps a job collected before judging it. Save its verdict too.
+        self.persist: Callable[[], None] | None = None
         self._jobs = frozenset(entry.get("job_ids") or ())
+        self.legacy = entry.get(PRE_8390)
         self.verified = set(entry.get("worker_verified_units") or ())
         self.asserted = set(entry.get("asserted_units") or ())
         self.unverified: dict[str, str] = {
             row["corner_id"]: row["reason"]
             for row in entry.get("unverified_units") or ()
         }
+        self._previous_rejections = self.unverified
         entry.update(self._report())
+
+    @classmethod
+    def start(
+        cls,
+        path: str,
+        document: dict[str, Any],
+        assertion: dict[str, Any] | None = None,
+    ) -> InitAdoption:
+        """Add the adoption record to the map, covering only already uploaded jobs."""
+        entry: dict[str, Any] = {
+            "job_ids": [
+                s["job_id"] for s in document["shards"] if s.get("state") != "pending"
+            ]
+        }
+        if assertion is not None:
+            entry[PRE_8390] = assertion
+        document[ADOPTED_KEY] = entry
+        return cls(path, entry)
 
     def covers(self, environment: dict[str, Any] | None) -> bool:
         """Whether a collected job is one the map listed when it was adopted.
@@ -160,18 +235,29 @@ class InitAdoption:
         point: Any,
         environment: dict[str, Any] | None,
     ) -> str | None:
-        """Why ``corner`` is not reused, ``None`` to keep it. A kept unit is
-        worker-verified when its job reported an init file no request line
-        produced (``thread_pin``, ``home``, ``none``), else only asserted."""
+        """Check the init observation and, for pre-#8390 draws, the row's seeds."""
         from .sim_batch_contract_worker import bounded_ngspice_init
 
-        if corner is None:
-            return NO_ROW
         worker = (environment or {}).get("worker_environment")
-        observed = worker.get("ngspice_init") if isinstance(worker, dict) else None
-        if isinstance(observed, dict) and observed.get("source") == "request":
+        worker = worker if isinstance(worker, dict) else {}
+        observed = bounded_ngspice_init(worker)
+        if self.legacy is not None:
+            if reason := self._previous_rejections.get(corner_id):
+                return reason
+            if reason := sim_batch_legacy_fingerprint.bound_evidence(
+                corner_id, corner, point
+            ):
+                return reason
+            if reason := _declared_line_mismatch(self.legacy, worker, observed):
+                return reason
+        elif corner is None:
+            return NO_ROW
+        elif (
+            isinstance(raw := worker.get("ngspice_init"), dict)
+            and raw.get("source") == "request"
+        ):
             return REQUEST_LINES
-        if bounded_ngspice_init(worker) is None:
+        if observed is None:
             self._unobserved.add(corner_id)
         return None
 
@@ -183,6 +269,8 @@ class InitAdoption:
             self.verified |= kept - asserted
             self.unverified.update(unverified)
             self.entry.update(self._report())
+        if self.persist is not None:
+            self.persist()
 
     def unconfirmed(self) -> set[str]:
         """Units kept on the assertion alone."""
@@ -191,7 +279,13 @@ class InitAdoption:
 
     def fresh(self) -> InitAdoption:
         """An empty collector over the same adopted jobs."""
-        return InitAdoption(self.path, {"job_ids": sorted(self._jobs)})
+        collector = InitAdoption(
+            self.path, {"job_ids": sorted(self._jobs), PRE_8390: self.legacy}
+        )
+        # A reread of an original job cannot erase its recorded contradiction.
+        # Only new verdicts belong to this shard's replacement decision.
+        collector._previous_rejections = self.unverified
+        return collector
 
     def merge(self, other: InitAdoption) -> None:
         # Before the verdict can reach the map: a harvest stopped after that
@@ -208,6 +302,7 @@ class InitAdoption:
         verified = self.verified - set(self.unverified)
         asserted = self.asserted - verified - set(self.unverified)
         return {
+            **({PRE_8390: self.legacy} if self.legacy is not None else {}),
             "established_by": _established_by(verified, asserted),
             "worker_verified_units": sorted(verified),
             "asserted_units": sorted(asserted),
@@ -224,6 +319,36 @@ class InitAdoption:
 
     def attach(self, environment: dict[str, Any] | None) -> dict[str, Any]:
         return {**(environment or {}), self.KEY: self.report()}
+
+
+def _declared_line_mismatch(
+    assertion: dict[str, Any], worker: dict[str, Any], observed: dict[str, Any] | None
+) -> str | None:
+    """Compare the effective lines (including any thread pin) and their digest."""
+    from .sim_spiceinit import effective_init, with_thread_pin
+
+    if worker.get("ngspice_init_malformed"):
+        return "the worker reported an unreadable ngspice init observation"
+    # With no explicit pin, default_threads_per_worker may pin one thread
+    # on the executing host. A larger pin required a different request.
+    reported_pin = worker.get("threads_per_worker")
+    if reported_pin is not None and reported_pin != assertion.get(
+        "threads_per_worker", 1
+    ):
+        return OTHER_LINES
+    if observed is None:
+        return None
+    declared = tuple(assertion["ngspice_init"])
+    pin = assertion.get("threads_per_worker", reported_pin)
+    # An older report can show the automatic pin in the file without a
+    # separate threads_per_worker field. Check the whole file either way.
+    if pin is None and observed["lines"] == list(
+        with_thread_pin(declared, 1, "ngspice")
+    ):
+        pin = 1
+    written = with_thread_pin(declared, pin, "ngspice")
+    expected = effective_init(declared, written, engine="ngspice", offhost=False)
+    return None if observed == expected else OTHER_LINES
 
 
 def _established_by(verified: set[str], asserted: set[str]) -> str:

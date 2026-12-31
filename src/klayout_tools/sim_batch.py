@@ -354,6 +354,7 @@ from .sim_batch_contract_worker import (  # noqa: F401
     assess_par_backend_support,
     model_inputs_closure_digest,
     par_backend_preflight_lines,
+    runner_init_observation,
     runner_ngspice_init,
     runner_threads_per_worker,
 )
@@ -1698,8 +1699,7 @@ def _read_job_identity(
     into ``environment.remote``. Neither reader can raise."""
     worker_environment = _read_worker_environment(local_dir, request)
     sim_batch_pdk.mark_required(worker_environment, request)
-    worker_environment["ngspice_init"] = runner_ngspice_init(report)
-    worker_environment["threads_per_worker"] = runner_threads_per_worker(report)
+    worker_environment.update(runner_init_observation(report))
     return {
         **read_runner_identity(local_dir, request),
         "worker_environment": worker_environment,
@@ -2658,7 +2658,7 @@ def _run_batch(
             request_dir=request_dir,
         )
         return sim_batch_legacy_fingerprint.verified_attach(
-            attached, artifacts_dir, corner_points, measurements_spec
+            attached, artifacts_dir, corner_points, measurements_spec, request
         )
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).

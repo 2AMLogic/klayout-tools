@@ -1,9 +1,9 @@
 """The ``--resume --adopt-legacy-fingerprint`` rewrite of a pre-#8390 shard map
 and checkpoint (issue #11555), split out of
 :mod:`sim_batch_legacy_fingerprint` (size ratchet), and of a map and checkpoint
-from before #11270 that cannot say which init lines ran (issue #11960,
-:mod:`sim_batch_init_lines`): that one's fingerprint already matches, so the
-flag is the user's assertion that its jobs ran without declared lines.
+from before #11270 that cannot say which init lines ran (#11960, #11973).
+A digestless pre-#8390 map with declared lines retains the user's assertion
+about those lines and other unkeyed settings in :mod:`sim_batch_init_lines`.
 
 Nothing is written until the resume has passed every check it makes on what it
 would reuse (:func:`_admit`): the map, the fleet location, the circuit inputs
@@ -57,19 +57,13 @@ def adopt_for_resume(
     """``--resume``'s hook, run before the checkpoint is opened. An adoption
     the map already records is finished first.
 
-    ``active`` is the harvest's own gate (``--resume`` on ``batch``, neither
-    dry run, submit-only nor attach). Returns ``None`` when there is nothing
-    to adopt: no map, one of another request or scheme, or one already under
-    the current fingerprint -- unless ``requested`` and its init lines are
-    unknown (:func:`_adopt_unkeyed`). The harvest's own refusal then follows.
-    A legacy map is refused unless ``requested``, its provenance verifies and
-    the resume could reuse it (``netlist`` and ``report_netlist`` are the run's
-    captured netlist identities); then the map and checkpoint are rewritten
-    under the current fingerprint, so the rest of the run needs no flag, and
-    the adoption is returned."""
+    ``active`` is the harvest's gate for a blocking batch resume. The map
+    must match either the current fingerprint or the pre-#8390 fingerprint.
+    A matching current map can assert that no lines were declared. A legacy
+    map needs its request digest, or the explicit assertion for a blocking
+    campaign with declared lines. Only digest-backed legacy adoption can
+    also rekey attributable checkpoint rows."""
     from . import sim_batch
-    from .sim_batch_launch_seen import publish_shard_map
-    from .sim_checkpoint import _checkpoint_path
 
     if not active:
         return None
@@ -83,34 +77,87 @@ def adopt_for_resume(
         "netlist": netlist,
         "report_netlist": report_netlist,
     }
-    if not legacy.is_legacy(document, current):
-        adopted = any(
-            isinstance(document.get(key), dict)
-            for key in (legacy.ADOPTED_KEY, init_lines.ADOPTED_KEY)
-        )
-        if not (adopted or requested):
-            return None
-        now = str(current() if callable(current) else current)
-        if document.get("fingerprint") != now:
-            return None
-        rest = (path, document, request, now, corner_points)
-        if adopted:
-            _finish_adoption(*rest, **admission)
-            return None
-        return _adopt_unkeyed(*rest, **admission)
-    legacy.require_provenance("--resume", path, document, request)
-    legacy.require_resolvable_circuit("--resume", path, current)
+    candidate = init_lines.legacy_candidate(document, request)
     stored = str(document["fingerprint"])
     now = str(current() if callable(current) else current)
-    if not requested:
-        raise SimError(
-            f"--resume: shard map {path} was written under {legacy.LEGACY_SCHEME} "
-            f"(fingerprint: map {stored[:12]}, request {now[:12]}); its "
-            "finished units can be verified and kept: re-run with --resume "
-            f"{legacy.FLAG}, or delete it or drop --resume",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    if stored == now:
+        if any(
+            isinstance(document.get(key), dict)
+            for key in (legacy.ADOPTED_KEY, init_lines.ADOPTED_KEY)
+        ):
+            _finish_adoption(path, document, request, now, corner_points, **admission)
+        elif (
+            requested
+            and init_lines.adoptable(document, request)
+            and document.get("shards")
+        ):
+            return _adopt_unkeyed(
+                path, document, request, now, corner_points, **admission
+            )
+        return None
+    if not legacy.is_legacy(document, current):
+        if candidate:
+            raise SimError(
+                f"--resume: shard map {path} was written for a different request; "
+                f"{legacy.FLAG} requires a matching pre-#8390 Monte Carlo fingerprint. "
+                "Keep the map and use the original request or collect by job id.",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+        return None
+    _require_legacy_resume(
+        path, document, request, current, now, requested=requested, candidate=candidate
+    )
     _admit(path, document, request, now, corner_points, **admission)
+    if candidate:
+        return _adopt_legacy_blocking(path, document, request, now)
+    return _adopt_with_digest(
+        path, document, request, now, corner_points, artifacts_dir
+    )
+
+
+def _require_legacy_resume(
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    current: ShardFingerprint | None,
+    now: str,
+    *,
+    requested: bool,
+    candidate: bool,
+) -> None:
+    """Require a matching digest or the explicit blocking-map assertion."""
+    from . import sim_batch
+
+    if not candidate:
+        legacy.require_provenance("--resume", path, document, request)
+    legacy.require_resolvable_circuit("--resume", path, current)
+    if requested:
+        return
+    if candidate:
+        init_lines.refuse_legacy_blocking("--resume", path)
+    stored = str(document["fingerprint"])
+    raise SimError(
+        f"--resume: shard map {path} was written under {legacy.LEGACY_SCHEME} "
+        f"(fingerprint: map {stored[:12]}, request {now[:12]}); its "
+        "finished units can be verified and kept: re-run with --resume "
+        f"{legacy.FLAG}, or use a new output directory for a fresh run",
+        code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+    )
+
+
+def _adopt_with_digest(
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    now: str,
+    corner_points: list[CornerPoint],
+    artifacts_dir: str,
+) -> legacy.LegacyAdoption:
+    """Migrate the digest-backed map and its attributable checkpoint rows."""
+    from .sim_batch_launch_seen import publish_shard_map
+    from .sim_checkpoint import _checkpoint_path
+
+    stored = str(document["fingerprint"])
     adoption = legacy.LegacyAdoption(path, stored, now)
     checkpoint_path = _checkpoint_path(artifacts_dir)
     loaded = _judge_checkpoint(checkpoint_path, request, corner_points, adoption)
@@ -169,9 +216,18 @@ def _admit(
     )
 
     stored = str(document["fingerprint"])
-    sim_batch_resume_map.read_shard_map(
-        path, stored, attach=False, submit_only=False, request=request
-    )
+    try:
+        sim_batch_resume_map.read_shard_map(
+            path, stored, attach=False, submit_only=False, request=request
+        )
+    except SimError as exc:
+        if exc.__cause__ is None:
+            raise
+        raise SimError(
+            f"--resume {legacy.FLAG}: shard map {path} is unreadable "
+            f"({exc.__cause__}). Keep the map and collect individual shards by job id.",
+            code=exc.code,
+        ) from exc
     record = sim_batch_complete.record_path(artifacts_dir)
     sim_batch_worker_library.refuse_retained_results(
         netlist, record, artifacts_dir, stored, request
@@ -190,7 +246,7 @@ def _admit(
         check_budget_ceiling=False,
     )
     sim_batch_submit_plan.verify_corner_location(
-        path, document, request, config, "--resume"
+        path, document, request, config, f"--resume {legacy.FLAG}"
     )
 
 
@@ -271,6 +327,13 @@ def _finish_adoption(
     checkpoint_path = _checkpoint_path(admission["artifacts_dir"])
     entry = document.get(init_lines.ADOPTED_KEY)
     if isinstance(entry, dict):
+        if init_lines.PRE_8390 in entry:
+            init_lines.require_asserted_request(
+                f"--resume: shard map {path}", entry, request
+            )
+            # Its old checkpoint has a different fingerprint. Only the jobs
+            # are adopted, so there is no pending checkpoint rewrite.
+            return
         loaded = _load_checkpoint(checkpoint_path, now)
         pending = not loaded.init_keyed and loaded.request_sha256 is None
         fields: tuple[str, ...] = ("worker_verified_units", "asserted_units")
@@ -287,6 +350,34 @@ def _finish_adoption(
         _rewrite_checkpoint(checkpoint_path, now, loaded, keep, digest)
 
 
+def _adopt_legacy_blocking(
+    path: str, document: dict[str, Any], request: dict[str, Any], now: str
+) -> init_lines.InitAdoption:
+    """Rekey the map. Its old checkpoint cannot vouch for the asserted settings."""
+    from .sim_batch_launch_seen import publish_shard_map
+
+    options = request["options"]
+    assertion = {
+        "stored_fingerprint": document["fingerprint"],
+        "ngspice_init": options["ngspice_init"],
+        "drawn_seeds": "worker_evidence",
+        "unkeyed_request_settings": "user_assertion",
+        "asserted_request_sha256": _request_digest(request),
+    }
+    if options.get("threads_per_worker") is not None:
+        assertion["threads_per_worker"] = options["threads_per_worker"]
+    adoption = init_lines.InitAdoption.start(path, document, assertion)
+    document["fingerprint"] = now
+    document[FINGERPRINT_SCHEME_KEY] = FINGERPRINT_SCHEME
+    publish_shard_map(path, document)
+    print_diagnostic(
+        f"klt sim: --resume: adopted pre-#8390 shard map {path} on your assertion "
+        "of the init lines and unkeyed request settings; checking worker seeds "
+        "and init observations as each old job is collected"
+    )
+    return adoption
+
+
 def _adopt_unkeyed(
     path: str,
     document: dict[str, Any],
@@ -294,27 +385,15 @@ def _adopt_unkeyed(
     now: str,
     corner_points: list[CornerPoint],
     **admission: Any,
-) -> init_lines.InitAdoption | None:
-    """Adopt a map that matches this request's fingerprint ``now`` but records
-    nothing about the init lines (issue #11960): record the adoption in the
-    map, then rewrite the checkpoint. ``None`` for any other map."""
+) -> init_lines.InitAdoption:
+    """Adopt a matching current fingerprint whose init lines are unknown."""
     from .sim_batch_launch_seen import publish_shard_map
     from .sim_checkpoint import _checkpoint_path
 
-    if not document.get("shards") or not init_lines.adoptable(document, request):
-        return None
     _admit(path, document, request, now, corner_points, **admission)
-    entry = {
-        "job_ids": [
-            str(shard["job_id"])
-            for shard in document["shards"]
-            if shard.get("state") != "pending"  # never uploaded by that client
-        ]
-    }
-    adoption = init_lines.InitAdoption(path, entry)
+    adoption = init_lines.InitAdoption.start(path, document)
     checkpoint_path = _checkpoint_path(admission["artifacts_dir"])
     loaded = _judge_unkeyed_checkpoint(checkpoint_path, now, adoption)
-    document[init_lines.ADOPTED_KEY] = entry
     publish_shard_map(path, document)
     kept = _rewrite_checkpoint(
         checkpoint_path, now, loaded, adoption.verified | adoption.asserted

@@ -222,6 +222,28 @@ def runner_threads_per_worker(report: dict[str, Any] | None) -> int | None:
     )
 
 
+def runner_init_observation(report: dict[str, Any] | None) -> dict[str, Any]:
+    """Distinguish an old worker's absent observation from invalid evidence.
+
+    A legacy adoption can assert missing lines, but must not ignore different
+    lines just because the same observation also has a malformed digest.
+    Only the bounded observation or the fact it was unreadable leaves here.
+    """
+    environment = report.get("environment") if isinstance(report, dict) else None
+    init = runner_ngspice_init(report)
+    observation = {
+        "ngspice_init": init,
+        "threads_per_worker": runner_threads_per_worker(report),
+    }
+    if (
+        init is None
+        and isinstance(environment, dict)
+        and environment.get("ngspice_init") is not None
+    ):
+        observation["ngspice_init_malformed"] = True
+    return observation
+
+
 _DESCRIPTOR_READER = files("klayout_tools").joinpath("_pdk_descriptor_reader.py")
 _LAUNCHER_READER = files("klayout_tools").joinpath("_ngspice_launcher.py")
 _WORKER_CAPTURE_PROGRAM = (

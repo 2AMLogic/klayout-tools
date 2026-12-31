@@ -10394,15 +10394,16 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   same request (execution-only fields aside). Otherwise, including when it
   records no digest, `--resume` prints a notice and runs every corner again.
 
-  An older batch shard map or completion record has the same gap. It is used
-  only if its `request_sha256` names this same request. Otherwise
+  An older batch shard map or completion record has the same gap. Ordinary
+  reuse requires a `request_sha256` that names this same request. Otherwise
   `--resume`, and for a shard map also `--attach` and `--submit-only`, refuse it
   with `resume_fingerprint_mismatch` before any result is reused or job
   submitted, and leave the file as written. This includes requests that never
   declared init lines: a blocking run's shard map records no digest. For an
   older map, keep it: finish it with the client that wrote it, one from before
   #11270 (`0.10.14.dev1098` or earlier), adopt it with `--resume
-  --adopt-legacy-fingerprint` ("Adopting a shard map of unknown init lines"),
+  --adopt-legacy-fingerprint` when eligible (see "Adopting a pre-#8390 Monte
+  Carlo shard map" and "Adopting a shard map of unknown init lines"),
   use `--attach <job id>` for each shard, or submit again in another output
   directory. New maps and records carry `fingerprint_keys_ngspice_init` and
   need no digest for this.
@@ -10641,8 +10642,8 @@ request's resume fingerprint moved when the drawn seeds were keyed in, so a
 that client's nor any later one, and `--resume`, `--batch-set --resume` and
 `--attach <map>` refuse with `resume_fingerprint_mismatch` although the
 request did not change. `--adopt-legacy-fingerprint` is the explicit way back
-for that format, on sharded `batch` work only (it also adopts a map of unknown
-init lines, described after this one):
+for that format on sharded `batch` work. For a map written by
+`--submit-only` with a matching request digest:
 
 - `klt sim <request> --resume --adopt-legacy-fingerprint` (also a
   `--batch-set` member) validates the whole map, rewrites it and the
@@ -10662,7 +10663,7 @@ init lines, described after this one):
   adopted, since a plain attach may launch a shard the map must then
   record.
 
-The flag never widens what counts as the same request. A map is recognised as
+A map is recognised as
 pre-#8390 only when its stored fingerprint is *this* request's hash
 recomputed as a client before #8390 computed it (netlist, model library,
 analysis, measurements and corner ids, with no seeds, `.include` closure or
@@ -10673,9 +10674,9 @@ that draws no Monte Carlo seeds (#8390 did not move its hash, so a mismatch
 there has another cause). On top of that hash the adoption needs
 evidence for what it cannot hold:
 
-- **The drawn seeds**: the map's `request_sha256` must name this request (a
-  `--submit-only` map records one). A changed `monte_carlo.seed` with the
-  same corner ids is refused by it.
+- **The drawn seeds**: a `--submit-only` map's `request_sha256` must name this
+  request. A changed `monte_carlo.seed` with the same corner ids fails this
+  check. For a blocking map with declared init lines, see **Limits** below.
 - **The circuit**: the deck must include nothing. That scheme keyed the top
   deck only ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)),
   and no retained evidence shows which bytes an included file held, so a
@@ -10699,7 +10700,7 @@ carries the expected seeds too, so it is no evidence: neither a unit that
 never ran nor one the PDK gate withheld (`pdk_stamp_mismatch`,
 `pdk_stamp_not_comparable`, still reported beside `lost_shard`). A harvested
 job with a unit set aside is not re-attached: its outstanding units take a new
-job. Every run that reads an adopted map records what it found under
+job. Every run that reads a digest-backed adoption records what it found under
 `environment.remote.legacy_fingerprint`:
 
 ```json
@@ -10724,13 +10725,38 @@ the fleet in this invocation and those kept from the checkpoint at adoption.
 seeds than this request draws`); on `--resume` they run again, and the
 partial attach reports each as `lost_shard` with that reason.
 
-**Limits.** A blocking run's map records no request digest, so nothing can
-establish which seeds its units drew: the refusal names that, and the flag
-cannot verify it. Collect such a shard on its own with `--attach <job id>`,
-or run the request again without `--resume` in another `-o` directory. A
-deck with includes is refused the same way. Completion records
-(`batch-complete.json`) of a finished pre-#8390 run are not adopted: the run
-is finished, so nothing is stranded.
+**Limits.** For a [pre-#8390 blocking map](https://github.com/2AMLogic/klayout-tools/issues/11973) and a request declaring
+`options.ngspice_init`, use `klt sim <request> --resume --adopt-legacy-fingerprint`
+(also supported with `--batch-set`). This applies when the legacy fingerprint
+matches, the deck has no includes, and the map has neither an init-line marker
+nor a request or dispatch digest. By opting in, you assert that the old jobs
+used the declared init lines and the same settings omitted from the legacy
+fingerprint, such as `options.retry_on_convergence_error`.
+
+The client recollects the old jobs. Each reused unit must have one worker row
+with matching drawn seeds. If the worker reported its init file, its source,
+ordered lines (including any thread pin) and file digest must match what this
+request would write. An absent init observation leaves the lines asserted.
+An incompatible or malformed observation, or missing or different seeds,
+sets the unit aside to run again. A legacy checkpoint alone cannot establish
+these facts. Only the outstanding units are submitted.
+
+The map's `adopted_unkeyed_ngspice_init` and the report's
+`environment.remote.unkeyed_ngspice_init` record the verdicts.
+`worker_verified_units` and `asserted_units` both passed the seed check. The
+first list also had matching init evidence. The second relied on the assertion
+for init lines. `unverified_units` gives the reason for each rejected result.
+The `pre_8390` block records the old fingerprint, the declared lines, and the
+asserted request digest. `established_by` refers to the init lines. Other
+unkeyed settings remain a user assertion even when
+every init observation matches. A later `--resume` keeps this record and
+checks the asserted request before reusing the results.
+
+The assertion requires `--resume`. To inspect individual jobs before adopting
+the map, use `--attach <job id>`. Includes, edited fingerprinted inputs and
+conflicting request digests still prevent adoption. A digestless pre-#8390
+map for a request without declared lines and a finished pre-#8390
+`batch-complete.json` remain outside this recovery route.
 
 ### Adopting a shard map of unknown init lines (`--adopt-legacy-fingerprint`, [#11960](https://github.com/2AMLogic/klayout-tools/issues/11960))
 
@@ -10741,9 +10767,10 @@ ran. That is so even for a request that declares none: somebody may have
 removed the lines across the upgrade. `--resume` therefore refuses the map,
 before any upload or submission, and leaves it as written.
 
+When the map already matches the **current** fingerprint,
 `klt sim <request> --resume --adopt-legacy-fingerprint` (also a `--batch-set`
-member) is your assertion that those jobs ran without declared init lines. It
-applies only when all of these hold:
+member) is your assertion that those jobs ran without declared init lines.
+This case requires all of the following:
 
 - the map's `fingerprint` is the one this request computes now, so the
   netlist, include closure, model library, units, seeds and settings match;
@@ -10803,7 +10830,7 @@ can tell from these which retained state survives an upgrade:
 | --- | --- | --- |
 | [#8390](https://github.com/2AMLogic/klayout-tools/issues/8390), drawn Monte Carlo seeds keyed | `0.9.3.dev6706+gfc4d84906829` → `0.9.3.dev6710+g6150fcccafe6` | Maps and checkpoints of Monte Carlo requests; recoverable with `--adopt-legacy-fingerprint` |
 | [#8395](https://github.com/2AMLogic/klayout-tools/issues/8395), netlist `.include` closure keyed | `0.9.3.dev6836+ga3b741ff0a3e` → `0.9.3.dev6847+gd54a8815ebc9` | Maps and checkpoints of decks with includes; not recoverable, re-run |
-| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Maps and checkpoints of requests that declare init lines; an older one is used only while its `request_sha256` names the request. Also a blocking run's shard map of **any** request, which records no digest: recoverable with `--adopt-legacy-fingerprint` when the request declares no lines |
+| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Older maps and checkpoints need a matching request digest for ordinary reuse. `--resume --adopt-legacy-fingerprint` can recover a digestless blocking map with a matching current hash and no declared lines, or a matching pre-#8390 Monte Carlo hash and declared lines (see **Limits** above). |
 
 A non-Monte Carlo deck without includes or init lines kept its fingerprint
 across all three. That alone does not make a blocking run's map from before

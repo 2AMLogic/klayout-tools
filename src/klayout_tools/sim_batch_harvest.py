@@ -17,14 +17,10 @@ from that merge -- ``probed``, ``replacement_jobs``, the held units and the
 checkpointed corners (#10613, #10670) -- so it launches exactly what the
 serial harvest would.
 
-Two things are written as each shard is collected, not once at the end: its
-corners into the checkpoint (``on_collected``), then ``collected`` on its map
-entry. The next resume skips a shard by its checkpointed units, so a session
-stopped part-way through a harvest downloads only the uncollected shards: a
-stop waits for the collectors in flight, keeps the shards that complete and
-cancels the rest. The map's writes -- an observed launch published before its
-shard is collected, and the ``collected`` stamp -- go through one lock, since
-every publish re-serialises the whole document.
+Each shard saves its rows to the checkpoint and stamps its map entry collected.
+An init-line adoption saves the map verdict first because the next resume can
+skip a checkpointed shard. Other shards save their rows first. Map writes
+share one lock because each write publishes the entire document.
 """
 
 from __future__ import annotations
@@ -267,20 +263,21 @@ def _persist(
     result: _EntryResult | None,
     on_collected: Callable[[_EntryResult, dict[str, Any] | None], None] | None,
     writes: _MapWrites,
+    verdict_first: bool,
 ) -> None:
-    """A collected shard keeps its progress at once: its corners go into the
-    checkpoint, then its entry is stamped ``collected``. The corners go first
-    -- the next resume skips a shard by its checkpointed units, so a stop
-    between the two writes costs an unstamped entry, never a second
-    download."""
+    """Save an adoption's verdict before its rows can be skipped by checkpoint.
+    Otherwise save the rows first to avoid a second download after a stop."""
     if result is None:
         return
     _corners, _engine_version, environment, index = result
     if environment is None or not environment.get("client_collected_at"):
         return
+    if verdict_first:
+        writes.mark_collected(index)
     if on_collected is not None:
         on_collected(result, _fleet_entry(result))
-    writes.mark_collected(index)
+    if not verdict_first:
+        writes.mark_collected(index)
 
 
 class _Merged:
@@ -471,10 +468,7 @@ def harvest_resume_shards(
         if result is None:
             require_resolved(scratch, contested, replacements)
         else:
-            # Both before `_persist`: under a legacy adoption only corners with
-            # worker evidence may reach the checkpoint (#11555), and a skip whose
-            # limit was raised is dropped for the dispatch (#10610). Verify
-            # first: it would report a dropped skip as unverified.
+            # Verify before dropping raised-limit skips or checkpointing.
             corners = legacy.verified_entry(
                 adoption, result[:3], scratch, by_id, measurements_spec, replacements
             )
@@ -482,7 +476,9 @@ def harvest_resume_shards(
                 corners, scratch["job_id"], config, request, timeout_s, replacements
             )
             result = (corners, result[1], result[2], result[3])
-        _persist(result, on_collected, writes)
+        _persist(
+            result, on_collected, writes, isinstance(adoption, init_lines.InitAdoption)
+        )
         return _EntryHarvest(result, probed, held_here, replacements)
 
     outcomes = _collect_concurrently(

@@ -209,11 +209,11 @@ def add_sim_parser(
         action="store_true",
         default=False,
         help=(
-            "recover a shard map an older client wrote: a Monte Carlo one from "
-            "before #8390 keyed the drawn seeds (--resume, or --attach <map> "
-            "--collect-partial to report it), or with --resume one from before "
-            "#11270 keyed init lines, asserting its jobs ran without "
-            "options.ngspice_init lines. See docs/cli/sim.md."
+            "recover a legacy shard map with --resume. Pre-#8390 Monte Carlo "
+            "jobs need matching worker seeds. For eligible blocking maps you "
+            "assert the unrecorded init lines and request settings. With "
+            "--attach <map> --collect-partial, report a digest-backed pre-#8390 "
+            "map without rewriting it. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
