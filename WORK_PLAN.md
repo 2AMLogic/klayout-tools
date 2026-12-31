@@ -3,13 +3,12 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-30T14:18:05Z (snapshot; compare against live labels)_
+_Generated: 2026-12-31T16:09:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#11373**: feat(wave): ship klt-wave as the klt-wave-native wheel behind klayout-tools[wave] *(held: champion critical-file hold)*
-- **#11784**: feat(equiv): state an assumption on inputs and select three-valued comparison (#11739) *(held: champion merge-risk hold: stacked predecessor not landed)*
 
 ## Very Important
 
@@ -23,11 +22,7 @@ _None._
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
 - **#10061**: klt mom: two-port spiral result with port Q peak and self-resonance (#10057 phase 4)
-- **#11293**: gen: heterogeneous CMOS shared-diffusion row generator (Euler-trail S/D chaining, aligned poly gates, grid routing) *(held)*
-- **#11302**: Integrate CMOS row generation and verify the SPICE corpus
 - **#11333**: Chip assembly: pad ring, block placement and full-chip signoff from one request (prior art: Chipathon 2026 integration)
-- **#12238**: lvs: with a SPICE reference, flatten_layout plus flatten_reference still drops black-box instances from both sides and reports match
-- **#12245**: lvs: with a SPICE reference, flattening one side can still delete black-box instances and report match *(held)*
 
 ## Ready
 
@@ -47,24 +42,15 @@ Issues currently being built (`loom:building`).
 
 - **#10061**: klt mom: two-port spiral result with port Q peak and self-resonance (#10057 phase 4)
 - **#10805**: klt pex: the stderr line for a failed device-only leg prints the testbench name raw, so it can forge a line
-- **#11302**: Integrate CMOS row generation and verify the SPICE corpus
 - **#11633**: klt sim: --attach <job id> collects a job through a request whose corners are disjoint from it when the unit counts match
 - **#11739**: klt equiv: no way to state an assumption on inputs, and X handling is not selectable
 - **#11837**: place-and-route: macro_pg_pins contact check is 'unmeasured' for a macro whose LEF has FOREIGN
 - **#12082**: lvs (asap7): no black-box compare for hard macros, layout.abstract_cells is refused on the FinFET deck
 - **#12104**: lvs: pure pass-through ports cannot be confirmed by identity, so a permutation among them passes as match
-- **#12117**: place-and-route: no way to declare a top-level port on a hard macro pin without routing a wire to the die edge
-- **#12204**: place-and-route: timing repair cannot take clock uncertainty or multiple repair corners
-- **#12238**: lvs: with a SPICE reference, flatten_layout plus flatten_reference still drops black-box instances from both sides and reports match
 - **#12243**: sim batch: launch times out after 900 s with no cause shown; job-status and cancel then hang
-- **#12244**: erc/signoff: a comment-only edit to a supply spec stales the citing evidence (spec hash covers `_comment`)
-- **#12254**: functional-verification options.sdf: INTERCONNECT delays into a concatenated vector input are silently dropped or misplaced, reported as annotated: true (Icarus 13.0)
-- **#12277**: pex: preserve the SG13G2 ground port across an extracted substrate tap
-- **#12279**: klt sim: report reproducible build metadata for loaded OSDI models
-- **#12282**: lvs: gate-level-verilog reference netlist cannot be read gzipped
-- **#12288**: CI: a sharded test leg overran its 2700 s pytest deadline at 99% on a slow runner and ejected a PR from the merge queue
-- **#12289**: sim batch: an empty AWS role credential cache file surfaces as a bare KeyError hash
-- **#12294**: drc: --max-violations caps overall, so a dominant rule hides every other rule's locations
+- **#12360**: klt signoff: violation_outside_excepted_cell does not say which markers or rules were outside the excepted cells
+- **#12363**: klt drc --backend batch cannot stage a digest-pinned layout larger than the source upload cap
+- **#12364**: pex --resistance-network: supply rails and large nets still fall back to the lumped star, so a block netlist cannot be simulated with wire resistance
 
 ## PRs Awaiting Review
 
@@ -72,22 +58,14 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#11720**: klt pex: escape the testbench name and message in the cause stderr lines *(held)*
 - **#11843**: fix(place-and-route): measure macro supply-pin contact through a LEF FOREIGN *(held)*
-- **#12152**: Expose top-level ports on placed hard macro pins *(held)*
-- **#12241**: feat(gen): klt gen cmos_row — routed CMOS row from SPICE, verified on a two-PDK corpus
-- **#12287**: feat(sim): report build metadata for loaded OSDI models
-- **#12290**: fix(sdf): refuse mistimed delays into concatenated vector inputs
-- **#12291**: feat(lvs): read gzipped gate-level references and pin-order files
-- **#12292**: ci: give sharded pytest runs 60 minutes so a slow runner does not eject a PR (#12288)
-- **#12293**: sim batch: name an empty AWS role credential cache file instead of a bare key
-- **#12295**: drc: add --max-violations-per-rule so one rule cannot hide every other rule's locations
+- **#12362**: signoff: say which rules a lapsed foundry-cell exception left unaccounted for *(held)*
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 - **#11373**: feat(wave): ship klt-wave as the klt-wave-native wheel behind klayout-tools[wave] — closes #11114 *(held: champion critical-file hold)*
-- **#11784**: feat(equiv): state an assumption on inputs and select three-valued comparison (#11739) — closes #11739 *(held: champion merge-risk hold: stacked predecessor not landed)*
-- **#12246**: fix(lvs): keep black boxes when both sides of a SPICE compare are flattened — closes #12238
+- **#12365**: feat(drc): accept a digest-pinned layout URL under --backend batch — closes #12363
 
 ## Proposed
 
@@ -104,41 +82,34 @@ Issues carrying `loom:curated`.
 - **#10805**: klt pex: the stderr line for a failed device-only leg prints the testbench name raw, so it can forge a line *(curated)*
 - **#11114**: klt wave: unusable from a PyPI install because the klt-wave native binary is not shipped *(curated)*
 - **#11250**: synthesize: no stable output for the elaborated (pre-mapping) design, for structural checks *(curated)* *(held)*
-- **#11302**: Integrate CMOS row generation and verify the SPICE corpus *(curated)*
 - **#11333**: Chip assembly: pad ring, block placement and full-chip signoff from one request (prior art: Chipathon 2026 integration) *(curated)*
 - **#11633**: klt sim: --attach <job id> collects a job through a request whose corners are disjoint from it when the unit counts match *(curated)*
 - **#11739**: klt equiv: no way to state an assumption on inputs, and X handling is not selectable *(curated)*
 - **#11765**: drc: negative_control cannot override deck_vars/top, so a control with a different top cell name fails to run *(curated)* *(held)*
 - **#11837**: place-and-route: macro_pg_pins contact check is 'unmeasured' for a macro whose LEF has FOREIGN *(curated)*
-- **#11877**: synthesize: preplacement_repair fails with STA-0171 on instances with #(...) parameter overrides *(curated)*
-- **#11973**: klt sim: --adopt-legacy-fingerprint cannot adopt a blocking-run shard map of a request with options.ngspice_init, so its outstanding shards cannot be resumed *(curated)*
-- **#12063**: synthesize: sky130_fd_sc_hd delay buffers are still mappable by default *(curated)*
 - **#12073**: mom: rerun the two-port spiral FEM at the same driven terminal as klt mom *(curated)* *(held)*
 - **#12082**: lvs (asap7): no black-box compare for hard macros, layout.abstract_cells is refused on the FinFET deck *(curated)*
 - **#12104**: lvs: pure pass-through ports cannot be confirmed by identity, so a permutation among them passes as match *(curated)*
 - **#12107**: klt sim batch: ihp-sg13cmos5l has no job ceiling above the 3600 s sim one (needs a fleet profile or image change) *(curated)* *(held)*
-- **#12117**: place-and-route: no way to declare a top-level port on a hard macro pin without routing a wire to the die edge *(curated)*
-- **#12204**: place-and-route: timing repair cannot take clock uncertainty or multiple repair corners *(curated)*
-- **#12238**: lvs: with a SPICE reference, flatten_layout plus flatten_reference still drops black-box instances from both sides and reports match *(curated)*
 - **#12243**: sim batch: launch times out after 900 s with no cause shown; job-status and cancel then hang *(curated)*
-- **#12244**: erc/signoff: a comment-only edit to a supply spec stales the citing evidence (spec hash covers `_comment`) *(curated)*
-- **#12245**: lvs: with a SPICE reference, flattening one side can still delete black-box instances and report match *(curated)* *(held)*
-- **#12254**: functional-verification options.sdf: INTERCONNECT delays into a concatenated vector input are silently dropped or misplaced, reported as annotated: true (Icarus 13.0) *(curated)*
-- **#12277**: pex: preserve the SG13G2 ground port across an extracted substrate tap *(curated)*
-- **#12279**: klt sim: report reproducible build metadata for loaded OSDI models *(curated)*
-- **#12282**: lvs: gate-level-verilog reference netlist cannot be read gzipped *(curated)*
-- **#12288**: CI: a sharded test leg overran its 2700 s pytest deadline at 99% on a slow runner and ejected a PR from the merge queue *(curated)*
-- **#12289**: sim batch: an empty AWS role credential cache file surfaces as a bare KeyError hash *(curated)*
-- **#12294**: drc: --max-violations caps overall, so a dominant rule hides every other rule's locations *(curated)*
+- **#12319**: klt sim: fleet runner image predates checks.terminal_voltage, so batch runs cannot use it *(curated)* *(held)*
+- **#12360**: klt signoff: violation_outside_excepted_cell does not say which markers or rules were outside the excepted cells *(curated)*
+- **#12363**: klt drc --backend batch cannot stage a digest-pinned layout larger than the source upload cap *(curated)*
+- **#12364**: pex --resistance-network: supply rails and large nets still fall back to the lumped star, so a block netlist cannot be simulated with wire resistance *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
-- **#11740**: Retire the test-only SDF scope guard wrappers *(hermit)* *(held)*
 - **#12215**: Remove the unused yield limits reader and correct stale references to it *(hermit)* *(held)*
 - **#12273**: Share the pinned wheel installer between the GF180 live check and SRAM SPEF benchmark *(hermit)*
 - **#12283**: Share batch request path joining across DRC, extraction and LVS *(hermit)*
 - **#12286**: Remove the test-only excluded_models index that duplicates the live netlist scan *(hermit)*
+- **#12298**: Share the STA path-delay and multicycle measurement parser *(hermit)*
+- **#12304**: Remove unused release-prep heading regex and stale fragment-reader references *(hermit)*
+- **#12307**: Remove the test-only resumable_job_id wrapper and test the resumable_job result dispatch consumes *(hermit)*
+- **#12309**: Move the test-only _sta_script_lines and _sta_netlist_script_lines wrappers out of post_route_sta.py *(hermit)*
+- **#12317**: Remove the test-only _section_sigma_params wrapper left behind by the deck-level mismatch scan *(hermit)*
+- **#12329**: Share the DRC and LVS batch capacity-wait resolver *(hermit)*
 
 ## Epics
 
@@ -150,15 +121,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 7 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 20 |
-| Held, no other bucket | 15 |
-| PRs awaiting review | 10 |
-| Approved PRs awaiting merge | 3 |
-| Curated | 37 |
-| Architect / Hermit proposals | 6 |
+| In Progress (`loom:building`) | 11 |
+| Held, no other bucket | 16 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 25 |
+| Architect / Hermit proposals | 11 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
