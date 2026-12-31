@@ -67,12 +67,12 @@ def test_probe_counts_supply_pins_without_a_net_after_pdngen():
     assert probe.endswith(f'puts "{_END}"')
     assert 'if {$klt_sig ne "POWER" && $klt_sig ne "GROUND"} continue' in probe
     assert 'if {$klt_net eq "NULL"} {' in probe
-    assert "if {[$klt_net getName] ne $klt_rail} continue" in probe
+    assert "if {[$klt_net getName] ni $klt_rails} continue" in probe
     assert 'puts "KLT_UNCONNECTED_SUPPLY_COUNT [llength $klt_open]"' in probe
     assert 'puts "KLT_CROSSED_SUPPLY_COUNT [llength $klt_crossed]"' in probe
     assert (
-        "if {[catch {klt_unconnected_supplies 20 {VDD} {VSS}} klt_supply_error]} {"
-        in probe
+        "if {[catch {klt_unconnected_supplies 20 [list {VDD}] [list {VSS}]} "
+        "klt_supply_error]} {" in probe
     )
 
 
@@ -83,8 +83,9 @@ def test_probe_braces_balance_without_the_engine():
     probe = " ".join(supply_probe_lines(_validated()))
 
     assert _brace_unsafe_reason(probe) is None
-    assert "klt_unconnected_supplies 3 {VDD} {VSS}} klt_supply_error" in " ".join(
-        supply_probe_lines(_validated(), 3)
+    assert (
+        "klt_unconnected_supplies 3 [list {VDD}] [list {VSS}]} klt_supply_error"
+        in " ".join(supply_probe_lines(_validated(), 3))
     )
     assert "KLT_UNCONNECTED_SUPPLIES_FAILED $klt_supply_error" in probe
 

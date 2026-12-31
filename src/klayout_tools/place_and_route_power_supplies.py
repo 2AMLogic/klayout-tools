@@ -10,15 +10,16 @@ the response still reported the preset as applied.
 
 - ``request.power.global_connections[]`` adds rules on top of whatever pin
   table is in effect. :func:`validate_global_connections` validates them
-  and :func:`global_connection_lines` emits every rule -- the table's, then
-  the caller's, additive only (no ``-power``/``-ground``) -- before
-  ``global_connect``.
+  and :func:`global_connection_lines` emits every rule before
+  ``global_connect``: those naming their own ``net`` (a secondary supply
+  domain, issue #12386), then the table's, then the role-only ones.
 - :func:`supply_probe_lines` appends a probe behind ``pdngen`` over the
   instance terminals of signal type POWER or GROUND. It counts those
   belonging to no net -- the population ``PDN-0189`` names -- and,
-  separately, those on the opposite rail: a POWER terminal on the ground
-  net or a GROUND terminal on the power net. A rule pattern broader than
-  meant does the latter, and only the engine knows what a pattern bound.
+  separately, those on the opposite rail: a POWER terminal on a ground
+  net or a GROUND terminal on a power net, primary or declared by a rule.
+  A rule pattern broader than meant does the latter, and only the engine
+  knows what a pattern bound.
 - :func:`finish_stage` reads the probe into the floorplan stage entry's
   ``unconnected_supplies`` and ``crossed_supplies`` blocks, which a resumed
   run replays from its record, announces them to stderr and, under
@@ -28,7 +29,8 @@ the response still reported the preset as applied.
 
 Nothing here straps a macro. A rule only ties a pin to a net; the pin still
 needs metal to reach the grid (``macros[].halo`` and a strap above the pin's
-own layer).
+own layer). ``pdngen`` builds the primary pair's grid only, so nothing this
+flow draws reaches a secondary net.
 
 Measured on OpenROAD 26Q3-1510-g6cb3f2b704 (2026-12-24): ``getSigType``
 answers ``POWER``/``GROUND`` as strings, a net-less ``getNet`` answers
@@ -36,10 +38,15 @@ answers ``POWER``/``GROUND`` as strings, a net-less ``getNet`` answers
 only its matching instances, and ``pdngen`` warns ``PDN-0189`` for exactly
 the pins the probe counts as open. Rules that swap a macro's two roles bind
 its pins to the opposite nets, silently but for the probe's second count.
+
+Measured on the same build (2026-12-31): when two rules match a pin the one
+added first binds it, whatever the names are, and a rule without
+``-power``/``-ground`` creates a SIGNAL net, which the router would route.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import _warn
@@ -66,17 +73,20 @@ _WARNING = {
 }
 _FIELD = "request.power.global_connections"
 _GATE = "request.power.require_connected_supplies"
-_RULE_KEYS = frozenset({"net_role", "pin_pattern", "inst_pattern"})
+_RULE_KEYS = frozenset({"net_role", "net", "pin_pattern", "inst_pattern"})
 _NET_ROLES = ("power", "ground")
+#: A rule's own ``net``: a spelling Tcl, DEF and Verilog all read back unchanged.
+_NET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ADVICE = {
     _UNCONNECTED: (
         "no request.power.global_connections rule or library pin table matches "
-        "them; add a rule naming the macro's supply pins. A rule ties a pin to "
-        "a net -- it does not strap the macro: macros[].halo and a strap above "
-        "the pin's own layer are still needed"
+        "them; add a rule naming the macro's supply pins (and its net, for a "
+        "separate supply domain). A rule ties a pin to a net -- it does not "
+        "strap the macro: macros[].halo and a strap above the pin's own layer "
+        "are still needed"
     ),
     _CROSSED: (
-        "check the net_role and pin_pattern of every "
+        "check the net_role and pin_pattern (and any net) of every "
         "request.power.global_connections rule and library pin table entry that "
         "matches them, and any netlist connection to them"
     ),
@@ -96,7 +106,7 @@ def _report_lines(found: str, field: str) -> tuple[str, ...]:
 
 
 _PROC = (
-    "proc klt_unconnected_supplies {klt_limit klt_power klt_ground} {",
+    "proc klt_unconnected_supplies {klt_limit klt_powers klt_grounds} {",
     "  set klt_open {}",
     "  set klt_crossed {}",
     "  foreach klt_inst [[ord::get_db_block] getInsts] {",
@@ -108,11 +118,11 @@ _PROC = (
     "        set klt_list klt_open",
     "      } else {",
     '        if {$klt_sig eq "POWER"} {',
-    "          set klt_rail $klt_ground",
+    "          set klt_rails $klt_grounds",
     "        } else {",
-    "          set klt_rail $klt_power",
+    "          set klt_rails $klt_powers",
     "        }",
-    "        if {[$klt_net getName] ne $klt_rail} continue",
+    "        if {[$klt_net getName] ni $klt_rails} continue",
     "        set klt_list klt_crossed",
     "      }",
     '      lappend $klt_list "[$klt_inst getName]/[[$klt_iterm getMTerm] getName]"',
@@ -165,6 +175,18 @@ def _connection_pattern(value: Any, where: str, *, required: bool) -> str:
     return value
 
 
+def _rule_net(value: Any, where: str) -> str:
+    """A rule's own ``net`` name."""
+    if not isinstance(value, str) or not value:
+        raise PlaceAndRouteError(f"{where} must be a non-empty string when given")
+    if _NET_NAME.fullmatch(value) is None:
+        raise PlaceAndRouteError(
+            f"{where} cannot be passed to Tcl safely: a net name is a letter or "
+            "underscore followed by letters, digits and underscores"
+        )
+    return value
+
+
 def _validate_global_connection(entry: Any, i: int) -> dict[str, str]:
     where = f"{_FIELD}[{i}]"
     if not isinstance(entry, dict):
@@ -175,8 +197,10 @@ def _validate_global_connection(entry: Any, i: int) -> dict[str, str]:
     net_role = entry.get("net_role")
     if net_role not in _NET_ROLES:
         raise PlaceAndRouteError(f"{where}.net_role must be 'power' or 'ground'")
+    named = {"net": _rule_net(entry["net"], f"{where}.net")} if "net" in entry else {}
     return {
         "net_role": net_role,
+        **named,
         "pin_pattern": _connection_pattern(
             entry.get("pin_pattern"), f"{where}.pin_pattern", required=True
         ),
@@ -186,15 +210,31 @@ def _validate_global_connection(entry: Any, i: int) -> dict[str, str]:
     }
 
 
-def validate_global_connections(raw: Any) -> list[dict[str, str]]:
+def validate_global_connections(
+    raw: Any, power_net: str, ground_net: str
+) -> list[dict[str, str]]:
     """The validated ``request.power.global_connections`` rules, each
     ``{net_role, pin_pattern, inst_pattern}`` with the instance pattern
-    defaulting to ``.*``; ``[]`` when the field is omitted."""
+    defaulting to ``.*``, plus ``net`` for a rule that names one; ``[]`` when
+    the field is omitted. ``power_net``/``ground_net`` are the primary pair:
+    no net may be declared in both roles."""
     if raw is None:
         return []
     if not isinstance(raw, list):
         raise PlaceAndRouteError(f"{_FIELD} must be a list when given")
-    return [_validate_global_connection(entry, i) for i, entry in enumerate(raw)]
+    rules = [_validate_global_connection(entry, i) for i, entry in enumerate(raw)]
+    roles = {power_net: "power", ground_net: "ground"}
+    for i, rule in enumerate(rules):
+        if "net" not in rule:
+            continue
+        declared = roles.setdefault(rule["net"], rule["net_role"])
+        if declared != rule["net_role"]:
+            raise PlaceAndRouteError(
+                f"{_FIELD}[{i}].net '{rule['net']}' is already the {declared} "
+                "net (request.power.power_net/ground_net or an earlier rule); "
+                "one net cannot take both supply roles"
+            )
+    return rules
 
 
 def validate_require_connected_supplies(raw: Any) -> bool:
@@ -209,34 +249,72 @@ def _supply_net(power: dict[str, Any], net_role: str) -> str:
     return power["power_net"] if net_role == "power" else power["ground_net"]
 
 
+def _rule_line(net: str, inst_pattern: str, pin_pattern: str, flag: str = "") -> str:
+    return (
+        f"add_global_connection -net {{{net}}} -inst_pattern {{{inst_pattern}}} "
+        f"-pin_pattern {{{pin_pattern}}}{flag}"
+    )
+
+
 def global_connection_lines(
     power: dict[str, Any], cell_library: str, library: dict[str, Any] | None
 ) -> list[str]:
     """Every ``add_global_connection`` rule, in the order ``global_connect``
-    applies them: the effective pin table's (``library.power_pins`` when
-    given, else the built-in entry), each with its own primary flag, then
-    the caller's ``power.global_connections[]``.
+    applies them; the first rule that matches a pin binds it.
 
-    A caller rule is additive only -- none carries the table's
-    ``-power``/``-ground`` primary flag, so a rule never redefines which pin
-    ``pdngen`` treats as the net's port.
+    1. The caller's rules that name a ``net``, in request order, so the
+       library table cannot claim a pin the request sends elsewhere. Each
+       carries ``-power``/``-ground``, which types the net it creates as a
+       special POWER/GROUND net the router leaves alone.
+    2. The effective pin table's (``library.power_pins`` when given, else the
+       built-in entry), each primary with its own flag.
+    3. The caller's role-only rules, without a flag: additive, on the
+       primary pair.
     """
-    lines = []
-    for net_role, pin_pattern, is_primary in applied_power_pins(cell_library, library):
-        flag = ""
-        if is_primary:
-            flag = " -power" if net_role == "power" else " -ground"
-        lines.append(
-            f"add_global_connection -net {{{_supply_net(power, net_role)}}} "
-            f"-inst_pattern {{.*}} -pin_pattern {{{pin_pattern}}}{flag}"
+    rules = power.get("global_connections", ())
+    lines = [
+        _rule_line(
+            rule["net"],
+            rule["inst_pattern"],
+            rule["pin_pattern"],
+            f" -{rule['net_role']}",
         )
+        for rule in rules
+        if "net" in rule
+    ]
     lines += [
-        f"add_global_connection -net {{{_supply_net(power, rule['net_role'])}}} "
-        f"-inst_pattern {{{rule['inst_pattern']}}} "
-        f"-pin_pattern {{{rule['pin_pattern']}}}"
-        for rule in power.get("global_connections", ())
+        _rule_line(
+            _supply_net(power, net_role),
+            ".*",
+            pin_pattern,
+            f" -{net_role}" if is_primary else "",
+        )
+        for net_role, pin_pattern, is_primary in applied_power_pins(
+            cell_library, library
+        )
+    ]
+    lines += [
+        _rule_line(
+            _supply_net(power, rule["net_role"]),
+            rule["inst_pattern"],
+            rule["pin_pattern"],
+        )
+        for rule in rules
+        if "net" not in rule
     ]
     return lines
+
+
+def _tcl_role_nets(power: dict[str, Any], net_role: str) -> str:
+    """The Tcl list of every net of ``net_role``: the primary one, then each a
+    caller rule names."""
+    nets = [_supply_net(power, net_role)]
+    nets += [
+        rule["net"]
+        for rule in power.get("global_connections", ())
+        if "net" in rule and rule["net_role"] == net_role
+    ]
+    return f"[list {' '.join(f'{{{net}}}' for net in dict.fromkeys(nets))}]"
 
 
 def supply_probe_lines(
@@ -244,13 +322,12 @@ def supply_probe_lines(
 ) -> list[str]:
     """The probe: Tcl appended after ``pdngen`` that prints the count of
     instance supply pins with no net, then up to ``sample_limit`` of their
-    ``<instance>/<pin>`` names, then the same for the pins on the opposite
-    rail of ``power``'s two nets. It runs inside ``catch`` -- a failure costs
-    the counts (reported unmeasured, with the engine's reason), never the
-    stage."""
+    ``<instance>/<pin>`` names, then the same for the pins on a net of the
+    opposite role. It runs inside ``catch`` -- a failure costs the counts
+    (reported unmeasured, with the engine's reason), never the stage."""
     call = (
         f"klt_unconnected_supplies {sample_limit} "
-        f"{{{power['power_net']}}} {{{power['ground_net']}}}"
+        f"{_tcl_role_nets(power, 'power')} {_tcl_role_nets(power, 'ground')}"
     )
     guarded = "if {[catch {" + call + "} klt_supply_error]} {"
     return [
@@ -323,7 +400,7 @@ def _findings(field: str, block: dict[str, Any]) -> str:
         return f"{pins} {'has' if one else 'have'} no net {after}: {names}"
     return (
         f"{pins} {'sits' if one else 'sit'} on the opposite rail {after} (a POWER "
-        f"pin on the ground net, or a GROUND pin on the power net): {names}"
+        f"pin on a ground net, or a GROUND pin on a power net): {names}"
     )
 
 
