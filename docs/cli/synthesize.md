@@ -2255,9 +2255,10 @@ it did before this field existed, and `response.arithmetic` is `null`.
 
 ### How the substitution works
 
-1. **Probe.** One extra, cheap Yosys pass (`read_verilog` → `hierarchy` →
-   `proc` → `opt_expr`/`opt_clean` → `write_json`) dumps the elaborated
-   design and reads the `Y_WIDTH` of every `$add` cell. This is deliberately
+1. **Probe.** One extra, cheap Yosys pass (`read_liberty -lib` →
+   `read_verilog` → `hierarchy` → `proc` → `opt_expr`/`opt_clean` →
+   `write_json`) dumps the elaborated design and reads the `Y_WIDTH` of every
+   `$add` cell. This is deliberately
    *not* regexed out of the RTL: a `+` in the source can be constant-folded
    away, widened by context, or shared, and only the elaborated netlist knows
    the width Yosys will actually build. The sources are read as the production
@@ -2269,6 +2270,12 @@ it did before this field existed, and `response.arithmetic` is `null`.
    production script does (after the RTL, before `hierarchy`), so
    `arithmetic` and `macros` combine and a macro instance survives into
    every trial netlist (issue #11766).
+
+   A `pdk.cell_library` cell the RTL instantiates by name resolves the same
+   way: the probe first loads the resolved liberty with `read_liberty -lib`,
+   as the production and trial scripts do, so no stub is needed and the
+   instance stays in the netlist (issue #12332). The generic target has no
+   library to load.
 2. **Generate.** Each candidate architecture is generated at every probed
    width by [`klt arith-gen`](arith-gen.md)'s own generator, into
    `.klt/synthesize/<run_id>/arith/<architecture>/rtl/`.
