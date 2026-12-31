@@ -24,15 +24,14 @@ from ._layout import ActiveIndex, region
 #: deck's `metal_top_thickness` for the topmost metal), *not* `klt erc`'s
 #: cumulative connected *area* / gate area. This is the same
 #: connectivity-area-only approximation the sky130 table carries; the verdict
-#: here is not exactly equivalent to the deck's own check. The deck also
-#: applies a diode credit (`darea * mf`, mf = 2 thin / 15 thick gate); with
-#: no diode it reduces to the plain 400, which is what is used here.
+#: here is not exactly equivalent to the deck's own check. The deck's diode
+#: credit (`darea * mf` added to the gate area, mf = 2 thin / 15 thick gate)
+#: is applied by `erc_antenna_gf180mcu_credit` (#12368).
 #:
 #: Not graded (not representable as a `levels[]` verdict): `ANT.1` (Poly2
 #: perimeter / gate, 200), `ANT.8` (Contact / gate, 10), the via ratios
 #: `ANT.16_*_ANT.9`..`ANT.13` (Via1..Via5 area / gate, 20), the
-#: MIM-referenced `ANT.16_iii_*` rules, and the with-diode credit (`klt erc`
-#: does not model protection diodes).
+#: MIM-referenced `ANT.16_iii_*` rules.
 ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
     "Metal1": (400.0, "ANT.16_i_ANT.2"),
     "Metal2": (400.0, "ANT.16_i_ANT.3"),
@@ -53,6 +52,21 @@ ANTENNA_SOURCE_NOTE = (
 )
 
 
+def contact_pairs(
+    stackup: list[dict[str, Any]], vias: list[dict[str, Any]]
+) -> list[tuple[str, str]]:
+    """``(Metal1 role, Contact via)`` names of each declared gate-to-Metal1
+    contact, identified by drawn layer."""
+    poly = stackup[0]["name"]
+    return [
+        (metal["name"], via["name"])
+        for metal in stackup
+        if metal["layer"] == (34, 0)
+        for via in vias
+        if via["layer"] == (33, 0) and set(via["between"]) == {poly, metal["name"]}
+    ]
+
+
 def annotate_contacted_diffusion(
     violations: list[tuple[dict[str, Any], Any]],
     layout: Any,
@@ -70,12 +84,9 @@ def annotate_contacted_diffusion(
     poly = stackup[0]
     if poly["layer"] != (30, 0) or poly["active_layer"] != (22, 0) or active is None:
         return
-    metals = {entry["name"] for entry in stackup if entry["layer"] == (34, 0)}
     pairs = [
-        (l2n.layer_index(metal), l2n.layer_index(via["name"]))
-        for metal in metals
-        for via in vias
-        if via["layer"] == (33, 0) and set(via["between"]) == {poly["name"], metal}
+        (l2n.layer_index(metal), l2n.layer_index(cut))
+        for metal, cut in contact_pairs(stackup, vias)
     ]
     if not pairs:
         return

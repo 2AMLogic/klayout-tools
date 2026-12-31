@@ -438,6 +438,7 @@
         "klayout_tools.erc_antenna_diodes",
         "klayout_tools.erc_antenna_gate",
         "klayout_tools.erc_antenna_gf180mcu",
+        "klayout_tools.erc_antenna_gf180mcu_credit",
         "klayout_tools.erc_antenna_ihp",
         "klayout_tools.erc_antenna_names",
         "klayout_tools.erc_antenna_summary",
