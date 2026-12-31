@@ -204,12 +204,10 @@ class InitAdoption:
         # A dispatch stopped before its verdict reached disk. The original
         # observation may have expired since then, so recollection alone
         # cannot establish whether that dispatch had rejected these draws.
-        self.unverified.update(
-            dict.fromkeys(
-                entry.pop("checking_units", ()),
-                "the previous dispatch could not record its worker verdict",
-            )
-        )
+        #: Units converted by this opening; a checkpointed row of one is stale.
+        self.interrupted = set(entry.pop("checking_units", ()))
+        reason = "the previous dispatch could not record its worker verdict"
+        self.unverified.update(dict.fromkeys(self.interrupted, reason))
         self._previous_rejections = self.unverified
         entry.update(self._report())
 
@@ -220,12 +218,10 @@ class InitAdoption:
         document: dict[str, Any],
         assertion: dict[str, Any] | None = None,
     ) -> InitAdoption:
-        """Add the adoption record to the map, covering only already uploaded jobs."""
-        entry: dict[str, Any] = {
-            "job_ids": [
-                s["job_id"] for s in document["shards"] if s.get("state") != "pending"
-            ]
-        }
+        """Add the adoption record to the map, covering every job it lists. A
+        ``pending`` one may have run: an older client only warned when it could
+        not record a launch. A replacement gets a new id."""
+        entry: dict[str, Any] = {"job_ids": [s["job_id"] for s in document["shards"]]}
         if assertion is not None:
             entry[PRE_8390] = assertion
         document[ADOPTED_KEY] = entry
@@ -423,14 +419,17 @@ def settled_units(
     adoption: Any,
     known: frozenset[str] | set[str],
     discard: Callable[[list[str]], None] | None,
+    writes: Any,
 ) -> frozenset[str] | set[str]:
     """The reused units a harvest need not read a job again for. One kept on
     the assertion alone is read again while its job's outputs last: they may
     say which init file ran. An init-line adoption also takes the harvest's
-    ``discard``, for the units that reading sets aside."""
+    ``discard``, for units set aside, and its map ``writes``, for verdicts."""
     if isinstance(adoption, InitAdoption):
         adoption.discard = discard
-        return known - adoption.unconfirmed()
+        # One lock, so no map write serialises a half-updated entry.
+        adoption._lock, adoption.persist = writes.lock, writes.save_verdict
+        return known - adoption.unconfirmed() - adoption.interrupted
     return known
 
 

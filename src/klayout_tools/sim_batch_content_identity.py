@@ -32,12 +32,15 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_job_identity, sim_staging
 from ._provenance import sha256_file
+from ._spice_text import spice_lib_tokens
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
     BATCH_REQUEST_FILENAME,
     BatchError,
 )
 from .sim_errors import SimError
+from .sim_staging_data import data_file_refs
+from .sim_staging_directives import _LIB_RE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim import _ResolvedSimRequest
@@ -121,15 +124,36 @@ def _staged_model_digests(
     )
 
 
-def unkeyed_legacy_models(
-    resolved: _ResolvedSimRequest, netlist: BatchNetlist
-) -> list[str]:
-    """Staged files outside the pre-#8390 hash of library roots and OSDI binaries."""
-    return [
-        name
-        for name, field, kind, _ in _staged_model_digests(resolved, netlist)
-        if kind not in {"library", "osdi"} or field == "models.param_file"
-    ]
+def _file_read(library: str) -> str | None:
+    """What in ``library`` reads a file, else ``None``. An unreadable library
+    counts, as does a ``.control`` block, which can ``source`` one."""
+    try:
+        with open(library, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError as exc:
+        return f"unreadable: {exc}"
+    for index, line in enumerate(lines):
+        card = line.lstrip("\ufeff \t\f\v")
+        # `.lib <name>` opens a section; `.lib <file> <section>` reads a file.
+        if card.lower().startswith((".inc", ".control")) or (
+            _LIB_RE.match(line) and len(spice_lib_tokens(lines, index)) > 1
+        ):
+            return card
+    refs = data_file_refs(lines)
+    return refs[0].target if refs else None
+
+
+def unkeyed_legacy_models(resolved: _ResolvedSimRequest) -> list[str]:
+    """Model inputs the pre-#8390 hash cannot establish. It keyed the bytes of
+    each library root and OSDI binary only: not ``models.param_file``, nor a
+    file a library reads, whether the job uploads it or the worker reads it in
+    place (so this does not depend on ``options.stage_model_inputs``)."""
+    inputs = [resolved.param_file] if resolved.param_file else []
+    libraries = (resolved.models_lib, *resolved.corner_section_libs)
+    for library in dict.fromkeys(filter(None, libraries)):
+        if card := _file_read(library):
+            inputs.append(f"{library}: {card}")
+    return inputs
 
 
 def content_identity(

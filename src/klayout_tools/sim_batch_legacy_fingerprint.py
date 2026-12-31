@@ -323,10 +323,9 @@ def verified_result(
     Each unit takes the one row the report files under its corner id, never
     the row at its position. A corner that ran is kept when its worker
     evidence names the seeds this request draws for its unit; each other unit
-    becomes an unrun ``lost_shard`` corner saying why, so it runs again and
-    never stands as this request's result. A unit the shard already reports as
-    unrun passes through: it is outstanding, not unverifiable, and the
-    dispatch runs it anyway."""
+    becomes an unrun ``lost_shard`` corner saying why, so it runs again. A unit
+    already reported as unrun passes through: it is outstanding, not
+    unverifiable, and the dispatch runs it anyway."""
     from .sim_remote import _unrun_corner_report
 
     corners, engine_version, environment = result
@@ -416,15 +415,21 @@ def verified_entry(
     evidence is replaced by an unrun unit, so it is neither checkpointed nor
     reused and the dispatch runs it again. Its job joins ``replacement_jobs``:
     re-attaching to it would only return the same rows."""
-    from . import sim_batch_shard_map
+    from . import sim_batch_init_lines, sim_batch_shard_map
 
     if adoption is None:
         return result[0]
     unit_ids = sim_batch_shard_map.recorded_units(entry) or []
+    # As in dispatch: reserve durably, so an unsaved verdict reruns these units.
+    checking = sim_batch_init_lines.checks_legacy_draws(adoption, str(entry["job_id"]))
+    if checking:
+        adoption.begin_dispatch(unit_ids)
     found = adoption.fresh()
     points = [by_id[unit] for unit in unit_ids]
     rows = verified_result(result, points, measurements_spec, found)[0]
     adoption.merge(found)
+    if checking:
+        adoption.finish_dispatch(set(unit_ids), result[2])
     if found.unverified:
         replacement_jobs.add(str(entry["job_id"]))
     return rows

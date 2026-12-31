@@ -10822,9 +10822,14 @@ evidence for what it cannot hold:
 - **The circuit**: the deck must include nothing. That scheme keyed the top
   deck only ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)),
   and no retained evidence shows which bytes an included file held, so a
-  deck with a transitive `.include` is refused by name. Staged model inputs
-  must also be covered by the legacy fingerprint. A standalone model library
-  is eligible. A library that stages another file through `.include` is refused.
+  deck with a transitive `.include` is refused by name. The same holds for
+  model inputs, whether or not `options.stage_model_inputs` uploads them. That
+  scheme keyed only each model library's own bytes (and OSDI binaries). A
+  standalone library is eligible. A request with `models.param_file` is
+  refused, as is a library with an `.include`/`.inc`, a
+  `.lib <file> <section>` card (in any section, even one naming itself), a
+  `.control` block or a `filesource` data file. Many PDK libraries include
+  other files, so their maps cannot be adopted.
 - **The init lines**: the same digest satisfies
   [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)'s rule for a
   map written without its marker.
@@ -10872,8 +10877,8 @@ partial attach reports each as `lost_shard` with that reason.
 **Limits.** For a [pre-#8390 blocking map](https://github.com/2AMLogic/klayout-tools/issues/11973) and a request declaring
 `options.ngspice_init`, use `klt sim <request> --resume --adopt-legacy-fingerprint`
 (also supported with `--batch-set`). This applies when the legacy fingerprint
-matches, the circuit meets the input checks above, and the map has neither
-an init-line marker nor a request or dispatch digest. By opting in, you assert
+matches, the circuit and model inputs meet the checks above, and the map has
+neither an init-line marker nor a request or dispatch digest. By opting in, you assert
 that the old jobs used the declared init lines and the same settings omitted
 from the legacy fingerprint, such as `options.retry_on_convergence_error`.
 

@@ -4,10 +4,8 @@ collected concurrently (issue #11772).
 Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
 (#3896). Before the resumed dispatch is planned, the harvest collects every
 terminal job through the attach machinery and records its corners in the
-checkpoint, so the dispatch covers only the outstanding units. At most
-:data:`HARVEST_MAX_CONCURRENT` shards are collected at a time (one at a time
-held up large campaigns). A collection launches nothing, so
-``batch.max_concurrent_jobs`` -- paid jobs in flight -- does not bound it.
+checkpoint. It collects up to :data:`HARVEST_MAX_CONCURRENT` shards at once and
+launches nothing, so ``batch.max_concurrent_jobs`` does not bound it.
 
 Whatever order the shards complete in, the result is the serial harvest's:
 corners, ``fleet[]``, the engine version and the harvested indexes follow
@@ -17,10 +15,9 @@ from that merge -- ``probed``, ``replacement_jobs``, the held units and the
 checkpointed corners (#10613, #10670) -- so it launches exactly what the
 serial harvest would.
 
-Each shard saves its rows to the checkpoint and stamps its map entry collected.
-An init-line adoption saves the map verdict first because the next resume can
-skip a checkpointed shard. Other shards save their rows first. Map writes
-share one lock because each write publishes the entire document.
+Each shard saves its rows and stamps its map entry collected. An init-line
+adoption saves the map verdict first, as the next resume can skip a checkpointed
+shard. Map writes share one lock: each one publishes the entire document.
 """
 
 from __future__ import annotations
@@ -233,14 +230,13 @@ class _EntryHarvest(NamedTuple):
 
 
 class _MapWrites:
-    """The harvest threads' writes of the one shared map document, one at a
-    time: every publish re-serialises the whole document, so an entry is
-    updated under the lock that writes it."""
+    """The harvest threads' writes of the one shared map document, one at a time:
+    each re-serialises it all, so entries change under the writing lock."""
 
     def __init__(self, path: str, document: dict[str, Any]) -> None:
         self._path = path
         self._document = document
-        self._lock = threading.Lock()
+        self.lock = threading.RLock()  # also an init-line adoption's lock
 
     def publisher(
         self, entry: dict[str, Any], scratch: dict[str, Any]
@@ -250,15 +246,19 @@ class _MapWrites:
         the file under one lock, before that shard is collected (#10670)."""
 
         def publish(job_id: str) -> None:
-            with self._lock:
+            with self.lock:
                 entry.update(scratch)
                 publish_shard_map(self._path, self._document, job_id)
 
         return publish
 
     def mark_collected(self, index: int) -> None:
-        with self._lock:
+        with self.lock:
             _mark_map_collected(self._path, self._document, [index])
+
+    def save_verdict(self) -> None:
+        with self.lock:
+            publish_shard_map(self._path, self._document)
 
 
 def _persist(
@@ -429,7 +429,8 @@ def harvest_resume_shards(
         return [], None, None
     document, entries, hosts = loaded
     adoption = legacy.recorded_adoption(document, path, fingerprint)
-    known = init_lines.settled_units(adoption, known, discard)
+    writes = _MapWrites(path, document)
+    known = init_lines.settled_units(adoption, known, discard, writes)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -441,7 +442,6 @@ def harvest_resume_shards(
         document[sim_batch_owner.RECORD_KEY] = token
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
-    writes = _MapWrites(path, document)
 
     def collect(entry: dict[str, Any]) -> _EntryHarvest:
         probed: dict[str, str | None] = {}

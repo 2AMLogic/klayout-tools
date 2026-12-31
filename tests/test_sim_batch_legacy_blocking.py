@@ -40,7 +40,16 @@ def _edit(path, update):
 
 
 def _campaign(
-    tmp_path, monkeypatch, *, include=False, library=False, nested=False, pin=None
+    tmp_path,
+    monkeypatch,
+    *,
+    include=False,
+    library=False,
+    nested=False,
+    pin=None,
+    card=None,
+    param=False,
+    stage=True,
 ):
     def prepare(directory):
         def configure(request):
@@ -50,13 +59,16 @@ def _campaign(
                 options["threads_per_worker"] = pin
             if library:
                 model = ".param k=1"
-                if nested:
+                if nested or card:
                     (directory / "nested.lib").write_text(model + "\n")
-                    model = ".include nested.lib"
+                    model = card or ".include nested.lib"
                 (directory / "models.lib").write_text(f".lib tt\n{model}\n.endl tt\n")
                 request["models"] = {"lib": "models.lib"}
                 request["corners"] = {"process": ["tt"]}
-                options["stage_model_inputs"] = True
+                if param:
+                    (directory / "design.spice").write_text(".param g=1\n")
+                    request["models"]["param_file"] = "design.spice"
+                options["stage_model_inputs"] = stage
 
         _edit(directory / "req.json", configure)
         if include:
@@ -216,8 +228,9 @@ def test_staged_library_dependency_blocks_adoption_before_rewrite(
     assert "nested.lib" in _refused(campaign, **ADOPT)
 
 
-def test_standalone_staged_library_can_be_adopted(tmp_path, monkeypatch):
-    campaign = _campaign(tmp_path, monkeypatch, library=True)
+@pytest.mark.parametrize("stage", [False, True])
+def test_standalone_library_can_be_adopted(tmp_path, monkeypatch, stage):
+    campaign = _campaign(tmp_path, monkeypatch, library=True, stage=stage)
     report = campaign.run(**ADOPT)
     assert passed(report) == all_units(campaign)
     assert sorted(campaign.fleet.uploaded_ids()) == sorted(units(campaign, FAILED))
