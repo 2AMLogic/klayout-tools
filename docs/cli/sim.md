@@ -10680,7 +10680,9 @@ evidence for what it cannot hold:
 - **The circuit**: the deck must include nothing. That scheme keyed the top
   deck only ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)),
   and no retained evidence shows which bytes an included file held, so a
-  deck with a transitive `.include` is refused by name.
+  deck with a transitive `.include` is refused by name. Staged model inputs
+  must also be covered by the legacy fingerprint. A standalone model library
+  is eligible. A library that stages another file through `.include` is refused.
 - **The init lines**: the same digest satisfies
   [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)'s rule for a
   map written without its marker.
@@ -10728,18 +10730,21 @@ partial attach reports each as `lost_shard` with that reason.
 **Limits.** For a [pre-#8390 blocking map](https://github.com/2AMLogic/klayout-tools/issues/11973) and a request declaring
 `options.ngspice_init`, use `klt sim <request> --resume --adopt-legacy-fingerprint`
 (also supported with `--batch-set`). This applies when the legacy fingerprint
-matches, the deck has no includes, and the map has neither an init-line marker
-nor a request or dispatch digest. By opting in, you assert that the old jobs
-used the declared init lines and the same settings omitted from the legacy
-fingerprint, such as `options.retry_on_convergence_error`.
+matches, the circuit meets the input checks above, and the map has neither
+an init-line marker nor a request or dispatch digest. By opting in, you assert
+that the old jobs used the declared init lines and the same settings omitted
+from the legacy fingerprint, such as `options.retry_on_convergence_error`.
 
 The client recollects the old jobs. Each reused unit must have one worker row
 with matching drawn seeds. If the worker reported its init file, its source,
 ordered lines (including any thread pin) and file digest must match what this
 request would write. An absent init observation leaves the lines asserted.
 An incompatible or malformed observation, or missing or different seeds,
-sets the unit aside to run again. A legacy checkpoint alone cannot establish
-these facts. Only the outstanding units are submitted.
+sets the unit aside to run again. Intact rows in a partial shard report are
+checked individually. A fresh adoption starts from the jobs even if a checkpoint
+beside the map already carries the current fingerprint. If dispatch stops before
+saving a worker verdict, the next resume sets the affected draws aside.
+Only the outstanding units are submitted.
 
 The map's `adopted_unkeyed_ngspice_init` and the report's
 `environment.remote.unkeyed_ngspice_init` record the verdicts.

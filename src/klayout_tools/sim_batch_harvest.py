@@ -112,6 +112,7 @@ def _collect_resume_entry(
     request_dir: str | None,
     held: dict[str, dict[str, Any]],
     replacement_jobs: set[str],
+    allow_missing_units: bool,
 ) -> _EntryResult | None:
     """Probe outstanding shards and publish observed launches before collection.
     Harvest terminal jobs without waiting or launching. Record missing, reclaimed
@@ -152,6 +153,7 @@ def _collect_resume_entry(
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
             recorded_submission=entry.get(SUBMISSION_FIELD),
+            allow_missing_units=allow_missing_units,
             attach_target=os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME),
         )
     except sim_batch.BatchError as exc:
@@ -265,8 +267,7 @@ def _persist(
     writes: _MapWrites,
     verdict_first: bool,
 ) -> None:
-    """Save an adoption's verdict before its rows can be skipped by checkpoint.
-    Otherwise save the rows first to avoid a second download after a stop."""
+    """Save adoption verdicts before checkpointing. Otherwise save rows first."""
     if result is None:
         return
     _corners, _engine_version, environment, index = result
@@ -464,6 +465,9 @@ def harvest_resume_shards(
             request_dir=request_dir,
             held=held_here,
             replacement_jobs=replacements,
+            allow_missing_units=init_lines.checks_legacy_draws(
+                adoption, entry["job_id"]
+            ),
         )
         if result is None:
             require_resolved(scratch, contested, replacements)

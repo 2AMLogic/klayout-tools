@@ -201,6 +201,15 @@ class InitAdoption:
             row["corner_id"]: row["reason"]
             for row in entry.get("unverified_units") or ()
         }
+        # A dispatch stopped before its verdict reached disk. The original
+        # observation may have expired since then, so recollection alone
+        # cannot establish whether that dispatch had rejected these draws.
+        self.unverified.update(
+            dict.fromkeys(
+                entry.pop("checking_units", ()),
+                "the previous dispatch could not record its worker verdict",
+            )
+        )
         self._previous_rejections = self.unverified
         entry.update(self._report())
 
@@ -261,6 +270,14 @@ class InitAdoption:
             self._unobserved.add(corner_id)
         return None
 
+    def begin_dispatch(self, units: Iterable[str]) -> None:
+        """Reserve a fail-closed verdict before dispatch reads an original job."""
+        if self.persist is not None:
+            with self._lock:
+                checking = set(self.entry.get("checking_units", ()))
+                self.entry["checking_units"] = sorted(checking.union(units))
+                self.persist()
+
     def record(self, kept: Iterable[str], unverified: dict[str, str]) -> None:
         kept = set(kept)
         with self._lock:
@@ -269,7 +286,22 @@ class InitAdoption:
             self.verified |= kept - asserted
             self.unverified.update(unverified)
             self.entry.update(self._report())
-        if self.persist is not None:
+
+    def finish_dispatch(
+        self, units: set[str], environment: dict[str, Any] | None
+    ) -> None:
+        """Commit this job's verdict and release its reservation in one map write."""
+        with self._lock:
+            checking = set(self.entry.get("checking_units", ()))
+            if self.persist is None or not (
+                self.covers(environment) or units & checking
+            ):
+                return
+            checking -= units
+            if checking:
+                self.entry["checking_units"] = sorted(checking)
+            else:
+                self.entry.pop("checking_units", None)
             self.persist()
 
     def unconfirmed(self) -> set[str]:
@@ -360,6 +392,31 @@ def recorded_adoption(document: dict[str, Any], path: str) -> InitAdoption | Non
     """The init-line adoption a retained map records, if any."""
     entry = document.get(ADOPTED_KEY)
     return InitAdoption(path, entry) if isinstance(entry, dict) else None
+
+
+def publish_verdict(manifest: Any) -> None:
+    """Retry a required map write and propagate persistent failure out of the fleet."""
+    from .sim_batch_launch_seen import publish_shard_map
+    from .sim_batch_shard_map import map_document
+    from .sim_remote import ShardPersistenceError
+
+    try:
+        publish_shard_map(manifest.path, map_document(manifest))
+    except SimError as exc:
+        raise ShardPersistenceError(
+            f"Could not save the adoption verdict to {manifest.path}. "
+            "Dispatch stopped. Make the map writable and retry --resume.",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        ) from exc
+
+
+def checks_legacy_draws(adoption: Any, job_id: str) -> bool:
+    """Only these original jobs pass through the per-draw seed and init checks."""
+    return (
+        isinstance(adoption, InitAdoption)
+        and adoption.legacy is not None
+        and adoption.covers({"job_id": job_id})
+    )
 
 
 def settled_units(

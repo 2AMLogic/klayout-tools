@@ -234,17 +234,16 @@ def require_resolvable_circuit(
     from . import sim_batch
     from .sim_batch_shard_fingerprint import RunFingerprint
 
-    if (
-        action == "--resume"
-        and isinstance(current, RunFingerprint)
-        and current.worker_libraries
-    ):
-        raise SimError(
-            f"{action}: {FLAG} cannot verify the netlist .lib dependencies used by "
-            f"the worker ({', '.join(current.worker_libraries)}) for shard map {path}. "
-            "Keep the map and collect individual shards with `--attach <job id>`.",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    if isinstance(current, RunFingerprint):
+        unkeyed = current.worker_libraries if action == "--resume" else ()
+        inputs = [*unkeyed, *current.legacy_model_inputs()]
+        if inputs:
+            raise SimError(
+                f"{action}: {FLAG} cannot verify model or netlist .lib dependencies "
+                f"used by the worker ({', '.join(inputs)}) for shard map {path}. "
+                "Keep the map and collect individual shards with `--attach <job id>`.",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
     closure = current.closure if isinstance(current, RunFingerprint) else None
     if closure is not None and not closure:
         return
@@ -399,8 +398,8 @@ def manifest_adoption(manifest: Any) -> Any:
     adoption = recorded_adoption(
         manifest._location, manifest.path, str(manifest._fingerprint)
     )
-    if isinstance(adoption, InitAdoption):
-        adoption.persist = manifest.flush
+    if isinstance(adoption, InitAdoption) and not manifest.read_only:
+        adoption.persist = manifest.save_adoption_verdict
     return adoption
 
 

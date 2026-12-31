@@ -5,9 +5,11 @@ identity is computed one way only."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_pdk, sim_derive, sim_provenance
+from .sim_batch_content_identity import unkeyed_legacy_models
 from .sim_batch_netlist import BatchNetlist, capture_digests
 from .sim_checkpoint import resume_fingerprint
 from .sim_echo_checks import OFFHOST_BACKENDS
@@ -55,11 +57,15 @@ def run_fingerprint(
         repo_root=resolved.repo_root,
     )
     pdk_pin = sim_provenance.deck_pdk_root(resolved.provenance_pdk, resolved.engine)
+    snapshot = netlist_digests if isinstance(netlist_digests, BatchNetlist) else None
     fingerprint = resume_fingerprint(
         request,
         fingerprint_inputs,
         local=resolved.backend not in OFFHOST_BACKENDS,
-        snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
+        snapshot=snapshot,
+        legacy_model_inputs=partial(unkeyed_legacy_models, resolved, snapshot)
+        if snapshot
+        else tuple,
         pdk_root=pdk_pin,
     )
     return fingerprint, netlist_digests, report_netlist_digests, pdk_pin

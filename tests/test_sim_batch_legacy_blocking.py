@@ -39,7 +39,9 @@ def _edit(path, update):
     path.write_text(json.dumps(document))
 
 
-def _campaign(tmp_path, monkeypatch, *, include=False, library=False, pin=None):
+def _campaign(
+    tmp_path, monkeypatch, *, include=False, library=False, nested=False, pin=None
+):
     def prepare(directory):
         def configure(request):
             options = request.setdefault("options", {})
@@ -47,7 +49,11 @@ def _campaign(tmp_path, monkeypatch, *, include=False, library=False, pin=None):
             if pin:
                 options["threads_per_worker"] = pin
             if library:
-                (directory / "models.lib").write_text(".lib tt\n.param k=1\n.endl tt\n")
+                model = ".param k=1"
+                if nested:
+                    (directory / "nested.lib").write_text(model + "\n")
+                    model = ".include nested.lib"
+                (directory / "models.lib").write_text(f".lib tt\n{model}\n.endl tt\n")
                 request["models"] = {"lib": "models.lib"}
                 request["corners"] = {"process": ["tt"]}
                 options["stage_model_inputs"] = True
@@ -201,6 +207,97 @@ def test_assertion_cannot_override_other_identity_checks(tmp_path, monkeypatch, 
     _refused(campaign, **ADOPT)
 
 
+def test_staged_library_dependency_blocks_adoption_before_rewrite(
+    tmp_path, monkeypatch
+):
+    campaign = _campaign(tmp_path, monkeypatch, library=True, nested=True)
+    (tmp_path / "nested.lib").write_text(".param k=2\n")
+
+    assert "nested.lib" in _refused(campaign, **ADOPT)
+
+
+def test_standalone_staged_library_can_be_adopted(tmp_path, monkeypatch):
+    campaign = _campaign(tmp_path, monkeypatch, library=True)
+    report = campaign.run(**ADOPT)
+    assert passed(report) == all_units(campaign)
+    assert sorted(campaign.fleet.uploaded_ids()) == sorted(units(campaign, FAILED))
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_fresh_assertion_rechecks_a_current_checkpoint(
+    tmp_path, monkeypatch, interrupt
+):
+    from klayout_tools import sim_batch_shard_map
+
+    campaign = _campaign(tmp_path, monkeypatch)
+    old_map = campaign.map_path.read_bytes()
+    campaign.fleet.fail_uploads = {1}
+    campaign.run(**ADOPT)
+    checkpoint = json.loads(campaign.checkpoint_path.read_text())
+    assert len(checkpoint["completed"]) == 25
+    assert "request_sha256" not in checkpoint
+
+    campaign.map_path.write_bytes(old_map)
+    _edit(campaign.path, lambda r: r["options"].update(retry_on_convergence_error=True))
+    _worker(campaign, 0, lines=LINES[::-1])
+    campaign.fleet.fail_uploads.clear()
+    campaign.fleet.uploads.clear()
+    if interrupt:
+        publish = sim_batch_shard_map._publish_batch_json
+
+        def stop_after_rekey(path, document):
+            publish(path, document)
+            if path == str(campaign.map_path) and init.ADOPTED_KEY in document:
+                raise KeyboardInterrupt
+
+        with monkeypatch.context() as stopped:
+            stopped.setattr(
+                sim_batch_shard_map, "_publish_batch_json", stop_after_rekey
+            )
+            with pytest.raises(KeyboardInterrupt):
+                campaign.run(**ADOPT)
+        assert campaign.fleet.uploads == []
+
+    report = campaign.run(**({"resume": True} if interrupt else ADOPT))
+    block = report["environment"]["remote"][init.REPORT_KEY]
+    assert {r["corner_id"] for r in block["unverified_units"]} == set(campaign.units[0])
+    assert block["asserted_units"] == sorted(units(campaign, [1, 3, 4, 5]))
+    assert sorted(campaign.fleet.uploaded_ids()) == sorted(
+        units(campaign, [0, *FAILED])
+    )
+    assert passed(report) == all_units(campaign)
+
+
+@pytest.mark.parametrize("bad_row", ["missing", "duplicate", "foreign"])
+def test_incomplete_worker_report_rebills_only_unverified_draws(
+    tmp_path, monkeypatch, bad_row
+):
+    campaign = _campaign(tmp_path, monkeypatch)
+
+    def alter(rows):
+        if bad_row == "missing":
+            rows.pop(0)
+        elif bad_row == "duplicate":
+            rows.append(rows[0])
+        else:
+            rows[0]["corner_id"] = "another-job"
+
+    _worker(campaign, 0, lines=LINES, edit=alter)
+    report = campaign.run(**ADOPT)
+    block = report["environment"]["remote"][init.REPORT_KEY]
+    if bad_row == "foreign":
+        rejected = campaign.units[0]
+        assert block["worker_verified_units"] == []
+    else:
+        rejected = campaign.units[0][:1]
+        assert block["worker_verified_units"] == sorted(campaign.units[0][1:])
+        assert [r["corner_id"] for r in block["unverified_units"]] == rejected
+    assert sorted(campaign.fleet.uploaded_ids()) == sorted(
+        [*rejected, *units(campaign, FAILED)]
+    )
+    assert passed(report) == all_units(campaign)
+
+
 def test_conflicting_partial_and_pinned_init_observations(tmp_path, monkeypatch):
     campaign = _campaign(tmp_path, monkeypatch, pin=3)
     expected = ["set num_threads=3", *LINES]
@@ -273,8 +370,12 @@ def test_stop_after_checkpointing_keeps_the_units_evidence(tmp_path, monkeypatch
     assert sorted(campaign.fleet.uploaded_ids()) == sorted(units(campaign, FAILED))
 
 
-def test_running_job_verdict_is_saved_when_dispatch_collects_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_running_job_verdict_is_saved_when_dispatch_collects_it(
+    tmp_path, monkeypatch, write_fails
+):
     from helpers.subprocess_fakes import fake_completed
+    from klayout_tools import sim_batch_shard_map
     from test_sim_batch import _status
 
     campaign = _campaign(tmp_path, monkeypatch)
@@ -284,6 +385,34 @@ def test_running_job_verdict_is_saved_when_dispatch_collects_it(tmp_path, monkey
     campaign.fleet.runner.queue(
         f"{job}/status.json", fake_completed(_status("running"))
     )
+
+    if write_fails:
+        publish = sim_batch_shard_map._publish_batch_json
+
+        def fail_verdict(path, document):
+            if document.get(init.ADOPTED_KEY, {}).get("unverified_units"):
+                raise OSError("disk full")
+            return publish(path, document)
+
+        with monkeypatch.context() as failed:
+            failed.setattr(sim_batch_shard_map, "_publish_batch_json", fail_verdict)
+            with pytest.raises(SimError, match="Could not save the adoption verdict"):
+                campaign.run(**ADOPT)
+        assert set(campaign.units[0]).isdisjoint(
+            json.loads(campaign.checkpoint_path.read_text())["completed"]
+        )
+        assert campaign.read_map()[init.ADOPTED_KEY]["checking_units"] == sorted(
+            campaign.units[0]
+        )
+        outputs = campaign.fleet.runner.outputs_by_job[job]
+        old = json.loads(outputs["report.json"])
+        del old["environment"]["ngspice_init"]
+        outputs["report.json"] = json.dumps(old)
+        campaign.fleet.uploads.clear()
+        resumed = campaign.run(resume=True)
+        assert passed(resumed) == all_units(campaign)
+        assert set(campaign.units[0]) <= set(campaign.fleet.uploaded_ids())
+        return
 
     report = campaign.run(**ADOPT)
 

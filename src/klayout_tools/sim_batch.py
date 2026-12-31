@@ -16,31 +16,10 @@ consumer-repo wrapper does" fixes, and nothing more:
    ``done``/``failed``/``timeout``
 4. collect ``s3://<bucket>/jobs/<job-id>/outputs/``
 
-Relationship to :mod:`klayout_tools.sim_remote`
------------------------------------------------
-``batch`` is a *third* backend beside ``local-parallel`` and ``remote``, not
-a variant of ``remote``. What it shares with ``remote`` is deliberate and
-narrow: the generated request document (:func:`sim_remote._build_remote_request`,
-already generic over transport -- ``backend`` is forced to
-``local-parallel`` so the job instance runs #255's worker pool directly),
-the fleet shard/merge engine (:func:`sim_remote._run_sharded`,
-:func:`sim_remote._lost_shard_corner`), the unrun-corner report shape
-(:func:`sim_remote._unrun_corner_report`), and the artifact-path reducer
-(:func:`sim_remote._rewrite_remote_artifact_paths`). All of those are reused
-here unmodified.
-
-What it does **not** share is the transport. ``remote_transport``'s
-:class:`~klayout_tools.remote_transport.JobDescription`/``JobInput``/
-``push_job``/``run_remote_job``/``pull_artifacts`` are SSH/SCP-typed -- they
-shell into a live host and have no S3 equivalent -- so nothing in this
-module imports them (only the two job-relative filename constants and the
-injectable :data:`~klayout_tools.remote_transport.CommandRunner` type, both
-transport-neutral). 2am's ``job.json`` is likewise **not** a serialization
-of ``JobDescription``: it is a *shell-command* contract
-(``{tool, cmd, pdk_variant, pdk_root, cores_per_job, timeout_seconds}``,
-all optional except ``cmd``) that the harness runs as
-``cd "$WORKDIR" && bash -c "$JOB_CMD"``. :class:`BatchJobSpec` is this
-module's own, small analog.
+Batch shares the worker request, shard scheduling, report merging and artifact
+paths with :mod:`klayout_tools.sim_remote`. Its transport writes a shell
+command and staged inputs to S3 through :class:`BatchJobSpec`. The worker
+runs that command in its work directory.
 
 Why the job command redirects its report to a file
 --------------------------------------------------
@@ -2044,6 +2023,14 @@ class _ShardManifest:
         with self._lock:
             self._flush_locked()
 
+    def save_adoption_verdict(self) -> None:
+        """A later resume relies on this verdict even if worker evidence expires."""
+        from .sim_batch_init_lines import publish_verdict
+
+        with self._lock:
+            publish_verdict(self)
+            self.unsaved = False
+
     def prerecord(
         self,
         shards: Sequence[Sequence[CornerPoint]],
@@ -2194,6 +2181,7 @@ def _run_batch_job(
     admit_dispatch: Callable[..., None] | None = None,
     recorded_submission: object = None,
     attach_target: str | None = None,
+    allow_missing_units: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
@@ -2205,10 +2193,7 @@ def _run_batch_job(
     The phase hook records submit, launch and capacity refusal (#4018).
     ``on_state`` sees each observed state change (#8518: ``interrupted_at``).
     On a submit, ``captured_netlist`` is the closure its fleet staged once (#8947)
-    and ``shard_position``, ``(index, count)``, is which part of the request
-    the job is, stored with it (#11675).
-    Client-observed phase times come from ``now``, or are ``None`` if unreached.
-    A job this client launched also reports its ``capacity_wait`` (#9729).
+    and ``shard_position`` records the job's index and shard count (#11675).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
     receipt_path = os.path.join(
@@ -2280,6 +2265,7 @@ def _run_batch_job(
             on_state=on_state,
             capacity_wait=observed,
             recorded_submission=recorded_submission,
+            allow_missing_units=allow_missing_units,
         )
         return attribute_to_job(collected, job_id, attach_evidence)
     spec = _prepare_batch_job_spec(
@@ -2393,6 +2379,7 @@ def _poll_and_collect(
     on_state: Callable[[str], None] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
     recorded_submission: object = None,
+    allow_missing_units: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
     ``timestamps`` records any submit/recovery launch; terminal and collection
@@ -2496,6 +2483,7 @@ def _poll_and_collect(
             measurements_spec,
             status,
             attach_dir=artifacts_dir if attach else None,
+            allow_missing_units=allow_missing_units,
         )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
@@ -2956,6 +2944,8 @@ class _BatchFleetRun:
         launching: bool = False,
         resumed: bool = False,
     ) -> _ShardResult:
+        from .sim_batch_init_lines import checks_legacy_draws
+
         # Each retained artifact directory maps back to its job's S3 prefix.
         shard_artifacts_dir = (
             os.path.join(self.artifacts_dir, job_id)
@@ -2978,6 +2968,9 @@ class _BatchFleetRun:
                 if self.manifest is not None
                 else {}
             )
+            checking = checks_legacy_draws(self.legacy_adoption, job_id)
+            if checking:
+                self.legacy_adoption.begin_dispatch(p.corner_id for p in shard_points)
             result = _run_batch_job(
                 config=shard_config,
                 job_id=job_id,
@@ -2999,6 +2992,7 @@ class _BatchFleetRun:
                 if index is not None
                 else (0, 1),
                 attach=attach,
+                allow_missing_units=checking,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),
                 on_state=_interrupted_state_hook(self.manifest, index, job_id),
@@ -3069,6 +3063,7 @@ class _BatchFleetRun:
                 result = body(shard_points, index)
             if self.legacy_adoption is not None:
                 from . import sim_batch_legacy_fingerprint
+                from .sim_batch_init_lines import InitAdoption
 
                 result = sim_batch_legacy_fingerprint.verified_result(
                     result,
@@ -3076,6 +3071,10 @@ class _BatchFleetRun:
                     self.measurements_spec,
                     self.legacy_adoption,
                 )
+                if isinstance(self.legacy_adoption, InitAdoption):
+                    self.legacy_adoption.finish_dispatch(
+                        {p.corner_id for p in shard_points}, result[2]
+                    )
             if not self.attach_only:
                 self.version_refusal.observe(index, result)
             self.capacity_refused.discard(index)

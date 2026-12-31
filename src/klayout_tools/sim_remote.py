@@ -26,27 +26,9 @@ also stays in ``sim.py`` since it maps ``"local"``/``"local-parallel"`` to
 functions that stay there too -- only ``"remote"`` resolves to a name
 re-exported from this module.
 
-Dependency surface is intentionally narrow: this module calls out to a
-handful of names defined in ``sim.py`` (``SimError``,
-``_corner_points_to_wire``, ``_shard_corner_points``, ``RemoteLauncher``),
-imported *inside* the handful of functions that use them (the same
-deferred-import discipline ``lvs_mismatch.py``/``gen_compose_routing.py``
-use to depend on their own parent module) rather than at module scope, so
-this module never has a load-time dependency back on ``sim.py`` -- only
-``sim.py`` depends on this module at import time. ``_shard_corner_points``
-and ``RemoteLauncher`` are *also* looked up this way even though this module
-defines/imports them itself (the same "own same-name function" case
-``gen_compose_routing.py``'s docstring calls out for
-``_endpoint_stub_widen_um``) -- the test suite monkeypatches both by their
-``klayout_tools.sim`` re-export (predating this split), and only a call
-routed back through ``sim`` at call time still observes that patch.
-``TYPE_CHECKING`` imports ``CornerPoint``, ``_Checkpoint``, and
-``RemoteLauncher`` from their defining modules for type annotations.
-``sim.py`` in turn imports this
-module's entry points back (module scope, no cycle -- this module never
-imports ``sim`` at its own module scope) to preserve
-``klayout_tools.sim.<name>`` as a working import path for the names
-still referenced through ``sim``.
+Imports from `sim` are deferred to avoid cycles and to honor overrides of
+the public simulation entry points. Transport and staging remain shared with
+the batch backend through their own modules.
 """
 
 from __future__ import annotations
@@ -302,6 +284,10 @@ def _await_shards(
                 lost_reasons[index] = reason
 
 
+class ShardPersistenceError(SimError):
+    """A required client-side write failed. Stop the fleet before accepting results."""
+
+
 def _collect_shard(
     future: Any,
     index: int,
@@ -311,6 +297,8 @@ def _collect_shard(
     try:
         results[index] = future.result()
         lost_reasons[index] = None
+    except ShardPersistenceError:
+        raise
     except Exception as exc:  # - "shard never returned"
         lost_reasons[index] = str(exc)
 

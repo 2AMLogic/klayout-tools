@@ -7,10 +7,9 @@ about those lines and other unkeyed settings in :mod:`sim_batch_init_lines`.
 
 Nothing is written until the resume has passed every check it makes on what it
 would reuse (:func:`_admit`): the map, the fleet location, the circuit inputs
-and any completion record. The map is written first, carrying which checkpointed
-units were kept or set aside, and the checkpoint is then rewritten to match:
-interrupted between the two, the next ``--resume`` applies the recorded verdicts
-(:func:`_finish_adoption`).
+and any completion record. When migrating checkpoint rows the map is written
+first, so an interrupted rewrite can finish on the next resume. A blocking-map
+assertion keeps no prior rows and resets the checkpoint before publishing the map.
 
 A legacy ``checkpoint.json`` sits beside the map but nothing ties it to the
 map's jobs, and that scheme's hash does not tell apart requests that differ
@@ -109,7 +108,7 @@ def adopt_for_resume(
     )
     _admit(path, document, request, now, corner_points, **admission)
     if candidate:
-        return _adopt_legacy_blocking(path, document, request, now)
+        return _adopt_legacy_blocking(path, document, request, now, artifacts_dir)
     return _adopt_with_digest(
         path, document, request, now, corner_points, artifacts_dir
     )
@@ -331,8 +330,7 @@ def _finish_adoption(
             init_lines.require_asserted_request(
                 f"--resume: shard map {path}", entry, request
             )
-            # Its old checkpoint has a different fingerprint. Only the jobs
-            # are adopted, so there is no pending checkpoint rewrite.
+            # The checkpoint was reconciled before publishing this assertion.
             return
         loaded = _load_checkpoint(checkpoint_path, now)
         pending = not loaded.init_keyed and loaded.request_sha256 is None
@@ -351,10 +349,15 @@ def _finish_adoption(
 
 
 def _adopt_legacy_blocking(
-    path: str, document: dict[str, Any], request: dict[str, Any], now: str
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    now: str,
+    artifacts_dir: str,
 ) -> init_lines.InitAdoption:
-    """Rekey the map. Its old checkpoint cannot vouch for the asserted settings."""
+    """Rekey the map only after removing checkpoint rows from earlier assertions."""
     from .sim_batch_launch_seen import publish_shard_map
+    from .sim_checkpoint import _checkpoint_path
 
     options = request["options"]
     assertion = {
@@ -367,6 +370,12 @@ def _adopt_legacy_blocking(
     if options.get("threads_per_worker") is not None:
         assertion["threads_per_worker"] = options["threads_per_worker"]
     adoption = init_lines.InitAdoption.start(path, document, assertion)
+    # Even a current-format checkpoint may belong to a prior adoption of
+    # this map. No verdict has been established under this assertion yet.
+    # Clear it before publishing the map, so either side of a stop is safe.
+    checkpoint_path = _checkpoint_path(artifacts_dir)
+    if os.path.isfile(checkpoint_path):
+        _Checkpoint(checkpoint_path, now).flush()
     document["fingerprint"] = now
     document[FINGERPRINT_SCHEME_KEY] = FINGERPRINT_SCHEME
     publish_shard_map(path, document)

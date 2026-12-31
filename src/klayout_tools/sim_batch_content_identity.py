@@ -121,6 +121,17 @@ def _staged_model_digests(
     )
 
 
+def unkeyed_legacy_models(
+    resolved: _ResolvedSimRequest, netlist: BatchNetlist
+) -> list[str]:
+    """Staged files outside the pre-#8390 hash of library roots and OSDI binaries."""
+    return [
+        name
+        for name, field, kind, _ in _staged_model_digests(resolved, netlist)
+        if kind not in {"library", "osdi"} or field == "models.param_file"
+    ]
+
+
 def content_identity(
     resolved: _ResolvedSimRequest,
     fingerprint: Callable[[], str],
