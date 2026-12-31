@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import extract_graph_budget as budget
 from ._time_budget import checked
+from .decks.finfet import FinFETExtractionDeck
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
+from .extract_finfet_owners import finfet_contact_owners
 from .extract_graph_admission import build_admitted_graph
 from .extract_graph_mesh import boundary_lookup
 from .extract_graph_mos import (
@@ -191,6 +193,12 @@ class ResistanceGraphCollector:
         self._pin_labels = pin_labels
         # ``--resistance-network``: large terminal sets keep their mesh.
         self._network = network
+        # A network rewires FinFET cards, so their V0s need owners.
+        self._finfet = (
+            extraction_deck
+            if network and isinstance(extraction_deck, FinFETExtractionDeck)
+            else None
+        )
         self._label_layers = pin_label_layers(l2n) if enabled else {}
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
@@ -289,6 +297,13 @@ class ResistanceGraphCollector:
                 self._l2n, net, self._plates, dbu
             )
             external_pins = net.pin_count() + net.subcircuit_pin_count()
+            contact_owners = (
+                partial(mos_contact_owners, self._l2n, net, dbu=dbu)
+                if self._finfet is None
+                else partial(
+                    finfet_contact_owners, self._l2n, net, self._finfet, dbu=dbu
+                )
+            )
             build = partial(
                 _resistance_graph_and_owners,
                 mos_roles + self._roles[net],
@@ -303,7 +318,7 @@ class ResistanceGraphCollector:
                 mos_ports=[*mos_ports, *plate_ports],
                 device_count=net.terminal_count(),
                 external_pins=external_pins,
-                contact_owners=partial(mos_contact_owners, self._l2n, net, dbu=dbu),
+                contact_owners=contact_owners,
                 caps=self._caps,
                 unattached_plates=unattached,
                 heads=resistor_heads(
@@ -437,6 +452,13 @@ def _resistance_graph_and_owners(
     device_to_pin = (
         bool(sub_metals and mos_ports) and device_count == external_pins == 1
     )
+    # At the crossover the pin must be a port: a card is not the pin.
+    pin_required = (
+        add_pins is None
+        and mesh is not None
+        and external_pins > 0
+        and large_terminal_set(len(ports) + 1)
+    )
     # A grouped reduction must keep the external pin independent of every card.
     if add_pins is not None:
         add_pins(ports, role_inputs)
@@ -445,7 +467,7 @@ def _resistance_graph_and_owners(
         device_to_pin
         or lone_face
         or ambiguous_pair
-        or (mesh is not None and external_pins and large_terminal_set(len(ports) + 1))
+        or pin_required
         or len(ports) > max(2, device_count)
     ):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
@@ -471,4 +493,5 @@ def _resistance_graph_and_owners(
         external_pins=external_pins,
         unattached_plates=unattached_plates,
         device_to_pin=device_to_pin,
+        pin_required=pin_required,
     )

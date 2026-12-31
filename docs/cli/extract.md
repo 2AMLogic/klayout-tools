@@ -11903,6 +11903,19 @@ with `singular_system` and a `writable_resistance` diagnostic check. A
 split-pin candidate that needs the finite point-probe check continues to
 use the pair matrix for verification.
 
+A net with an external pin needs that pin as a port of its own once the pin
+would bring it to 128. If the pin cannot be placed, the net keeps the legacy
+network with `terminal_mismatch` and the `external_pin_count` check.
+
+**Which `asap7` card a `V0` feeds.** The graph sees only the `V0`s above the
+local interconnect (SDT, LISD, LIG). Network mode attaches a MOS source, drain
+or gate to the `V0`s its own drawn interconnect reaches, for every finger of a
+merged device, and never picks between them by placement. A `V0` that two card
+terminals reach has no single owner: with two or more `V0`s on the net, it
+refuses the network with `terminal_mismatch` and the `exclusive_ownership`
+check. A diffusion column shared by two devices does that, as does one local
+interconnect strap joining their contacts.
+
 Read `network.written` for the model that made it into SPICE and
 `network.resistor_count` for its resistor count. A mesh candidate reports
 `pair_matrix_status: "omitted_for_mesh"` and empty resistance, sheet and cut

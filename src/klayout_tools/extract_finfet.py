@@ -68,6 +68,7 @@ from .extract_abstract import (
     _def_net_name_probes,
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
+from .extract_finfet_owners import merge_terminal_points, record_terminal_points
 from .extract_net_locations import extracted_netlist
 from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
@@ -158,6 +159,7 @@ def _make_combiner() -> Any:
                 return False
             for name in (NFIN_PARAM, FINGERS_PARAM, "W"):
                 a.set_parameter(name, a.parameter(name) + b.parameter(name))
+            merge_terminal_points(a, b, swapped=(sa, da) != (sb, db))
             for terminal in (s, g, d, bulk):
                 b.disconnect_terminal(terminal)
             return True
@@ -369,6 +371,7 @@ def _make_extractor(
             device.set_parameter(NFIN_PARAM, float(ch.fins.count()))
             device.set_parameter(FINGERS_PARAM, 1.0)
             source, drain = _ordered_source_drain(ch.neighbours.each())
+            record_terminal_points(device, ch.dbu, S=source, D=drain, G=ch.polygon)
             self.define_terminal(device, cls.terminal_id("S"), 0, source)
             self.define_terminal(device, cls.terminal_id("D"), 0, drain)
             self.define_terminal(device, cls.terminal_id("G"), 2, ch.polygon)

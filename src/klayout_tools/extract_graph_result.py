@@ -37,6 +37,7 @@ def graph_port_result(
     external_pins: int,
     unattached_plates: int,
     device_to_pin: bool,
+    pin_required: bool,
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     """Keep the admitted port ordering for both measurements and card mapping."""
     from .extract_resistance_graph import terminal_resistance_matrix
@@ -72,7 +73,7 @@ def graph_port_result(
         device_count,
         external_pins,
         unattached_plates if status == "ok" else 0,
-        retained,
+        retained or pin_required,
     )
     diagnostics = [
         {"code": d.code, "message": d.message, "detail": d.detail} for d in reported
@@ -117,13 +118,13 @@ def _attachment_check(
     device_count: int,
     external_pins: int,
     unattached_plates: int,
-    retained: bool,
+    needs_pins: bool,
 ) -> str | None:
     if unattached_plates:
         return "unattached_plate"
     if len(names) == 2 and _pair_ownership_mismatch(owners):
         return "pair_ownership"
-    if retained and external_pins != sum(name.startswith("pin:") for name in names):
+    if needs_pins and external_pins != sum(name.startswith("pin:") for name in names):
         return "external_pin_count"
     if (grouped or (device_to_pin and len(names) == 2)) and _grouped_terminal_mismatch(
         names, owners, device_count, external_pins
