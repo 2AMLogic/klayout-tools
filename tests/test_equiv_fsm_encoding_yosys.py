@@ -185,6 +185,7 @@ def test_a_mapped_proof_reports_coverage_and_per_source_hashes(tmp_path, gate):
         "role",
         "source_hashes",
         "aux_content_hash",
+        "aux_hashes",
         "elaboration_hash",
     ]
     assert block["source_hashes"] == {
@@ -328,7 +329,7 @@ def _check_alone(tmp_path: Path):
             sim_backend="iverilog",
             gold=gold,
             gate=gate_side,
-            inputs=ProofInputs.capture(gold, gate_side, encoding.digest),
+            inputs=ProofInputs.capture(gold, gate_side, encoding),
             port_map=None,
             timeout_s=60.0,
             induction_depth=4,

@@ -361,12 +361,13 @@ def test_changing_one_gate_source_changes_only_that_entry(tmp_path):
 
 
 def test_tolerated_absent_paths_are_exactly_the_fields_a_report_lacks():
-    carried = {"coverage": {}, "provenance": {"input": {"source_hashes": {}}}}
+    pins = {"source_hashes": {}, "aux_hashes": {}}
+    carried = {"coverage": {}, "provenance": {"input": pins}}
     assert tolerated_absent_paths(carried) == frozenset()
     assert tolerated_absent_paths({}) == frozenset(RERUN_TOLERATED_ABSENT_PATHS)
     only_coverage = {"coverage": {}, "provenance": {"input": {}}}
     assert tolerated_absent_paths(only_coverage) == frozenset(
-        {("provenance", "input", "source_hashes")}
+        {("provenance", "input", key) for key in ("source_hashes", "aux_hashes")}
     )
 
 

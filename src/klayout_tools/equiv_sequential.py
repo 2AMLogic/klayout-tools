@@ -250,9 +250,7 @@ def _run_sequential(
     encoding_digest = fsm_encoding.digest if fsm_encoding is not None else None
     stop: OpaqueStop | None
     if planning_inputs is None:
-        inputs = ProofInputs.capture(
-            gold, gate, encoding_digest, scratch_dir=output_dir
-        )
+        inputs = ProofInputs.capture(gold, gate, fsm_encoding, scratch_dir=output_dir)
         run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
         # The check has a separate budget from mapped elaboration.
         check_started = time.monotonic()

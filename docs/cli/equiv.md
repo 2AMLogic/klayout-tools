@@ -1442,7 +1442,12 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
         "gold": [{"path": "/abs/adder4.v", "sha256": "<hex>"}],
         "gate": [{"path": "/abs/adder4_synth.v", "sha256": "<hex>"}]
       },
-      "aux_content_hash": "sha256:<hex>"
+      "aux_content_hash": "sha256:<hex>",
+      "aux_hashes": {
+        "gold": [],
+        "gate": [{"role": "liberty", "path": "/abs/cells.lib", "sha256": "<hex>"}],
+        "request": []
+      }
     }
   }
 }
@@ -1466,7 +1471,64 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run, except that an `opaque_cut` whose direct macro wiring passes through a Liberty buffer cell adds `opaque_cut_liberty_buffer_assumed_wire` (severity `warning`, issue #11734) after any other entry -- see "What a macro output may be". |
 | `coverage` | object | **Issue #11252.** What the verdict compared — the compared top-level output bits, and for `"yosys-sequential"` the `$equiv` cells and registers of stage 1's final refinement pass. Always present, both engines; a value the run did not establish is `null`, never `0`. See "Coverage" below. Evidence, not bookkeeping: `--check --rerun` diffs it. |
 | `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. When the opaque-instance check stops the run, `script_path` and `log_path` name the check's script and log and `netlist_path` is `null`. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. A cut also retains the validated, content-addressed RTLIL designs. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. **Present exactly when `aux_content_hash` is (issue #12330):** `input.aux_hashes`, its per-file breakdown — see "Per-file auxiliary evidence" below. |
+
+### Per-file auxiliary evidence (`provenance.input.aux_hashes`, issue #12330)
+
+`aux_content_hash` says that *an* auxiliary input changed; `aux_hashes` says
+which. Both engines record it, additively (no `schema_version` bump):
+
+```json
+"aux_hashes": {
+  "gold": [{"role": "liberty", "path": "/abs/cells.lib", "sha256": "<hex>"}],
+  "gate": [
+    {"role": "liberty", "path": "/abs/cells.lib", "sha256": "<hex>"},
+    {"role": "blackbox_verilog", "path": "/abs/sram.v", "sha256": "<hex>"}
+  ],
+  "request": [{"role": "fsm_encoding", "path": "/abs/map.enc", "sha256": "<hex>"}]
+}
+```
+
+- **Groups.** `gold` and `gate` hold that side's files. `request` holds the
+  files that belong to no side. All three keys are present whenever the field
+  is; a group with no file is `[]`.
+- **`role`** is the request field that named the file: `liberty`,
+  `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty` on a side, and
+  `fsm_encoding` under `request`. A liberty the `pdk` selector supplied
+  (issue #10194) has role `liberty`.
+- **Order and occurrences.** A side lists its files in the role order above,
+  and the files of a `blackbox_*` array in request order. There is one entry
+  per occurrence: a file both sides use appears once under each.
+- **`path`** is the original resolved absolute path, as the `gold`/`gate`
+  echo (or the top-level `fsm_encoding`) spells it, with symlinks not
+  followed. It never names the private copy Yosys read.
+- **`sha256`** is the bare hex digest of the bytes captured for the run, the
+  ones `aux_content_hash` is built from. A report's entries always carry one.
+- **`fsm_encoding`** appears only when the engine reads the map, that is,
+  under `"yosys-sequential"`. The `"yosys"` engine ignores the field.
+- **No auxiliary input.** The `aux_hashes` key is absent, as
+  `aux_content_hash` is; there are no entries.
+
+The files covered are exactly those of `aux_content_hash`: Verilog includes
+and memory images are not listed here. Cheap `--check` compares the aggregate
+alone. Full `--rerun` diffs the entries once the committed report carries
+them, so a changed file is named as, for example,
+`provenance.input.aux_hashes.gate.0.sha256` (or as the whole list when the
+number of files in a group changed).
+
+**An auxiliary input that cannot be read is an error, not a `null` digest.** A
+missing file is refused while the request is resolved (for example `gate
+liberty file not found: cells.lib`). A liberty or blackbox file that is there
+but cannot be opened stops the run while its inputs are captured (`could not
+copy equivalence inputs: ...`). An FSM map that cannot be opened is refused
+earlier, while the request is resolved (`could not read request.fsm_encoding
+...`). Each exits `1` with the error envelope and writes no report.
+
+A `null` aggregate belongs to cheap `--check` alone: it is the `actual` of a
+`drifted` `provenance.input.aux_content_hash` entry, for a file that passed
+request resolution and was gone when it was hashed. The check reads no
+auxiliary file after that one. A file already missing when the check starts is
+the request error above.
 
 ### Counterexample shape
 
@@ -2087,18 +2149,21 @@ reproduce *from this request*".
   clear it. Likewise (issue #10194) a report written before the `pdk`
   selector existed, for a request that carries one, names
   `provenance.pdk` and `provenance.deck` in `drift[]` once. The
-  `coverage` block and `provenance.input.source_hashes` (issue #11252) are
+  `coverage` block, `provenance.input.source_hashes` (issue #11252) and
+  `provenance.input.aux_hashes` (issue #12330) are
   handled the other way round, as `klt lvs --check --rerun` handles a
   request-echo field it grew: a committed report that lacks one never
-  carried it, so it cannot have drifted, and each of the two the committed
+  carried it, so it cannot have drifted, and each of the three the committed
   report lacks is left out of the diff (the key is absent; an explicit
-  `null` is a value the report states, and is diffed). A report committed before #11252
-  therefore re-runs as `match` for an unchanged request instead of reading
-  the richer fresh report as a changed verdict — `drift[]` is `[]`, and the
-  fresh report, embedded as `fresh`, carries both. Once a committed report
-  carries them they are evidence like any other: a changed source names
+  `null` is a value the report states, and is diffed). A report committed before
+  those fields therefore re-runs as `match` for an unchanged request instead
+  of reading the richer fresh report as a changed verdict — `drift[]` is `[]`,
+  and the fresh report, embedded as `fresh`, carries them. Once a committed
+  report carries them they are evidence like any other: a changed source names
   `provenance.input.source_hashes.<side>.<i>.sha256` beside
-  `provenance.input.content_hash`, and a changed `$equiv` tally names its
+  `provenance.input.content_hash`, a changed auxiliary file names
+  `provenance.input.aux_hashes.<group>.<i>.sha256` beside
+  `provenance.input.aux_content_hash`, and a changed `$equiv` tally names its
   `coverage` field.
 - **Exit codes in verification mode** reuse the run mode's numeric
   vocabulary, the same deliberate reuse `klt drc --check` and

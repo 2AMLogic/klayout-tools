@@ -429,10 +429,10 @@ def rerun_equiv_report_with(
     block) out of both sides first. ``status: "drifted"`` names every other
     field that changed -- a moved ``status``, a different ``counterexample``,
     new ``diagnostics``, a changed ``provenance.input.content_hash``. A
-    report committed before #11252 never carried ``coverage`` or
-    ``provenance.input.source_hashes``, so each one it lacks is excluded
+    report committed before #11252 or #12330 lacks ``coverage`` or the
+    per-file ``source_hashes``/``aux_hashes``; each one it lacks is excluded
     (:data:`~klayout_tools.equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS`)
-    rather than read as drift; once carried, both are diffed like the rest.
+    rather than read as drift; once carried, each is diffed like the rest.
 
     **Known limitation, the mirror image of ``--check``'s cross-host
     strength:** the echoed ``gold``/``gate`` source paths are absolute, so

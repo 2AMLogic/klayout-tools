@@ -401,7 +401,8 @@ def test_resume_rechecks_a_proof_from_before_the_input_guard(tmp_path, monkeypat
 
 
 def test_an_explicit_null_is_carried():
-    report = {"coverage": None, "provenance": {"input": {"source_hashes": None}}}
+    pins = {"source_hashes": None, "aux_hashes": None}
+    report = {"coverage": None, "provenance": {"input": pins}}
 
     assert tolerated_absent_paths(report) == frozenset()
 
