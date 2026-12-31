@@ -4165,9 +4165,9 @@ credit described above applies only to SG13G2.
 `--pdk gf180mcu` uses the metal antenna limits from
 [`libs.tech/klayout/tech/drc/rule_decks/antenna.rb`](https://github.com/google/gf180mcu-pdk/blob/f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7/libs.tech/klayout/tech/drc/rule_decks/antenna.rb)
 of `google/gf180mcu-pdk` at commit `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`
-(the same pin as the curated gf180mcu deck). Every metal level has the same limit, so one table covers the 3LM/4LM/5LM/6LM
-stacks; a level is graded only when the spec names it. The `stackup` role names
-are the deck's layer names:
+(the same pin as the curated gf180mcu deck). Every metal level has the same
+limit, so one table covers the 3LM/4LM/5LM/6LM stacks; a level is graded only
+when the spec names it. The `stackup` role names are the deck's layer names:
 
 | `stackup` role name | Limit | Source rule id |
 | -------------------- | ----: | --------------- |
@@ -4340,7 +4340,7 @@ spec file takes an optional top-level `antenna_limits` array.
   neither the level stays `unchecked`.
 - **Provenance:** a spec-graded level reports `antenna_ratio_max` = the
   limit and `antenna_ratio_source` = `"spec antenna_limits[<i>]: <source>"`.
-  Same area-only, no-diode model as the built-in tables.
+  The ratio is area-only, and a spec limit gets no diode credit.
 - A level graded from a spec limit counts as checked in `coverage`. A level
   still ungraded with no `--pdk` and no spec `antenna_limits` entry is
   skipped with `missing_antenna_pdk`. With `--findings-only` the antenna
@@ -5079,7 +5079,7 @@ forward regardless (a `diode_insertion` remedy):
 | `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed — and on an exempt declared-supply gate (issue #9453). |
 | `levels[].cumulative_area_um2` | number \| null | Running sum of `step_area_um2` from `stackup[0]` through this role, inclusive, in µm². `null` on a `--findings-only` run or an exempt gate. |
 | `levels[].antenna_ratio` | number \| null | `cumulative_area_um2 / gate_area_um2` for this level; `null` on a `--findings-only` run or an exempt gate. `1.0` at `stackup[0]` (the gate level) when `active_layer` is omitted; otherwise reflects the raw-poly-vs-`poly ∩ diff` area difference (see "Gate area: `poly ∩ diff` vs. raw poly area" above) — `"unchecked"` there. A gate level graded under `gate_antenna` reports perimeter × thickness / gate area instead (issue #11774). |
-| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level without a graded `gate_antenna`, or an exempt gate). |
+| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level without a graded `gate_antenna`, or an exempt gate). On a `--pdk gf180mcu` level with `diode_credit` it is the 400 limit restated on `antenna_ratio`, so it can be above or below 400. |
 | `levels[].antenna_ratio_source` | string \| null | A citation for `antenna_ratio_max` (source URL + rule id + column), `"spec antenna_limits[<i>]: <source>"` for a caller-supplied limit (`"spec gate_antenna: <source>"` on the gate level), or `null` when unchecked. |
 | `levels[].verdict` | string        | `"pass"`, `"violate"`, or `"unchecked"` — see "Antenna-ratio verdict" above.                      |
 | `levels[].remedy` | object \| null | Fix guidance (issue #908, Phase 3) — `null` unless `verdict == "violate"`. See "Antenna-violation fix guidance" above and below. |
