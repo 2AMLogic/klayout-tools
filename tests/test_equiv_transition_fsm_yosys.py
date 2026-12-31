@@ -328,9 +328,8 @@ def test_a_wrong_statement_is_never_equivalent(tmp_path, register_map):
     assert report["transition_check"]["violations"]
 
 
-def test_no_reset_start_is_never_equivalent(tmp_path):
-    """The step proves, but neither side can be put in a corresponding
-    state: no reset and no initial value."""
+def _without_reset() -> tuple[str, str]:
+    """``(gold, gate)`` with no reset at all."""
 
     gold = _GOLD.replace(_ASYNC, "")
     gold = gold.replace("if (!rst_n) state <= 2'd0;\n    else ", "")
@@ -338,6 +337,38 @@ def test_no_reset_start_is_never_equivalent(tmp_path):
     gold = gold.replace("if (!rst_n) seen <= 1'b0; else ", "")
     gate = _GATE.replace("DFFS _20_", "DFF _20_").replace("DFFR", "DFF")
     gate = gate.replace(".SN(rst_n), ", "").replace(".RN(rst_n), ", "")
+    return gold, gate
+
+
+@pytest.mark.parametrize("second", ["0", "1"], ids=["agreeing", "two_hot"])
+def test_declared_initial_values_are_a_start_only_when_they_agree(tmp_path, second):
+    gold, gate = _without_reset()
+    gold = gold.replace("reg [1:0] state;", "reg [1:0] state = 2'd0;")
+    gold = gold.replace("reg hold, seen;", "reg hold = 1'b0, seen = 1'b0;")
+    starts = {"_04_": "1", "_05_": second, "_06_": "0", "_09_": "0", "_11_": "0"}
+    for net in starts:
+        gate = gate.replace(f" {net},", "", 1).replace(f", {net};", ";", 1)
+    declared = "".join(
+        f"  (* init = 1'b{value} *) wire {net};\n" for net, value in starts.items()
+    )
+    gate = gate.replace("  INV _30_", declared + "  INV _30_")
+
+    report = run_equiv(_request(tmp_path, gate, gold=gold))
+
+    if second == "0":
+        assert report["status"] == "equivalent"
+        assert report["reset_check"]["status"] == "proven"
+        assert report["reset_check"]["resets"] == {}
+    else:
+        assert report["status"] == "inconclusive"
+        assert "initial value" in report["transition_check"]["reason"]
+
+
+def test_no_reset_start_is_never_equivalent(tmp_path):
+    """The step proves, but neither side can be put in a corresponding
+    state: no reset and no initial value."""
+
+    gold, gate = _without_reset()
 
     report = run_equiv(_request(tmp_path, gate, gold=gold))
 
@@ -393,8 +424,10 @@ def test_a_statement_that_does_not_fit_names_the_flip_flops(
         (".fsm top state\n.map 000 --1\n.map 010 -1-\n.map 001 1--\n", "has 2 bit"),
         (_ENCODING.replace("10 -1-", "10 --1"), "matched by that row alone"),
         (_ENCODING.replace("00 --1", "11 --1"), "resets to 00"),
+        (_ENCODING.replace("10 -1-", "1- -1-"), "gold code with a wildcard"),
+        (_ENCODING.replace("10 -1-", "00 -1-"), "one gold code twice"),
     ],
-    ids=["wrong_width", "shared_code", "reset_unlisted"],
+    ids=["wrong_width", "shared_code", "reset_unlisted", "wildcard", "repeated"],
 )
 def test_a_map_that_cannot_re_encode_the_register_says_why(tmp_path, encoding, why):
     report = run_equiv(_request(tmp_path, encoding=encoding))
