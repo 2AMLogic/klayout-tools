@@ -22,8 +22,8 @@ a verdict -- the run either produced a complete model or it errored.)
 """
 
 import argparse
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..characterize import TABLE_NAMES, CharacterizeError, run_characterize
 from .output import emit_error, emit_success
 
@@ -48,7 +48,7 @@ def run(args: argparse.Namespace) -> int:
         return emit_error("characterize", str(exc), args.format)
 
     for warning in report.get("warnings", []):
-        print(f"WARNING: {warning['text']}", file=sys.stderr)
+        print_diagnostic(f"WARNING: {warning['text']}")
     emit_success(report, args.format, _print_text)
 
     return 0

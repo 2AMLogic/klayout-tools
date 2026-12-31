@@ -213,20 +213,30 @@ couples into the others. `klt extract --parasitics` writes this by default,
 Left floating, leakage can be wrong by orders of magnitude, and energy and
 timing shift.
 
-For each `.GLOBAL` node the characterized subcircuit references (in the cell
-netlist and its `.include`/`.inc` files; `0`, `gnd` and `vdd` are driven by
-the testbench and skipped):
+For each `.GLOBAL` node the characterized subcircuit references (`0`, `gnd`
+and `vdd` are driven by the testbench and skipped). The cell is read as the deck
+flattens it: instance port bindings are followed, and so are `.include`/`.inc`
+files and the sections selected by `.lib <file> <section>` in the netlist.
 
 | The netlist has on the node | What happens |
 |---|---|
-| a voltage source (`V`, `E`, `H`, or `B` with `v=`), or a resistor of at most 1 ohm to ground or to the `power_pins.gnd` terminal | nothing: left as written, nothing reported |
+| a voltage source (`V`, `E`, `H`, or `B` with `v=`), or a resistor of at most 1 ohm, leading (directly or through more of the same) to ground or a supply rail | nothing: left as written, nothing reported |
 | only resistors of 1e12 ohm or more to ground (a DC anchor) | every generated deck (main sweep, `--split-grid` legs, constraint and async decks) adds `Vklt_gtie<i> <node> 0 DC 0`; the node is listed in `simulation.tied_global_nodes` |
 | anything else: a resistive tie in between, or no resistor to ground | left as written, with a `floating_global_node` entry in `warnings`, repeated on stderr |
 
+A source whose other end floats, such as a 0 V probe to a sense node, holds
+nothing: the sense node is judged together with the global one. A node is also
+left untied, with a warning, when the answer cannot be decided without
+evaluating the netlist: a source or resistor on it is inside an `.if` block (the
+condition is not evaluated), in a redefined `.subckt` or behind a mismatched
+instance, or it is shorted to a signal terminal of the cell.
+
 Tying gives the same circuit as appending `Vtie vsubs 0 0` to the netlist, so
 a netlist that already does that is unchanged. A node is also left untied, with
-a warning, when an `.include` could not be read, because the unread file may
-already drive it.
+a warning, when an `.include` or `.lib` section could not be read, because the
+unread text may already drive it. The request's own `models` library is not
+scanned, and an `X` card whose subcircuit is not defined in what was read is
+taken for a model-library device that drives none of its pins.
 
 A resistive tie such as `klt extract --substrate-tie-ohms 1e4` is a modelling
 choice and is not overridden, but the instances still share the node through
@@ -1267,7 +1277,7 @@ each a full `len(index_1) x len(index_2)` `values` matrix — and so is
 | `liberty` | object | `path` (the emitted file — a **plain absolute string**, see below), `sha256` (bare-hex SHA-256 of that file's bytes, via the shared `sha256_file`; re-hash the file to detect an in-place edit after the run — additive, no `schema_version` bump), `library_name`, `cell_count`, `time_unit`, `capacitive_load_unit`, and `roundtrip`. |
 | `liberty.roundtrip` | object | `{engine, status, message, probe_netlist}`. See "Round-trip verification". |
 | `simulation` | object \| null | Single-cell form: `cells[0].simulation`; `null` in batch mode. The generated artifacts (plain absolute strings) plus the `klt sim` corner's own `corner_id`/`status`/`runtime_s`, the engine, its major version, `engine_build` (the full build identity -- version banner and binary sha256 -- copied verbatim from the sim report's `environment.engine_build`, shaped as in [`sim.md`](sim.md); `null` when the report has none, e.g. xyce), the netlist closure (below), the resolved transient `window`, and `tied_global_nodes` (the node names tied to ground by the testbench; **absent** when none was; see "Global substrate nodes in an extracted netlist"). |
-| `warnings` | array | **Absent** when there is nothing to warn about. Entries have the [shared warning shape](../json-contract.md#shared-warning-entry) `{category, count, text}`. The one category is `floating_global_node`: a `.GLOBAL` node was left floating, so the tables and leakage of the cells that reference it are not verified. `count` is the number of cells; one entry per node and reason. |
+| `warnings` | array | **Absent** when there is nothing to warn about. Entries have the [shared warning shape](../json-contract.md#shared-warning-entry) `{category, count, text}`. The one category is `floating_global_node`: a `.GLOBAL` node was not tied and is not known to be held, so the tables and leakage of the cells that reference it are not verified. `count` is the number of cells; one entry per node and reason. |
 | `comparison` | object \| null | The `--compare-to` report (see "Accuracy against a vendor library"); `null` when not asked for. |
 | `provenance` | object | The shared reproducibility block from [`../json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk`/`pdk_root` (else `null`); `input` pins the **first successful cell's** netlist (`role: "netlist"`) -- the whole batch in the common case of one library-wide SPICE file, but blind to an edit of any later cell's own file. A batch consumer pins each cell through its own `cells[].simulation.netlist_closure` (below) instead. |
 

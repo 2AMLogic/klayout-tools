@@ -33,6 +33,7 @@ _EXAMPLE_MODELS = (
 )
 
 _ANCHOR = "Rvsubs_dctie vsubs 0 1e+12\n"
+_RAILS = {"VDD": "vdd", "VSS": "0"}
 
 
 def _inverter(body: str = _ANCHOR, *, head: str = ".GLOBAL vsubs\n", tail: str = ""):
@@ -54,7 +55,7 @@ def _inverter(body: str = _ANCHOR, *, head: str = ".GLOBAL vsubs\n", tail: str =
 def _resolve(tmp_path: Path, text: str) -> GlobalNodes:
     path = tmp_path / "cell.spice"
     path.write_text(text)
-    return resolve_global_nodes(str(path), "inv_demo", "VSS")
+    return resolve_global_nodes(str(path), "inv_demo", _RAILS)
 
 
 # --------------------------------------------------------------------------- #
@@ -376,3 +377,122 @@ def test_floating_substrate_measures_like_the_hand_tied_netlist(tmp_path):
             strict=True,
         ):
             assert ours == pytest.approx(theirs, rel=1e-3)
+
+
+# Port bindings, ``.lib`` sections, ``.if`` blocks and floating references.
+
+_BIAS_CELL = ".subckt bias B\nVref B 0 0.2\n.ends\n"
+_BIAS_INSTANCE = _inverter(tail=_BIAS_CELL + "Xref vsubs bias\n")
+_LIB_SOURCE = _inverter(tail=".lib parts.lib on\n")
+_PARTS_LIB = ".lib off\n.endl\n.LIB ON\nVsub vsubs 0 0.2\n.endl on\n"
+_INACTIVE = _inverter(tail=".if (0)\nVoff vsubs 0 0\n.endif\n")
+_PROBE = _inverter(_ANCHOR + "Vp vsubs sense 0\nCs sense Y 0.5f\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(_BIAS_INSTANCE, id="source-behind-a-top-level-port"),
+        pytest.param(
+            _inverter(_ANCHOR + "Xref vsubs bias m=1\n", tail=_BIAS_CELL),
+            id="source-behind-a-port-inside-the-cell",
+        ),
+        pytest.param(
+            _inverter(
+                tail=".subckt via P\nXb P bias\n.ends\nXv vsubs via\n" + _BIAS_CELL
+            ),
+            id="source-two-ports-down",
+        ),
+        pytest.param(_LIB_SOURCE, id="source-in-a-selected-lib-section"),
+        pytest.param(_inverter(tail="Vs vsubs mid 0\nRm mid 0 0.5\n"), id="chain"),
+        pytest.param(
+            _inverter(_ANCHOR + "Vs vsubs VDD 0\n"), id="source-to-a-supply-terminal"
+        ),
+    ],
+)
+def test_a_source_reached_through_the_hierarchy_holds_the_node(tmp_path, text):
+    (tmp_path / "parts.lib").write_text(_PARTS_LIB)
+    assert _resolve(tmp_path, text) == GlobalNodes()
+
+
+def test_only_the_selected_lib_section_is_read(tmp_path):
+    (tmp_path / "parts.lib").write_text(_PARTS_LIB)
+    text = _inverter(tail=".lib 'parts.lib' off\n")
+    assert _resolve(tmp_path, text) == GlobalNodes(tie=("vsubs",))
+
+
+@pytest.mark.parametrize("card", [".lib parts.lib nope\n", ".lib missing.lib on\n"])
+def test_an_unread_lib_section_blocks_the_tie(tmp_path, card):
+    (tmp_path / "parts.lib").write_text(_PARTS_LIB)
+    found = _resolve(tmp_path, _inverter(tail=card))
+    assert found.tie == ()
+    assert "could not be read" in found.floating[0][1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(_INACTIVE, id="inactive-source"),
+        pytest.param(_inverter(tail=".if(1)\nVon vsubs 0 0\n.endif\n"), id="active"),
+        pytest.param(
+            _inverter(tail=".if (0)\n.include source.spice\n.endif\n"), id="include"
+        ),
+        pytest.param(
+            _inverter(tail=_BIAS_CELL + "Xref vsubs extra bias\n"), id="port-mismatch"
+        ),
+    ],
+)
+def test_an_undecidable_connection_is_reported_not_tied(tmp_path, text):
+    (tmp_path / "source.spice").write_text("Vsub vsubs 0 0\n")
+    found = _resolve(tmp_path, text)
+    assert found.tie == ()
+    assert "cannot be told" in found.floating[0][1]
+
+
+def test_a_source_with_a_floating_reference_holds_nothing(tmp_path):
+    assert _resolve(tmp_path, _PROBE) == GlobalNodes(tie=("vsubs",))
+    loaded = _inverter(_ANCHOR + "Vp vsubs sense 0\nRs sense 0 10k\n")
+    [(_, why)] = _resolve(tmp_path, loaded).floating
+    assert "only through 10000 ohm" in why
+
+
+def test_joined_global_nodes_get_one_tie(tmp_path):
+    """A second 0 V source would close a loop through the joining one."""
+    body = _ANCHOR + "Rdc2 sub2 0 1e12\nVj vsubs sub2 0\n"
+    text = _inverter(body, head=".GLOBAL vsubs sub2\n")
+    assert _resolve(tmp_path, text) == GlobalNodes(tie=("vsubs",))
+
+
+def test_a_short_to_a_signal_terminal_is_reported(tmp_path):
+    [(_, why)] = _resolve(tmp_path, _inverter(_ANCHOR + "Vs vsubs A 0\n")).floating
+    assert "signal terminal" in why
+
+
+@_SKIP_NO_NGSPICE
+@pytest.mark.parametrize(
+    "netlist_text", [_BIAS_INSTANCE, _LIB_SOURCE], ids=["port", "lib-section"]
+)
+def test_an_already_driven_substrate_still_simulates(tmp_path, netlist_text):
+    """A tie beside either source would make the matrix singular."""
+    (tmp_path / "parts.lib").write_text(_PARTS_LIB)
+    report = _characterize(tmp_path, "driven", netlist_text)
+    assert "tied_global_nodes" not in report["simulation"]
+    assert "warnings" not in report
+
+
+@_SKIP_NO_NGSPICE
+def test_an_inactive_source_is_not_silent(tmp_path):
+    report = _characterize(tmp_path, "inactive", _INACTIVE)
+    assert "tied_global_nodes" not in report["simulation"]
+    assert report["warnings"][0]["category"] == "floating_global_node"
+
+
+@_SKIP_NO_NGSPICE
+def test_a_floating_reference_probe_measures_like_the_hand_tied_netlist(tmp_path):
+    probed = _characterize(tmp_path, "probed", _PROBE)
+    by_hand = _characterize(tmp_path, "tied", _PROBE + "Vtie vsubs 0 0\n")
+    assert probed["simulation"]["tied_global_nodes"] == ["vsubs"]
+    for ours, theirs in zip(
+        probed["leakage"]["states"], by_hand["leakage"]["states"], strict=True
+    ):
+        assert ours["value_pw"] == pytest.approx(theirs["value_pw"], rel=1e-3)

@@ -597,7 +597,9 @@ def _resolve_cell_spec(
         "name": name,
         "subckt": subckt,
         "netlist_path": netlist_path,
-        "global_nodes": resolve_global_nodes(netlist_path, subckt, power["gnd"]),
+        "global_nodes": resolve_global_nodes(
+            netlist_path, subckt, _rail_nodes({"power_pins": power})
+        ),
         "terminals": terminals,
         "pins": pins,
         "power_pins": power,
