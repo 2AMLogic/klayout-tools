@@ -111,22 +111,25 @@ def _placements(
             it.next()
 
 
-def placements_cover(
+def unaccounted_rule_counts(
     layout: kdb.Layout,
     outside: dict[str, Counter[Marker]],
     bare: dict[str, Counter[Marker]],
-) -> bool:
-    """Count each bare marker once per placement, across all identical block rows."""
+) -> Counter[str] | None:
+    """Per rule, the outside markers no placement accounts for, counting each
+    bare marker once per placement across all identical block rows. Return None
+    when the layout lacks a report cell, so nothing can be placed in it."""
+    unaccounted: Counter[str] = Counter()
     for cell, needed in outside.items():
         top = layout.cell(cell)
         if top is None:
-            return False
+            return None
         found: Counter[Marker] = Counter()
         for name, trans in _placements(top, needed, bare):
             for marker, copies in bare[name].items():
                 placed = marker.transformed(trans)
                 if placed in needed:
                     found[placed] += copies
-        if not needed <= found:
-            return False
-    return True
+        for marker, copies in (needed - found).items():
+            unaccounted[marker.rule] += copies
+    return unaccounted

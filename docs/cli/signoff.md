@@ -750,6 +750,28 @@ no placement evidence. Each bare marker covers at most one block marker per
 placement, even when several records name the cell or copies of the layout.
 An outside marker without a match lapses as `violation_outside_excepted_cell`.
 
+**Which rules were unaccounted for.** Beside that token,
+`detail.foundry_cell_exceptions.unaccounted_rule_counts` (issue #12360) counts,
+per rule, the block markers that are neither attributed to or beneath an
+excepted cell nor matched to a bare-cell marker:
+
+```json
+{"applied": false,
+ "lapsed": ["block_counts_differ", "violation_outside_excepted_cell"],
+ "unaccounted_rule_counts": {"other": 1}}
+```
+
+Every unmatched occurrence counts, across all report cells: two identical block
+markers with one matching bare marker at a single placement leave one. A marker
+with a `null` `source_cell` is graded by counts alone and never appears here,
+so these counts need not explain a `block_counts_differ` on the same item. The
+key is **omitted**, never partial, when a complete count is not possible: a
+block row that needs a match is unusable; the placement layout or block input
+hash is missing or does not verify; any record lacks a verified layout or a
+readable, uncapped bare report with marker rows; or a marker names a report cell
+the layout does not hold. It says nothing about a truncated block report, whose
+outside markers are not graded. An absent key does not mean zero.
+
 Applied exceptions appear in item 3's `citation.foundry_cell_exceptions`
 (JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`, and
 `instances` when the record declared it) and as `foundry-cell exception:`
@@ -1023,7 +1045,7 @@ is item 3's `invalid_evidence` naming the accepted shape, never the value.
 | `redact_coverage_names` non-boolean | `unmet` / `invalid_evidence` for **item 3 alone** — and the report is still redacted, since a mistyped opt-in must not publish names. |
 
 *What a redacting report carries.* With the key on, no coverage name and no
-waived or excepted rule id reaches a `--manifest` or `--fleet` report, in
+waived, excepted or unaccounted rule id reaches a `--manifest` or `--fleet` report, in
 JSON or in `--format text`, whatever graded the item — a `met` citation, a
 `check_failed` item's `cited_evidence`, every member of a per-cell report
 list, a refused declaration's echo:
@@ -1034,6 +1056,7 @@ list, a refused declaration's echo:
 | `citation.coverage_qualification` (a partial run) | `{"reason", "skipped": [{"id": <rule id>, …}], …}` | `{"redacted": true, "reason", "skipped_total": <units skipped>}` |
 | `citation.waived` | `{"waived_count", "waived_rule_counts": {<rule id>: <count>}, "waivers_content_hash"}` | `{"redacted": true, "waived_count", "waived_rule_count": <number of rule ids>, "waivers_content_hash"}` |
 | `citation.foundry_cell_exceptions[]` | `{cell, cell_hash, rules: {<rule id>: <count>}, bare_cell_report}` | `{cell, cell_hash, rule_count: <number of rule ids>, bare_cell_report}` |
+| `detail.foundry_cell_exceptions` (a lapse) | `{applied, lapsed, unaccounted_rule_counts: {<rule id>: <count>}}` | `{applied, lapsed, unaccounted_rule_count: <number of rule ids>}` |
 | `citation.drc_crosscheck.engines.<engine>.coverage` | `{<field>: [<entry>…]}` | `{"redacted": true, <field>: {"count", "sha256"}}` |
 | `--format text` | `coverage: layers_in_stream_without_rules=2 (70/20, 71/20), …` | `coverage: [redacted] layers_in_stream_without_rules=2 (sha256 0123456789ab…), …` |
 
@@ -6880,6 +6903,7 @@ produced the same red.
 | `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck, which also moves with the grading host (issue #11337). Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash; render under `--reproducible` for a record whose bytes stay put across hosts. |
 | `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
 | `items[].detail.sta_timing_failed` (issue #10448) | Only when the committed row carries it | A row rendered before the key existed has nothing to compare, so the key alone is neither drift nor `doc_drift`. A committed listing is compared like any other field. |
+| `items[].detail.foundry_cell_exceptions.unaccounted_rule_counts` (issue #12360), or `unaccounted_rule_count` when redacted | Only when the committed row carries it | As above: a lapse rendered before the key existed still reads `match`. The `lapsed` tokens stay compared, and so does a committed count. |
 | A file-backed citation's `exit_status` on every citation surface (issue #11672) | No — neither verdict nor `doc_drift` | Derived from the envelope's own `status`, never observed; `kind` and `check_status` stay compared. Keeps a record committed before the field was derived — its `0` for an exit-`3`/`4` `erc`/`drc`/`lvs` report — verifying as `match`. A command-backed citation's observed code stays in the verdict. |
 | `items[].id` / `status` / `reason` / `citation` / `tier` / `partition` | **Yes** | The verdict itself. |
 | `t1_item_count`, `build_t1_item_count`, `t1_met_count` | **Yes** | A checklist that *gained, lost or renumbered* an item — as opposed to being reworded — moves these. That is a real change to the yardstick and still fails. |

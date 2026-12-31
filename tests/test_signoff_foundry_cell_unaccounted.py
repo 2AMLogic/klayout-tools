@@ -1,0 +1,263 @@
+"""T1 item 3 foundry-cell exceptions: which rules a lapse left unaccounted for
+(issue #12360).
+
+``violation_outside_excepted_cell`` alone does not say whether a marker filed
+under an overlapping instance found its bare-cell match, so item 3 counts the
+ones that did not, per rule. These cases reuse the layouts and reports of
+``test_signoff_foundry_cell_bare_match.py``.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from klayout_tools.signoff import build_tier_report
+from klayout_tools.signoff_fleet_check import check_tier_report
+from test_signoff_foundry_cell_bare_match import (
+    BARE,
+    OUTSIDE_CELL,
+    _case,
+    _grade,
+    _marker,
+    _under_overlap,
+)
+
+COUNTS = "unaccounted_rule_counts"
+
+ELSEWHERE_ON_PAD = (800, 800, 850, 850)
+
+#: A block marker that matches its bare marker, and one of another rule that
+#: has none.
+MIXED = [_under_overlap(BARE), _under_overlap(ELSEWHERE_ON_PAD, "other")]
+
+
+def _rewrite(path, **fields):
+    data = json.loads(Path(path).read_text())
+    data.update(fields)
+    Path(path).write_text(json.dumps(data))
+
+
+def _mixed_case(tmp_path, block_markers=MIXED, bare_markers=None, **block):
+    """The issue's reproduction: the exception states only the ``met4.2``
+    marker of ``PAD``, whatever else the block report lists."""
+    if bare_markers is None:
+        bare_markers = [_marker(BARE, "PAD")]
+    report, exc = _case(tmp_path, block_markers, bare_markers, **block)
+    exc["rules"] = {"met4.2": 1}
+    _rewrite(exc["bare_cell_report"], rule_counts=exc["rules"])
+    return report, exc
+
+
+def _detail(report, *records):
+    item = _grade(report, *records)
+    assert (item["status"], item["reason"]) == ("unmet", "check_failed"), item
+    assert item["citation"] is None
+    return item["detail"]["foundry_cell_exceptions"]
+
+
+def test_only_the_unmatched_rule_is_counted(tmp_path):
+    assert _detail(*_mixed_case(tmp_path)) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+        COUNTS: {"other": 1},
+    }
+
+
+def test_an_overlap_marker_that_misses_its_bare_match_is_counted_too(tmp_path):
+    report, exc = _mixed_case(
+        tmp_path, bare_markers=[_marker((600, 600, 700, 600), "PAD")]
+    )
+    assert _detail(report, exc)[COUNTS] == {"met4.2": 1, "other": 1}
+
+
+def test_a_duplicate_marker_leaves_one_occurrence_unaccounted(tmp_path):
+    report, exc = _case(tmp_path, [_under_overlap(BARE)] * 2, [_marker(BARE, "PAD")])
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": [OUTSIDE_CELL],
+        COUNTS: {"met4.2": 1},
+    }
+
+
+def test_occurrences_are_summed_across_report_cells(tmp_path):
+    """One rule unmatched in two frames: ``TOP`` and the ``MID`` it holds."""
+    stray = _under_overlap(ELSEWHERE_ON_PAD)
+    report, exc = _case(
+        tmp_path,
+        [stray, stray, {**stray, "cell": "MID"}],
+        [_marker(BARE, "PAD")],
+        nested=True,
+    )
+    assert _detail(report, exc)[COUNTS] == {"met4.2": 3}
+
+
+def test_markers_attributed_to_or_beneath_the_cell_are_not_counted(tmp_path):
+    inside = [
+        _marker(ELSEWHERE_ON_PAD, "TOP", source_cell="PAD", source_path=["PAD"]),
+        _marker(ELSEWHERE_ON_PAD, "TOP", source_cell="B", source_path=["PAD", "B"]),
+        _marker(ELSEWHERE_ON_PAD, "TOP", source_cell=None, source_path=None),
+    ]
+    report, exc = _mixed_case(tmp_path, [*inside, *MIXED])
+    assert _detail(report, exc)[COUNTS] == {"other": 1}
+
+
+def test_a_count_mismatch_with_nothing_outside_adds_no_key(tmp_path):
+    report, exc = _mixed_case(tmp_path, [_under_overlap(BARE)] * 2, [])
+    _rewrite(report, violations=[_marker(BARE, "TOP", source_cell="PAD")])
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ"],
+    }
+
+
+def _invalid_row(tmp_path, report, exc):
+    rows = [*MIXED, {**_under_overlap(BARE), "bbox": None}]
+    _rewrite(report, violations=rows)
+    return [exc]
+
+
+def _non_object_row(tmp_path, report, exc):
+    _rewrite(report, violations=[*MIXED, "row"])
+    return [exc]
+
+
+def _no_input_hash(tmp_path, report, exc):
+    _rewrite(report, provenance={})
+    return [exc]
+
+
+def _wrong_input_hash(tmp_path, report, exc):
+    _rewrite(report, provenance={"input": {"content_hash": "sha256:other"}})
+    return [exc]
+
+
+def _missing_report_cell(tmp_path, report, exc):
+    _rewrite(report, violations=[*MIXED, {**MIXED[0], "cell": "ELSEWHERE"}])
+    return [exc]
+
+
+def _one_record_without_layout(tmp_path, report, exc):
+    return [exc, {**exc, "layout": str(tmp_path / "missing.gds")}]
+
+
+def _one_record_without_bare_report(tmp_path, report, exc):
+    return [exc, {**exc, "bare_cell_report": str(tmp_path / "missing.json")}]
+
+
+def _capped_bare_report(tmp_path, report, exc):
+    _rewrite(exc["bare_cell_report"], violations_truncated=True)
+    return [exc]
+
+
+def _bare_report_without_rows(tmp_path, report, exc):
+    _rewrite(exc["bare_cell_report"], violations=[])
+    return [exc]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _invalid_row,
+        _non_object_row,
+        _no_input_hash,
+        _wrong_input_hash,
+        _missing_report_cell,
+        _one_record_without_layout,
+        _one_record_without_bare_report,
+        _capped_bare_report,
+        _bare_report_without_rows,
+    ],
+)
+def test_an_incomplete_count_is_left_out(tmp_path, damage):
+    """The marker still lapses the exception; no partial tally is published."""
+    report, exc = _mixed_case(tmp_path)
+    detail = _detail(report, *damage(tmp_path, report, exc))
+    assert OUTSIDE_CELL in detail["lapsed"]
+    assert COUNTS not in detail
+
+
+def test_a_capped_block_report_is_not_counted(tmp_path):
+    report, exc = _mixed_case(tmp_path)
+    _rewrite(report, violations_truncated=True)
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", "violations_truncated"],
+    }
+
+
+def _manifest(report, exc, **keys):
+    evidence = {"file": str(report), "foundry_cell_exceptions": [exc]}
+    return {"block": "b", "kind": "analog", "evidence": {"3": evidence}, **keys}
+
+
+def _item3(manifest):
+    return next(i for i in build_tier_report(manifest)["items"] if i["id"] == 3)
+
+
+def test_a_report_list_carries_the_failing_members_counts(tmp_path):
+    report, exc = _mixed_case(tmp_path)
+    manifest = _manifest(report, exc)
+    manifest["evidence"]["3"] = [manifest["evidence"]["3"]]
+    item = _item3(manifest)
+    assert item["detail"]["foundry_cell_exceptions"][COUNTS] == {"other": 1}
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_a_redacting_manifest_states_only_how_many_rules(
+    tmp_path, monkeypatch, as_list
+):
+    monkeypatch.setenv("KLT_SIGNOFF_COVERAGE_SALT", "salt-" * 8)
+    report, exc = _mixed_case(
+        tmp_path, bare_markers=[_marker((600, 600, 700, 600), "PAD")]
+    )
+    manifest = _manifest(report, exc, redact_coverage_names=True)
+    if as_list:
+        manifest["evidence"]["3"] = [manifest["evidence"]["3"]]
+    detail = _item3(manifest)["detail"]["foundry_cell_exceptions"]
+    assert detail == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+        "unaccounted_rule_count": 2,
+    }
+
+
+def _check(tmp_path, manifest, committed):
+    path = tmp_path / "committed.json"
+    path.write_text(json.dumps(committed))
+    return check_tier_report(str(path), manifest)
+
+
+def _lapse(committed):
+    item = next(i for i in committed["items"] if i["id"] == 3)
+    return item["detail"]["foundry_cell_exceptions"]
+
+
+@pytest.mark.parametrize("redacted", [False, True])
+def test_check_accepts_a_report_that_predates_the_counts(
+    tmp_path, monkeypatch, redacted
+):
+    monkeypatch.setenv("KLT_SIGNOFF_COVERAGE_SALT", "salt-" * 8)
+    report, exc = _mixed_case(tmp_path)
+    keys = {"redact_coverage_names": True} if redacted else {}
+    manifest = _manifest(report, exc, **keys)
+    committed = build_tier_report(manifest)
+    del _lapse(committed)["unaccounted_rule_count" if redacted else COUNTS]
+
+    result = _check(tmp_path, manifest, committed)
+
+    assert result["status"] == "match", result["drift"]
+    assert result["doc_drift_fields"] == []
+
+
+def test_check_still_compares_committed_counts_and_lapse_tokens(tmp_path):
+    report, exc = _mixed_case(tmp_path)
+    manifest = _manifest(report, exc)
+    moved_count = build_tier_report(manifest)
+    _lapse(moved_count)[COUNTS] = {"other": 2}
+    assert _check(tmp_path, manifest, moved_count)["status"] == "drifted"
+
+    moved_token = build_tier_report(manifest)
+    del _lapse(moved_token)[COUNTS]
+    _lapse(moved_token)["lapsed"] = [OUTSIDE_CELL]
+    assert _check(tmp_path, manifest, moved_token)["status"] == "drifted"

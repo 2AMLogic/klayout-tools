@@ -4103,10 +4103,10 @@ def _grade_check_outcome(
     failure_detail.update(_erc_antenna_only_detail(kind, envelope))
     exceptions = spec.get("foundry_cell_exceptions")
     if exceptions and _foundry_cell_exception_eligible(kind, envelope):
-        applied, lapsed = foundry_cell.evaluate(envelope, exceptions)
+        applied, lapse = foundry_cell.evaluate(envelope, exceptions)
         if applied is not None:
             return {"foundry_cell_exceptions": applied}, None
-        failure_detail["foundry_cell_exceptions"] = {"applied": False, "lapsed": lapsed}
+        failure_detail["foundry_cell_exceptions"] = lapse
     reason = _non_passing_reason(kind, envelope, allowed_kinds=allowed_kinds)
     failure_detail.update(sta_timing_failed_detail(kind, reason, envelope))
     if reason == _REASON_RUNSET_UNRECOGNISED_DEVICE:

@@ -40,6 +40,7 @@ from ._report_verify import (
 )
 from .signoff_base import SignoffError
 from .signoff_exit_status import without_file_backed_exit_status
+from .signoff_foundry_cell import drop_unrecorded_unaccounted_rules
 from .signoff_generator_batch import GeneratorExecution
 from .signoff_pex_inputs import drop_unrecorded_pex_layout_verified
 from .signoff_power_delivery_routed_def import ROUTED_DEF_REPORT_PATHS
@@ -336,10 +337,10 @@ def _check_signoff_report(
         without_file_backed_exit_status(committed), ignored
     )
     fresh_graded = strip_path_patterns(without_file_backed_exit_status(fresh), ignored)
-    # Issues #10448 and #11577: a listing or citation field the committed
-    # report predates is not drift.
+    # Issues #10448, #11577, #12360: a field the report predates is not drift.
     fresh_graded = drop_unrecorded_pex_layout_verified(committed_graded, fresh_graded)
     fresh_graded = drop_unrecorded_sta_timing_failed(committed_graded, fresh_graded)
+    fresh_graded = drop_unrecorded_unaccounted_rules(committed_graded, fresh_graded)
     result = build_rerun_result(
         report_path=report_path,
         committed=committed,
