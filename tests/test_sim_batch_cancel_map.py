@@ -25,10 +25,12 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_map
 from klayout_tools.cli import main
-from test_sim_batch import FAKE_BUCKET
+from test_sim_batch import FAKE_BUCKET, _FakeRunner, _install_fake_batch_transport
+from test_sim_batch_async_hosts import _cli_request
 from test_sim_batch_resume_cancelled_shard import _Cloud, _lost_messages
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _submit_split
+from test_sim_decks_split_submit import _install, _request, _submit_args
 
 
 def _cancel(path, capsys, *extra, request=None):
@@ -345,3 +347,71 @@ def test_a_map_written_by_a_split_deck_run_is_read(tmp_path, monkeypatch, capsys
     assert runner.cancelled == [entry["job_id"] for entry in document["shards"]]
     assert payload["status"] == "complete"
     assert _without_records(path) == document
+
+
+def _cancel_submitted(tmp_path, monkeypatch, capsys, request_path, flags):
+    """Cancel the map the ``--submit-only`` just printed, under ``flags``."""
+    receipt = json.loads(capsys.readouterr().out)
+    (tmp_path / "batch-fleet.env").write_text(
+        f"BATCH_JOB_BUCKET={receipt['bucket']}\nBATCH_JOBS_PREFIX=jobs\n"
+    )
+    monkeypatch.setattr(sb, "_run_subprocess", CancelFleet())
+    path = receipt["manifest_path"]
+    code, payload = _cancel(path, capsys, *flags, request=request_path)
+    assert code == 0
+    assert sorted(_outcomes(payload)) == sorted(
+        shard["job_id"] for shard in receipt["shards"]
+    )
+    assert set(_outcomes(payload).values()) == {"cancelled"}
+
+
+# ``--cancel`` refuses ``--require-pdk-match``: it changes grading, not the jobs.
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [],
+        ["--require-pdk-match"],
+        ["--capacity-retries", "1"],
+        ["--max-units-per-job", "1"],
+        ["--timeout-s", "90"],
+        ["--budget-s", "600"],
+        ["--max-workers", "2"],
+    ],
+    ids=lambda flags: flags[0] if flags else "none",
+)
+def test_the_request_of_a_corner_submit_matches_its_map(
+    tmp_path, monkeypatch, capsys, flags
+):
+    _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    request, cli = _cli_request(tmp_path)
+    request["models"]["pdk_expect"] = {"stamp_sha256": "a" * 64}
+    write_to = tmp_path / "corners.json"
+    write_to.write_text(json.dumps(request))
+    assert main([*cli, "--submit-only", "--hosts", "2", *flags]) == 0
+
+    repeated = [flag for flag in flags if flag != "--require-pdk-match"]
+    _cancel_submitted(tmp_path, monkeypatch, capsys, write_to, repeated)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [],
+        ["--require-pdk-match"],
+        ["--capacity-retries", "1"],
+        ["--max-workers", "2"],
+    ],
+    ids=lambda flags: flags[0] if flags else "none",
+)
+def test_the_request_of_a_deck_submit_matches_its_map(
+    tmp_path, monkeypatch, capsys, flags
+):
+    _install(monkeypatch)
+    request = _request(tmp_path)
+    request["models"] = {"pdk_expect": {"stamp_sha256": "a" * 64}}
+    path = write_request(tmp_path, request)
+    assert main(_submit_args(str(path), "2", *flags)) == 0
+
+    repeated = [flag for flag in flags if flag != "--require-pdk-match"]
+    split = ["--max-units-per-job", "2", *repeated]
+    _cancel_submitted(tmp_path, monkeypatch, capsys, path, split)

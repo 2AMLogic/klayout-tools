@@ -3907,8 +3907,9 @@ command exits `1`, having cancelled and written nothing, when:
   request, a `decks` map naming decks it does not declare, or a different
   request digest. Pass the split and override flags of the submit
   (`--max-units-per-job`, `--max-workers`, `--budget-s`, `--timeout-s`,
-  `--pdk-root`, `--capacity-retries`), or omit the request. A map that records
-  no digest accepts any request of the same kind.
+  `--pdk-root`, `--capacity-retries`), or omit the request.
+  `--require-pdk-match` need not be repeated (`--cancel` refuses it). A map
+  that records no digest accepts any request of the same kind.
 
 | Row | What happens |
 | --- | ------------ |

@@ -25,6 +25,7 @@ from typing import Any
 
 from . import (
     sim_batch,
+    sim_batch_pdk,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_commands,
@@ -195,11 +196,13 @@ def _check_request(
     digests = ("request_sha256", sim_batch_shard_map.DISPATCH_DIGEST_FIELD)
     if not any(key in document for key in digests):
         return
-    # The client switch ``options.resume``, and the marker a submit adds for a
-    # netlist that ships data files, do not change which jobs these are.
+    # None of these changes which jobs a request names: the PDK gate (its flag
+    # is refused with ``--cancel``), the client switch ``options.resume``, and
+    # the marker a submit adds for a netlist that ships data files.
     forms = [
         {**form, **marker}
-        for form in sim_decks_shard_map.resume_switch_forms(request)
+        for base in (request, sim_batch_pdk.apply_request_gate(request, True))
+        for form in sim_decks_shard_map.resume_switch_forms(base)
         for marker in ({}, {STAGED_DATA_FILES_FIELD: True})
     ]
     if all(

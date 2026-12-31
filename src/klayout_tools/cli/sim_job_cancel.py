@@ -32,6 +32,7 @@ from ..sim import SimError, load_request
 from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job_with_destination
 from ..sim_batch_cancel_map import cancel_shard_map
 from ..sim_batch_contract import PROFILE_ENV, REGION_ENV
+from ..sim_decks import DECKS_FIELD
 from ..sim_request_overrides import (
     _with_capacity_retries_override,
     _with_forwarded_budget,
@@ -168,7 +169,9 @@ def _as_submitted(request: dict[str, Any], args: argparse.Namespace) -> dict[str
         return getattr(args, name, None)
 
     request = _with_max_units_override(request, flag("max_units_per_job"))
-    request = _with_capacity_retries_override(request, flag("capacity_retries"))
+    # A deck list takes the retry count beside the request, not in it.
+    if DECKS_FIELD not in request:
+        request = _with_capacity_retries_override(request, flag("capacity_retries"))
     request = with_pdk_root_override(request, flag("pdk_root"))
     request = _with_timeout_override(request, flag("timeout_s"))
     if flag("budget_s") is not None:
