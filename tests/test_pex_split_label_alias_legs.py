@@ -90,7 +90,8 @@ _Y_Y_LOWER = [("Y", 11), ("Y", 13), ("y$1", 15)]
 def test_star_legs_follow_the_safe_names_alias(tmp_path, safe, second_y):
     netlist, circuit = _circuit(_Y_Y_LOWER)
     legs = _legs_by_id(circuit, _Y_Y_LOWER, safe_spice_names=safe)
-    assert legs == {11: ["Y__t0"], 13: [second_y], 15: ["y$1__t0"]}
+    third_y = "y$1__t0" if safe else "y$1__t02"
+    assert legs == {11: ["Y__t0"], 13: [second_y], 15: [third_y]}
 
     # Every leg is a node the real write, under the real aliases, carries.
     aliases = spice_net_aliases(netlist, all_duplicates=safe)
