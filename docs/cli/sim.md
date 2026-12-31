@@ -4077,6 +4077,63 @@ re-attaches to is not written, and a line that cannot be written is skipped.
 variable for each declared command and reports the jobs as the check's
 live-only `batch_jobs` ([signoff](signoff.md)).
 
+**A local record of uploads that failed before launch
+([#12372](https://github.com/2AMLogic/klayout-tools/issues/12372)).** The
+ledger above starts once `job.json` is uploaded, so it does not name a job
+whose upload failed. To collect those, set
+`$KLT_BATCH_UPLOAD_FAILURE_DIR` to an existing directory:
+
+```sh
+mkdir -p upload-failures
+KLT_BATCH_UPLOAD_FAILURE_DIR="$PWD/upload-failures" \
+  klt sim request.json --backend batch --submit-only --format json
+```
+
+A job whose upload fails for good -- at once, or after the credential retries
+are used up -- appends one JSON object, on one line, to
+`upload-failures/batch-upload-failures.jsonl`:
+
+```json
+{"failed_at": "2026-12-31T18:00:00Z", "job_id": "klt-sim-0123456789ab", "reason": "missing_profile", "schema_version": 1, "stage": "inputs"}
+```
+
+| Field | Value |
+| --- | --- |
+| `schema_version` | `1` |
+| `failed_at` | When the failure was recorded, UTC, `YYYY-MM-DDTHH:MM:SSZ` |
+| `job_id` | The job id the upload used |
+| `stage` | `inputs` (the copy of `inputs/`) or `job_document` (the publication of `job.json`) |
+| `reason` | One of the values below |
+
+| `reason` | The upload failed because |
+| --- | --- |
+| `missing_profile` | The configured AWS profile was not found |
+| `credentials_expired_or_invalid` | The credentials or session token were rejected or had expired |
+| `role_assumption_denied` | AWS role assumption was denied |
+| `credential_process_missing` | The configured `credential_process` command could not run |
+| `instance_metadata_unavailable` | The instance metadata (IMDS) request failed or timed out |
+| `credential_retrieval_failed` | The credential source could not be read |
+| `credentials_unresolved` | No usable credentials for another reason, an empty AWS CLI role cache file included |
+| `timeout` | The copy did not finish within its time limit |
+| `spawn_failed` | The `aws` command could not be started |
+| `transfer_failed` | Any other failed copy |
+
+It covers the upload of every batch job a `klt` process submits -- one job or
+each shard of a split, blocking or `--submit-only`, klt's other batch backends
+included. A retry that succeeds writes nothing, and neither does a failure
+after the upload, such as a refused or failed launch. Nor does an upload the
+client itself ended: an interrupt, or a `--batch-set` closing the member. Each
+failed attempt has its own line, so a `--resume` whose upload of the same job
+fails again adds a second line with that `job_id`.
+
+No diagnostic, command, path, bucket or profile name, credential or netlist
+text is written; the error on stderr carries the diagnosis. The record is best
+effort: `klt` does not create the directory, and when the line cannot be
+written it is skipped, leaving the error and the exit status as they are
+without the setting. `klt` sends nothing and needs no telemetry credentials.
+Read the file once `klt` has exited, skip a line that does not parse, and use a
+fresh directory per run (or remove the file) to avoid counting a line twice.
+
 ### Waiting, job id, and re-attaching ([#2978](https://github.com/2AMLogic/klayout-tools/issues/2978))
 
 Unsharded `--attach <job_id>` checks the supplied request against the
