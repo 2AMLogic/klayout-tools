@@ -347,10 +347,12 @@ def evaluate(
     if envelope.get("violations_truncated"):
         lapses.append(LAPSE_TRUNCATED_REPORT)
     else:
-        outside_lapse, unaccounted = _outside_lapse(envelope, exceptions, reports)
+        outside_lapse, unaccounted = _outside_lapse(
+            envelope, exceptions, reports, count=_UNCOMPARABLE.isdisjoint(lapses)
+        )
         if outside_lapse:
             lapses.append(LAPSE_OUTSIDE_CELL)
-        if unaccounted is not None and _UNCOMPARABLE.isdisjoint(lapses):
+        if unaccounted is not None:
             counted["unaccounted_rule_counts"] = unaccounted
     if lapses:
         return None, {"applied": False, "lapsed": sorted(set(lapses)), **counted}
@@ -405,9 +407,10 @@ def _outside_lapse(
     envelope: dict[str, Any],
     exceptions: list[dict[str, Any]],
     reports: dict[str, dict[str, Any] | None],
+    *,
+    count: bool,
 ) -> tuple[bool, dict[str, int] | None]:
-    """The legacy placement verdict and, on a lapse with complete evidence,
-    the per-rule tally. The tally also credits matches in the report frame."""
+    """The legacy placement verdict and, with complete evidence, the tally."""
     outside = markers.outside_markers(
         envelope.get("violations", []), {exc["cell"] for exc in exceptions}
     )
@@ -429,12 +432,12 @@ def _outside_lapse(
     if layout is None:
         return True, None
     bare, complete = _bare_evidence(envelope, exceptions, reports, verified)
-    deficits = markers.placement_deficits(layout, outside, bare)
-    if not deficits:
-        return deficits is None, None
-    if complete and markers.serialized_in_full(envelope):
-        return True, markers.unaccounted_rule_counts(deficits, bare)
-    return True, None
+    return markers.placement_lapse(
+        layout,
+        outside,
+        bare,
+        count=count and complete and markers.complete_marker_listing(envelope),
+    )
 
 
 def drop_unrecorded_unaccounted_rules(
