@@ -5,10 +5,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from klayout_tools import equiv
 from klayout_tools.equiv import EquivError, run_equiv
 from test_equiv_three_valued import _AB_HEAD, _BLACKBOX, _request, needs_tools
 
@@ -153,9 +157,9 @@ def test_write_through_an_input_index_is_certified(tmp_path):
     assert report["status"] == "equivalent"
 
 
-def _simulate(tmp_path, source, a, b):
+def _simulate(tmp_path, source, a, b, suffix="v"):
     """``y`` of the original RTL under Icarus, not of any lowered netlist."""
-    (tmp_path / "dut.v").write_text(source)
+    (tmp_path / f"dut.{suffix}").write_text(source)
     (tmp_path / "tb.v").write_text(
         "module tb; reg a, b; wire y; m dut(.a(a), .b(b), .y(y));\n"
         # The inputs change once, so every `always @*` has run.
@@ -163,7 +167,7 @@ def _simulate(tmp_path, source, a, b):
         '  #1 $display("%b", y); end\n'
         "endmodule\n"
     )
-    build = ["iverilog", "-o", "sim.vvp", "-s", "tb", "dut.v", "tb.v"]
+    build = ["iverilog", "-g2012", "-o", "sim.vvp", "-s", "tb", f"dut.{suffix}", "tb.v"]
     subprocess.run(build, cwd=tmp_path, check=True, capture_output=True)
     run = subprocess.run(
         ["vvp", "sim.vvp"], cwd=tmp_path, check=True, capture_output=True, text=True
@@ -283,3 +287,110 @@ def test_casez_over_driven_bits_is_certified(tmp_path):
     report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
 
     assert report["status"] == "equivalent"
+
+
+def _sv_request(tmp_path, gold, gate, **fields):
+    for name, source in (("gold", gold), ("gate", gate)):
+        (tmp_path / f"{name}.sv").write_text(source)
+    request = {
+        name: {"sources": [f"{name}.sv"], "top": "m"} for name in ("gold", "gate")
+    }
+    (tmp_path / "request.json").write_text(json.dumps({**request, **fields}))
+    return str(tmp_path / "request.json")
+
+
+_NARROW_SIGNED_INDICES = {
+    "size-cast": "assign y = r[2'(-1)];",
+    "type-cast": "typedef logic signed [1:0] t; assign y = r[t'(-1)];",
+    "cast-constant": "localparam K = 2'(-1); assign y = r[K];",
+    "memory-word": "wire signed [1:0] k [0:0]; assign k[0] = -1; assign y = r[k[0]];",
+}
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    "body", _NARROW_SIGNED_INDICES.values(), ids=_NARROW_SIGNED_INDICES
+)
+def test_index_signed_without_a_signed_declaration_is_never_certified(tmp_path, body):
+    gold = f"{_AB_HEAD}{_WORDS}{body}\nendmodule\n"
+    gate = f"{_AB_HEAD}assign y = 1'b1;\nendmodule\n"
+    assert _simulate(tmp_path, gold, 0, 0, "sv") == "x"
+
+    report = run_equiv(_sv_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["memory_read_unsupported"]
+
+
+_TWO_STATE_USES = {
+    "variable": ("bit v; assign v = a ? 1'bx : b; assign y = v;", "0"),
+    "cast": ("assign y = int'(a ? 1'bx : b);", "0"),
+    "constant": ("localparam bit K = 1'bx; assign y = K;", "0"),
+}
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("body", "simulated"), _TWO_STATE_USES.values(), ids=_TWO_STATE_USES
+)
+@pytest.mark.parametrize("gate_value", ["1'bx", "1'b0"])
+def test_two_state_conversion_is_never_decided(tmp_path, body, simulated, gate_value):
+    """Simulation turns the ``x`` into 0, so neither an ``equivalent`` against
+    ``x`` nor a counterexample against 0 may stand."""
+    gold = f"{_AB_HEAD}{body}\nendmodule\n"
+    gate = f"{_AB_HEAD}assign y = a ? {gate_value} : b;\nendmodule\n"
+    assert _simulate(tmp_path, gold, 1, 0, "sv") == simulated
+
+    report = run_equiv(_sv_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["two_state_unsupported"]
+
+
+@needs_tools
+def test_two_state_parameters_with_defined_values_are_certified(tmp_path):
+    gold = (
+        "module m #(parameter int W = 1)(input a, input b, output y);\n"
+        "  localparam bit INVERT = 1'b0;\n"
+        "  logic [W-1:0] v; assign v = a ^ INVERT; assign y = v[0];\nendmodule\n"
+    )
+    gate = f"{_AB_HEAD}assign y = a;\nendmodule\n"
+
+    report = run_equiv(_sv_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "equivalent"
+
+
+@needs_tools
+@pytest.mark.parametrize("fields", [{}, {"three_valued": True}], ids=["two", "three"])
+def test_escaped_top_name_takes_an_assumption(tmp_path, fields):
+    source = "module m(input a, output y);\n  assign y = a;\nendmodule\n"
+    request = _sv_request(tmp_path, source, source, assume="a", **fields)
+    document = json.loads(Path(request).read_text())
+    for side in ("gold", "gate"):
+        document[side]["top"] = "\\m"
+    Path(request).write_text(json.dumps(document))
+
+    assert run_equiv(request)["status"] == "equivalent"
+
+
+@needs_tools
+@pytest.mark.parametrize("side", ["gold", "gate"])
+def test_source_check_timeout_is_an_inconclusive_report(tmp_path, monkeypatch, side):
+    run = equiv._run_yosys_subprocess
+
+    def time_out_the_parse(script_path, timeout_s, yosys_binary):
+        result = run(script_path, timeout_s, yosys_binary)
+        if not script_path.endswith(f"equiv_source_{side}.ys"):
+            return result
+        return replace(result, timed_out=True, returncode=None, elapsed_s=100.0)
+
+    monkeypatch.setattr(equiv, "_run_yosys_subprocess", time_out_the_parse)
+    source = f"{_AB_HEAD}assign y = a;\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, source, source, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["process_timeout"]
+    assert f"parsing the {side} sources" in report["diagnostics"][0]["message"]
+    assert report["elapsed_s"] >= 100.0

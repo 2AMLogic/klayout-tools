@@ -148,10 +148,14 @@ def _write(path: str, text: str) -> None:
         raise EquivError(f"could not write '{path}': {exc}") from exc
 
 
-def _read_ports(path: str, module: str) -> dict[str, dict[str, Any]]:
+def _read_ports(path: str) -> dict[str, dict[str, Any]]:
+    """The ports of the module yosys marked as top in the design at ``path``.
+    The request may spell that name otherwise (``\\m``)."""
     try:
         with open(path, encoding="utf-8") as handle:
-            return json.load(handle)["modules"][module]["ports"]
+            modules = json.load(handle)["modules"].values()
+        (top,) = [m for m in modules if "1" in str(m["attributes"].get("top", ""))]
+        return top["ports"]
     except (OSError, ValueError, KeyError) as exc:
         raise EquivError(f"could not read the ports yosys wrote: {exc}") from exc
 
@@ -200,7 +204,7 @@ def plan_assumption(
             _sequential_error_message(run.stdout, run.stderr)
             or yosys_error_message(run.stdout, run.stderr, run.returncode)
         )
-    ports = _read_ports(ports_path, gold["top"])
+    ports = _read_ports(ports_path)
     _write(harness, _harness_source(_bind_expression(tokens, ports), ports))
 
     check_path = os.path.join(output_dir, "equiv_assume.json")
@@ -219,7 +223,7 @@ def plan_assumption(
         message = yosys_error_message(run.stdout, run.stderr, run.returncode)
         raise EquivError(f"{_WHERE} could not be applied: {message}")
     ok = _ok_name(ports)
-    width = len(_read_ports(check_path, _ASSUME_MODULE)[ok]["bits"])
+    width = len(_read_ports(check_path)[ok]["bits"])
     if width != 1:
         raise EquivError(
             f"{_WHERE} must be 1 bit wide, not {width} (compare it, e.g. 'sel != 0')"

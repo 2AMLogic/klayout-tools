@@ -124,6 +124,11 @@ def preprocessed_source(log: Path) -> str:
     return unit.getvalue()
 
 
+def preprocessed_units(output: str) -> list[str]:
+    """Every compilation unit a run's ``-ppdump`` reads printed, in order."""
+    return [part.split(_PP_END)[0] for part in output.split(_PP_START)[1:]]
+
+
 def refuse_ambiguous_feedback(logs: list[Path], label: str) -> None:
     """Require four-state wire evidence before accepting direct macro wiring.
 

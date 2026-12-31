@@ -441,7 +441,7 @@ def run_combinational(
             confirm_fn=confirm_fn,
         )
         labels = ("gold", "gate") if ignore_gold_x or policy.three_valued else ()
-        status, diagnostics = refuse_unmodelled(
+        status, diagnostics, scan_s = refuse_unmodelled(
             status,
             counterexample,
             diagnostics,
@@ -456,6 +456,7 @@ def run_combinational(
                 run_yosys=run_yosys,
             ),
         )
+        elapsed_s = round(elapsed_s + scan_s, 3)
 
     gold_x_outputs = None
     proved = run is not None and not run.timed_out and run.returncode == 0
@@ -494,7 +495,6 @@ def run_combinational(
         # Present only when on, so a strict report keeps its shape.
         report[IGNORE_GOLD_X_FIELD] = True
         report[GOLD_X_OUTPUTS_FIELD] = gold_x_outputs
-    # Issue #11739: a verdict under an assumption, or in three-valued mode,
-    # says so.
+    # Issue #11739: an assumed or three-valued verdict says so.
     report.update(policy.echo())
     return report

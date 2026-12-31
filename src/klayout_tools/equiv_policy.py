@@ -18,10 +18,12 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .equiv_errors import EquivError
-from .equiv_source_guard import SourceFacts
+
+if TYPE_CHECKING:  # importing it here would close an import cycle
+    from .equiv_source_guard import SourceFacts
 
 ASSUME_FIELD = "assume"
 THREE_VALUED_FIELD = "three_valued"
@@ -203,6 +205,8 @@ _UNMODELLED_ACCESS = {
     "the first one wins (write it as casez or if/else)",
     "casez_undriven_unsupported": "casez in a design with an undriven net, which "
     "simulation reads as z and casez treats as a wildcard",
+    "two_state_unsupported": "a two-state type such as bit or int, which turns x "
+    "into 0 in simulation only (use logic or integer)",
 }
 
 
@@ -280,6 +284,8 @@ def access_diagnostics(
         raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
     if facts.casex:
         found.add("casex_unsupported")
+    if facts.two_state:
+        found.add("two_state_unsupported")
     return [
         {
             "severity": "error",
@@ -299,23 +305,33 @@ def refuse_unmodelled(
     sides_path: str | None,
     access_paths: list[str],
     scan: Callable[[], SourceFacts],
-) -> tuple[str, list[dict[str, str]]]:
-    """``inconclusive`` for a verdict an indexed access or a ``casex``
-    (``access_paths``, empty unless unknowns are modelled, and then ``scan``
-    reads the sources) or a three-valued ``z``
+) -> tuple[str, list[dict[str, str]], float]:
+    """``inconclusive`` for a verdict an indexed access, a ``casex`` or a
+    two-state type (``access_paths``, empty unless unknowns are modelled, and
+    then ``scan`` reads the sources) or a three-valued ``z``
     (``sides_path``, ``None`` outside that mode) undermines. A counterexample
     the replay confirmed stands beside a ``z``, but not beside the others: the
-    replay runs the netlists in which they are already lowered."""
+    replay runs the netlists in which they are already lowered. A ``scan``
+    that timed out leaves the verdict unchecked. The last item returned is
+    the time ``scan`` took."""
     if status == "inconclusive":
-        return status, diagnostics
+        return status, diagnostics, 0.0
     confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
-    found = access_diagnostics(access_paths, scan()) if access_paths else []
+    facts = scan() if access_paths else None
+    elapsed_s = 0.0 if facts is None else facts.elapsed_s
+    found: list[dict[str, str]] = []
+    if facts is not None and facts.timed_out:
+        found = [
+            {"severity": "error", "code": "process_timeout", "message": facts.timed_out}
+        ]
+    elif facts is not None:
+        found = access_diagnostics(access_paths, facts)
     if not found and sides_path is not None and not confirmed:
         diagnostic = tristate_diagnostic(sides_path, status)
         found = [] if diagnostic is None else [diagnostic]
     if not found:
-        return status, diagnostics
-    return "inconclusive", [*diagnostics, *found]
+        return status, diagnostics, elapsed_s
+    return "inconclusive", [*diagnostics, *found], elapsed_s
 
 
 def _literal_z_bits(module: dict[str, Any]) -> set[tuple[str, int]]:

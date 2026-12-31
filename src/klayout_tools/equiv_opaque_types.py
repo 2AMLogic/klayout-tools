@@ -5,6 +5,8 @@ into 0, so a released or unknown macro output can then differ from every
 binary value. Yosys lowers these objects to ordinary wires, so the planning
 dumps cannot show the conversion. The preprocessed sources are the only
 evidence: a two-state type outside a constant declaration refuses the cut.
+Proofs that model unknowns read the same types
+(:mod:`klayout_tools.equiv_source_guard`).
 """
 
 from __future__ import annotations
@@ -49,18 +51,19 @@ def refuse_two_state(commands: list[str], logs: list[Path], label: str) -> None:
             )
 
 
-def two_state_type(source: str) -> str | None:
+def two_state_type(source: str, *, exempt_constants: bool = True) -> str | None:
     """The first keyword of ``source`` that declares or casts to a two-state
-    type, other than in a ``parameter``/``localparam``, else ``None``."""
+    type, else ``None``. ``exempt_constants`` passes over the types of a
+    ``parameter``/``localparam``."""
     tokens = [m["token"] for m in _TOKEN.finditer(source) if m["token"]]
-    constants = set(_parameter_lists(tokens))
+    constants = set(_parameter_lists(tokens)) if exempt_constants else set()
     for index, token in enumerate(tokens):
         previous = tokens[index - 1] if index else ""
         if token == "enum":
             if _FOUR_STATE_BASES.intersection(tokens[index + 1 : index + 2]):
                 continue
             return token
-        if token not in _TWO_STATE or previous in _CONSTANT:
+        if token not in _TWO_STATE or (exempt_constants and previous in _CONSTANT):
             continue
         if index in constants and previous in ("(", ","):
             continue
